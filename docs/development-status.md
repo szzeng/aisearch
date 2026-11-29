@@ -1,3 +1,7 @@
+## Current task: P4-FOREGROUND-SOURCE-REGISTRATION-A（2026-11-29）
+
+**STOPPED / DESIGN REVIEW / VALIDATION PENDING**。静态走查发现来源登记提交后读取与删除竞态、扫描交接与关闭清队列及明确 scan/job 身份核验尚无安全证明；按任务停止条件未改产品代码，未运行产品测试或独立 DS-H 审查。[任务卡](tasks/P4-FOREGROUND-SOURCE-REGISTRATION-A.md) · [报告](reports/P4-FOREGROUND-SOURCE-REGISTRATION-A.md)。
+
 ## Current task: P4-PLACE-MAP-BAIDU-A（2026-11-28）
 
 **IMPLEMENTED / VALIDATION PENDING**。百度 SDK 合成错误响应复现状态码丢失；页面内有界缓存减少重复转换，定向 JUnit 20 passed。现场原因、最终浏览器验收和独立 DS-H 审查仍待验证。[任务卡](tasks/P4-PLACE-MAP-BAIDU-A.md) · [报告](reports/P4-PLACE-MAP-BAIDU-A.md)。
