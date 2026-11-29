@@ -1,3 +1,7 @@
+## Current task: P4-SCAN-REGISTRATION-SAFETY-A（2026-11-29）
+
+**STOPPED / VALIDATION PENDING**。旧 BLOCKED 重复执行已复现，Runner 代次候选修复旧场景，但刷新同一任务再次 BLOCKED 后可触发第二次执行，合成回归 15 passed / 1 failed；候选已撤回，扫描登记仍可能阻塞 API。DS-H 审查及正式回归待完成。[任务卡](tasks/P4-SCAN-REGISTRATION-SAFETY-A.md) · [报告](reports/P4-SCAN-REGISTRATION-SAFETY-A.md)。
+
 ## Current task: P4-FOREGROUND-SOURCE-REGISTRATION-A（2026-11-29）
 
 **SOURCE IMPLEMENTED / SCAN STOPPED / VALIDATION PENDING**。来源登记复用写 Worker，事务内生成详情；最终合成受影响 JUnit 54/54，来源范围独立复核无明确阻断。扫描候选在 BLOCKED 旧快照交错下复现同一任务执行两次，已撤回；扫描仍可能阻塞 API。DS-H 全受影响面审查待完成。[任务卡](tasks/P4-FOREGROUND-SOURCE-REGISTRATION-A.md) · [报告](reports/P4-FOREGROUND-SOURCE-REGISTRATION-A.md)。
