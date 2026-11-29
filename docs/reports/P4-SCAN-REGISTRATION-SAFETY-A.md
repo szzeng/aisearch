@@ -23,3 +23,26 @@
 ## 审查和边界
 
 本次独立设计走查发现并核实上述交错；尚无最终产品实现，也未完成仓库规定的独立 DS-H 全受影响面审查。未运行正式全仓压力、真实图库、真实模型或发布包。未修改 SQLite 设置、schema、通用关闭或数据根 lease；未提交推送。任务保持 VALIDATION PENDING。
+
+## 2026-11-29 扫描执行所有权设计研究（只读，未实施）
+
+研究基线 `e70a220`；本节是个人项目范围建议，不冻结新协议。`ScanRunner` 的 `submit(source_id)` 仅按来源去重并返回 bool，单线程自身 service 调 `run_scan`，没有可供调用者等待的 ScanOutcome、模式、每调用者进度或取消；关闭会清空 pending。`LibraryRefresher` 在线程内调用 `refresh.pipeline._scan_one`，直接执行 `execute_scan(... mode=FAST)`，同步取得 `ScanOutcome.deltas()`、计数/overflow 及进度，才继续 FTS、语义与 enrichment。`CatalogService.run_scan` 返回 `as_dict()`，不能把它的结果直接替换为刷新所需的 delta 对象。独立接口使用 FULL；`docs/tasks/P4-02Y.md` 保留其完整校验语义。
+
+### 三种选择
+
+| 方案 | 能解决什么 | 代价与当前判断 |
+| --- | --- | --- |
+| 应用内统一执行者（FAST/FULL 都交给 Runner） | 若所有应用内扫描都从唯一执行者受理并正确共享结果，可消除 Runner 与 Refresher 直接各自执行造成的应用内交接 ABA；不是仅靠本地代次证明。 | 需改 Runner、refresh pipeline、身份与等待/模式等直接调用链，设计并故障验证下述契约。CLI 和其他进程仍可直接扫描，SQLite 事务和有效 lease 仍为权威。改动非局部，当前暂缓。 |
+| 小协调或仅移动登记 | 现有 Worker 可以隔离 SQLite 等待，活动刷新时返回可重试错误看似简单。 | source-ID 去重仍会吞新 scan；旧 BLOCKED 快照和双执行者 ABA 未消失。仅检查 `is_running()` 有检查到提交的竞态；若加入跨入口全时段协调会改变错误契约并形成新调度协议，尚无小而可靠的已验证方案。 |
+| 保留现状 | 最少新复杂度，不损失 FULL 检查功能，日常建库继续用原 refresh。 | 独立 `/sources/{id}/scan` 登记可能阻塞事件循环，现有双入口竞争和受限恢复风险仍在；这是暂缓，不是通过或性能修复。 |
+
+### 统一方案的必要契约（未来研究，不是已批准实施）
+
+1. **身份/模式与去重**：登记事务仍原子创建或复用 scan/job；执行必须核对 `source_id/scan_id/job_id`。同一模式同一逻辑任务的重复等待者可共享执行及真实结果，旧请求延迟到某活动结束不得触发再次执行；新明确重试必须能够开始新的合法执行周期。不得把 BLOCKED 的 attempts、updated_at 或已清空的 lease 当成唯一周期标识；持久状态与事务内有效 lease 检查始终权威。
+2. **FULL/FAST 冲突**：FAST 不能证明 FULL 内容校验；不能把 FAST 的 `scan_id` 成功返回给 FULL 请求冒称已完整校验。现有每来源一个非终态 scan 与 202 身份复用契约，使“排后续 FULL”需要另行定义登记身份与重启恢复；保守候选是明确可重试冲突，须事先审定该 HTTP 契约变化。FULL 结果是否能用于 FAST 等待者也不能预设，须验证 delta、overflow、计数与每调用者的进度/取消语义。
+3. **交付/取消/关闭**：Runner 需把真实 outcome（包括受控上限的 delta）及 CatalogError/ScanInterrupted 交给刷新等待者，绑定进度及线程安全状态；仅取消一个等待者不能无条件取消共享执行。停止接收后 queued waiter 必须收到明确终结，仍活动的 service、线程与数据根 lease 必须保留至安全退出。当前 `ApiContext.close` 先关 refresher 后关 runner，Runner 当前清 pending；简单把刷新线程挂在 Runner Future 上可能等待不结束，必须先设计无循环等待和超时清理。
+4. **重试/其他入口**：Runner 目前对 SQLite BEGIN BUSY 有 3 次/累计 30 秒恢复；刷新直接消费扫描错误。统一后必须明确各入口观察到的重试、退避、错误和进度，不能悄悄改变原语义。CLI/外进程不由 Runner 约束，仍须原子 claim、拒绝有效 lease、过期恢复及迟到提交保护；保持 ADR-0002 同源唯一非终态、完整成功缺失对账、原图只读与事务外 I/O。
+
+### 建议与最小后续范围
+
+按个人项目标准，此次建议**暂缓实施**：仅在实际使用中确认该低频入口的事件循环卡顿值得付出改造成本后，再立一个设计/契约闭环，冻结 FULL/FAST 冲突、身份与共享结果、等待取消/关闭、CLI/跨进程 lease 和恢复；选定具体方案后用合成闸门覆盖旧 BLOCKED、刷新 BLOCKED 回环、模式先后、超时、关闭和 lease，再按 V3.1 §2.4 进行独立 DS-H 全受影响面审查。该后续范围是建议，尚未启动或创建新实现卡。没有运行或修改产品，不宣称统一方案可直接落地，不改变本卡 STOPPED。

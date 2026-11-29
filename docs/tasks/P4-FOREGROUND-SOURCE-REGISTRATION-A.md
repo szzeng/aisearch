@@ -1,6 +1,6 @@
 # P4-FOREGROUND-SOURCE-REGISTRATION-A
 
-状态：**SOURCE IMPLEMENTED / SCAN STOPPED / VALIDATION PENDING**（2026-11-29）。来源登记已实现并完成定向测试；扫描候选因实测重复执行已撤回，整卡及 DS-H 审查仍待完成。
+状态：**SOURCE IMPLEMENTED / INDEPENDENT REVIEW NO BLOCKER / DS-H PENDING**（2026-11-29）。来源登记定向测试及本次独立只读复核已完成；DS-H 全受影响面审查仍待完成。扫描由独立任务研究，仍 STOPPED。
 
 ## 目标与边界
 
@@ -37,3 +37,9 @@
 来源登记已接入共享 Worker，详情与 counts 在原写事务内取得、提交后返回；路径、重叠、错误和 201 契约维持。合成最终受影响 JUnit 54/54（退出 0）；覆盖持锁响应、删除交错、取消/满队列、回滚、来源 API、B1 和 A0/生命周期。独立来源范围复核无明确阻断，不替代本卡强制的 DS-H 全受影响面审查。50,000 合成 assets、12 次完整登记写锁持有时间观察 0.615–3.075 ms；不是容量或延迟保证。
 
 扫描候选经身份、关闭、取消及刷新竞争测试后，独立复核指出旧 BLOCKED 快照与活动扫描交错可重复执行；门控合成复现同一 scan 执行两次。候选已撤回，原扫描 API 仍同步登记且可能阻塞事件循环。相关候选代码、测试及失败 JUnit 保存在忽略的 `test-results/`；非最终代码的结果不能计为最终 PASS。需要新的简单且能消除此具体时序的交接设计，以及对应失败回归、身份、恢复和关闭验收。整卡 **VALIDATION PENDING**，不提交推送。细节见[报告](../reports/P4-FOREGROUND-SOURCE-REGISTRATION-A.md)。
+
+## 2026-11-29 来源独立工程复核
+
+以 `e70a220` 为检查基线，`git diff 4b259ae HEAD -- src tests` 为空；独立只读工程复核覆盖 `4b259ae` 的全部产品与测试差异、业务/队列/关闭调用链及原始证据，未发现具体 P0/P1/P2。原 JUnit 54 项零失败/跳过，历史实际进程退出码 0；本轮在隔离合成环境对同一组合重跑 `test-results/source-registration-review-repeat.xml`，54 passed、0 failed/skipped，实际退出码 0。更详细范围和未验边界见[原报告](../reports/P4-FOREGROUND-SOURCE-REGISTRATION-A.md)。
+
+该复核为独立只读工程复核，**不是可确认的 DS-H 审查**；按 V3.1 §2.4 及本卡要求，DS-H 全受影响面审查仍 PENDING，不能将 SOURCE 子任务最终审查标为 PASS。用户需在独立审查阶段手动选择 DS-H；本轮未改产品代码、未访问真实图库。

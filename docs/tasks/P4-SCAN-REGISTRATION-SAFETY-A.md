@@ -23,3 +23,9 @@
 独立走查进一步指出刷新不在 Runner 代次内；合成测试复现 `LibraryRefresher` 把同一持久任务从 BLOCKED 领取、再次 BLOCKED，延迟的独立扫描请求随后又执行该任务。`test-results/scan-safety-aba.xml` 1 passed / 1 failed；完整候选 `test-results/scan-safety-target2.xml` 15 passed / 1 failed，退出均为 1。SQLite 原有有效 lease 防止同时领取，但不能仅由 BLOCKED 状态识别两次顺序活动。候选未完成本卡身份和重复执行要求，已撤回产品代码与未通过的实验测试；不标 PASS。候选 diff 及全部实验测试保留在 `test-results/scan-safety-candidate.patch`、`test-results/scan-safety-candidate-tests.py`、`test-results/scan-safety-experiment.py`；旧失败测试尚未纳入正式测试套件，是明确未完成项。
 
 独立扫描仍在前端来源详情的“更多操作 → 完整校验扫描”；“开始/继续建库”及“同步变化”通过 `/library/refresh`，两者不能视为同一功能。较简单的临时选择是维持现有独立扫描及其已知前台阻塞，日常建库使用既有刷新入口；不能以刷新替代完整校验或擅自删除接口。若继续本任务，需要先明确并验证刷新与 Runner 的跨执行身份/同步方案，避免为了此低频入口扩展通用调度与关闭体系。独立代码走查已指出具体时序；必需 DS-H 全受影响面工程审查尚未完成。
+
+## 2026-11-29 统一执行入口设计研究
+
+保持 **STOPPED**；只读研究实际 Runner、刷新 pipeline、scanner、CLI 和 ADR-0002。现有 Runner 只传 source、仅返回 bool；刷新自身线程直接执行 FAST 并消费 outcome 增量、计数、进度和错误。统一所有权需要明确任务/模式与结果交付、跨线程等待、取消及关闭等协议；FAST 不能满足 FULL 的完整校验。统一可能在范围内成立，但并非局部替换，CLI/其他进程仍依赖数据库身份及 lease。
+
+个人项目当前选择：暂缓此改造，保留独立完整校验和已知低频阻塞风险；日常完整建库/刷新沿用 `/library/refresh`，不把它等同于 FULL 校验。若实际使用证据表明值得处理，先设计并审查最小统一执行契约，涵盖冲突反馈、同身份合并、BLOCKED 周期、outcome/delta/进度、取消/关闭和恢复，再决定是否实施；不得以本研究标记原任务 PASS。比较及下一步边界详见[原报告](../reports/P4-SCAN-REGISTRATION-SAFETY-A.md)。

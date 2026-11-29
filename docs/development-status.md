@@ -1,10 +1,10 @@
 ## Current task: P4-SCAN-REGISTRATION-SAFETY-A（2026-11-29）
 
-**STOPPED / VALIDATION PENDING**。旧 BLOCKED 重复执行已复现，Runner 代次候选修复旧场景，但刷新同一任务再次 BLOCKED 后可触发第二次执行，合成回归 15 passed / 1 failed；候选已撤回，扫描登记仍可能阻塞 API。DS-H 审查及正式回归待完成。[任务卡](tasks/P4-SCAN-REGISTRATION-SAFETY-A.md) · [报告](reports/P4-SCAN-REGISTRATION-SAFETY-A.md)。
+**STOPPED / DESIGN REVIEW**。统一 Runner 执行 FULL/FAST 需要模式冲突、共享 outcome/delta、取消与关闭协议，改动不局部；建议暂缓，保留独立扫描的低频阻塞及双入口竞争风险。未改产品代码。[任务卡](tasks/P4-SCAN-REGISTRATION-SAFETY-A.md) · [报告](reports/P4-SCAN-REGISTRATION-SAFETY-A.md)。
 
 ## Current task: P4-FOREGROUND-SOURCE-REGISTRATION-A（2026-11-29）
 
-**SOURCE IMPLEMENTED / SCAN STOPPED / VALIDATION PENDING**。来源登记复用写 Worker，事务内生成详情；最终合成受影响 JUnit 54/54，来源范围独立复核无明确阻断。扫描候选在 BLOCKED 旧快照交错下复现同一任务执行两次，已撤回；扫描仍可能阻塞 API。DS-H 全受影响面审查待完成。[任务卡](tasks/P4-FOREGROUND-SOURCE-REGISTRATION-A.md) · [报告](reports/P4-FOREGROUND-SOURCE-REGISTRATION-A.md)。
+**SOURCE IMPLEMENTED / INDEPENDENT REVIEW NO BLOCKER / DS-H PENDING**。独立来源完整受影响面只读复核无具体 P0/P1/P2；同一合成 JUnit 组合复跑 54/54、退出 0。该复核非可确认 DS-H，规定的 DS-H 审查仍待用户手动切换完成；扫描任务仍停止实施。[任务卡](tasks/P4-FOREGROUND-SOURCE-REGISTRATION-A.md) · [报告](reports/P4-FOREGROUND-SOURCE-REGISTRATION-A.md)。
 
 ## Current task: P4-PLACE-MAP-BAIDU-A（2026-11-28）
 
