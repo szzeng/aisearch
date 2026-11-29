@@ -15,3 +15,27 @@
 ## 验证与交付
 
 本次未运行 pytest、Ruff 或 compileall；未声称功能、性能或独立审查通过。任务卡列出后续必需的合成并发、故障恢复和独立 DS-H 全受影响面审查。只有明确解决上述边界并在用户限定范围内验证后才能实施和验收；真实图库、规模、真实模型和发行验证不在本次范围。
+
+## 2026-11-29 新方案走查
+
+用户授权在原登记事务内读取响应快照，允许小范围增加写锁时长，提交成功后才返回；此举消除 API 删除介入提交后读取的空隙。路径/重叠校验和 counts 原口径保留，须测持锁成本与交错。扫描拟由写 Worker 同步登记与提交 Runner；关停交接失败明确 503 且持久任务可重试，Runner 队列丢弃时不假称已执行。执行必须校验三元身份与任务状态，保留现有领取和 lease 规则。实现及故障注入未完成前不作安全结论。
+
+## 2026-11-29 实施与验证结果
+
+**SOURCE IMPLEMENTED / SCAN STOPPED / VALIDATION PENDING**。实施基线 `c9803f7`。来源登记迁入现有单线程有界 Worker；`register_source` 在原写事务中调用原 `get_source`，保留统计口径，事务成功提交才返回。来源路径检查、事务内重叠复核和 HTTP 201 保留；读取异常会回滚。未更改通用生命周期或 lease，未访问真实图库或模型。
+
+最终源码定向命令（PowerShell，设置 `UV_CACHE_DIR=.uv-cache`、`PYTHONPATH=$PWD;$PWD\src` 和隔离的 `PHOTO_SEARCH_DATA_ROOT`）：
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q tests/integration/test_source_registration_concurrency.py tests/integration/test_p4_foreground_catalog_write_lane.py tests/integration/test_api_sources_assets.py tests/integration/test_p4_person_write_worker.py tests/unit/test_catalog_worker_lock_order.py tests/unit/test_p4_build_stability_a2_lifecycle.py --junitxml=test-results/source-registration-source-final.xml --basetemp=.pytest-tmp/source-registration-source-final
+```
+
+结果 **54 passed，0 failed/skipped，退出 0**。覆盖合成外部写锁下 health/人物浏览响应、完整 counts、删除在提交后交错、详情读取失败回滚、共享队列满 503、HTTP 等待取消后登记完成、来源 API、B1、A0 与生命周期。初次 `source-registration-stage1.xml` 为 26 passed / 1 failed：测试误假定合成夹具只有 1 个 asset，实际为 2；按既有计数口径改为从夹具读取期望，后续 `source-registration-stage1-r3.xml` 35/35，最终完整受影响组合如上。
+
+简单性能观察：`test-results/source-registration-lock-timing.py` 在独立数据库内放 50,000 条合成 assets，12 次新来源登记，从取得写事务至提交返回观测 0.615–3.075 ms；对应详情及 counts 单独观察 0.061–1.417 ms（`test-results/source-registration-timing.py`）。非配对基准，不证明真实图库规模或响应 SLA。静态检查 `ruff check src tests tools`、`compileall -q src tests` 和 `git diff --check` 通过。独立只读来源范围复核未发现具体阻断；强制独立 DS-H 全受影响面工程审查未完成，不能标整卡 PASS。
+
+### 扫描候选停止及可复现反例
+
+试验过 Worker 中提交 scan/job 与 Runner 三元身份交接、关闭 503 保留持久任务、终态拒绝和有效 lease 保护；候选定向测试 `source-scan-new8.xml` 13/13 仅覆盖当时所测时序。独立复核指出：第二次请求在任务仍为 BLOCKED 时获取状态快照并暂停；Runner 随后领取第一次重试；第二次依旧按旧快照安排 replay；第一次再次 BLOCKED 后 replay 再次执行同一任务。新增合成闸门实际复现同一 scan 执行 **2 次**，`test-results/source-scan-stale.xml` 1 failed、退出 1。
+
+此结果不能通过已有通过测试覆盖。候选扫描实现及其实验测试已撤回，未更改现有扫描行为；候选差异、完整实验测试和失败 JUnit 保留在 `test-results/source-scan-candidate.patch`、`test-results/source-scan-candidate-tests.py` 和 `test-results/source-scan-stale.xml`，用于后续解决并重新纳入回归。另一次组合 `source-registration-final2.xml` 因候选继续修改而中断，不作通过结论。旧来源登记失败以修正后实际重跑关闭；扫描重复执行问题仍开放。原扫描登记仍可能阻塞 API，任何完整扫描验收和 DS-H 审查均 PENDING。

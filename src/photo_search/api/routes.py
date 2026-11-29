@@ -915,7 +915,8 @@ async def list_sources(request: Request) -> dict[str, Any]:
 )
 async def create_source(request: Request, payload: SourceCreateRequest) -> dict[str, Any]:
     """Reuses the CLI registration rules: overlap and data-root checks are identical."""
-    return service_of(request).register_source(
+    return await context_of(request).run_foreground_write(
+        "source_register",
         display_name=payload.display_name,
         root_path=payload.root_path,
         volume_hint=payload.volume_hint,

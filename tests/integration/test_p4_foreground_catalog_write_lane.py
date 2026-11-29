@@ -352,3 +352,117 @@ def test_error_responses_do_not_retry_deferred_recovery_under_writer_lock(api_en
             await lifespan.__aexit__(None, None, None)
 
     api_env.scenario(scenario)
+
+
+def test_source_registration_lock_keeps_api_responsive(api_env, monkeypatch):
+    from photo_search.ingestion.service import CatalogService
+
+    _setup(api_env)
+    expected_assets = api_env.service.counts()["assets_total"]
+    entered, locked, release = (threading.Event() for _ in range(3))
+    original = CatalogService.register_source
+
+    def traced(service, **kwargs):
+        service.catalog.connection.set_trace_callback(
+            lambda sql: entered.set() if sql == "BEGIN IMMEDIATE" else None
+        )
+        try:
+            return original(service, **kwargs)
+        finally:
+            service.catalog.connection.set_trace_callback(None)
+
+    def hold():
+        with closing(connect_rw(api_env.service.catalog.db_path)) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            locked.set()
+            assert release.wait(10)
+            connection.rollback()
+
+    async def scenario(client):
+        headers = api_env.post_headers(await api_env.authenticate(client))
+        # Warm the shared worker before taking the lock.
+        warm = await client.delete("/api/v1/assets/1/favorite", headers=headers)
+        assert warm.status_code == 200
+        holder.start()
+        assert await asyncio.to_thread(locked.wait, 3)
+        request = asyncio.create_task(client.post(
+            "/api/v1/sources", headers=headers,
+            json={"display_name": "new", "root_path": str(api_env.tmp_path / "new-source")},
+        ))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            assert not request.done()
+            for path in ("/api/v1/health", "/api/v1/persons/browse"):
+                assert (await asyncio.wait_for(client.get(path), 2)).status_code == 200
+            assert not request.done()
+        finally:
+            release.set()
+        response = await asyncio.wait_for(request, 5)
+        assert response.status_code == 201, response.text
+        assert response.json()["display_name"] == "new"
+        assert response.json()["counts"]["assets_total"] == expected_assets
+        assert response.json()["counts"]["locations"] == 0
+
+    async def with_lifespan(client):
+        async with api_env.app.router.lifespan_context(api_env.app):
+            await scenario(client)
+
+    monkeypatch.setattr(CatalogService, "register_source", traced)
+    monkeypatch.setattr(api_env.context, "start_place_cover_warming", lambda: None)
+    monkeypatch.setattr(api_env.context, "start_automatic_retention_cleanup", lambda: None)
+    holder = threading.Thread(target=hold)
+    try:
+        api_env.scenario(with_lifespan)
+    finally:
+        release.set()
+        if holder.ident is not None:
+            holder.join(10)
+
+
+def test_source_registration_overflow_and_cancelled_waiter(api_env, monkeypatch):
+    from photo_search.ingestion.service import CatalogService
+
+    entered, release = threading.Event(), threading.Event()
+    original = CatalogService.register_source
+    def blocked(service, **kwargs):
+        if kwargs["display_name"] == "active":
+            entered.set()
+            assert release.wait(10)
+        return original(service, **kwargs)
+    monkeypatch.setattr(CatalogService, "register_source", blocked)
+    worker = api_env.context._person_write_worker
+
+    async def scenario(client):
+        headers = api_env.post_headers(await api_env.authenticate(client))
+        def send(name):
+            return client.post("/api/v1/sources", headers=headers,
+                               json={"display_name": name, "root_path": str(api_env.tmp_path / name)})
+        active = asyncio.create_task(send("active"))
+        pending = []
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            for i in range(4):
+                pending.append(asyncio.create_task(send(f"pending-{i}")))
+                for _ in range(300):
+                    with worker._condition:
+                        queued = len(worker._pending)
+                    if queued == i + 1:
+                        break
+                    await asyncio.sleep(.01)
+                assert queued == i + 1
+            overflow = await send("overflow")
+            assert overflow.status_code == 503
+            assert overflow.json()["code"] == "CATALOG_WRITE_BUSY"
+            assert overflow.json()["details"]["retryable"] is True
+            pending[0].cancel()
+            with suppress(asyncio.CancelledError):
+                await pending[0]
+        finally:
+            release.set()
+        results = await asyncio.gather(active, *pending, return_exceptions=True)
+        assert all(r.status_code == 201 for i, r in enumerate(results) if i != 1)
+        assert await asyncio.to_thread(worker.close, timeout=5)
+        assert {s["display_name"] for s in api_env.service.list_sources()} == {
+            "active", "pending-0", "pending-1", "pending-2", "pending-3"
+        }
+    api_env.scenario(scenario)

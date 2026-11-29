@@ -48,6 +48,7 @@ _CATALOG_OPERATIONS = {
     "person_cover": ("persons.albums", "set_cover"),
     "inbox_visibility": ("persons.albums", "set_inbox_visibility"),
     "source_rename": (None, "rename_source"),
+    "source_register": (None, "register_source"),
 }
 
 
@@ -63,7 +64,7 @@ def _dispatch(service: CatalogService, operation: str, parameters: dict[str, Any
         return getattr(PersonService(service.catalog), operation)(**parameters)
     module, name = _CATALOG_OPERATIONS[operation]
     if module is None:
-        return service.rename_source(**parameters)
+        return getattr(service, name)(**parameters)
     from importlib import import_module
 
     function = getattr(import_module(f"photo_search.{module}"), name)

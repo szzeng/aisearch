@@ -1,6 +1,6 @@
 ## Current task: P4-FOREGROUND-SOURCE-REGISTRATION-A（2026-11-29）
 
-**STOPPED / DESIGN REVIEW / VALIDATION PENDING**。静态走查发现来源登记提交后读取与删除竞态、扫描交接与关闭清队列及明确 scan/job 身份核验尚无安全证明；按任务停止条件未改产品代码，未运行产品测试或独立 DS-H 审查。[任务卡](tasks/P4-FOREGROUND-SOURCE-REGISTRATION-A.md) · [报告](reports/P4-FOREGROUND-SOURCE-REGISTRATION-A.md)。
+**SOURCE IMPLEMENTED / SCAN STOPPED / VALIDATION PENDING**。来源登记复用写 Worker，事务内生成详情；最终合成受影响 JUnit 54/54，来源范围独立复核无明确阻断。扫描候选在 BLOCKED 旧快照交错下复现同一任务执行两次，已撤回；扫描仍可能阻塞 API。DS-H 全受影响面审查待完成。[任务卡](tasks/P4-FOREGROUND-SOURCE-REGISTRATION-A.md) · [报告](reports/P4-FOREGROUND-SOURCE-REGISTRATION-A.md)。
 
 ## Current task: P4-PLACE-MAP-BAIDU-A（2026-11-28）
 

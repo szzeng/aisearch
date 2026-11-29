@@ -136,3 +136,40 @@ def test_nested_registration_does_not_change_the_callers_transaction(
         assert service.catalog.connection.total_changes == changes_before
     assert service.catalog.connection.in_transaction is False
     assert service.list_sources() == before
+
+
+def test_registration_returns_committed_snapshot_if_deleted_immediately_after_commit(
+    services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, rival = services
+    original_write = service.catalog.write
+    deleted = []
+
+    @contextmanager
+    def delete_after_commit():
+        with original_write() as connection:
+            yield connection
+        source_id = int(rival.list_sources()[0]["source_id"])
+        rival.delete_source(source_id)
+        deleted.append(source_id)
+
+    monkeypatch.setattr(service.catalog, "write", delete_after_commit)
+    result = service.register_source(display_name="snapshot", root_path=tmp_path / "snapshot")
+    assert deleted == [result["source_id"]]
+    assert result["display_name"] == "snapshot"
+    assert result["counts"] == {
+        "sources": 1, "assets_total": 0, "assets": 0, "locations": 0,
+        "locations_present": 0, "locations_missing": 0,
+        "locations_pending_content": 0, "scans": 0, "jobs": 0,
+    }
+    assert service.list_sources() == []
+
+
+def test_registration_detail_failure_rolls_back_insert(services, tmp_path, monkeypatch):
+    service, _ = services
+    def fail_detail(_source_id):
+        raise RuntimeError("synthetic detail failure")
+    monkeypatch.setattr(service, "get_source", fail_detail)
+    with pytest.raises(RuntimeError, match="synthetic detail failure"):
+        service.register_source(display_name="rollback", root_path=tmp_path / "rollback")
+    assert service.list_sources() == []

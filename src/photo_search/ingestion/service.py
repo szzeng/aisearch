@@ -229,7 +229,8 @@ class CatalogService:
                 volume_hint=hint,
                 status=status,
             )
-        return self.get_source(source_id)
+            detail = self.get_source(source_id)
+        return detail
 
     def rename_source(self, source_id: int, *, display_name: str) -> dict[str, Any]:
         """Rename catalog metadata without filesystem checks or starting any work."""
