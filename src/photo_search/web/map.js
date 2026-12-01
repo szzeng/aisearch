@@ -240,7 +240,7 @@
     if (!(width > 0)) return;
     // All tiles reserve the same date line; measure a real tile rather than guessing font metrics.
     var sample = gridNodes.values().next().value;
-    if (!sample) { sample = makeGridTile(gridAssets[0]); box.appendChild(sample); gridNodes.set(0, sample); }
+    if (!sample) { sample = makeGridTile(gridAssets[0]); sample.__mapGridIndex = 0; box.appendChild(sample); gridNodes.set(0, sample); }
     var height = sample.getBoundingClientRect().height, stride = height + gap;
     if (!(stride > 0)) return;
     var rect = box.getBoundingClientRect(), sectionStyle = window.getComputedStyle(section);
@@ -269,9 +269,32 @@
     top.hidden = firstRow === 0; bottom.hidden = lastRow >= Math.ceil(gridAssets.length / columns);
     for (var i = end - 1, before = bottom; i >= start; i--) {
       var node = gridNodes.get(i);
-      if (!node) { node = makeGridTile(gridAssets[i]); gridNodes.set(i, node); }
+      if (!node) { node = makeGridTile(gridAssets[i]); node.__mapGridIndex = i; gridNodes.set(i, node); }
       if (node.nextSibling !== before) box.insertBefore(node, before);
       before = node;
+    }
+  }
+  function moveGridFocus(event) {
+    if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+    var box = $("grid"), tile = hoverOwner(event.target);
+    if (!tile || !Number.isInteger(tile.__mapGridIndex)) return;
+    var first = tile.querySelector(".map-photo-open"), action = tile.querySelector(".map-photo-action");
+    var favorite = tile.querySelector(".favorite-star");
+    var last = favorite && !favorite.disabled ? favorite : action;
+    if (event.shiftKey ? event.target !== first : event.target !== last) return;
+    var next = tile.__mapGridIndex + (event.shiftKey ? -1 : 1);
+    if (next < 0 || next >= gridAssets.length || gridNodes.has(next)) return;
+    event.preventDefault();
+    var section = box.parentNode, rect = box.getBoundingClientRect();
+    var internal = window.getComputedStyle(section).overflowY !== "visible" && window.getComputedStyle(section).overflowY !== "clip";
+    var top = internal ? section.getBoundingClientRect().top : 0;
+    var delta = rect.top + Math.floor(next / gridColumns) * gridStride - top;
+    if (internal) section.scrollTop += delta; else window.scrollBy(0, delta);
+    renderGrid();
+    var target = gridNodes.get(next);
+    if (target) {
+      var focus = event.shiftKey ? target.querySelector(".favorite-star:not(:disabled)") || target.querySelector(".map-photo-action") : target.querySelector(".map-photo-open");
+      if (focus) focus.focus();
     }
   }
   function scheduleGrid() {
@@ -546,6 +569,7 @@
       fallback(++sequence);
     });
     bindPhotoHover();
+    $("grid").addEventListener("keydown", moveGridFocus);
     if (window.PhotoFavorites) window.PhotoFavorites.mount($("grid"));
     $("grid").parentNode.addEventListener("scroll", scheduleGrid, { passive: true });
     window.addEventListener("scroll", scheduleGrid, { passive: true });

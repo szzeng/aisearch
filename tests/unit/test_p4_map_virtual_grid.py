@@ -12,6 +12,10 @@ def test_virtual_grid_bounds_and_recycles_in_both_directions():
     assert all(item["tiles"] <= 30 for item in observed["rows"])
     assert observed["removed"]
     assert observed["focusMigrated"]
+    assert observed["forward"]["prevented"]
+    assert observed["forward"]["to"] == observed["forward"]["from"] + 1
+    assert observed["backward"]["prevented"]
+    assert observed["backward"]["to"] == observed["backward"]["from"] - 1
     assert max(observed["bottom"]) == 2399
     assert min(observed["top"]) == 0
     assert observed["bottom"] == sorted(observed["bottom"])

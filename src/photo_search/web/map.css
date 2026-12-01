@@ -223,6 +223,9 @@
 }
 
 @media (max-width: 850px) {
+  .map-page.app-shell { overflow: visible; min-height: 100vh; height: auto; }
+  .map-page.app-shell > .app-workspace { height: auto; min-height: 100vh; grid-template-rows: max-content max-content minmax(20rem, 1fr); }
+
   .map-page-main {
     display: flex;
     flex-direction: column;

@@ -85,10 +85,11 @@ context.globalThis = context;
 vm.createContext(context);
 let source = fs.readFileSync('src/photo_search/web/map.js', 'utf8');
 source = source.slice(0, source.lastIndexOf('})();')) +
-  ';globalThis.hoverReview={drawGrid,renderGrid,state(){return {gridAssets,gridNodes};}};' + source.slice(source.lastIndexOf('})();'));
+  ';globalThis.hoverReview={drawGrid,renderGrid,moveGridFocus,state(){return {gridAssets,gridNodes};}};' + source.slice(source.lastIndexOf('})();'));
 vm.runInContext(source, context);
 const review = context.hoverReview;
 let scroll = 0;
+Object.defineProperty(section, 'scrollTop', {get(){return scroll;},set(value){scroll = value;}});
 grid.getBoundingClientRect = () => ({ top: -scroll, bottom: 100000, height: 100000 });
 section.getBoundingClientRect = () => ({top: 0, bottom: 600, height: 600});
 const rows = [];
@@ -104,4 +105,14 @@ const focusMigrated = context.document.activeElement === grid && grid.focusOptio
 const removed = !initial.parentNode && !Array.from(review.state().gridNodes.values()).includes(initial);
 scroll = 0; review.renderGrid();
 const top = grid.children.filter(n => n.classList.contains("tile")).map(n => Number(n.dataset.assetId) - 1);
-console.log(JSON.stringify({rows, removed, focusMigrated, bottom, top, count:review.state().gridAssets.length}));
+const high = Math.max(...review.state().gridNodes.keys());
+const oldLast = review.state().gridNodes.get(high);
+let preventedForward = false;
+review.moveGridFocus({key:'Tab', shiftKey:false, target:oldLast.children[1], preventDefault(){preventedForward=true;}});
+const forwardId = context.document.activeElement.parentNode.dataset.assetId;
+const low = Math.min(...review.state().gridNodes.keys());
+const oldFirst = review.state().gridNodes.get(low);
+let preventedBackward = false;
+review.moveGridFocus({key:'Tab', shiftKey:true, target:oldFirst.children[0], preventDefault(){preventedBackward=true;}});
+const backwardId = context.document.activeElement.parentNode.dataset.assetId;
+console.log(JSON.stringify({rows, removed, focusMigrated, bottom, top, forward: {prevented:preventedForward, from:high+1, to:Number(forwardId)}, backward:{prevented:preventedBackward, from:low+1,to:Number(backwardId)}, count:review.state().gridAssets.length}));

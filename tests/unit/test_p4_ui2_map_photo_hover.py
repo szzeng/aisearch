@@ -60,5 +60,5 @@ def test_map_hover_marker_and_photo_actions_keep_local_styles():
     assert ".tile > .map-photo-open" in css
     assert 'button.className = "map-photo-action"' in js
     assert "window.PhotoFavorites.button(a.asset_id)" in js
-    assert "map.css?v=p4-map-memory-guard-a-1" in html
-    assert "map.js?v=p4-map-memory-guard-a-1" in html
+    assert "map.css?v=p4-map-memory-guard-b-1" in html
+    assert "map.js?v=p4-map-memory-guard-b-1" in html
