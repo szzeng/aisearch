@@ -4,7 +4,7 @@
 
 ## Current task: P4-FOREGROUND-SOURCE-REGISTRATION-A（2026-11-29）
 
-**SOURCE IMPLEMENTED / INDEPENDENT REVIEW NO BLOCKER / DS-H PENDING**。独立来源完整受影响面只读复核无具体 P0/P1/P2；同一合成 JUnit 组合复跑 54/54、退出 0。该复核非可确认 DS-H，规定的 DS-H 审查仍待用户手动切换完成；扫描任务仍停止实施。[任务卡](tasks/P4-FOREGROUND-SOURCE-REGISTRATION-A.md) · [报告](reports/P4-FOREGROUND-SOURCE-REGISTRATION-A.md)。
+**SOURCE SCOPED PASS / INDEPENDENT REVIEW PASS / USER ACCEPTED**。来源登记完整受影响面只读审查无具体 P0–P3；同一合成 JUnit 组合独立复跑 54/54、退出 0。用户确认接受既有审查结果，不再要求 DS-H；扫描登记仍为独立 STOPPED 任务。[任务卡](tasks/P4-FOREGROUND-SOURCE-REGISTRATION-A.md) · [报告](reports/P4-FOREGROUND-SOURCE-REGISTRATION-A.md)。
 
 ## Current task: P4-PLACE-MAP-BAIDU-A（2026-11-28）
 

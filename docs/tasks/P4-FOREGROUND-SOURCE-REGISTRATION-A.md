@@ -1,6 +1,6 @@
 # P4-FOREGROUND-SOURCE-REGISTRATION-A
 
-状态：**SOURCE IMPLEMENTED / INDEPENDENT REVIEW NO BLOCKER / DS-H PENDING**（2026-11-29）。来源登记定向测试及本次独立只读复核已完成；DS-H 全受影响面审查仍待完成。扫描由独立任务研究，仍 STOPPED。
+状态：**SOURCE SCOPED PASS / INDEPENDENT REVIEW PASS / USER ACCEPTED**（2026-12-01）。用户接受来源登记独立审查结果，不再要求 DS-H；扫描由独立任务研究，仍 STOPPED。
 
 ## 目标与边界
 
@@ -43,3 +43,7 @@
 以 `e70a220` 为检查基线，`git diff 4b259ae HEAD -- src tests` 为空；独立只读工程复核覆盖 `4b259ae` 的全部产品与测试差异、业务/队列/关闭调用链及原始证据，未发现具体 P0/P1/P2。原 JUnit 54 项零失败/跳过，历史实际进程退出码 0；本轮在隔离合成环境对同一组合重跑 `test-results/source-registration-review-repeat.xml`，54 passed、0 failed/skipped，实际退出码 0。更详细范围和未验边界见[原报告](../reports/P4-FOREGROUND-SOURCE-REGISTRATION-A.md)。
 
 该复核为独立只读工程复核，**不是可确认的 DS-H 审查**；按 V3.1 §2.4 及本卡要求，DS-H 全受影响面审查仍 PENDING，不能将 SOURCE 子任务最终审查标为 PASS。用户需在独立审查阶段手动选择 DS-H；本轮未改产品代码、未访问真实图库。
+
+## 2026-12-01 来源限定范围验收
+
+用户确认不再要求 DS-H，以既有独立审查 PASS 作为来源登记验收依据。对最新 master `273821a` 的全受影响面只读审查结论为 REVIEW PASS，无具体 P0–P3；代码和测试与产品提交 `4b259ae` 一致。审查会话的模型身份未独立确认，因此不将模型身份作为已核实事实。独立合成组合再次复跑 54/54、退出 0（`test-results/source-registration-final-independent-review.xml`）；原始与前次独立 JUnit 各 54 项零失败、零跳过。来源限定范围通过；扫描任务仍独立 STOPPED，不纳入判定。未访问真实图库或运行真实模型，50,000 合成资产观察不代表真实图库性能保证。
