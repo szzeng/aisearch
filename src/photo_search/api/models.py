@@ -602,6 +602,12 @@ class LibraryRefreshRequest(BaseModel):
     face_profile: Literal["source_detail", "lightweight"] | None = None
 
 
+class LibraryRefreshPauseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: int = Field(gt=0)
+
+
 class LibraryRefreshStatus(BaseModel):
     """The refresh status; counts and stage names only, never an asset-id list (P4-02Y §4).
 
@@ -616,6 +622,7 @@ class LibraryRefreshStatus(BaseModel):
     accepted: bool = False
     running: bool = False
     worker_alive: bool | None = None
+    pause_state: Literal["RUNNING", "PAUSING", "PAUSED"] = "RUNNING"
     #: Scoped builds waiting behind the active run, in FIFO order (process-local).
     queued: bool = False
     pending_builds: list[list[int]] = Field(default_factory=list)

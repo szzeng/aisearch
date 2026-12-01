@@ -1168,3 +1168,150 @@ def test_activity_uses_confirmed_assets_not_outbox_event_delta(tmp_path: Path, m
         assert expected[-1] == (card["confirmed"], card["total"])
     finally:
         env.close()
+
+
+def test_semantic_build_pause_releases_slot_and_resumes_without_reencoding(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from photo_search.face.service import BACKGROUND_MODEL_SLOT
+    from photo_search.refresh.state import RefreshStatus
+
+    adapter = StubPinnedAdapter()
+    env = RefreshEnv.build(tmp_path, photos=5, adapter=adapter, manifest=MANIFEST)
+    service = env.factory()
+    real_build = semantic.build_index
+    releases = []
+
+    class PauseProbe:
+        pending = False
+        waits = 0
+
+        def requested(self):
+            return self.pending
+
+        def checkpoint(self):
+            if self.pending:
+                assert not BACKGROUND_MODEL_SLOT.owned_by_current_thread()
+                assert releases
+                self.pending = False
+                self.waits += 1
+
+    pause = PauseProbe()
+
+    def build(*args, **kwargs):
+        result = real_build(*args, **kwargs)
+        if pause.waits == 0:
+            pause.pending = True
+        return result
+
+    monkeypatch.setattr(pipeline, 'SEMANTIC_BATCH_LIMIT', 2)
+    monkeypatch.setattr(semantic, 'build_index', build)
+    status = RefreshStatus(refresh_id='pause-test', source_ids=[1], batch_size=2, started_at_ms=0)
+    try:
+        result = pipeline._semantic_build_stage(
+            service.catalog, status, scopes=[1], content_delta=set(), delta_overflow=False,
+            encoder_factory=lambda: adapter, manifest_path=MANIFEST, device='auto',
+            device_policy='cpu_allowed', cancel_check=None,
+            encoder_release=lambda: releases.append(True), pause_control=pause,
+        )
+        assert pause.waits == 1
+        assert result['backlog_pending'] == 0
+        assert result['encoded'] == 5
+        assert len(adapter.image_calls) == 5
+        assert len(releases) == 2
+    finally:
+        service.close()
+        env.close()
+
+
+def test_single_source_pause_resume_api_keeps_worker_and_queue(tmp_path: Path, monkeypatch: Any) -> None:
+    import asyncio
+    import time
+
+    from photo_search.ingestion import scanner
+
+    env = RefreshEnv.build(tmp_path, photos=20, adapter=StubPinnedAdapter(), manifest=MANIFEST)
+    entered = threading.Event()
+    proceed = threading.Event()
+    original = scanner._ScanRun.enumerate
+
+    def guarded(scan, **kwargs):
+        entered.set()
+        assert proceed.wait(20)
+        return original(scan, **kwargs)
+
+    try:
+        initial_build = run(env, mode='build', source_ids=[1])
+        assert initial_build['search_ready']
+        env.adapter.vectors['fixture'] = query_vector_for(env.library / 'photo-000.jpg')
+        with env.service().catalog.write() as connection:
+            person_id = int(connection.execute(
+                "INSERT INTO persons(name, name_key, revision, created_at, updated_at) "
+                "VALUES (NULL, NULL, 1, 1, 1) RETURNING person_id"
+            ).fetchone()[0])
+        monkeypatch.setattr(scanner._ScanRun, 'enumerate', guarded)
+        other_root = tmp_path / 'other-library'
+        write_jpeg(other_root / 'other.jpg', noise=55)
+        other = register_source(env, 'other', other_root)
+
+        async def scenario(client):
+            csrf = await env.authenticate(client)
+            headers = env.post_headers(csrf)
+            missing = await client.post('/api/v1/library/refresh/pause', json={'source_id': 1}, headers=headers)
+            assert missing.status_code == 409
+            start = await client.post('/api/v1/library/refresh', json={'mode': 'build', 'source_ids': [1]}, headers=headers)
+            assert start.status_code == 202
+            refresh_id = start.json()['refresh_id']
+            assert await asyncio.to_thread(entered.wait, 10)
+            conflict = await client.post('/api/v1/library/refresh/pause', json={'source_id': other}, headers=headers)
+            assert conflict.status_code == 409
+            paused = await client.post('/api/v1/library/refresh/pause', json={'source_id': 1}, headers=headers)
+            assert paused.status_code == 200 and paused.json()['pause_state'] == 'PAUSING'
+            again = await client.post('/api/v1/library/refresh/pause', json={'source_id': 1}, headers=headers)
+            assert again.json()['pause_state'] == 'PAUSING'
+            queued = await client.post('/api/v1/library/refresh', json={'mode': 'build', 'source_ids': [other]}, headers=headers)
+            assert queued.json()['queued'] is True
+            proceed.set()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                response = await client.get('/api/v1/library/refresh')
+                state = response.json()
+                if state['pause_state'] == 'PAUSED':
+                    break
+                await asyncio.sleep(0.02)
+            assert state['pause_state'] == 'PAUSED'
+            assert state['running'] and state['worker_alive']
+            assert state['refresh_id'] == refresh_id
+            assert state['pending_builds'] == [[other]]
+            initial = state['counters']
+            await asyncio.sleep(0.15)
+            still = (await client.get('/api/v1/library/refresh')).json()
+            assert still['counters'] == initial and still['refresh_id'] == refresh_id
+            sources = await asyncio.wait_for(client.get('/api/v1/sources'), 3)
+            assert sources.status_code == 200
+            browsing = await asyncio.wait_for(client.get('/api/v1/assets'), 3)
+            assert browsing.status_code == 200
+            search = await asyncio.wait_for(client.post(
+                '/api/v1/search', json={'request_id': 'pause-search', 'text': 'fixture', 'page_size': 10},
+                headers=headers,
+            ), 10)
+            assert search.status_code == 200, search.text
+            rename = await asyncio.wait_for(client.put(
+                f'/api/v1/persons/{person_id}/name',
+                json={'request_id': 'pause-rename', 'name': '合成人物', 'expected_revision': 1},
+                headers=headers,
+            ), 10)
+            assert rename.status_code == 200, rename.text
+            resumed = await client.post('/api/v1/library/refresh/resume', json={'source_id': 1}, headers=headers)
+            assert resumed.status_code == 200 and resumed.json()['pause_state'] == 'RUNNING'
+            await asyncio.to_thread(env.context.refresher().wait_idle, 120)
+            assert env.context.refresher().is_running() is False
+            return refresh_id
+
+        env.scenario(scenario)
+        rows = scan_rows(env)
+        assert sum(row['source_id'] == 1 for row in rows) == 3
+        assert sum(row['source_id'] == other for row in rows) == 1
+    finally:
+        proceed.set()
+        env.close()

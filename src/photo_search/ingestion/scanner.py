@@ -425,6 +425,7 @@ def execute_scan(
     mode: str = SCAN_MODE_FULL,
     observation_batch: int = DEFAULT_OBSERVATION_BATCH,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    pause_control: Any | None = None,
 ) -> ScanOutcome:
     """Run one logical scan request to a terminal state, or raise with it persisted.
 
@@ -502,6 +503,7 @@ def execute_scan(
         mode=mode,
         observation_batch=max(int(observation_batch), 1),
         progress_callback=progress_callback,
+        pause_control=pause_control,
     )
     run.prepare_ms = _elapsed_ms(prepare_started)
 
@@ -673,6 +675,7 @@ class _ScanRun:
         mode: str = SCAN_MODE_FULL,
         observation_batch: int = DEFAULT_OBSERVATION_BATCH,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        pause_control: Any | None = None,
     ) -> None:
         self.service = service
         self.catalog = service.catalog
@@ -684,6 +687,7 @@ class _ScanRun:
         self.policy = policy
         self.interrupt_after = interrupt_after
         self.cancel_check = cancel_check
+        self.pause_control = pause_control
         self.mode = str(mode)
         self.fast = self.mode == SCAN_MODE_FAST
         self.observation_batch = max(int(observation_batch), 1)
@@ -725,12 +729,36 @@ class _ScanRun:
         if milliseconds <= 0:
             return
         sleeper = getattr(self.service, "stability_sleep", None)
-        if sleeper is None:
-            time.sleep(milliseconds / 1000.0)
-        else:
-            sleeper(milliseconds)
+        if self.pause_control is None:
+            if sleeper is None:
+                time.sleep(milliseconds / 1000.0)
+            else:
+                sleeper(milliseconds)
+            return
+        remaining = milliseconds
+        while remaining > 0:
+            self._check_cancel()
+            amount = min(remaining, 100)
+            if sleeper is None:
+                time.sleep(amount / 1000.0)
+            else:
+                sleeper(amount)
+            remaining -= amount
+        self._check_cancel()
 
     def _check_cancel(self) -> None:
+        if self.pause_control is not None:
+            def renew_and_validate() -> None:
+                with self.catalog.write() as connection:
+                    now_ms = self.catalog.now_ms()
+                    self.execution.maybe_extend(
+                        connection, worker=self.worker, lease_seconds=self.lease, now_ms=now_ms
+                    )
+                    self.execution.require(connection, now_ms=now_ms)
+
+            self.pause_control.checkpoint(
+                lease_check=renew_and_validate, interval=max(0.01, self.lease / 4)
+            )
         if self.cancel_check is not None and self.cancel_check():
             raise ScanInterrupted(
                 f"scan {self.scan_id} was cancelled after {self.processed} confirmed files"

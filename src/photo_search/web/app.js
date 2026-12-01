@@ -137,6 +137,8 @@
     pollTimer: null,
     //: P4-02Y: the polling timer of the one-click library refresh (one at a time).
     refreshTimer: null,
+    refreshPollInFlight: false,
+    refreshStatusRevision: 0,
     // One active run; other source builds can wait in its queue.
     refreshRunning: false,
     refreshStatus: {},
@@ -995,6 +997,14 @@
       });
       buildAction.hidden = actionMode === "refresh";
       summaryActions.appendChild(buildAction);
+      var pauseAction = element("button", null, "暂停建库");
+      pauseAction.type = "button";
+      pauseAction.hidden = true;
+      pauseAction.setAttribute("data-pause-source", String(source.source_id));
+      pauseAction.addEventListener("click", function () {
+        changeBuildPause(Number(source.source_id));
+      });
+      summaryActions.appendChild(pauseAction);
       var refreshAction = element("button", null, "同步变化");
       refreshAction.type = "button";
       refreshAction.setAttribute("data-refresh", String(source.source_id));
@@ -1030,6 +1040,7 @@
       }
     });
     pruneSourceDetailConsumers(generation);
+    updateSourceActions(els.sourcesList);
   }
 
   function addSourceRename(card, source, title, actionContainer) {
@@ -1361,6 +1372,19 @@
 
   function updateSourceActions(container) {
     var status = state.refreshStatus;
+    Array.prototype.forEach.call(container.querySelectorAll("[data-pause-source]"), function (button) {
+      if (!button.hasAttribute("data-pause-source")) return;
+      var sourceId = Number(button.getAttribute("data-pause-source"));
+      var active = state.refreshRunning && status.mode === "build" &&
+        ["COMPLETE", "PARTIAL_FAILED", "FAILED"].indexOf(status.state) < 0 &&
+        Array.isArray(status.source_ids) && status.source_ids.length === 1 &&
+        Number(status.source_ids[0]) === sourceId;
+      button.hidden = !active;
+      var pauseState = status.pause_state || "RUNNING";
+      button.disabled = !active || pauseState === "PAUSING" || Boolean(state.refreshPausePending);
+      button.textContent = pauseState === "PAUSED" ? "继续建库" :
+        (pauseState === "PAUSING" ? "正在暂停…" : "暂停建库");
+    });
     Array.prototype.forEach.call(
       container.querySelectorAll("[data-build], [data-refresh], [data-scan], [data-delete]"),
       function (button) {
@@ -1725,14 +1749,19 @@
     }
     if (!activity || typeof activity !== "object") {
       if (!status || !status.running) return null;
-      var fallback = [REFRESH_STATE_TEXT[status.state] || "正在运行", "最近进度：" + refreshAgeText(status)];
-      if (Number(status.progress_updated_at_ms) > 0 && Date.now() - Number(status.progress_updated_at_ms) >= 30000) {
+      var fallbackTitle = status.pause_state === "PAUSED" ? "已暂停" :
+        (status.pause_state === "PAUSING" ? "正在暂停…" : (REFRESH_STATE_TEXT[status.state] || "正在运行"));
+      var fallback = [fallbackTitle, "最近进度：" + refreshAgeText(status)];
+      if (status.pause_state !== "PAUSED" && status.pause_state !== "PAUSING" &&
+          Number(status.progress_updated_at_ms) > 0 && Date.now() - Number(status.progress_updated_at_ms) >= 30000) {
         fallback.push("长时间无进度，请检查（不能据此判断死锁）。");
       }
       return fallback;
     }
     var waiting = activity.waiting_reason === "MODEL_RESOURCE";
-    var title = waiting ? "正在等待模型资源" : (REFRESH_ACTIVITY_TITLE[activity.phase] || "");
+    var title = status.pause_state === "PAUSED" ? "已暂停" :
+      (status.pause_state === "PAUSING" ? "正在暂停…" :
+        (waiting ? "正在等待模型资源" : (REFRESH_ACTIVITY_TITLE[activity.phase] || "")));
     if (!title) return null;
     var lines = [title];
     var detail = REFRESH_DETAIL_TEXT[activity.detail] || "";
@@ -1749,7 +1778,7 @@
     if (waiting) {
       lines.push("后台任务暂时让出资源，等待后继续。");
     } else if (
-      status.running &&
+      status.running && status.pause_state !== "PAUSED" && status.pause_state !== "PAUSING" &&
       Number(status.progress_updated_at_ms) > 0 &&
       Date.now() - Number(status.progress_updated_at_ms) >= 30000
     ) {
@@ -1769,6 +1798,7 @@
       clearTimeout(timer);
       state.refreshTimer = null;
     }
+    state.refreshStatusRevision += 1;
     var requested = mode === "build" ? "build" : "refresh";
     setStatus(els.refreshStatus, "正在请求" + REFRESH_MODE_TEXT[requested] + "…");
     var body = {
@@ -1780,6 +1810,7 @@
     }
     request("/library/refresh", { method: "POST", body: body })
       .then(function (result) {
+        state.refreshStatusRevision += 1;
         var status = result.body || {};
         var sameActiveBuild = status.running && status.mode === "build" &&
           (sourceIds
@@ -1798,26 +1829,62 @@
       .catch(function (failure) {
         setStatus(els.refreshStatus, "请求失败：" + describe(failure), "error");
         if (state.refreshRunning) {
-          state.refreshTimer = setTimeout(pollRefresh, POLL_INTERVAL_MS);
+          scheduleRefreshPoll();
         }
       });
   }
 
+  function changeBuildPause(sourceId) {
+    if (state.refreshPausePending) return;
+    var paused = state.refreshStatus.pause_state === "PAUSED";
+    state.refreshPausePending = true;
+    state.refreshStatusRevision += 1;
+    updateSourceActions(els.sourcesList);
+    request("/library/refresh/" + (paused ? "resume" : "pause"), {
+      method: "POST", body: { source_id: sourceId },
+    }).then(function (result) {
+      state.refreshPausePending = false;
+      state.refreshStatusRevision += 1;
+      renderRefresh(result.body || {});
+      if (state.refreshRunning && state.refreshTimer === null) pollRefresh();
+    }).catch(function (failure) {
+      state.refreshPausePending = false;
+      state.refreshStatusRevision += 1;
+      updateSourceActions(els.sourcesList);
+      setStatus(els.refreshStatus, (paused ? "继续建库失败：" : "暂停建库失败：") + describe(failure), "error");
+      if (state.refreshRunning && state.refreshTimer === null) scheduleRefreshPoll();
+    });
+  }
+
+  function scheduleRefreshPoll() {
+    if (state.refreshTimer !== null) clearTimeout(state.refreshTimer);
+    state.refreshTimer = setTimeout(function () {
+      state.refreshTimer = null;
+      pollRefresh();
+    }, POLL_INTERVAL_MS);
+  }
+
   function pollRefresh() {
+    if (state.refreshPollInFlight) return;
+    state.refreshPollInFlight = true;
+    var revision = state.refreshStatusRevision;
     request("/library/refresh")
       .then(function (result) {
+        state.refreshPollInFlight = false;
+        if (revision !== state.refreshStatusRevision || state.refreshPausePending) {
+          if (state.refreshRunning) scheduleRefreshPoll();
+          return;
+        }
         var body = result.body || {};
         renderRefresh(body);
         var finished = body.state === "COMPLETE" ||
           body.state === "PARTIAL_FAILED" ||
           body.state === "FAILED";
         if (body.running) {
-          if (state.refreshTimer !== null) {
-            clearTimeout(state.refreshTimer);
-          }
-          state.refreshTimer = setTimeout(pollRefresh, POLL_INTERVAL_MS);
+          scheduleRefreshPoll();
           return;
         }
+        if (state.refreshTimer !== null) clearTimeout(state.refreshTimer);
         state.refreshTimer = null;
         if (finished && (!body.refresh_id || body.refresh_id !== state.sourceDetailRefreshId)) {
           state.sourceDetailRefreshId = body.refresh_id || null;
@@ -1835,8 +1902,11 @@
         }
       })
       .catch(function (failure) {
-        state.refreshTimer = null;
-        setStatus(els.refreshStatus, "读取刷新进度失败：" + describe(failure), "error");
+        state.refreshPollInFlight = false;
+        if (revision === state.refreshStatusRevision && !state.refreshPausePending) {
+          setStatus(els.refreshStatus, "读取刷新进度失败：" + describe(failure), "error");
+        }
+        if (state.refreshRunning) scheduleRefreshPoll();
       });
   }
 

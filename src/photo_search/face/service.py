@@ -126,6 +126,7 @@ def enqueue_targets(
     force: bool = False,
     device: str = "auto",
     task_type: str = contract.FACE_TASK_TYPE,
+    claim_check: Callable[[], bool] | None = None,
 ) -> dict[str, int]:
     """Queue (or force-requeue) one face job per target, idempotently."""
     requested = str(device)
@@ -138,6 +139,8 @@ def enqueue_targets(
     queued = rewound = live = 0
     with catalog.write() as connection:
         for target in targets:
+            if claim_check is not None and not claim_check():
+                break
             asset_id = int(target["asset_id"])
             revision = str(target["input_revision"])
             if force and _rewind(
@@ -519,11 +522,15 @@ def run_queue(
 
 
 def catch_up_index(
-    catalog: Catalog, *, coordinator: FaceIndexCoordinator | None = None, limit: int = 100_000
+    catalog: Catalog, *, coordinator: FaceIndexCoordinator | None = None, limit: int = 100_000,
+    claim_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Publish and confirm every pending face candidate event."""
     index = coordinator or FaceIndexCoordinator(catalog)
-    published = index.process_all(now_ms=catalog.now_ms(), limit=int(limit))
+    published = index.process_all(
+        now_ms=catalog.now_ms(), limit=int(limit),
+        **({"claim_check": claim_check} if claim_check is not None else {}),
+    )
     return {"published": published, "index": index.index_state()}
 
 
@@ -648,20 +655,31 @@ def detect(
     engine_cache: FaceEngineCache | None = None,
     source_detail: bool = False,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    claim_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """The whole closed loop: queue, detect, publish candidates, group conservatively."""
     targets = face_targets(catalog, asset_ids=asset_ids, limit=limit)
     all_targets = list(targets)
     if source_detail:
         from photo_search.face.detail_policy import restore
-        targets = [target for target in targets if not restore(
-            catalog, asset_id=int(target["asset_id"]), input_revision=str(target["input_revision"])
-        )]
+        eligible = []
+        for target in targets:
+            if claim_check is not None and not claim_check():
+                break
+            if not restore(
+                catalog, asset_id=int(target["asset_id"]), input_revision=str(target["input_revision"])
+            ):
+                eligible.append(target)
+        targets = eligible
     task_type = contract.FACE_DETAIL_AUTO_TASK_TYPE if source_detail else contract.FACE_TASK_TYPE
     queued = enqueue_targets(
         catalog, targets, now_ms=catalog.now_ms(), force=bool(force), device=str(device),
         task_type=task_type,
+        **({"claim_check": claim_check} if claim_check is not None else {}),
     )
+    if claim_check is not None and not claim_check():
+        return {"enqueue": queued, "run": {"steps": 0}, "index": {}, "association": {},
+                "index_after_association": {}, "jobs": job_counts(catalog)}
     selected_jobs = _job_ids_for_targets(
         catalog, targets, task_type=task_type, processor_id=contract.FACE_PROCESSOR_ID
     )
@@ -675,17 +693,35 @@ def detect(
         automatic_detail=bool(source_detail),
         job_ids=selected_jobs,
         progress_callback=progress_callback,
+        claim_check=claim_check,
     ) if selected_jobs else {"steps": 0, "jobs": job_counts(catalog, task_type=task_type)}
+    if claim_check is not None and not claim_check():
+        # Keep durable detection results and outbox entries for the resumed call.
+        # Publication and association can be lengthy, so do not keep the model slot
+        # occupied after the worker has observed a pause request.
+        return {
+            "enqueue": queued,
+            "run": run,
+            "index": {},
+            "association": {},
+            "index_after_association": {},
+            "jobs": job_counts(catalog),
+        }
     spec_revision = (
         contract.FACE_DETAIL_SPEC_REVISION if source_detail else contract.FACE_SPEC_REVISION
     )
     index = FaceIndexCoordinator(catalog, spec_revision=spec_revision)
-    published = catch_up_index(catalog, coordinator=index)
-    association = reconcile(
-        catalog, coordinator=index, spec_revision=spec_revision,
-        asset_ids=[int(target["asset_id"]) for target in all_targets],
-    )
-    published_again = catch_up_index(catalog, coordinator=index)
+    gate = {"claim_check": claim_check} if claim_check is not None else {}
+    published = catch_up_index(catalog, coordinator=index, **gate)
+    association: dict[str, Any] = {}
+    published_again: dict[str, Any] = {}
+    if claim_check is None or claim_check():
+        association = reconcile(
+            catalog, coordinator=index, spec_revision=spec_revision,
+            asset_ids=[int(target["asset_id"]) for target in all_targets], **gate,
+        )
+    if claim_check is None or claim_check():
+        published_again = catch_up_index(catalog, coordinator=index, **gate)
     return {
         "enqueue": queued,
         "run": run,

@@ -92,6 +92,7 @@ class _BackgroundModelSlotCancelled(Exception):
 @contextmanager
 def _background_model_slot(
     cancel_check: Callable[[], bool] | None = None,
+    *, pause_control: Any | None = None, before_pause: Callable[[], None] | None = None,
 ) -> Iterable[None]:
     """Serialize refresh model load/encoding with face work and exclusive candidate builds."""
     from photo_search.face.service import BACKGROUND_MODEL_SLOT
@@ -99,6 +100,12 @@ def _background_model_slot(
     deadline = time.monotonic() + MODEL_STAGE_SLOT_WAIT_SECONDS
     acquired = False
     while not acquired:
+        if pause_control is not None and pause_control.requested():
+            paused_at = time.monotonic()
+            if before_pause is not None:
+                before_pause()
+            pause_control.checkpoint()
+            deadline += time.monotonic() - paused_at
         if cancel_check is not None and cancel_check():
             raise _BackgroundModelSlotCancelled
         remaining = deadline - time.monotonic()
@@ -159,6 +166,7 @@ def refresh_library(
     enrich: bool = True,
     cancel_check: Callable[[], bool] | None = None,
     encoder_release: Callable[[], None] | None = None,
+    pause_control: Any | None = None,
 ) -> dict[str, Any]:
     """Run one complete refresh and return the final status snapshot.
 
@@ -197,6 +205,8 @@ def refresh_library(
         return bounded
 
     def cancelled() -> dict[str, Any] | None:
+        if pause_control is not None:
+            pause_control.checkpoint()
         if cancel_check is None or not cancel_check():
             return None
         status.note_error(stage="refresh", code="CANCELLED", message="Refresh cancelled.")
@@ -247,6 +257,7 @@ def refresh_library(
             absorb=absorb,
             cancel_check=cancel_check,
             progress_callback=scan_progress,
+            pause_control=pause_control,
         )
         if outcome is None:
             continue
@@ -274,6 +285,7 @@ def refresh_library(
         catalog,
         cancel_check=cancel_check,
         round_cap=BUILD_ROUND_CAP if build else PROJECTION_ROUND_CAP,
+        **({"pause_control": pause_control} if pause_control is not None else {}),
     )
     status.set_stage("search_projection", projection)
     stopped = cancelled()
@@ -294,6 +306,7 @@ def refresh_library(
             device_policy=device_policy,
             cancel_check=cancel_check,
             encoder_release=encoder_release,
+            pause_control=pause_control,
         )
     else:
         semantic = _semantic_stage(
@@ -374,6 +387,7 @@ def refresh_library(
             device=device,
             device_policy=device_policy,
             cancel_check=cancel_check,
+            pause_control=pause_control,
         )
 
     stopped = cancelled()
@@ -434,6 +448,7 @@ def _scan_one(
     absorb: Callable[[set[int], Iterable[int]], bool],
     cancel_check: Callable[[], bool] | None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    pause_control: Any | None = None,
 ) -> dict[str, Any] | None:
     """Fast-scan one source; a source that cannot be read must not stop the others."""
     started = time.perf_counter()
@@ -444,8 +459,14 @@ def _scan_one(
             mode=SCAN_MODE_FAST,
             cancel_check=cancel_check,
             progress_callback=progress_callback,
+            **({"pause_control": pause_control} if pause_control is not None else {}),
         )
     except CatalogError as error:
+        if pause_control is not None:
+            from photo_search.ingestion.scanner import SUBMISSION_ERROR_CODES
+
+            if error.code in SUBMISSION_ERROR_CODES:
+                raise
         status.add_source(
             {
                 "source_id": int(source_id),
@@ -503,6 +524,7 @@ def _catch_up_projection(
     *,
     cancel_check: Callable[[], bool] | None,
     round_cap: int = PROJECTION_ROUND_CAP,
+    pause_control: Any | None = None,
 ) -> dict[str, Any]:
     """Derive the search documents of the queued assets until the durable queue is empty."""
     from photo_search.search import documents
@@ -510,6 +532,11 @@ def _catch_up_projection(
     processed = written = rounds = deferred = 0
     state = "SYNCED"
     for _ in range(max(int(round_cap), 1)):
+        if pause_control is not None:
+            pause_control.checkpoint()
+        if cancel_check is not None and cancel_check():
+            state = "CANCELLED"
+            break
         result = documents.catch_up(
             catalog,
             batches=PROJECTION_BATCHES_PER_ROUND,
@@ -849,6 +876,7 @@ def _semantic_build_stage(
     device_policy: str,
     cancel_check: Callable[[], bool] | None,
     encoder_release: Callable[[], None] | None = None,
+    pause_control: Any | None = None,
 ) -> dict[str, Any]:
     """First build of a source: classify the scope, then encode it in bounded batches.
 
@@ -957,6 +985,10 @@ def _semantic_build_stage(
     for scope in scopes:
         cursor = 0
         while pages < BUILD_ROUND_CAP:
+            if pause_control is not None:
+                pause_control.checkpoint()
+            if cancel_check is not None and cancel_check():
+                break
             selection = semantic.semantic_selection(
                 catalog,
                 space_id=space_id,
@@ -1033,7 +1065,7 @@ def _semantic_build_stage(
             mark_progress=False,
         )
         with ExitStack() as resources:
-            resources.enter_context(_background_model_slot(cancel_check))
+            resources.enter_context(_background_model_slot(cancel_check, pause_control=pause_control))
             status.set_activity(
                 phase="semantic",
                 detail="loading_model",
@@ -1102,6 +1134,19 @@ def _semantic_build_stage(
                 for scope in scopes:
                     cursor = 0
                     while batches < BUILD_ROUND_CAP:
+                        if pause_control is not None and pause_control.requested():
+                            # Drop the encoder and slot before a potentially long wait.
+                            resources.close()
+                            encoder = None
+                            pause_control.checkpoint()
+                            if cancel_check is not None and cancel_check():
+                                return {"state": STAGE_FAILED, "reason": "CANCELLED", **report}
+                            resources.enter_context(_background_model_slot(cancel_check, pause_control=pause_control))
+                            encoder = encoder_factory()
+                            if encoder is None:
+                                raise RuntimeError("semantic encoder did not reload after pause")
+                            if encoder_release is not None:
+                                resources.callback(encoder_release)
                         if foreground_model_waiting():
                             break
                         payload = semantic.build_index(
@@ -1132,6 +1177,18 @@ def _semantic_build_stage(
                             cycle=semantic_cycle,
                         )
                         last = payload
+                        if pause_control is not None and pause_control.requested():
+                            resources.close()
+                            encoder = None
+                            pause_control.checkpoint()
+                            if cancel_check is not None and cancel_check():
+                                return {"state": STAGE_FAILED, "reason": "CANCELLED", **report}
+                            resources.enter_context(_background_model_slot(cancel_check, pause_control=pause_control))
+                            encoder = encoder_factory()
+                            if encoder is None:
+                                raise RuntimeError("semantic encoder did not reload after pause")
+                            if encoder_release is not None:
+                                resources.callback(encoder_release)
                         if bool(payload["coverage_complete"]):
                             break
                         if foreground_model_waiting():
@@ -1483,6 +1540,7 @@ def _enrichment_stages(
     device: str,
     device_policy: str,
     cancel_check: Callable[[], bool] | None,
+    pause_control: Any | None = None,
 ) -> dict[str, Any]:
     """Run the available enrichment processors, none of them a hard gate.
 
@@ -1501,6 +1559,11 @@ def _enrichment_stages(
 
     face_cache = FaceEngineCache()
     ocr_cache = OcrEngineCache()
+
+    def pause_aware_cancel() -> bool:
+        if pause_control is not None:
+            pause_control.checkpoint()
+        return bool(cancel_check is not None and cancel_check())
     runners: dict[str, Callable[[], dict[str, Any]]] = {
         "thumbnail": lambda: _thumbnail_stage(service, content, cancel_check),
         "taken_time": lambda: _taken_time_stage(catalog, content | location),
@@ -1527,29 +1590,33 @@ def _enrichment_stages(
                 catalog,
                 scopes=scopes,
                 runner=lambda page: _thumbnail_stage(
-                    service, page, cancel_check, retry_cr2_failures=True,
+                    service, page, pause_aware_cancel, retry_cr2_failures=True,
                     source_ids=scopes,
                 ),
                 cancel_check=cancel_check,
+                **({"pause_control": pause_control} if pause_control is not None else {}),
             ),
             "taken_time": lambda: _drain_scope(
                 catalog,
                 scopes=scopes,
-                runner=lambda page: _taken_time_stage(catalog, page),
+                runner=lambda page: _taken_time_stage(catalog, page, stop_check=pause_aware_cancel),
                 cancel_check=cancel_check,
+                **({"pause_control": pause_control} if pause_control is not None else {}),
             ),
             "gps": lambda: _drain_scope(
                 catalog,
                 scopes=scopes,
-                runner=lambda page: _gps_stage(catalog, page),
+                runner=lambda page: _gps_stage(catalog, page, stop_check=pause_aware_cancel),
                 cancel_check=cancel_check,
+                **({"pause_control": pause_control} if pause_control is not None else {}),
             ),
-            "cn_admin": lambda: _cn_admin_stage(catalog, service.data_root, mode, cancel_check),
+            "cn_admin": lambda: _cn_admin_stage(catalog, service.data_root, mode, pause_aware_cancel),
             "place_resolver": lambda: _drain_scope(
                 catalog,
                 scopes=scopes,
-                runner=lambda page: _resolver_stage(catalog, service.data_root, page),
+                runner=lambda page: _resolver_stage(catalog, service.data_root, page, stop_check=pause_aware_cancel),
                 cancel_check=cancel_check,
+                **({"pause_control": pause_control} if pause_control is not None else {}),
             ),
             "face": lambda: _drain_scope(
                 catalog,
@@ -1561,9 +1628,13 @@ def _enrichment_stages(
                     source_ids=scopes,
                     recover_cr2=True,
                     cancel_check=cancel_check,
-                status=status,
+                    status=status,
+                    pause_control=pause_control,
                 ),
                 cancel_check=cancel_check,
+                **({"pause_control": pause_control,
+                    "before_pause": face_cache.release_sessions}
+                   if pause_control is not None else {}),
             ),
             "ocr": lambda: _drain_scope(
                 catalog,
@@ -1571,12 +1642,20 @@ def _enrichment_stages(
                 runner=lambda page: _ocr_stage(
                     catalog, service.data_root, page, source_ids=scopes, recover_cr2=True,
                     cancel_check=cancel_check, engine_cache=ocr_cache, status=status,
+                    pause_control=pause_control,
                 ),
                 cancel_check=cancel_check,
+                **({"pause_control": pause_control,
+                    "before_pause": ocr_cache.release_sessions}
+                   if pause_control is not None else {}),
             ),
         }
         runners = scoped
     for name, runner in runners.items():
+        if pause_control is not None and pause_control.requested():
+            face_cache.release_sessions()
+            ocr_cache.release_sessions()
+            pause_control.checkpoint()
         if cancel_check is not None and cancel_check():
             break
         activity_phase = "face" if name == "face" else "ocr" if name == "ocr" else "enrichment"
@@ -1657,6 +1736,8 @@ def _drain_scope(
     scopes: Sequence[int | None],
     runner: Callable[[set[int]], dict[str, Any]],
     cancel_check: Callable[[], bool] | None,
+    pause_control: Any | None = None,
+    before_pause: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Run one stage over every in-scope asset in bounded pages, and merge the answers."""
     payloads: list[dict[str, Any]] = []
@@ -1669,6 +1750,10 @@ def _drain_scope(
             break
         cursor = 0
         while len(payloads) < BUILD_ROUND_CAP:
+            if pause_control is not None and pause_control.requested():
+                if before_pause is not None:
+                    before_pause()
+                pause_control.checkpoint()
             if cancel_check is not None and cancel_check():
                 cancelled = True
                 stop_stage = True
@@ -1911,7 +1996,9 @@ def _registered_cr2_format_failures(
     return result
 
 
-def _taken_time_stage(catalog: Any, assets: set[int]) -> dict[str, Any]:
+def _taken_time_stage(
+    catalog: Any, assets: set[int], *, stop_check: Callable[[], bool] | None = None
+) -> dict[str, Any]:
     from photo_search.taken_time import service as taken_time_service
 
     if not assets:
@@ -1920,7 +2007,10 @@ def _taken_time_stage(catalog: Any, assets: set[int]) -> dict[str, Any]:
     before = taken_time_service.job_counts(catalog)
     enqueued = taken_time_service.enqueue_targets(catalog, targets, now_ms=catalog.now_ms())
     after = taken_time_service.job_counts(catalog)
-    run = taken_time_service.run_queue(catalog, worker_id="library-refresh")
+    run = taken_time_service.run_queue(
+        catalog, worker_id="library-refresh",
+        **({"stop_check": stop_check} if stop_check is not None else {}),
+    )
     return {
         "state": STAGE_OK,
         "targets": len(targets),
@@ -1931,7 +2021,9 @@ def _taken_time_stage(catalog: Any, assets: set[int]) -> dict[str, Any]:
     }
 
 
-def _gps_stage(catalog: Any, assets: set[int]) -> dict[str, Any]:
+def _gps_stage(
+    catalog: Any, assets: set[int], *, stop_check: Callable[[], bool] | None = None
+) -> dict[str, Any]:
     from photo_search.geo import extract as geo_extract
     from photo_search.taken_time.service import PYTHON_PROVIDER, python_runtime_capability
 
@@ -1948,6 +2040,7 @@ def _gps_stage(catalog: Any, assets: set[int]) -> dict[str, Any]:
         scheduler,
         geo_extract.gps_executor(catalog, clock=catalog.now_ms),
         cap=len(targets) + 8,
+        stop_check=stop_check,
     )
     return {
         "state": STAGE_OK,
@@ -1979,7 +2072,9 @@ def _cn_admin_stage(catalog: Any, data_root: Any, mode: str, cancel_check: Any) 
     return {"state": STAGE_OK, **result}
 
 
-def _resolver_stage(catalog: Any, data_root: Any, assets: set[int]) -> dict[str, Any]:
+def _resolver_stage(
+    catalog: Any, data_root: Any, assets: set[int], *, stop_check: Callable[[], bool] | None = None
+) -> dict[str, Any]:
     from photo_search.geo import resolver as resolver_module
     from photo_search.taken_time.service import PYTHON_PROVIDER, python_runtime_capability
 
@@ -2006,6 +2101,7 @@ def _resolver_stage(catalog: Any, data_root: Any, assets: set[int]) -> dict[str,
         scheduler,
         resolver_module.resolver_executor(catalog, data_root=data_root, clock=catalog.now_ms),
         cap=len(targets) + 8,
+        stop_check=stop_check,
     )
     return {"state": STAGE_OK, "targets": len(targets), "new_jobs": created, "steps": steps}
 
@@ -2016,6 +2112,7 @@ def _face_stage(
     recover_cr2: bool = False, cancel_check: Callable[[], bool] | None = None,
     resume_pending: bool = False,
     status: RefreshStatus | None = None,
+    pause_control: Any | None = None,
 ) -> dict[str, Any]:
     from photo_search.face import contract as face_contract
     from photo_search.face import service as face_service
@@ -2084,40 +2181,76 @@ def _face_stage(
             cycle=face_cycle,
             mark_progress=False,
         )
-        with _background_model_slot(cancel_check):
-            _set_activity(
-                status,
-                phase="face",
-                detail="processing_faces",
-                completed=0,
-                total=face_total,
-                cycle=face_cycle,
-            )
-            if recover_cr2:
-                from photo_search.refresh.cr2_recovery import recover_cr2_format_failures
+        total_steps = 0
+        total_queued = 0
+        total_association = 0
+        pause_observed = False
 
-                recovery = recover_cr2_format_failures(
-                    catalog,
-                    data_root=data_root,
-                    asset_ids=sorted(assets)[:ENRICH_LIMIT],
-                    source_ids=source_ids,
-                    task_type=task_type,
-                    processor_id=face_contract.FACE_PROCESSOR_ID,
-                    artifact_revision=artifact_revision,
-                )
-            result = face_service.detect(
-                catalog, data_root=data_root, asset_ids=sorted(assets)[:ENRICH_LIMIT],
-                source_detail=bool(source_detail),
-                engine_cache=engine_cache,
-                progress_callback=lambda update: _set_activity(
+        def face_claim_allowed() -> bool:
+            nonlocal pause_observed
+            if cancel_check is not None and cancel_check():
+                return False
+            if pause_observed or (pause_control is not None and pause_control.requested()):
+                pause_observed = True
+                return False
+            return True
+
+        while True:
+            pause_observed = False
+            with _background_model_slot(
+                cancel_check, pause_control=pause_control,
+                before_pause=None if engine_cache is None else engine_cache.release_sessions,
+            ):
+                _set_activity(
                     status,
                     phase="face",
-                    detail=str(update.get("detail") or "processing_faces"),
-                    completed=update.get("steps"),
+                    detail="processing_faces",
+                    completed=total_steps,
                     total=face_total,
                     cycle=face_cycle,
-                ),
-            )
+                )
+                if recover_cr2 and not recovery:
+                    from photo_search.refresh.cr2_recovery import recover_cr2_format_failures
+
+                    recovery = recover_cr2_format_failures(
+                        catalog,
+                        data_root=data_root,
+                        asset_ids=sorted(assets)[:ENRICH_LIMIT],
+                        source_ids=source_ids,
+                        task_type=task_type,
+                        processor_id=face_contract.FACE_PROCESSOR_ID,
+                        artifact_revision=artifact_revision,
+                    )
+                result = face_service.detect(
+                    catalog, data_root=data_root, asset_ids=sorted(assets)[:ENRICH_LIMIT],
+                    source_detail=bool(source_detail),
+                    engine_cache=engine_cache,
+                    **({"claim_check": face_claim_allowed} if pause_control is not None else {}),
+                    progress_callback=lambda update: _set_activity(
+                        status,
+                        phase="face",
+                        detail=str(update.get("detail") or "processing_faces"),
+                        completed=total_steps + int(update.get("steps") or 0),
+                        total=face_total,
+                        cycle=face_cycle,
+                    ),
+                )
+            total_steps += int(result["run"]["steps"])
+            total_queued = int(result["enqueue"]["queued"])
+            if isinstance(result.get("association"), dict):
+                total_association += int(result["association"].get("reconciled", 0))
+            if cancel_check is not None and cancel_check():
+                return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": face_total,
+                        "queued": total_queued, "steps": total_steps}
+            if pause_control is None or not (pause_observed or pause_control.requested()):
+                break
+            if engine_cache is not None:
+                engine_cache.release_sessions()
+            pause_control.checkpoint()
+            if cancel_check is not None and cancel_check():
+                return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": face_total,
+                        "queued": total_queued, "steps": total_steps}
+
     except (_BackgroundModelSlotBusy, _BackgroundModelSlotCancelled) as error:
         queued = _persist_deferred_face_jobs(
             catalog,
@@ -2145,11 +2278,9 @@ def _face_stage(
     return {
         "state": STAGE_OK,
         "targets": int(result["enqueue"]["targets"]),
-        "queued": int(result["enqueue"]["queued"]),
-        "steps": int(result["run"]["steps"]),
-        "association": int(result["association"].get("reconciled", 0))
-        if isinstance(result.get("association"), dict)
-        else 0,
+        "queued": total_queued,
+        "steps": total_steps,
+        "association": total_association,
         **recovery,
     }
 
@@ -2237,6 +2368,7 @@ def _ocr_stage(
     cancel_check: Callable[[], bool] | None = None,
     engine_cache: Any | None = None,
     status: RefreshStatus | None = None,
+    pause_control: Any | None = None,
 ) -> dict[str, Any]:
     from photo_search.ocr import contract as ocr_contract
     from photo_search.ocr import service as ocr_service
@@ -2298,21 +2430,47 @@ def _ocr_stage(
     if cancel_check is not None and cancel_check():
         return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": len(targets),
                 "queued": int(enqueued["queued"]), "steps": 0}
-    run = ocr_service.run_queue(
-        catalog, data_root=data_root, worker_id="library-refresh",
-        asset_ids=[int(target["asset_id"]) for target in targets], stop_check=cancel_check,
-        engine_cache=engine_cache,
-        progress_callback=lambda update: _set_activity(
-            status,
-            phase="ocr",
-            detail=str(update.get("detail") or "recognizing_text"),
-            completed=update.get("steps"),
-            total=ocr_total,
-            waiting_reason=update.get("waiting_reason"),
-            cycle=ocr_cycle,
-            mark_progress=update.get("waiting_reason") is None,
-        ),
-    )
+    total_steps = 0
+    pause_observed = False
+
+    def ocr_should_stop() -> bool:
+        nonlocal pause_observed
+        if cancel_check is not None and cancel_check():
+            return True
+        if pause_control is not None and pause_control.requested():
+            pause_observed = True
+            return True
+        return False
+
+    while True:
+        pause_observed = False
+        run = ocr_service.run_queue(
+            catalog, data_root=data_root, worker_id="library-refresh",
+            asset_ids=[int(target["asset_id"]) for target in targets],
+            stop_check=ocr_should_stop,
+            engine_cache=engine_cache,
+            progress_callback=lambda update: _set_activity(
+                status,
+                phase="ocr",
+                detail=str(update.get("detail") or "recognizing_text"),
+                completed=total_steps + int(update.get("steps") or 0),
+                total=ocr_total,
+                waiting_reason=update.get("waiting_reason"),
+                cycle=ocr_cycle,
+                mark_progress=update.get("waiting_reason") is None,
+            ),
+        )
+        total_steps += int(run["steps"])
+        if (pause_control is None or not (pause_observed or pause_control.requested())
+                or (cancel_check is not None and cancel_check())):
+            break
+        if engine_cache is not None:
+            engine_cache.release_sessions()
+        pause_control.checkpoint()
+        if cancel_check is not None and cancel_check():
+            break
+    run["steps"] = total_steps
+
     if run.get("waiting_gpu") or run.get("stopped"):
         return {
             "state": STAGE_FAILED,
@@ -2359,9 +2517,14 @@ def _python_scheduler(
     return scheduler
 
 
-def _drain(scheduler: Any, executor: Callable[[dict[str, Any]], dict[str, Any]], *, cap: int) -> int:
+def _drain(
+    scheduler: Any, executor: Callable[[dict[str, Any]], dict[str, Any]], *, cap: int,
+    stop_check: Callable[[], bool] | None = None,
+) -> int:
     steps = 0
     while steps < max(int(cap), 0):
+        if stop_check is not None and stop_check():
+            break
         if not scheduler.run_once(
             executor, worker_id="library-refresh", now_ms=scheduler.catalog.now_ms()
         ):

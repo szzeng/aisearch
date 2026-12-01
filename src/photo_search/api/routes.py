@@ -93,6 +93,7 @@ from photo_search.api.models import (
     ImageSearchResultModel,
     JobListResponse,
     JobRecord,
+    LibraryRefreshPauseRequest,
     LibraryRefreshRequest,
     LibraryRefreshStatus,
     MappingGroup,
@@ -1017,6 +1018,24 @@ async def request_scan(request: Request, source_id: int) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------------------ refresh
+
+
+@router.post("/library/refresh/pause", response_model=LibraryRefreshStatus)
+async def pause_library_refresh(request: Request, payload: LibraryRefreshPauseRequest) -> dict[str, Any]:
+    try:
+        return context_of(request).refresher().set_paused(payload.source_id, paused=True)
+    except ValueError as error:
+        raise ApiError("REFRESH_PAUSE_CONFLICT", str(error), status=409) from error
+
+
+@router.post("/library/refresh/resume", response_model=LibraryRefreshStatus)
+async def resume_library_refresh(request: Request, payload: LibraryRefreshPauseRequest) -> dict[str, Any]:
+    try:
+        return context_of(request).refresher().set_paused(payload.source_id, paused=False)
+    except ValueError as error:
+        raise ApiError("REFRESH_PAUSE_CONFLICT", str(error), status=409) from error
+
+
 @router.post(
     "/library/refresh",
     response_model=LibraryRefreshStatus,

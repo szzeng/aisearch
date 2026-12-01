@@ -24,6 +24,7 @@ from typing import Any
 
 from photo_search.catalog.errors import CatalogError
 from photo_search.ingestion.scanner import DEFAULT_OBSERVATION_BATCH, ScanInterrupted
+from photo_search.refresh.pause import RefreshPause
 from photo_search.refresh.pipeline import (
     REFRESH_MODE_DAILY,
     REFRESH_MODES,
@@ -85,6 +86,7 @@ class LibraryRefresher:
         self._closed = False
         self._cleanup_failed = False
         self._cancel = threading.Event()
+        self._pause = RefreshPause()
         self._thread: threading.Thread | None = None
         # ``None`` is an all-sources scope; concrete lists remain source-scoped.
         self._pending_builds: deque[tuple[list[int] | None, str | None]] = deque()
@@ -126,6 +128,7 @@ class LibraryRefresher:
                 self._pending_builds.append(pending_item)
                 return self._snapshot_locked(accepted=True, queued=True)
             status = self._new_status(requested, requested_mode, requested_profile)
+            self._pause = RefreshPause()
             self._status = status
             self._running = True
             self._thread = threading.Thread(
@@ -139,6 +142,20 @@ class LibraryRefresher:
 
     def status(self) -> dict[str, Any]:
         with self._lock:
+            return self._snapshot_locked(accepted=False)
+
+    def set_paused(self, source_id: int, *, paused: bool) -> dict[str, Any]:
+        """Change the active single-source build without creating another worker."""
+        with self._lock:
+            active = self._status.snapshot() if self._status is not None else {}
+            if (self._closed or not self._running or active.get("mode") != "build"
+                    or active.get("source_ids") != [int(source_id)]
+                    or active.get("state") in ("COMPLETE", "PARTIAL_FAILED", "FAILED")):
+                raise ValueError("no active single-source build matches this source")
+            if paused:
+                self._pause.pause()
+            else:
+                self._pause.resume()
             return self._snapshot_locked(accepted=False)
 
     def is_running(self) -> bool:
@@ -172,6 +189,7 @@ class LibraryRefresher:
         with self._lock:
             self._closed = True
             self._cancel.set()
+            self._pause.close()
             self._pending_builds.clear()
             thread = self._thread
         if thread is not None and thread.is_alive():
@@ -194,6 +212,7 @@ class LibraryRefresher:
         while True:
             self._run(status, source_ids, mode, face_profile)
             with self._lock:
+                self._pause.close()
                 if self._closed or not self._pending_builds:
                     self._running = False
                     self._thread = None
@@ -201,6 +220,7 @@ class LibraryRefresher:
                 source_ids, face_profile = self._pending_builds.popleft()
                 mode = "build"
                 status = self._new_status(source_ids, mode, face_profile)
+                self._pause = RefreshPause()
                 self._status = status
 
     def _run(
@@ -280,6 +300,8 @@ class LibraryRefresher:
             face_profile=face_profile,
             cancel_check=self._cancel.is_set,
             encoder_release=self._encoder_release,
+            pause_control=self._pause if mode == "build" and source_ids is not None
+            and len(source_ids) == 1 else None,
         )
 
     # -------------------------------------------------------------------- internals
@@ -302,6 +324,8 @@ class LibraryRefresher:
         payload["accepted"] = bool(accepted)
         payload["running"] = bool(self._running)
         payload["worker_alive"] = bool(self._thread is not None and self._thread.is_alive())
+        terminal = payload.get("state") in ("COMPLETE", "PARTIAL_FAILED", "FAILED")
+        payload["pause_state"] = self._pause.state() if self._running and not terminal else "RUNNING"
         payload["queued"] = bool(queued)
         payload["pending_builds"] = [
             list(ids) for ids, _profile in self._pending_builds if ids is not None

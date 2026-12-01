@@ -1,3 +1,6 @@
+## Current task: P4-SOURCE-BUILD-PAUSE-A（2026-12-01）
+
+**IMPLEMENTED / SOL HIGH REVIEW PASS / VALIDATION PENDING**。独立 GPT-6.2 Sol High 全受影响面复核指出快速恢复、关闭、Face 发布及轮询问题，修复并复审通过；隔离浏览器复验暂停/继续和窄屏。真实权重相关测试因缺件跳过，实机模型与 GPU 未验；不标整卡 PASS。[任务卡](tasks/P4-SOURCE-BUILD-PAUSE-A.md) · [报告](reports/P4-SOURCE-BUILD-PAUSE-A.md)。
 ## Current task: P4-SCAN-REGISTRATION-SAFETY-A（2026-11-29）
 
 **STOPPED / DESIGN REVIEW**。统一 Runner 执行 FULL/FAST 需要模式冲突、共享 outcome/delta、取消与关闭协议，改动不局部；建议暂缓，保留独立扫描的低频阻塞及双入口竞争风险。未改产品代码。[任务卡](tasks/P4-SCAN-REGISTRATION-SAFETY-A.md) · [报告](reports/P4-SCAN-REGISTRATION-SAFETY-A.md)。

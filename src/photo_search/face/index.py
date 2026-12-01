@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import struct
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -266,10 +266,19 @@ class FaceIndexCoordinator:
                 details={"reason": type(error).__name__},
             ) from error
 
-    def process_all(self, *, now_ms: int, limit: int = 100_000) -> int:
+    def process_all(
+        self, *, now_ms: int, limit: int = 100_000,
+        claim_check: Callable[[], bool] | None = None,
+    ) -> int:
         count = 0
-        while count < int(limit) and self.process_next(now_ms=int(now_ms)):
+        while count < int(limit):
+            if claim_check is not None and not claim_check():
+                return count
+            if not self.process_next(now_ms=int(now_ms)):
+                break
             count += 1
+        if claim_check is not None and not claim_check():
+            return count
         with self.catalog.write() as connection:
             self._make_generation_ready(connection, now_ms=int(now_ms))
         return count
@@ -762,6 +771,7 @@ def reconcile(
     spec_revision: str = contract.FACE_SPEC_REVISION,
     asset_ids: Sequence[int] | None = None,
     publication_limit: int = 100_000,
+    claim_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Group every queued asset's faces conservatively, republishing as it goes.
 
@@ -783,6 +793,8 @@ def reconcile(
     processed = 0
     deferred = 0
     for row in queued_assets(catalog, spec_revision=str(spec_revision), asset_ids=asset_ids):
+        if claim_check is not None and not claim_check():
+            break
         if processed >= int(limit):
             break
         asset_id = int(row["asset_id"])
@@ -800,7 +812,10 @@ def reconcile(
         processed += 1
         if outcome:
             # Republish now, so the *next* asset already sees these groups as candidates.
-            index.process_all(now_ms=catalog.now_ms(), limit=int(publication_limit))
+            index.process_all(
+                now_ms=catalog.now_ms(), limit=int(publication_limit),
+                **({"claim_check": claim_check} if claim_check is not None else {}),
+            )
     return {
         "processed": processed,
         "deferred": deferred,

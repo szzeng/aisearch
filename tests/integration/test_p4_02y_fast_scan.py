@@ -578,3 +578,103 @@ def scanner_module_hash():
 
 
 __all__ = ["NAMES"]
+
+
+def test_pause_checkpoint_renews_scan_lease_and_keeps_identity(library):
+    class SimulatedPause:
+        checked = False
+        identity = None
+
+        def checkpoint(self, *, lease_check, interval):
+            if self.checked:
+                return
+            self.checked = True
+            assert not library.catalog.connection.in_transaction
+            job = library.catalog.read_one(
+                "SELECT job_id, lease_token FROM jobs WHERE state = 'RUNNING' "
+                "AND task_type = 'catalog_scan' ORDER BY job_id DESC LIMIT 1"
+            )
+            self.identity = (job['job_id'], job['lease_token'])
+            for _ in range(8):
+                library.clock.advance(15_000)
+                lease_check()
+                assert not library.catalog.connection.in_transaction
+            current = library.catalog.read_one(
+                "SELECT job_id, lease_token, lease_expires_at FROM jobs WHERE job_id = ?",
+                (job['job_id'],),
+            )
+            assert (current['job_id'], current['lease_token']) == self.identity
+            assert current['lease_expires_at'] > library.clock()
+
+    pause = SimulatedPause()
+    outcome = scan(library, pause_control=pause)
+    assert pause.checked
+    assert outcome['job_id'] == pause.identity[0]
+
+
+def test_pause_checkpoint_rejects_expired_scan_lease(library):
+    class ExpiredPause:
+        def checkpoint(self, *, lease_check, interval):
+            library.clock.advance(61_000)
+            lease_check()
+
+    from photo_search.catalog.errors import STALE_LEASE
+
+    with pytest.raises(CatalogError) as error:
+        scan(library, pause_control=ExpiredPause())
+    assert error.value.code == STALE_LEASE
+    row = library.catalog.read_one(
+        "SELECT state FROM jobs WHERE task_type = 'catalog_scan' ORDER BY job_id DESC LIMIT 1"
+    )
+    assert row['state'] == 'RUNNING'
+
+
+def test_scan_paused_worker_keeps_lease_and_resumes(library):
+    import threading
+    import time
+
+    from photo_search.ingestion.service import CatalogService
+    from photo_search.refresh.pause import RefreshPause
+
+    pause = RefreshPause()
+    pause.pause()
+    source_id = library.source_id
+    result = []
+    errors = []
+
+    def run():
+        service = CatalogService.open(data_root=library.data_root, lease_seconds=2)
+        try:
+            result.append(execute_scan(service, source_id, mode=SCAN_MODE_FAST, pause_control=pause))
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            service.close()
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 5
+        while pause.state() != 'PAUSED' and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert pause.state() == 'PAUSED'
+        initial = library.catalog.read_one(
+            "SELECT job_id, lease_token, subject_id FROM jobs WHERE state = 'RUNNING' "
+            "AND task_type = 'catalog_scan' ORDER BY job_id DESC LIMIT 1"
+        )
+        assert initial is not None
+        time.sleep(2.5)
+        current = library.catalog.read_one(
+            'SELECT state, lease_token, lease_expires_at FROM jobs WHERE job_id = ?',
+            (initial['job_id'],),
+        )
+        assert current['state'] == 'RUNNING'
+        assert current['lease_token'] == initial['lease_token']
+        assert current['lease_expires_at'] > int(time.time() * 1000)
+    finally:
+        pause.resume()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert not errors
+    assert result[0].job_id == initial['job_id']
+    assert result[0].scan_id == int(initial['subject_id'])

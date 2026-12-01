@@ -291,6 +291,7 @@ def run_queue(
     worker_id: str = "taken-time-cli",
     limit: int | None = None,
     clock: Callable[[], int] | None = None,
+    stop_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Drain the runnable extraction jobs; bounded, single-threaded, no sleeping."""
     spec = taken_time_processor_spec()
@@ -304,6 +305,8 @@ def run_queue(
     executor = taken_time_executor(catalog, clock=clock)
     steps = 0
     while limit is None or steps < max(0, int(limit)):
+        if stop_check is not None and stop_check():
+            break
         if not scheduler.run_once(executor, worker_id=worker_id, now_ms=catalog.now_ms()):
             break
         steps += 1

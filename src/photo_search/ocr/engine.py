@@ -693,6 +693,28 @@ class OcrEngineCache:
         self._weights: dict[tuple[Any, ...], OcrWeights] = {}
         self._engines: dict[tuple[Any, ...], PinnedOcrEngine] = {}
 
+    def release_sessions(self) -> None:
+        """Drop cached sessions when the background family is paused."""
+        with self._lock:
+            engines = tuple(self._engines.items())
+        released = []
+        errors = []
+        for key, engine in engines:
+            close = getattr(engine, "close", None)
+            try:
+                if callable(close):
+                    close()
+            except Exception as error:
+                errors.append(error)
+            else:
+                released.append((key, engine))
+        with self._lock:
+            for key, engine in released:
+                if self._engines.get(key) is engine:
+                    self._engines.pop(key, None)
+        if errors:
+            raise RuntimeError("one or more OCR sessions could not be released") from errors[0]
+
     @staticmethod
     def _signature(weights: OcrWeights) -> tuple[Any, ...]:
         entries: list[tuple[str, int, int]] = []
