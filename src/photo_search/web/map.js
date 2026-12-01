@@ -8,7 +8,8 @@
   var restoreState = null, clusterPaging = null, cellPaging = null, focusIntent = null;
   var runtimeConfig = null, basemapLayer = "normal", settingsDialog = null, clearArmed = false;
   var hoverMarker = null, hoverMarkerElement = null, mouseHoverOwner = null, focusHoverOwner = null;
-  var keyboardFocusMode = false, hoverEventsBound = false;
+  var keyboardFocusMode = false, hoverEventsBound = false, highlightedOwner = null;
+  var gridNodes = new Map(), gridStart = -1, gridEnd = -1, gridColumns = 0, gridStride = 0, gridFrame = null;
   function $(id) { return document.getElementById(id); }
   function req(url) {
     return fetch(url, { credentials: "same-origin" }).then(function (r) {
@@ -148,10 +149,11 @@
   function updateHoverMarker() {
     var owner = mouseHoverOwner || focusHoverOwner;
     setHoverMarker(owner);
-    var box = $("grid");
-    if (box && box.querySelectorAll) box.querySelectorAll(".tile, .map-cluster-member").forEach(function (node) {
-      if (node.classList) node.classList.toggle("map-photo-hover-active", node === owner);
-    });
+    if (highlightedOwner !== owner) {
+      if (highlightedOwner && highlightedOwner.classList) highlightedOwner.classList.remove("map-photo-hover-active");
+      highlightedOwner = owner;
+      if (owner && owner.classList) owner.classList.add("map-photo-hover-active");
+    }
   }
   function clearPhotoHover() {
     mouseHoverOwner = null; focusHoverOwner = null;
@@ -216,32 +218,79 @@
     try { window.sessionStorage.setItem(MAP_RETURN_KEY, JSON.stringify(snapshot)); return true; }
     catch (_) { return false; }
   }
-  function drawGrid(data, reset) {
-    var box = $("grid");
-    if (reset) { clearPhotoHover(); box.textContent = ""; gridAssets = []; }
-    (data.assets || []).forEach(function (a) {
-      gridAssets.push(a);
-      var tile = document.createElement("article"), img = document.createElement("img"), button = document.createElement("button"), imageButton = document.createElement("button");
-      addPhotoHoverData(tile, a.asset_id, a.longitude, a.latitude);
-      tile.className = "tile"; tile.dataset.assetId = String(a.asset_id); img.loading = "lazy"; img.src = a.thumbnail || ("/api/v1/assets/" + encodeURIComponent(a.asset_id) + "/thumbnail"); img.alt = "照片 " + a.asset_id;
-      button.textContent = "查看照片"; button.className = "map-photo-action"; button.onclick = function () { openAsset(a.asset_id); };
-      imageButton.type = "button"; imageButton.className = "map-photo-open"; imageButton.setAttribute("aria-label", "查看照片 " + a.asset_id); imageButton.onclick = button.onclick; imageButton.appendChild(img);
-      tile.appendChild(imageButton); tile.appendChild(button);
-      if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(a.asset_id));
-      box.appendChild(tile);
-      if (a.capture_time && a.capture_time.taken_at) {
-        var date = document.createElement("small");
-        date.textContent = String(a.capture_time.taken_at).replace("T", " ");
-        tile.appendChild(date);
+  function makeGridTile(a) {
+    var tile = document.createElement("article"), img = document.createElement("img"), button = document.createElement("button"), imageButton = document.createElement("button");
+    addPhotoHoverData(tile, a.asset_id, a.longitude, a.latitude);
+    tile.className = "tile"; tile.dataset.assetId = String(a.asset_id);
+    img.loading = "lazy"; img.decoding = "async"; img.src = a.thumbnail || ("/api/v1/assets/" + encodeURIComponent(a.asset_id) + "/thumbnail"); img.alt = "照片 " + a.asset_id;
+    button.textContent = "查看照片"; button.className = "map-photo-action"; button.onclick = function () { openAsset(a.asset_id); };
+    imageButton.type = "button"; imageButton.className = "map-photo-open"; imageButton.setAttribute("aria-label", "查看照片 " + a.asset_id); imageButton.onclick = button.onclick; imageButton.appendChild(img);
+    tile.appendChild(imageButton); tile.appendChild(button);
+    if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(a.asset_id));
+    var date = document.createElement("small");
+    date.textContent = a.capture_time && a.capture_time.taken_at ? String(a.capture_time.taken_at).replace("T", " ") : "";
+    tile.appendChild(date);
+    return tile;
+  }
+  function renderGrid() {
+    var box = $("grid"), section = box.parentNode;
+    if (!gridAssets.length || !box.getBoundingClientRect || !window.getComputedStyle) return;
+    var style = window.getComputedStyle(box), columns = style.gridTemplateColumns.split(" ").filter(Boolean).length || 1;
+    var gap = parseFloat(style.rowGap) || 0, width = (box.clientWidth - gap * (columns - 1)) / columns;
+    if (!(width > 0)) return;
+    // All tiles reserve the same date line; measure a real tile rather than guessing font metrics.
+    var sample = gridNodes.values().next().value;
+    if (!sample) { sample = makeGridTile(gridAssets[0]); box.appendChild(sample); gridNodes.set(0, sample); }
+    var height = sample.getBoundingClientRect().height, stride = height + gap;
+    if (!(stride > 0)) return;
+    var rect = box.getBoundingClientRect(), sectionStyle = window.getComputedStyle(section);
+    var internal = sectionStyle.overflowY !== "visible" && sectionStyle.overflowY !== "clip";
+    var view = internal ? section.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    var firstRow = Math.max(0, Math.floor((view.top - rect.top) / stride) - 3);
+    var lastRow = Math.min(Math.ceil(gridAssets.length / columns), Math.ceil((view.bottom - rect.top) / stride) + 3);
+    firstRow = Math.min(firstRow, Math.max(0, Math.ceil(gridAssets.length / columns) - 1));
+    lastRow = Math.max(firstRow + 1, lastRow);
+    var start = firstRow * columns, end = Math.min(gridAssets.length, lastRow * columns);
+    if (start === gridStart && end === gridEnd && columns === gridColumns && stride === gridStride) return;
+    gridStart = start; gridEnd = end; gridColumns = columns; gridStride = stride;
+    gridNodes.forEach(function (node, index) {
+      if (index < start || index >= end) {
+        // Keep a stable keyboard focus target when scrolling evicts the focused tile.
+        if (node.contains(document.activeElement)) box.focus({ preventScroll: true });
+        if (node === mouseHoverOwner || node === focusHoverOwner || node === highlightedOwner) clearPhotoHover();
+        node.remove(); gridNodes.delete(index);
       }
     });
+    var top = box.querySelector(".map-grid-spacer-top"), bottom = box.querySelector(".map-grid-spacer-bottom");
+    if (!top) { top = document.createElement("div"); top.className = "map-grid-spacer map-grid-spacer-top"; box.prepend(top); }
+    if (!bottom) { bottom = document.createElement("div"); bottom.className = "map-grid-spacer map-grid-spacer-bottom"; box.appendChild(bottom); }
+    top.style.height = Math.max(0, firstRow * stride - gap) + "px";
+    bottom.style.height = Math.max(0, (Math.ceil(gridAssets.length / columns) - lastRow) * stride - gap) + "px";
+    top.hidden = firstRow === 0; bottom.hidden = lastRow >= Math.ceil(gridAssets.length / columns);
+    for (var i = end - 1, before = bottom; i >= start; i--) {
+      var node = gridNodes.get(i);
+      if (!node) { node = makeGridTile(gridAssets[i]); gridNodes.set(i, node); }
+      if (node.nextSibling !== before) box.insertBefore(node, before);
+      before = node;
+    }
+  }
+  function scheduleGrid() {
+    if (gridFrame !== null) return;
+    gridFrame = window.requestAnimationFrame(function () { gridFrame = null; renderGrid(); });
+  }
+  function drawGrid(data, reset) {
+    var box = $("grid");
+    if (reset) { clearPhotoHover(); box.textContent = ""; gridAssets = []; gridNodes.clear(); gridStart = -1; gridEnd = -1; }
+    (data.assets || []).forEach(function (a) {
+      gridAssets.push({ asset_id: a.asset_id, longitude: a.longitude, latitude: a.latitude, thumbnail: a.thumbnail,
+        capture_time: a.capture_time && a.capture_time.taken_at ? { taken_at: a.capture_time.taken_at } : null });
+    });
     cursor = data.next_cursor;
-    if (window.PhotoFavorites) window.PhotoFavorites.mount(box);
+    gridEnd = -1;
+    renderGrid();
     $("more").hidden = !cursor && !clusterPaging;
     $("more").disabled = false;
-    if (cellPaging) {
-      $("grid-title").textContent = "聚合区域 · 共 " + cellPaging.total + " 张，已显示 " + gridAssets.length + " 张";
-    }
+    if (cellPaging) $("grid-title").textContent = "聚合区域 · 共 " + cellPaging.total + " 张，已显示 " + gridAssets.length + " 张";
   }
   function current(id, expectedVersion) {
     return id === sequence && (expectedVersion === null || expectedVersion === undefined || version === expectedVersion);
@@ -357,7 +406,7 @@
       $("map-order-capture").setAttribute("aria-pressed", "false");
     }
     clusterPaging = null; var selection = cellPaging = { id: cell, zoom: z, bbox: b, seq: id, version: expected, total: null };
-    cursor = null; $("grid").textContent = ""; gridAssets = []; $("more").hidden = true;
+    cursor = null; $("grid").textContent = ""; gridAssets = []; gridNodes.clear(); gridStart = -1; gridEnd = -1; $("more").hidden = true;
     $("grid-title").textContent = "正在读取聚合照片…";
     var q = params(b); q.set("limit", PAGE); q.set("cell_id", cell); q.set("grid_zoom", z);
     req(API + "/assets?" + q.toString()).then(function (x) {
@@ -497,6 +546,10 @@
       fallback(++sequence);
     });
     bindPhotoHover();
+    if (window.PhotoFavorites) window.PhotoFavorites.mount($("grid"));
+    $("grid").parentNode.addEventListener("scroll", scheduleGrid, { passive: true });
+    window.addEventListener("scroll", scheduleGrid, { passive: true });
+    window.addEventListener("resize", scheduleGrid);
     probePageCapabilities();
     connectSettingsUi();
     $("more").onclick = loadMore;

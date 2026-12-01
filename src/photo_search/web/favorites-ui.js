@@ -138,8 +138,9 @@
         });
       });
     }
+    var activeIds = new Set(fresh.filter(function (button) { return button.isConnected; }).map(function (button) { return button.dataset.favoriteId; }));
     state.revisions.forEach(function (_revision, id) {
-      if (!Array.from(state.buttons).some(function (button) { return button.dataset.favoriteId === id && button.isConnected; })) {
+      if (!activeIds.has(id)) {
         state.revisions.delete(id);
         state.values.delete(id);
       }

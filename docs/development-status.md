@@ -1,3 +1,7 @@
+## Current task: P4-MAP-PERF-MEMORY-GUARD-A（2026-12-01）
+
+**LUNA HIGH FOLLOW-UP / VALIDATION PENDING**。虚拟网格回收丢失焦点的 P2 已修复，9/9 定向测试及隔离窄屏观察后经 Luna High 跟进复核关闭；该复核非 DS-H。地图有界网格、收藏清理及悬停候选已实现；定向 JUnit 65/65，10/25/50 页仅 Node 模拟，隔离浏览器 16 项基础流程部分验证。真实 DOM/heap、地图聚合与共享收藏完整浏览器验收、独立审查待完成；旧地图 review/focus 夹具 7 例在基线亦失败。[任务卡](tasks/P4-MAP-PERF-MEMORY-GUARD-A.md) · [报告](reports/P4-MAP-PERF-MEMORY-GUARD-A.md)。
+
 ## Current task: P4-BAIDU-CONVERTOR-QPS-GUARD（2026-12-01）
 
 **IMPLEMENTED / USER SMOKE OK / VALIDATION PENDING**。候选限流、去重和旧图层保护已实现；真实合成 1000 点 10 次、双标签请求最多 2/秒，受影响 JUnit 31/31；用户简单测试未发现问题，故障及聚合实测、缓存实际内存和独立复核待完成。[任务卡](tasks/P4-BAIDU-CONVERTOR-QPS-GUARD.md) · [报告](reports/P4-BAIDU-CONVERTOR-QPS-GUARD.md)。

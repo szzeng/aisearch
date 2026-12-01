@@ -95,6 +95,10 @@
 }
 
 .tile small {
+  box-sizing: border-box;
+  height: 3.4rem;
+  overflow: hidden;
+  overflow-wrap: anywhere;
   display: block;
   padding: 0.35rem 0.45rem;
   color: var(--fg-muted);
@@ -123,6 +127,9 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.5rem;
 }
+
+.map-grid-spacer { grid-column: 1 / -1; }
+.map-grid-spacer[hidden] { display: none; }
 
 .tile {
   min-width: 0;
