@@ -12,7 +12,7 @@
     return { west: wrap(sw.lng - 0.1), south: south, east: wrap(ne.lng + 0.1), north: north };
   }
   function create(container, onSelect) {
-    var map = new window.BMap.Map(container), layer, generation = 0, icons = new Map();
+    var map = new window.BMap.Map(container), layer, generation = 0, icons = new Map(), selectable = false;
     function icon(properties) {
       var count = Math.max(1, Number(properties.asset_count) || 1), key = String(count);
       if (icons.has(key)) return icons.get(key);
@@ -30,24 +30,27 @@
     map.addLayer(layer);
     layer.addEventListener("click", function (event) {
       var properties = event && event.value && event.value.properties;
-      if (properties) onSelect(properties);
+      if (selectable && properties) onSelect(properties);
     });
     function setData(data) {
       var token = ++generation, features = data.features || [];
-      layer.clearData(); icons.clear();
+      selectable = false;
       if (features.length > 1000) return Promise.reject(new Error("地图网格超出上限"));
       return window.AISEARCH_BAIDU.convertPoints(features.map(function (f) { return f.geometry.coordinates; }),
         function () { return token === generation; })
         .then(function (points) {
           if (token !== generation) return false;
+          icons.clear();
           layer.setData({ type: "FeatureCollection", features: features.map(function (f, index) {
             return { type: "Feature", geometry: { type: "Point", coordinates: points[index] }, properties: f.properties };
           }) });
+          selectable = true;
           return true;
         });
     }
-    function clear() { generation++; layer.clearData(); icons.clear(); }
-    return { map: map, setData: setData, clear: clear, bounds: function () { return candidateBounds(map); } };
+    function invalidate() { generation++; selectable = false; }
+    function clear() { invalidate(); layer.clearData(); icons.clear(); }
+    return { map: map, setData: setData, invalidate: invalidate, clear: clear, bounds: function () { return candidateBounds(map); } };
   }
   window.AISEARCH_BAIDU_ENGINE = Object.freeze({ create: create, candidateBounds: candidateBounds });
 })();

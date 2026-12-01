@@ -1,3 +1,7 @@
+## Current task: P4-BAIDU-CONVERTOR-QPS-GUARD（2026-12-01）
+
+**IMPLEMENTED / USER SMOKE OK / VALIDATION PENDING**。候选限流、去重和旧图层保护已实现；真实合成 1000 点 10 次、双标签请求最多 2/秒，受影响 JUnit 31/31；用户简单测试未发现问题，故障及聚合实测、缓存实际内存和独立复核待完成。[任务卡](tasks/P4-BAIDU-CONVERTOR-QPS-GUARD.md) · [报告](reports/P4-BAIDU-CONVERTOR-QPS-GUARD.md)。
+
 ## Current task: P4-SOURCE-BUILD-PAUSE-A（2026-12-01）
 
 **IMPLEMENTED / SOL HIGH REVIEW PASS / VALIDATION PENDING**。独立 GPT-6.2 Sol High 全受影响面复核指出快速恢复、关闭、Face 发布及轮询问题，修复并复审通过；隔离浏览器复验暂停/继续和窄屏。真实权重相关测试因缺件跳过，实机模型与 GPU 未验；不标整卡 PASS。[任务卡](tasks/P4-SOURCE-BUILD-PAUSE-A.md) · [报告](reports/P4-SOURCE-BUILD-PAUSE-A.md)。

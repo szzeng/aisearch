@@ -14,7 +14,7 @@ const fs=require('fs'),vm=require('vm'),assert=require('assert');
 let timers=[], requests=[], destroyed=0, handlers={}, nodes={};
 function el(id){return nodes[id] ||= {textContent:'',hidden:false,disabled:false,setAttribute(){},querySelectorAll(){return []}}}
 const map={addEventListener:(n,fn)=>handlers[n]=fn,centerAndZoom(){},setMapType(){},getZoom:()=>8,destroy(){destroyed++}};
-const engine={map,clear(){},bounds:()=>({west:113,south:22,east:115,north:24}),setData:()=>Promise.resolve(true)};
+const engine={map,clear(){},invalidate(){},bounds:()=>({west:113,south:22,east:115,north:24}),setData:()=>Promise.resolve(true)};
 const window={AISEARCH_BAIDU:{load:async()=>{}},AISEARCH_BAIDU_ENGINE:{create:()=>engine},scrollTo(){}};
 const c={window,document:{readyState:'loading',addEventListener(){},getElementById:el},
  BMap:{Point:function(lng,lat){this.lng=lng;this.lat=lat}},BMAP_NORMAL_MAP:1,BMAP_HYBRID_MAP:2,BMAP_SATELLITE_MAP:3,

@@ -24,7 +24,11 @@ vm.runInContext(fs.readFileSync('src/photo_search/web/baidu-map-engine.js','utf8
   assert.equal(two.id,'map-count-2'); assert.equal(ten.id,'map-count-10'); assert.notEqual(two.id,ten.id);
   assert.strictEqual(two,layer.opts.icon({asset_count:2}));
   let feature=id=>({type:'Feature',geometry:{type:'Point',coordinates:[1,2]},properties:{asset_id:id}});
-  let first=e.setData({features:[feature(1)]}); let second=e.setData({features:[feature(2)]});
+  let initial=e.setData({features:[feature(9)]}); pending[0].resolve([[1,2]]); await initial; pending=[];
+  let first=e.setData({features:[feature(1)]});
+  assert.strictEqual(layer.data.features[0].properties.asset_id,9);
+  layer.click({value:{properties:{asset_id:9}}}); assert.strictEqual(selected,undefined);
+  let second=e.setData({features:[feature(2)]});
   assert(!pending[0].valid() && pending[1].valid()); pending[1].resolve([[1,2]]); assert(await second);
   pending[0].resolve([[1,2]]); assert.strictEqual(await first,false);
   assert.strictEqual(layer.data.features[0].properties.asset_id,2); layer.click({value:{properties:{asset_id:2}}});

@@ -2,7 +2,12 @@
 (function () {
   "use strict";
   var baiduPromise = null, baiduKey = null;
-  var conversionTail = Promise.resolve();
+  var pendingConversions = new Map(), conversionQueue = [], conversionRunning = false;
+  var lastConversionStart = -Infinity, conversionStarts = [];
+  function clock() { return window.performance && window.performance.now ? window.performance.now() : Date.now(); }
+  var conversionStats = { calls: 0, maxQps: 0, batchSizes: {}, cacheHits: 0, inFlightHits: 0,
+    obsolete: 0, waitMs: 0, executionMs: 0, failures: {} };
+  var conversionInterval = 600, conversionBatch = 100;
   // In-memory only; exact inputs avoid approximation and repeated service calls.
   var conversionCache = new Map(), conversionCacheLimit = 2000;
   function rememberConversion(key, value) {
@@ -44,68 +49,150 @@
     });
     return baiduPromise;
   }
-  function convertBaiduPoints(points, isCurrent) {
-    if (!window.BMap || !Array.isArray(points) || points.length > 1000) {
-      return Promise.reject(new Error("地图坐标转换不可用"));
+  function conversionError(code) {
+    var error = new Error(code === "obsolete" ? "地图视野已更新" : "地图坐标转换失败");
+    error.code = code; return error;
+  }
+  function countFailure(code) {
+    conversionStats.failures[code] = (conversionStats.failures[code] || 0) + 1;
+  }
+  function isWanted(entry) {
+    return entry.users.some(function (valid) { return !valid || valid(); });
+  }
+  function delay(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  function runConversion(entries, retry) {
+    var started = clock();
+    conversionStats.waitMs += started - Math.min.apply(null, entries.map(function (item) { return item.queued; }));
+    lastConversionStart = started;
+    conversionStarts = conversionStarts.filter(function (time) { return started - time < 1000; });
+    conversionStarts.push(started);
+    conversionStats.maxQps = Math.max(conversionStats.maxQps, conversionStarts.length);
+    conversionStats.calls++;
+    conversionStats.batchSizes[entries.length] = (conversionStats.batchSizes[entries.length] || 0) + 1;
+    var points;
+    return new Promise(function (release) {
+      var expired = false, settled = false;
+      function rejectEntries(code) {
+        countFailure(code);
+        entries.forEach(function (item) {
+          if (pendingConversions.get(item.key) === item) pendingConversions.delete(item.key);
+          item.reject(conversionError(code));
+        });
+      }
+      // A timed-out SDK request cannot be cancelled. Keep the lane/lock until its callback
+      // arrives so a late request cannot overlap a subsequent one.
+      var timeout = setTimeout(function () { expired = true; conversionStats.executionMs += clock() - started; rejectEntries("timeout"); }, 10000);
+      function finish(result, failure) {
+        if (settled) return;
+        settled = true; clearTimeout(timeout);
+        if (!expired) conversionStats.executionMs += clock() - started;
+        if (!expired) {
+          var code = failure;
+          if (!code && !result) code = "invalid_result_empty";
+          else if (!code && result.status !== 0) code = Number.isInteger(result.status) ? "status_" + result.status : "invalid_result_status";
+          else if (!code && !Array.isArray(result.points)) code = "invalid_result_points";
+          else if (!code && result.points.length !== points.length) code = "invalid_result_count";
+          else if (!code && result.points.some(function (p) {
+            return !p || !Number.isFinite(p.lng) || !Number.isFinite(p.lat) || Math.abs(p.lng) > 180 || Math.abs(p.lat) > 90;
+          })) code = "invalid_result_coordinate";
+          if (code && !retry && /^(exception|invalid_result_(points|count|coordinate))$/.test(code)) {
+            countFailure(code);
+            delay(conversionInterval).then(function () {
+              var wanted = entries.filter(function (item) {
+                if (isWanted(item)) return true;
+                if (pendingConversions.get(item.key) === item) pendingConversions.delete(item.key);
+                conversionStats.obsolete++; item.reject(conversionError("obsolete")); return false;
+              });
+              if (!wanted.length) return;
+              return runConversion(wanted, true);
+            }).then(release);
+            return;
+          }
+          if (code) rejectEntries(code);
+          else entries.forEach(function (item, index) {
+            var value = [result.points[index].lng, result.points[index].lat];
+            rememberConversion(item.key, value);
+            if (pendingConversions.get(item.key) === item) pendingConversions.delete(item.key);
+            item.resolve(value);
+          });
+        }
+        release();
+      }
+      try {
+        points = entries.map(function (item) { return new window.BMap.Point(item.point[0], item.point[1]); });
+        new window.BMap.Convertor().translate(points, 1, 5, finish);
+      } catch (_) { finish(null, "exception"); }
+    });
+  }
+  function pumpConversions() {
+    if (conversionRunning) return;
+    conversionRunning = true;
+    function step() {
+      var run = function () {
+        return delay(Math.max(0, lastConversionStart + conversionInterval - clock())).then(function () {
+          var entries = [];
+          while (conversionQueue.length && entries.length < conversionBatch) {
+            var item = conversionQueue.shift();
+            if (!isWanted(item)) {
+              pendingConversions.delete(item.key); conversionStats.obsolete++;
+              item.reject(conversionError("obsolete"));
+            } else entries.push(item);
+          }
+          if (!entries.length) return;
+          var start = clock();
+          return runConversion(entries).then(function () {
+            return delay(Math.max(0, start + conversionInterval - clock()));
+          });
+        });
+      };
+      if (!conversionQueue.length) { conversionRunning = false; return; }
+      var locks = window.navigator && window.navigator.locks;
+      var operation = Promise.resolve().then(function () {
+        return locks && typeof locks.request === "function" ?
+          locks.request("aisearch-baidu-convertor-v1", {mode: "exclusive"}, run) : run();
+      });
+      Promise.resolve(operation).then(step, function () {
+        // If the lock service fails, reject queued work rather than silently bypass it.
+        conversionQueue.splice(0).forEach(function (item) {
+          pendingConversions.delete(item.key); item.reject(conversionError("exception"));
+        });
+        countFailure("exception"); conversionRunning = false;
+      });
     }
+    Promise.resolve().then(step);
+  }
+  function convertBaiduPoints(points, isCurrent) {
+    if (!window.BMap || !Array.isArray(points) || points.length > 1000) return Promise.reject(conversionError("exception"));
     if (points.some(function (p) {
       return !Array.isArray(p) || p.length !== 2 || !Number.isFinite(p[0]) ||
         !Number.isFinite(p[1]) || Math.abs(p[0]) > 180 || Math.abs(p[1]) > 90;
-    })) return Promise.reject(new Error("地图坐标无效"));
-    var converter = new window.BMap.Convertor(), output = new Array(points.length), missing = [];
-    points.forEach(function (p, index) {
-      var key = p[0] + "," + p[1], cached = conversionCache.get(key);
-      if (cached) { output[index] = cached.slice(); rememberConversion(key, cached); }
-      else missing.push({ key: key, index: index, point: p });
-    });
-    function next(offset) {
-      if (isCurrent && !isCurrent()) return Promise.reject(new Error("地图视野已更新"));
-      if (offset >= missing.length) return Promise.resolve(output);
-      var entries = missing.slice(offset, offset + 10);
-      var batch = entries.map(function (item) { return new window.BMap.Point(item.point[0], item.point[1]); });
-      function attempt() {
-        if (isCurrent && !isCurrent()) return Promise.reject(new Error("地图视野已更新"));
-        return new Promise(function (resolve, reject) {
-          var settled = false, timeout = setTimeout(function () { finish(null, "timeout"); }, 10000);
-          function finish(result, failure) {
-            if (settled) return;
-            settled = true; clearTimeout(timeout);
-            var code = failure;
-            if (!code && !result) code = "invalid_result_empty";
-            else if (!code && result.status !== 0) {
-              code = Number.isInteger(result.status) ? "status_" + result.status : "invalid_result_status";
-            } else if (!code && !Array.isArray(result.points)) code = "invalid_result_points";
-            else if (!code && result.points.length !== batch.length) code = "invalid_result_count";
-            else if (!code && result.points.some(function (p) {
-              return !p || !Number.isFinite(p.lng) || !Number.isFinite(p.lat) ||
-                Math.abs(p.lng) > 180 || Math.abs(p.lat) > 90;
-            })) code = "invalid_result_coordinate";
-            if (code) {
-              var error = new Error("地图坐标转换失败"); error.code = code;
-              reject(error); return;
-            }
-            resolve(result.points.map(function (p) { return [p.lng, p.lat]; }));
-          }
-          try { converter.translate(batch, 1, 5, finish); } catch (_) { finish(null, "exception"); }
-        });
+    })) return Promise.reject(conversionError("invalid_result_coordinate"));
+    if (isCurrent && !isCurrent()) return Promise.reject(conversionError("obsolete"));
+    var alive = true;
+    function wanted() { return alive && (!isCurrent || isCurrent()); }
+    var result = points.map(function (point) {
+      var key = point[0] + "," + point[1], cached = conversionCache.get(key), item;
+      if (cached) {
+        conversionStats.cacheHits++; rememberConversion(key, cached);
+        return Promise.resolve(cached);
       }
-      var operation = conversionTail.then(function () {
-        return attempt().catch(function (error) {
-          if (!error.code || error.code.indexOf("invalid_result_") !== 0) throw error;
-          return new Promise(function (resolve) { setTimeout(resolve, 250); }).then(attempt);
-        }).then(function (converted) {
-          converted.forEach(function (point, index) {
-            output[entries[index].index] = point;
-            rememberConversion(entries[index].key, point.slice());
-          });
-        });
-      });
-      conversionTail = operation.catch(function () {});
-      return operation.then(function () { return next(offset + entries.length); });
-    }
-    return next(0);
+      item = pendingConversions.get(key);
+      if (item) { conversionStats.inFlightHits++; item.users.push(wanted); return item.promise; }
+      item = { key: key, point: point.slice(), users: [wanted], queued: clock() };
+      item.promise = new Promise(function (resolve, reject) { item.resolve = resolve; item.reject = reject; });
+      pendingConversions.set(key, item); conversionQueue.push(item);
+      return item.promise;
+    });
+    pumpConversions();
+    return Promise.all(result).then(function (values) {
+      if (!wanted()) throw conversionError("obsolete");
+      alive = false;
+      return values.map(function (value) { return value.slice(); });
+    }, function (error) { alive = false; throw error; });
   }
-  window.AISEARCH_BAIDU = Object.freeze({ load: loadBaidu, convertPoints: convertBaiduPoints });
+  function getConversionStats() { return JSON.parse(JSON.stringify(conversionStats)); }
+  window.AISEARCH_BAIDU = Object.freeze({ load: loadBaidu, convertPoints: convertBaiduPoints,
+    conversionStats: getConversionStats });
   var HOST = "https://t0.tianditu.gov.cn/DataServer";
   var ATTRIBUTION = '© <a href="https://www.tianditu.gov.cn/">天地图</a> 国家地理信息公共服务平台 · 审图号：GS（2025）1508号';
   function tileUrl(layer, key) {

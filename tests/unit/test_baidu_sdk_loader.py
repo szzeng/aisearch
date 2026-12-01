@@ -44,7 +44,7 @@ vm.runInContext(fs.readFileSync('src/photo_search/web/map-config.js','utf8'),c);
 (async()=>{
   const input=Array.from({length:23},(_,i)=>[i,10]);
   const result=await w.AISEARCH_BAIDU.convertPoints(input);
-  assert.deepStrictEqual(calls,[[10,1,5],[10,1,5],[3,1,5]]);
+  assert.deepStrictEqual(calls,[[23,1,5]]);
   assert.strictEqual(result.length,23); assert.strictEqual(result[22][0],22.1);
   fail=true; await assert.rejects(w.AISEARCH_BAIDU.convertPoints([[101,2]]));
   await assert.rejects(w.AISEARCH_BAIDU.convertPoints([[181,0]]));
@@ -70,12 +70,12 @@ vm.runInContext(fs.readFileSync('src/photo_search/web/map-config.js','utf8'),c);
 (async()=>{
   let valid=true;
   const first=w.AISEARCH_BAIDU.convertPoints(Array(20).fill([1,2]),()=>valid).catch(()=>null);
-  await new Promise(setImmediate); assert.deepStrictEqual(calls,[1]);
+  await new Promise(r=>setTimeout(r,10)); assert.deepStrictEqual(calls,[1]);
   valid=false;
   const obsolete=w.AISEARCH_BAIDU.convertPoints([[2,2]],()=>false).catch(()=>null);
   const latest=w.AISEARCH_BAIDU.convertPoints([[3,2]],()=>true);
   await new Promise(setImmediate); assert.deepStrictEqual(calls,[1]);
-  callbacks.shift()(); await new Promise(setImmediate);
+  callbacks.shift()(); await new Promise(r=>setTimeout(r,650));
   assert.deepStrictEqual(calls,[1,3]); assert.equal(maxActive,1);
   callbacks.shift()(); assert.equal((await latest)[0][0],3);
   assert.equal(await first,null); assert.equal(await obsolete,null);
@@ -122,7 +122,7 @@ vm.runInContext(fs.readFileSync('src/photo_search/web/map-config.js','utf8'),c);
  let result=await w.AISEARCH_BAIDU.convertPoints([[1,2]]); assert.equal(calls,2); assert.equal(result[0][0],1);
  calls=0; mode='persistent'; await assert.rejects(w.AISEARCH_BAIDU.convertPoints([[2,2]]),e=>e.code==='invalid_result_coordinate'); assert.equal(calls,2);
  calls=0; mode='obsolete';let pending=w.AISEARCH_BAIDU.convertPoints([[3,2]],()=>valid);
- await new Promise(setImmediate); firstResult(); valid=false;
+ await new Promise(r=>setTimeout(r,1300)); firstResult(); valid=false;
  await assert.rejects(pending); assert.equal(calls,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
@@ -140,7 +140,9 @@ const w={BMap:{Point:function(lng,lat){this.lng=lng;this.lat=lat},Convertor:func
  this.translate=(points,_f,_t,cb)=>{calls.push(points.map(p=>p.lng));
  cb({status:0,points:points.map(p=>({lng:p.lng+0.1,lat:p.lat+0.1}))});};
 }}};
-const c={window:w,setTimeout,clearTimeout,Number,Promise,Array,Math,Map};vm.createContext(c);
+let now=10000;
+const fakeSetTimeout=(fn,ms)=>ms>=10000 ? setTimeout(fn,ms) : setTimeout(()=>{now+=ms;fn()},0);
+const c={window:w,setTimeout:fakeSetTimeout,clearTimeout,Number,Promise,Array,Math,Map,Date:{now:()=>now}};vm.createContext(c);
 vm.runInContext(fs.readFileSync('src/photo_search/web/map-config.js','utf8'),c);
 (async()=>{
  await w.AISEARCH_BAIDU.convertPoints([[1,2],[2,2]]);

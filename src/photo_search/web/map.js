@@ -325,7 +325,7 @@
   function refresh() {
     clearPhotoHover();
     cellPaging = null; clusterPaging = null;
-    if (engine) engine.clear();
+    if (engine) engine.invalidate();
     var id = ++sequence, b = extent();
     $("grid-title").textContent = "正在同步照片列表…";
     $("more").disabled = false;
@@ -374,7 +374,7 @@
   }
   function schedule() {
     clearPhotoHover();
-    sequence++; if (engine) engine.clear(); clearTimeout(timer); clusterPaging = null; cellPaging = null; cursor = null;
+    sequence++; if (engine) engine.invalidate(); clearTimeout(timer); clusterPaging = null; cellPaging = null; cursor = null;
     $("more").hidden = true; $("more").disabled = false;
     timer = setTimeout(refresh, 250);
   }
