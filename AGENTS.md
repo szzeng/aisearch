@@ -1,5 +1,7 @@
 # Repository guidance
 
+- Prefer CLI for tasks it can reliably complete to reduce token use; retain required browser-based UI acceptance.
+
 - For an implementation task, first read `docs/development-status.md` and the current task card named there.
 - Read only the sections of `个人图片搜索系统_V3.0_开发主架构.md` and `个人图片搜索系统_V3.1_Codex_DeepSeek_开发执行策略.md` listed by that task card, plus the directly related implementation, interfaces, and tests.
 - Read both current architecture/strategy documents in full only for initial architecture alignment, a missing or repository-inconsistent task card, an architecture-wide or cross-module protocol/data-semantics decision, or an explicit architecture audit. Starting another subtask or phase does not by itself require a full reread; read the relevant phase sections instead.

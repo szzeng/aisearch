@@ -1,3 +1,6 @@
+## Current task: P4-MAP-SCREEN-CLUSTER-A（2026-12-03）
+
+**BLOCKED / SDK PROJECTION PRECONDITION**：真实百度 SDK 静止视图投影点目测接近标记中心，缩放后探针点偏移且可能过期；同步位置、锚点及 2 CSS px 误差尚未验证，隔离测试 AK 已清除。按任务停止条件未修改产品代码；需完善同步前置探针后继续。[任务卡](tasks/P4-MAP-SCREEN-CLUSTER-A.md) · [报告](reports/P4-MAP-SCREEN-CLUSTER-A.md)。
 ## Current task: P4-MAP-VIEWPORT-MEMBERSHIP-A（2026-12-03）
 
 **NO-GO / 设计阶段停止**：当前 0.1° 候选完整性及全局 WGS84 模式下 SDK 投影语义未证明；现有网格统计、游标仅绑定候选集合，密集边界资源未有可靠方案。未修改产品代码；SDK 合成探针、浏览器和独立 DS-H 审查均待验。[任务卡](tasks/P4-MAP-VIEWPORT-MEMBERSHIP-A.md) · [设计报告](reports/P4-MAP-VIEWPORT-MEMBERSHIP-A.md)。
