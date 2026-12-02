@@ -585,7 +585,7 @@ def _map_points(
                 {
                     "type": "Feature",
                     "geometry": {"type": "Point", "coordinates": [float(r[1]), float(r[2])]},
-                    "properties": {"asset_id": int(r[0])},
+                    "properties": {"asset_id": int(r[0]), "cover_asset_id": int(r[0])},
                 }
                 for r in rows
             ]
@@ -619,6 +619,7 @@ def _map_points(
                 "properties": {
                     "cell_id": f"{'w:' if grid else ''}{int(r[0])}:{int(r[1])}",
                     "asset_count": int(r[2]),
+                    "cover_asset_id": int(r[7]),
                     "cell_bounds": {
                         "west": float(r[3]),
                         "east": float(r[4]),

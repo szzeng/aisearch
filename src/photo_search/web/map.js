@@ -6,6 +6,7 @@
   var orderMode = "asset_id_desc";
   var assetMode = true, sourceMode = null, summaryTotal = 0, gridAssets = [];
   var restoreState = null, clusterPaging = null, cellPaging = null, focusIntent = null;
+  var cellPageFlight = null, gridScope = null;
   var runtimeConfig = null, basemapLayer = "normal", settingsDialog = null, clearArmed = false;
   var hoverMarker = null, hoverMarkerElement = null, mouseHoverOwner = null, focusHoverOwner = null;
   var keyboardFocusMode = false, hoverEventsBound = false, highlightedOwner = null;
@@ -14,7 +15,7 @@
   function req(url) {
     return fetch(url, { credentials: "same-origin" }).then(function (r) {
       return r.json().then(function (x) {
-        if (!r.ok) throw new Error(x.message || x.detail || "请求失败");
+        if (!r.ok) { var error = new Error(x.message || x.detail || "请求失败"); error.status = r.status; throw error; }
         return x;
       });
     });
@@ -305,7 +306,10 @@
   }
   function drawGrid(data, reset) {
     var box = $("grid");
-    if (reset) { clearPhotoHover(); box.textContent = ""; gridAssets = []; gridNodes.clear(); gridStart = -1; gridEnd = -1; }
+    if (reset) {
+      clearPhotoHover(); box.textContent = ""; gridAssets = []; gridNodes.clear(); gridStart = -1; gridEnd = -1;
+      gridScope = { selection: cellPaging, bbox: bbox, seq: sequence, version: version, order: orderMode, total: data.total };
+    }
     (data.assets || []).forEach(function (a) {
       gridAssets.push({ asset_id: a.asset_id, longitude: a.longitude, latitude: a.latitude, thumbnail: a.thumbnail,
         capture_time: a.capture_time && a.capture_time.taken_at ? { taken_at: a.capture_time.taken_at } : null });
@@ -319,6 +323,21 @@
   }
   function current(id, expectedVersion) {
     return id === sequence && (expectedVersion === null || expectedVersion === undefined || version === expectedVersion);
+  }
+  function validGridScope(scope) {
+    return Boolean(scope && gridScope === scope && cellPaging === scope.selection && bbox === scope.bbox &&
+      orderMode === scope.order && current(scope.seq, scope.version));
+  }
+  function requestCellPage(scope, next) {
+    if (cellPageFlight && cellPageFlight.scope === scope && cellPageFlight.cursor === next) return cellPageFlight.promise;
+    var q = params(scope.bbox); q.set("limit", PAGE); q.set("cursor", next);
+    if (scope.selection) { q.set("cell_id", scope.selection.id); q.set("grid_zoom", scope.selection.zoom); }
+    else if (scope.order === "capture_time_desc") q.set("order", scope.order);
+    var flight = { scope: scope, cursor: next, promise: req(API + "/assets?" + q.toString()) };
+    cellPageFlight = flight;
+    flight.promise.then(function () { if (cellPageFlight === flight) cellPageFlight = null; },
+      function () { if (cellPageFlight === flight) cellPageFlight = null; });
+    return flight.promise;
   }
   function fallbackGrid(id, b) {
     var target = b || null;
@@ -339,7 +358,7 @@
   function fetchSnapshot(id, b, attempt) {
     var assetUrl = endpoint("/assets", b) + (b ? "&" : "?") + "limit=" + PAGE;
     if (orderMode === "capture_time_desc") assetUrl += "&order=" + encodeURIComponent(orderMode);
-    var canCheckSavedCursor = restoreState && restoreState.order === "capture_time_desc" &&
+    var canCheckSavedCursor = restoreState && orderMode === "capture_time_desc" && restoreState.order === "capture_time_desc" &&
       restoreState.cursor && sameBounds(restoreState.bbox, b);
     var cursorCheck = Promise.resolve(true);
     if (canCheckSavedCursor) {
@@ -359,7 +378,8 @@
       version = points.member_version; assetMode = points.mode === "photos";
       features = points.features || []; cursor = assets.next_cursor;
       var restoreView = restoreState && restoreState.viewOnly && restoreState.version === version;
-      var canRestore = restoreState && restoreState.version === version && sameBounds(restoreState.bbox, b);
+      var canRestore = restoreState && restoreState.version === version &&
+        (restoreState.order || "asset_id_desc") === orderMode && sameBounds(restoreState.bbox, b);
       if (canRestore && restoreState.order === "capture_time_desc") {
         canRestore = cursorIsCurrent && (restoreState.cursor || sameCaptureAssets(restoreState.assets, assets.assets));
       }
@@ -368,7 +388,7 @@
         window.scrollTo(0, Number(restoreState.scroll) || 0);
         restoreState = null;
       } else if (canRestore) {
-        drawGrid({ assets: restoreState.assets || [], next_cursor: restoreState.cursor }, true);
+        drawGrid({ assets: restoreState.assets || [], next_cursor: restoreState.cursor, total: assets.total }, true);
         window.scrollTo(0, restoreState.scroll || 0); restoreState = null;
       } else {
         restoreState = null;
@@ -401,8 +421,9 @@
     cellPaging = null; clusterPaging = null;
     if (engine) engine.invalidate();
     var id = ++sequence, b = extent();
+    cursor = null; $("more").hidden = true;
     $("grid-title").textContent = "正在同步照片列表…";
-    $("more").disabled = false;
+    $("more").disabled = true;
     fetchSnapshot(id, b, 0).catch(function () {
       if (id !== sequence) return;
       $("notice").textContent = "地图底图暂不可用，仍可通过照片列表浏览。";
@@ -412,11 +433,56 @@
   function openAsset(id) {
     clearPhotoHover();
     if (window.AIPhotoInfo) {
-      window.AIPhotoInfo.open(id, { title: "查看地图照片", alt: "地图照片 #" + id, returnFocus: document.activeElement,
+      var scope = gridScope, selection = cellPaging, preview = { handle: null, assetId: String(id), moving: false, alive: true, serial: 0, invalid: false, message: "" };
+      function position() { return gridAssets.findIndex(function (asset) { return String(asset.asset_id) === preview.assetId; }); }
+      function valid() { return preview.alive && preview.handle && preview.handle.dialog.open && !preview.invalid &&
+        validGridScope(scope); }
+      function updateNavigation() {
+        if (!preview.handle || !scope) return;
+        var index = position(), enabled = valid() && index >= 0 && !preview.moving;
+        preview.handle.setPosition((index >= 0 ? "第 " + (index + 1) + " / " + scope.total + " 张" : "") + (preview.message ? " · " + preview.message : ""));
+        preview.handle.setNavigationEnabled(enabled && index > 0, enabled && (index + 1 < gridAssets.length || Boolean(cursor)));
+      }
+      async function movePreview(step) {
+        if (!valid() || preview.moving) return;
+        var index = position(), target = index + step, serial = preview.serial;
+        if (index < 0 || target < 0) return;
+        preview.moving = true; updateNavigation();
+        try {
+          if (target >= gridAssets.length && cursor) {
+            var next = cursor;
+            var result = await requestCellPage(scope, next);
+            if (serial !== preview.serial || !valid()) return;
+            if (result.member_version !== scope.version || result.total !== scope.total) {
+              preview.invalid = true; preview.message = "照片列表已变化，请关闭后重新选择"; return;
+            }
+            if (cursor === next) drawGrid(result, false);
+          }
+          if (serial !== preview.serial || !valid()) return;
+          var asset = gridAssets[target];
+          if (asset) { preview.message = ""; preview.handle.setAsset(asset.asset_id); }
+        } catch (error) {
+          if (serial === preview.serial && valid()) {
+            if (error && error.status === 422) { preview.invalid = true; preview.message = "照片列表已变化，请关闭后重新选择"; }
+            else preview.message = "加载失败，请点下一张重试";
+          }
+        } finally {
+          if (serial === preview.serial) { preview.moving = false; updateNavigation(); }
+        }
+      }
+      var options = { title: "查看地图照片", alt: "地图照片", returnFocus: document.activeElement,
         onOpenFullDetails: function (assetId) {
           saveMapReturnSnapshot();
           window.AIPhotoInfo.navigateToDetails(assetId, "map");
-        } });
+        } };
+      if (scope && scope.bbox && !clusterPaging && gridAssets.some(function (asset) { return String(asset.asset_id) === String(id); })) {
+        options.navigation = { previous: function () { movePreview(-1); }, next: function () { movePreview(1); } };
+        options.onAssetChange = function (assetId, handle) {
+          preview.handle = handle; preview.assetId = String(assetId); preview.alive = true; updateNavigation();
+        };
+        options.onClose = function () { preview.alive = false; preview.serial++; preview.moving = false; };
+      }
+      preview.handle = window.AIPhotoInfo.open(id, options); updateNavigation();
       return;
     }
     location.href = "/#/asset/" + encodeURIComponent(id);
@@ -477,19 +543,23 @@
   }
   function loadMore() {
     if (clusterPaging) { loadClusterLeaves(); return; }
-    if (!cursor) return;
-    var id = sequence, expected = version, b = bbox, next = cursor;
+    if (!cursor || !validGridScope(gridScope)) return;
+    var id = sequence, expected = version, b = bbox, next = cursor, selection = cellPaging, scope = gridScope;
     $("more").disabled = true;
     var q = params(b); q.set("limit", PAGE); q.set("cursor", next);
-    if (cellPaging) { q.set("cell_id", cellPaging.id); q.set("grid_zoom", cellPaging.zoom); }
+    if (selection) { q.set("cell_id", selection.id); q.set("grid_zoom", selection.zoom); }
     else if (orderMode === "capture_time_desc") q.set("order", orderMode);
-    req(API + "/assets?" + q.toString()).then(function (x) {
-      if (!current(id, expected) || bbox !== b || cursor !== next) return;
+    (scope ? requestCellPage(scope, next) : req(API + "/assets?" + q.toString())).then(function (x) {
+      if (!current(id, expected) || bbox !== b || cursor !== next || cellPaging !== selection || !validGridScope(scope)) return;
       if (x.member_version !== expected) { refresh(); return; }
       drawGrid(x, false);
-    }).catch(function () {
-      if (!current(id, expected)) return;
-      $("more").disabled = false; refresh();
+    }).catch(function (error) {
+      if (!current(id, expected) || bbox !== b || cursor !== next || cellPaging !== selection || !validGridScope(scope)) return;
+      $("more").disabled = false;
+      if (error && error.status === 422) {
+        $("more").disabled = true;
+        $("notice").textContent = selection ? "聚合照片已变化，请重新选择聚合。" : "照片列表已变化，请刷新地图。";
+      } else $("notice").textContent = "照片加载失败，请重试。";
     });
   }
   function fallback(id) {

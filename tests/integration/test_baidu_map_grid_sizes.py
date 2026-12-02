@@ -50,6 +50,9 @@ def test_forced_grid_keeps_members_and_default_contract(api_env, size):
                 break
             cell_params["cursor"] = members["next_cursor"]
         assert len(member_ids) == len(set(member_ids)) == cell["asset_count"]
+        assert cell["cover_asset_id"] == min(member_ids)
+        if standard["mode"] == "photos":
+            assert all(f["properties"]["cover_asset_id"] == f["properties"]["asset_id"] for f in standard["features"])
         if size == 5001:
             assert len(member_ids) > 48
         page = (await client.get("/api/v1/map/assets", params={**bounds, "limit": 48})).json()

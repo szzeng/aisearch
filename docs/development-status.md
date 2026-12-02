@@ -1,3 +1,7 @@
+## Current task: P4-MAP-THUMBNAIL-MARKERS-A（2026-12-02）
+
+**IMPLEMENTED / ACCEPTANCE PARTIAL**。真实 SDK 图标重绘前置探针通过；封面字段、最多 1000 封面/4 并发/128 图片缓存已实现，定向 JUnit 18/18；隔离浏览器观察聚合封面、成员点击、预览返回及放大后缓存封面。无圆点占位已实施，独立 Sol High 复核通过，JUnit 18/18；聚合预览前后翻页及跨页已实现，独立 Sol High 复看通过、JUnit 15/15，修复后界面待用户验；地图候选范围与实际视野不一致待独立设计；窄屏点击、缩小后重新聚合及大量冷图开销待验。[任务卡](tasks/P4-MAP-THUMBNAIL-MARKERS-A.md) · [报告](reports/P4-MAP-THUMBNAIL-MARKERS-A.md)。
+
 ## Current task: P4-SQL-BOUNDED-RESULTS-A（2026-12-02）
 
 第四项部分实现：缺失 reconciliation 有界样本及 profile 流式读取；定向 40/40、增补 7/7、扫描链路 63/63；50,000 条合成内存诊断及 artifact 文件故障组合 33/33 已记录，独立 Sol High 复核通过；完整并发故障仍待验。[任务卡](tasks/P4-SQL-BOUNDED-RESULTS-A.md) · [报告](reports/P4-SQL-BOUNDED-RESULTS-A.md)。

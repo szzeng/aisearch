@@ -51,7 +51,8 @@ def test_return_snapshots_validate_map_bbox_and_search_revisions() -> None:
     web = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web"
     map_source = (web / "map.js").read_text(encoding="utf-8")
     search_source = (web / "search.js").read_text(encoding="utf-8")
-    assert "restoreState.version === version && sameBounds(restoreState.bbox, b)" in map_source
+    assert "restoreState.version === version &&" in map_source
+    assert '(restoreState.order || "asset_id_desc") === orderMode && sameBounds(restoreState.bbox, b)' in map_source
     assert "sameCaptureAssets(restoreState.assets, assets.assets)" in map_source
     assert '"&order=capture_time_desc&cursor=" + encodeURIComponent(restoreState.cursor)' in map_source
     assert '"/search/sessions/" + encodeURIComponent(saved.search_session_id) + "/time?limit=1"' in search_source

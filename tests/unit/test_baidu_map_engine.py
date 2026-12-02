@@ -15,7 +15,7 @@ let pending=[], layer, selected;
 function PointLayer(opts){this.opts=opts;this.clearData=()=>{this.data=null};this.setData=x=>{this.data=x};
   this.addEventListener=(name,fn)=>{this.click=fn};layer=this;}
 function FakeMap(){this.addLayer=()=>{};this.getBounds=()=>({getSouthWest:()=>({lng:179.8,lat:10}),getNorthEast:()=>({lng:-179.8,lat:20})})}
-const w={BMap:{Map:FakeMap,PointLayer},AISEARCH_BAIDU:{convertPoints:(p,valid)=>new Promise(resolve=>pending.push({p,valid,resolve}))}};
+const w={BMap:{Map:FakeMap,PointLayer},setTimeout:fn=>fn(),AISEARCH_BAIDU:{convertPoints:(p,valid)=>new Promise(resolve=>pending.push({p,valid,resolve}))}};
 const c={window:w,Map,Number,Math,Promise,document:{createElement:()=>({getContext:()=>({beginPath(){},arc(){},fill(){},stroke(){},fillText(){}})})}};vm.createContext(c);
 vm.runInContext(fs.readFileSync('src/photo_search/web/baidu-map-engine.js','utf8'),c);
 (async()=>{let e=w.AISEARCH_BAIDU_ENGINE.create('map',p=>selected=p);
@@ -31,7 +31,7 @@ vm.runInContext(fs.readFileSync('src/photo_search/web/baidu-map-engine.js','utf8
   let second=e.setData({features:[feature(2)]});
   assert(!pending[0].valid() && pending[1].valid()); pending[1].resolve([[1,2]]); assert(await second);
   pending[0].resolve([[1,2]]); assert.strictEqual(await first,false);
-  assert.strictEqual(layer.data.features[0].properties.asset_id,2); layer.click({value:{properties:{asset_id:2}}});
+  assert.strictEqual(layer.data.features[0].properties.asset_id,2); layer.click({value:{properties:layer.data.features[0].properties}});
   assert.strictEqual(selected.asset_id,2); e.clear(); assert.strictEqual(layer.data,null);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
