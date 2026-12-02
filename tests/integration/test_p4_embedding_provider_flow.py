@@ -790,6 +790,103 @@ def test_selection_precondition_rejects_offline_asset_restored_after_preparation
         service.close()
 
 
+@pytest.mark.parametrize("mutation", ["catalog", "artifact"])
+def test_selection_concurrent_change_refuses_then_recovers(tmp_path: Path, mutation: str) -> None:
+    import sqlite3
+
+    env = FlowEnv.build(tmp_path, photos=2)
+    service = env.service()
+    try:
+        clip_spec = semantic.semantic_spec(CLIP_MANIFEST, {})
+        build_space(service, provider="clip", adapter=StubAdapter(clip_spec))
+        old_profile = profile_module.active_profile(service.catalog).profile_id
+        qwen_spec = semantic.semantic_spec(QWEN_MANIFEST, {})
+        candidate = build_space(service, provider="qwen", adapter=StubAdapter(qwen_spec, pytorch=True))
+        profile_id = str(candidate["profile"]["profile_id"])
+        stored = profile_module.load_profile(service.catalog, profile_id)
+        prepared, lance = prepare_selection(service.catalog, stored)
+        selection_module.require_selection_ready(prepared, lance=lance)
+        with sqlite3.connect(service.catalog.db_path) as other:
+            if mutation == "catalog":
+                other.execute("UPDATE file_locations SET availability='MISSING' WHERE location_id = "
+                              "(SELECT MIN(location_id) FROM file_locations)")
+            else:
+                other.execute("UPDATE artifacts SET lifecycle_state='PENDING' WHERE artifact_id = "
+                              "(SELECT artifact_id FROM index_entries WHERE generation_id=? LIMIT 1)",
+                              (prepared.generation_id,))
+        with pytest.raises(CatalogError) as refused:
+            profile_module.activate_profile(
+                service.catalog, profile_id=profile_id,
+                precondition=selection_module.selection_precondition(prepared, lance=lance),
+            )
+        assert refused.value.details["reason"] in {
+            "CATALOG_CHANGED_IN_TRANSACTION", "COVERAGE_CHANGED_IN_TRANSACTION"
+        }
+        assert profile_module.active_profile(service.catalog).profile_id == old_profile
+        with sqlite3.connect(service.catalog.db_path) as other:
+            if mutation == "catalog":
+                other.execute("UPDATE file_locations SET availability='PRESENT' WHERE location_id = "
+                              "(SELECT MIN(location_id) FROM file_locations)")
+            else:
+                other.execute("UPDATE artifacts SET lifecycle_state='PUBLISHED' WHERE artifact_id = "
+                              "(SELECT artifact_id FROM index_entries WHERE generation_id=? LIMIT 1)",
+                              (prepared.generation_id,))
+        fresh, fresh_lance = prepare_selection(service.catalog, stored)
+        selection_module.require_selection_ready(fresh, lance=fresh_lance)
+        before_flags = [tuple(row) for row in service.catalog.read_all(
+            "SELECT generation_id, is_active FROM index_generations ORDER BY generation_id"
+        )]
+
+        def fail_before_commit(_connection):
+            raise RuntimeError("injected activation failure")
+
+        with pytest.raises(RuntimeError, match="injected activation failure"):
+            profile_module.activate_profile(
+                service.catalog, profile_id=profile_id, activation_hook=fail_before_commit,
+                precondition=selection_module.selection_precondition(fresh, lance=fresh_lance),
+            )
+        assert profile_module.active_profile(service.catalog).profile_id == old_profile
+        assert [tuple(row) for row in service.catalog.read_all(
+            "SELECT generation_id, is_active FROM index_generations ORDER BY generation_id"
+        )] == before_flags
+        profile_module.activate_profile(
+            service.catalog, profile_id=profile_id,
+            precondition=selection_module.selection_precondition(fresh, lance=fresh_lance),
+        )
+        assert profile_module.active_profile(service.catalog).profile_id == profile_id
+    finally:
+        service.close()
+
+
+def test_selection_preparation_refuses_concurrent_database_commit(tmp_path: Path, monkeypatch) -> None:
+    import sqlite3
+
+    env = FlowEnv.build(tmp_path, photos=2)
+    service = env.service()
+    try:
+        spec = semantic.semantic_spec(CLIP_MANIFEST, {})
+        built = build_space(service, provider="clip", adapter=StubAdapter(spec))
+        stored = profile_module.load_profile(service.catalog, str(built["profile"]["profile_id"]))
+        original_eligibility = semantic.image_eligibility
+        writes = []
+
+        def eligibility_with_write(path):
+            if not writes:
+                writes.append(True)
+                with sqlite3.connect(service.catalog.db_path) as other:
+                    other.execute("UPDATE source_roots SET display_name=display_name || ' revised'")
+            return original_eligibility(path)
+
+        monkeypatch.setattr(semantic, "image_eligibility", eligibility_with_write)
+        with pytest.raises(CatalogError) as refused:
+            prepare_selection(service.catalog, stored)
+        assert refused.value.details["reason"] == "CATALOG_CHANGED_DURING_PREPARATION"
+        report, lance = prepare_selection(service.catalog, stored)
+        selection_module.require_selection_ready(report, lance=lance)
+    finally:
+        service.close()
+
+
 def test_stopped_cli_rechecks_and_activates_candidate_with_offline_assets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

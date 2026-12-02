@@ -4,7 +4,7 @@
 
 ## Current task: P4-SQL-BOUNDED-RESULTS-A（2026-12-02）
 
-第四项部分实现：缺失 reconciliation 有界样本及 profile 流式读取；定向 40/40、增补 7/7、扫描链路 63/63；50,000 条合成内存诊断及 artifact 文件故障组合 33/33 已记录，独立 Sol High 复核通过；完整并发故障仍待验。[任务卡](tasks/P4-SQL-BOUNDED-RESULTS-A.md) · [报告](reports/P4-SQL-BOUNDED-RESULTS-A.md)。
+**SCOPED PASS（2026-12-03）**：缺失 reconciliation 和 profile 有界检查已完成；事务异常清理、文件检查分页与并发拒绝已补齐，受影响组合 116/116，独立 Sol High 复核及复看通过。真实磁盘及持续写入下的重试频率未量化。[任务卡](tasks/P4-SQL-BOUNDED-RESULTS-A.md) · [报告](reports/P4-SQL-BOUNDED-RESULTS-A.md)。
 
 ## Current task: P4-FACE-ASSOCIATION-HOTPATH-A（2026-12-02）
 

@@ -615,8 +615,10 @@ def reconcile_missing_detail(
     started = not connection.in_transaction
     if started:
         connection.execute("BEGIN IMMEDIATE")
-    connection.execute("SAVEPOINT reconcile_missing_detail")
+    savepoint = False
     try:
+        connection.execute("SAVEPOINT reconcile_missing_detail")
+        savepoint = True
         count = int(connection.execute(
             "SELECT COUNT(*) FROM file_locations WHERE " + predicate, params
         ).fetchone()[0])
@@ -630,14 +632,20 @@ def reconcile_missing_detail(
         if changed != count:
             raise RuntimeError("missing reconciliation count changed inside the transaction")
         connection.execute("RELEASE SAVEPOINT reconcile_missing_detail")
+        savepoint = False
+        if started and (connection.autocommit is True or connection.isolation_level is None):
+            connection.execute("COMMIT")
     except BaseException:
-        connection.execute("ROLLBACK TO SAVEPOINT reconcile_missing_detail")
-        connection.execute("RELEASE SAVEPOINT reconcile_missing_detail")
-        if started:
-            connection.rollback()
+        if connection.in_transaction:
+            if savepoint:
+                try:
+                    connection.execute("ROLLBACK TO SAVEPOINT reconcile_missing_detail")
+                    connection.execute("RELEASE SAVEPOINT reconcile_missing_detail")
+                except sqlite3.Error:
+                    pass  # Preserve the original failure if SQLite already removed the savepoint.
+            if started:
+                connection.execute("ROLLBACK")
         raise
-    if started and connection.isolation_level is None:
-        connection.commit()
     return {"count": count, "asset_ids": [int(row["asset_id"]) for row in sample[:limit]],
             "truncated": len(sample) > limit}
 

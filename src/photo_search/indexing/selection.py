@@ -61,6 +61,7 @@ MISSING_SAMPLE_LIMIT = 20
 #: checked for existence. A 0-16 MiB embedding file is cheap to read; the bound keeps the
 #: selection predictable on a large library.
 FULL_ARTIFACT_VERIFY_MAX = 20_000
+IO_PAGE_SIZE = 128
 
 #: Every current asset with a readable location, with the content revision that is current now.
 _SEARCHABLE_SQL = (
@@ -253,23 +254,26 @@ def indexable_assets(
     from photo_search.indexing import semantic
 
     connection = _connection_of(target)
-    rows = iter(connection.execute(_SEARCHABLE_SQL))
-    row = next(rows, None)
     indexable: list[int] = []
     labels: dict[str, int] = {}
-    for asset_id in requirements.asset_ids:
-        while row is not None and int(_value(row, "asset_id", 0)) < int(asset_id):
-            row = next(rows, None)
-        if row is None or int(_value(row, "asset_id", 0)) != int(asset_id):
-            labels["NO_PRESENT_LOCATION"] = labels.get("NO_PRESENT_LOCATION", 0) + 1
-            continue
-        path = Path(str(_value(row, "root_path", 3))) / str(_value(row, "relative_path", 2))
-        is_image, label = semantic.image_eligibility(path)
-        if is_image:
-            indexable.append(int(asset_id))
-        else:
-            labels[str(label)] = labels.get(str(label), 0) + 1
-        row = next(rows, None)
+    sql = _SEARCHABLE_SQL.replace(
+        " ORDER BY a.asset_id", " AND a.asset_id IN (SELECT value FROM json_each(?)) ORDER BY a.asset_id"
+    )
+    for start in range(0, len(requirements.asset_ids), IO_PAGE_SIZE):
+        ids = requirements.asset_ids[start:start + IO_PAGE_SIZE]
+        rows = {int(_value(row, "asset_id", 0)): row
+                for row in connection.execute(sql, (json.dumps(ids),)).fetchall()}
+        for asset_id in ids:
+            row = rows.get(int(asset_id))
+            if row is None:
+                labels["NO_PRESENT_LOCATION"] = labels.get("NO_PRESENT_LOCATION", 0) + 1
+                continue
+            path = Path(str(_value(row, "root_path", 3))) / str(_value(row, "relative_path", 2))
+            is_image, label = semantic.image_eligibility(path)
+            if is_image:
+                indexable.append(int(asset_id))
+            else:
+                labels[str(label)] = labels.get(str(label), 0) + 1
     return tuple(indexable), labels
 
 
@@ -374,24 +378,32 @@ def verify_artifacts(
     being counted as coverage.
     """
     connection = _connection_of(target)
-    rows = connection.execute(_CONFIRMED_ENTRIES_SQL, (str(space_id), str(generation_id)))
     unreadable: list[str] = []
-    for index, row in enumerate(rows):
-        artifact_id = str(_value(row, "artifact_id", 0))
-        if index >= int(max_verified) and not verify_bytes:
+    sql = _CONFIRMED_ENTRIES_SQL.replace(
+        " ORDER BY e.asset_id", " AND e.asset_id > ? ORDER BY e.asset_id LIMIT ?"
+    )
+    last_id = -1
+    index = 0
+    while True:
+        rows = connection.execute(sql, (str(space_id), str(generation_id), last_id, IO_PAGE_SIZE)).fetchall()
+        if not rows:
             break
-        try:
-            if verify_bytes and index < int(max_verified):
-                store.read(row)
-            else:
-                path = store.resolve_uri(str(_value(row, "storage_uri", 1)))
-                if (
-                    not Path(path).is_file()
-                    or int(_value(row, "byte_size", 2)) != Path(path).stat().st_size
-                ):
-                    unreadable.append(artifact_id)
-        except Exception:  # noqa: BLE001 - an unreadable artifact is data, not a crash
-            unreadable.append(artifact_id)
+        for row in rows:
+            last_id = int(_value(row, "asset_id", 0))
+            if index >= int(max_verified) and not verify_bytes:
+                return tuple(unreadable)
+            artifact_id = str(_value(row, "artifact_id", 1))
+            try:
+                if verify_bytes and index < int(max_verified):
+                    store.read(row)
+                else:
+                    path = store.resolve_uri(str(_value(row, "storage_uri", 2)))
+                    if (not Path(path).is_file()
+                            or int(_value(row, "byte_size", 3)) != Path(path).stat().st_size):
+                        unreadable.append(artifact_id)
+            except Exception:  # noqa: BLE001 - an unreadable artifact is data, not a crash
+                unreadable.append(artifact_id)
+            index += 1
     return tuple(unreadable)
 
 
@@ -590,6 +602,8 @@ def selection_report(
     verify_artifact_bytes: bool = True,
 ) -> tuple[CoverageReport, dict[str, Any]]:
     """Prepare (outside any transaction) the coverage and health facts of one candidate."""
+    connection = _connection_of(target)
+    version = int(connection.execute("PRAGMA data_version").fetchone()[0])
     requirements = catalog_requirements(target)
     required_ids, out_of_scope = indexable_assets(target, requirements)
     report = coverage_report(
@@ -618,6 +632,12 @@ def selection_report(
             space_id=str(space_id),
             dimension=int(report.dimension),
             expected_rows=int(report.confirmed_entries),
+        )
+    if int(connection.execute("PRAGMA data_version").fetchone()[0]) != version:
+        raise CatalogError(
+            SELECTION_COVERAGE_INCOMPLETE,
+            "the catalog changed while selection was being validated; retry the check",
+            details={"reason": "CATALOG_CHANGED_DURING_PREPARATION", "generation_id": str(generation_id)},
         )
     return report, lance
 
