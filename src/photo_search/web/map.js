@@ -226,7 +226,7 @@
     button.textContent = "查看照片"; button.className = "map-photo-action"; button.onclick = function () { openAsset(a.asset_id); };
     imageButton.type = "button"; imageButton.className = "map-photo-open"; imageButton.setAttribute("aria-label", "查看照片 " + a.asset_id); imageButton.onclick = button.onclick; imageButton.appendChild(img);
     tile.appendChild(imageButton); tile.appendChild(button);
-    if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(a.asset_id));
+    if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(a.asset_id, { focusablePending: true }));
     var date = document.createElement("small");
     date.textContent = a.capture_time && a.capture_time.taken_at ? String(a.capture_time.taken_at).replace("T", " ") : "";
     tile.appendChild(date);
@@ -293,8 +293,10 @@
     renderGrid();
     var target = gridNodes.get(next);
     if (target) {
-      var focus = event.shiftKey ? target.querySelector(".favorite-star:not(:disabled)") || target.querySelector(".map-photo-action") : target.querySelector(".map-photo-open");
+      var star = event.shiftKey && target.querySelector(".favorite-star");
+      var focus = event.shiftKey ? (star && !star.disabled ? star : target.querySelector(".map-photo-action")) : target.querySelector(".map-photo-open");
       if (focus) focus.focus();
+
     }
   }
   function scheduleGrid() {

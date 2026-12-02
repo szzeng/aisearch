@@ -33,6 +33,7 @@ class Node {
   remove() { if (this.parentNode) { const i = this.parentNode.children.indexOf(this); if (i >= 0) this.parentNode.children.splice(i, 1); this.parentNode = null; } }
   contains(node) { while (node) { if (node === this) return true; node = node.parentNode; } return false; }
   focus(options) { context.document.activeElement = this; this.focusOptions = options; }
+  get isConnected() { return this === section || Boolean(this.parentNode && this.parentNode.isConnected); }
   get nextSibling() { if (!this.parentNode) return null; return this.parentNode.children[this.parentNode.children.indexOf(this) + 1] || null; }
   getBoundingClientRect() { return {top: 0, bottom: 600, height: 200}; }
   get clientWidth() { return 600; }
@@ -97,6 +98,7 @@ for (let page = 0; page < 50; page++) {
   review.drawGrid({assets: Array.from({length:48}, (_, i) => ({asset_id:page*48+i+1, longitude:0, latitude:0})), next_cursor:'next'}, page === 0);
   if ([9,24,49].includes(page)) rows.push({page:page+1, tiles:grid.children.filter(n=>n.classList.contains('tile')).length});
 }
+const assetCount = review.state().gridAssets.length;
 const initial = review.state().gridNodes.get(0);
 context.document.activeElement = initial.children[0];
 scroll = 166400; review.renderGrid();
@@ -115,4 +117,4 @@ const oldFirst = review.state().gridNodes.get(low);
 let preventedBackward = false;
 review.moveGridFocus({key:'Tab', shiftKey:true, target:oldFirst.children[0], preventDefault(){preventedBackward=true;}});
 const backwardId = context.document.activeElement.parentNode.dataset.assetId;
-console.log(JSON.stringify({rows, removed, focusMigrated, bottom, top, forward: {prevented:preventedForward, from:high+1, to:Number(forwardId)}, backward:{prevented:preventedBackward, from:low+1,to:Number(backwardId)}, count:review.state().gridAssets.length}));
+console.log(JSON.stringify({rows, removed, focusMigrated, bottom, top, forward: {prevented:preventedForward, from:high+1, to:Number(forwardId)}, backward:{prevented:preventedBackward, from:low+1,to:Number(backwardId)}, count:assetCount}));

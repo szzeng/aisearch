@@ -133,7 +133,25 @@ async function boundedStatusBatchProbe() {
   assert.equal(root.children[1].attributes["aria-pressed"], "true");
 }
 
+async function focusablePendingProbe() {
+  const document = { cookie: "", createElement: (name) => new FakeNode(name) };
+  let rejectRead;
+  const {api} = loadHelper({document, fetch: () => new Promise((_resolve, reject) => { rejectRead = reject; })});
+  const root = new FakeRoot(document);
+  const button = api.PhotoFavorites.button(99, {focusablePending:true});
+  const ordinary = api.PhotoFavorites.button(98);
+  assert.equal(button.disabled, false);
+  assert.equal(ordinary.disabled, true);
+  root.appendChild(button); api.PhotoFavorites.mount(root);
+  assert.equal(button.favoriteState, null);
+  rejectRead(new Error('synthetic failure'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(button.disabled, false);
+  assert.match(button.attributes['aria-label'], /失败/);
+}
+
 (async () => {
+  await focusablePendingProbe();
   await selectionLimitProbe();
   await recycledLateStateProbe();
   await boundedStatusBatchProbe();

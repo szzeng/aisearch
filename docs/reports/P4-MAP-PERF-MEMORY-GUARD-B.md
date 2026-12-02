@@ -28,3 +28,21 @@
 `python -m pytest -q tests/unit/test_p4_map_virtual_grid.py tests/unit/test_p4_ui2_map_photo_hover.py tests/unit/test_p4_perf_map_paging.py tests/unit/test_p4_perf_map_grid.py tests/unit/test_p4_favorites_ux_b_ui.py tests/unit/test_baidu_map_engine.py tests/unit/test_baidu_conversion_scheduler.py tests/unit/test_baidu_map_tile_timeout.py tests/integration/test_p4_place_map_api.py tests/integration/test_baidu_map_grid_sizes.py tests/integration/test_p4_favorites_core.py tests/integration/test_p4_favorites_search.py --junitxml=test-results/P4-MAP-PERF-MEMORY-GUARD-B/affected.xml --basetemp=.pytest-tmp/map-memory-b-r2`：65 passed，退出 0。新增 Node 探针验证跨窗口双向焦点、回收与相邻顺序；Node 语法、Ruff、diff-check 通过。未跑全量：局部地图 UI 变化，依赖、schema 和协议未改变。
 
 独立复核未完成；根据卡面和仓库策略不能标 PASS。旧 A 卡的其他未验项不因本卡部分验证而关闭。未提交或推送。
+
+## 2026-12-02 简短收尾验证
+
+在提交 `56bfd2b`、原隔离环境下复用 2026-12-01 浏览器证据，未重新测量 Heap、图片解码资源或真实 SDK Marker。`python -m pytest -q tests/unit/test_p4_map_virtual_grid.py tests/unit/test_p4_ui2_map_photo_hover.py tests/unit/test_p4_favorites_ux_b_ui.py tests/unit/test_baidu_conversion_scheduler.py --junitxml=test-results/P4-MAP-PERF-MEMORY-GUARD-B/closeout-20261202.xml --basetemp=.pytest-tmp/map-memory-b-closeout`：14 passed，退出 0；地图与收藏 JS 语法和 diff-check 通过。未访问真实图库，未新增大规模测试或迁移。
+
+本轮为用户要求的简单测试，未进行独立复核；必需的 Heap、图片资源、真实 Marker 和独立复核仍 PENDING，整卡不标 PASS。先前 65/65 和本轮 14/14 分别为不同运行，不称为单次全量通过。
+
+## 2026-12-02 百度地图简短实测
+
+用户提供 AK，仅配置在隔离合成数据根；使用正常一次性会话在内置浏览器观察到百度底图、三个视野内合成照片、地图位置标记。键盘聚焦其中一张时观察到相应的地图悬停标记；该图收藏、取消收藏、预览与关闭返回可操作，预览中的 GPS 小地图可见。测试后通过隔离设置页清除 AK，未更改真实应用配置。此为单个视野、少量照片的 smoke；未覆盖聚合点击、快速鼠标移动与多视野对应准确性。JS Heap 与图片解码资源接口仍不可用，继续 PENDING。
+
+## 2026-12-02 Terra High 独立复核与修复
+
+Terra High 完整复核 A/B 指出 P2：反向跨窗口时新星标异步加载导致跳过收藏。首次尝试观察器延迟转移焦点，复审指出快速按键仍可跳过及迟到抢焦点，已撤销该方案。最终仅地图照片星标允许状态读取期间获得焦点；原 null 点击读取、in-flight 去重及失败重试沿用共享组件，其他页面默认禁用不变。隔离浏览器加载 4 页后，窗口首图 2230 Shift+Tab 到 2231 星标，再 Shift+Tab 到同图查看按钮；未注入慢网络。真实收藏组件 Node 探针覆盖加载态、普通默认和读取失败；定向地图、收藏与调度 JUnit `test-results/P4-MAP-PERF-MEMORY-GUARD-B/terra-fix-r3.xml` 26/26，退出 0；JS 语法、Ruff、diff-check 通过。
+
+Terra High 跟进复核确认原 P2 在代码层关闭、未发现新增 P0–P3；点击重试/去重及慢网络快速按键未直接补测。此审查不是 DS-H。聚合、Heap、解码资源及长期使用仍 PENDING，整卡不标 PASS。
+
+2026-12-02 用户明确接受本次 Terra High 独立完整受影响面复核代替原定 DS-H；复核模型仍如实标为 Terra High。Heap、离屏解码资源及聚合交互仍为未完成证据，不因审查替代而 PASS。

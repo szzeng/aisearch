@@ -1,6 +1,6 @@
 ## Current task: P4-MAP-PERF-MEMORY-GUARD-B（2026-12-01）
 
-**IMPLEMENTED / VALIDATION PENDING**。跨虚拟窗口键盘与 681–850px 页面滚动候选已修；隔离浏览器 10/25/50 页各 328 个 DOM、4 次往返 8 次收藏读取，日期与收藏部分验证；JUnit 65/65。JS Heap、离屏解码资源、真实 SDK Marker 和独立复核仍待完成。[任务卡](tasks/P4-MAP-PERF-MEMORY-GUARD-B.md) · [报告](reports/P4-MAP-PERF-MEMORY-GUARD-B.md)。
+**IMPLEMENTED / VALIDATION PENDING**。2026-12-02 简短定向复测 14/14；跨虚拟窗口键盘与 681–850px 页面滚动候选已修；隔离浏览器 10/25/50 页各 328 个 DOM、4 次往返 8 次收藏读取，日期与收藏部分验证；JUnit 65/65。隔离百度 SDK 底图、键盘标记和收藏/预览 smoke 通过；Terra High 发现反向导航 P2，修复后复审无新增 P0–P3、定向 26/26。用户接受 Terra High 代替 DS-H；JS Heap、离屏解码资源、聚合仍待完成。[任务卡](tasks/P4-MAP-PERF-MEMORY-GUARD-B.md) · [报告](reports/P4-MAP-PERF-MEMORY-GUARD-B.md)。
 
 ## Current task: P4-MAP-PERF-MEMORY-GUARD-A（2026-12-01）
 

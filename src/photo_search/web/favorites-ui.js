@@ -26,14 +26,15 @@
   }
   function paint(button, value, busy) {
     button.favoriteState = value;
-    button.disabled = Boolean(busy) || value === null;
+    button.disabled = Boolean(busy) || (value === null && !button.favoritePendingFocusable);
     button.innerHTML = starMarkup(value === true);
     button.setAttribute("aria-pressed", value === true ? "true" : "false");
     button.setAttribute("aria-label", value === null ? "正在读取收藏状态" : value ? "取消收藏" : "收藏这张照片");
     button.title = value === true ? "取消收藏" : "收藏这张照片";
   }
-  function favoriteButton(assetId) {
+  function favoriteButton(assetId, options) {
     var button = document.createElement("button");
+    button.favoritePendingFocusable = Boolean(options && options.focusablePending);
     button.type = "button"; button.className = "favorite-star"; button.dataset.assetId = String(assetId);
     button.dataset.favoriteId = String(assetId); button.setAttribute("aria-pressed", "false");
     paint(button, null, false);
