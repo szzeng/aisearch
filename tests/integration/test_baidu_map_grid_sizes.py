@@ -118,3 +118,49 @@ def test_world_grid_coarsening_preserves_weighted_centers():
     assert cells[0][2] == 4
     assert cells[0][8] / cells[0][2] == 0.5
     assert cells[0][9] / cells[0][2] == 0.5
+
+
+def test_thumbnail_grid_merges_nearby_points_and_keeps_members(api_env):
+    catalog = api_env.service.catalog
+    with catalog.write() as conn:
+        source = conn.execute(
+            "INSERT INTO source_roots(display_name,root_path,status) VALUES('synthetic','synthetic','ONLINE')"
+        ).lastrowid
+        ids = []
+        for index, lat in enumerate((22.0, 22.02)):
+            sha = f"{index + 1:064x}"
+            asset_id = conn.execute(
+                "INSERT INTO assets(sha256,byte_size,created_at,state) VALUES(?,1,1,'ACTIVE')", (sha,)
+            ).lastrowid
+            ids.append(asset_id)
+            conn.execute(
+                "INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) "
+                "VALUES(?,?,?,?,1,1,'PRESENT')", (source, f"{index}.jpg", f"{index}.jpg", asset_id),
+            )
+            conn.execute(
+                "INSERT INTO asset_geo_facts(asset_id,geo_fact_id,input_revision,fact_revision,status,source,"
+                "processor_id,raw_fields_checksum_sha256,raw_gps_json,latitude,longitude,datum_status,created_at,updated_at) "
+                "VALUES(?,?,?,1,'VALID','EXIF_GPS','geo-exif-gps@1',?,'{}',?,?,'WGS84',1,1)",
+                (asset_id, f"overlap-{asset_id}", sha, "a" * 64, lat, 113.0),
+            )
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        bounds = {"west": 112, "south": 21, "east": 114, "north": 23, "grid": "true"}
+        clustered = (await client.get("/api/v1/map/points", params={**bounds, "zoom": 10})).json()
+        assert clustered["total"] == 2 and clustered["grid_zoom"] == 11
+        assert len(clustered["features"]) == 1
+        cell = clustered["features"][0]["properties"]
+        assert cell["asset_count"] == 2 and cell["cover_asset_id"] == min(ids)
+        result = (await client.get("/api/v1/map/assets", params={**bounds, "cell_id": cell["cell_id"],
+                                                                "grid_zoom": cell["grid_zoom"], "limit": 1})).json()
+        assert result["total"] == 2 and result["next_cursor"]
+        following = (await client.get("/api/v1/map/assets", params={**bounds, "cell_id": cell["cell_id"],
+            "grid_zoom": cell["grid_zoom"], "limit": 1, "cursor": result["next_cursor"]})).json()
+        assert {result["assets"][0]["asset_id"], following["assets"][0]["asset_id"]} == set(ids)
+        expanded = (await client.get("/api/v1/map/points", params={**bounds, "zoom": 11})).json()
+        assert len(expanded["features"]) == 2
+        ordinary = (await client.get("/api/v1/map/points", params={"west":112,"south":21,"east":114,"north":23,"zoom":10})).json()
+        assert ordinary["mode"] == "photos" and len(ordinary["features"]) == 2
+
+    api_env.scenario(scenario)

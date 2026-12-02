@@ -46,3 +46,17 @@
 `uv --cache-dir .uv-cache run --no-sync pytest -q tests/unit/test_p4_map_cluster_preview.py tests/unit/test_baidu_cell_paging.py tests/unit/test_p4_ui2_map_photo_hover.py tests/unit/test_photo_view_info_ui.py tests/unit/test_p4_map_virtual_grid.py tests/integration/test_p4_place_map_api.py tests/integration/test_baidu_map_grid_sizes.py --basetemp=.pytest-tmp/P4-MAP-NEARBY-PREVIEW-r7 --junitxml=test-results/P4-MAP-NEARBY-PREVIEW-r7.xml`：25/25，退出 0；Node 语法、Ruff 和 diff-check 通过。r5 有两项失败：旧顺序游标仍被额外验证、静态断言未适应排序校验；修复并在 r6/r7 复跑通过。
 
 独立 Sol High 复核发现旧排序续页和旧快照恢复混入新排序问题，修复并对主要修复复看；审查代理因工作区额度限制中断，最终清理后的完整复核结论 PENDING。用户要求自行验证界面，最终浏览器验收 PENDING。未访问真实图库、未作规模性能保证。
+
+## 减少缩略图重叠
+
+用户反馈缩略图重叠较多。仅百度强制世界网格的级别由 zoom+2 调整为 zoom+1，每轴格宽加倍，使一部分相近标记提前聚合；默认照片及旧网格接口不变，成员查询仍以实际返回的 cell_id/grid_zoom、bbox 和版本确定。无新 SQL 或坐标转换。网格边界两侧仍可能重叠，最高级受原有 20 级上限约束，不能保证按屏幕像素碰撞聚合；真实视觉效果待用户自验。
+
+`uv --cache-dir .uv-cache run --no-sync pytest -q tests/integration/test_baidu_map_grid_sizes.py tests/integration/test_p4_place_map_api.py tests/unit/test_baidu_cell_paging.py tests/unit/test_p4_map_cluster_preview.py tests/unit/test_baidu_map_engine.py tests/unit/test_p4_map_thumbnail_markers.py --basetemp=.pytest-tmp/P4-MAP-THUMBNAIL-OVERLAP --junitxml=test-results/P4-MAP-THUMBNAIL-OVERLAP.xml`：17/17，退出 0。新合成测试验证一组邻近点在 zoom 10 合并、zoom 11 拆分，成员两页完整且默认照片模式不变；Ruff、编译及 diff-check 通过。独立 Sol High 复核无可操作问题，合成内存 SQLite 对 zoom 0–22 和世界边界校验父格、数量和最小封面；不代表真实 SDK 或图库效果。未访问真实图库。
+
+此前附近列表预览的 Sol High 审查代理因额度中断，后续恢复并完成最终复看：排序切换、旧快照及游标验证无剩余可操作问题，r7 25/25；真实界面仍由用户自行验收。
+
+## 2026-12-03 重叠仍未聚合的边界排查
+
+用户反馈降一级后仍有相互覆盖的照片没有聚合。现有世界网格按固定边界分别输出 feature；在 zoom=10、grid_zoom=11 的合成反例中，纬度位于同一边界两侧仅相差 0.00002° 的点分别归入 y=1274 和 y=1275。继续整体放大网格无法消除边界问题，不称为屏幕碰撞聚合。
+
+真正按屏幕重叠聚合跨格结果，需要可靠的地图屏幕投影，并让一个可点击聚合代表多个原网格；原成员 API 仅支持一个 cell_id，需同时设计成员总数、稳定顺序和游标失效，且覆盖多网格跨页及缓存/视野竞态。原任务卡明确禁止改成员协议并要求越界停止；本轮没有修改产品代码。此前 zoom+1 候选仍在工作区；用户反馈实际页面仍有重叠，屏幕碰撞聚合尚未实现。未访问真实图库。
