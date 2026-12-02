@@ -35,3 +35,14 @@ IMPLEMENTATION PARTIAL / VALIDATION PENDING，基线 `4666720`。候选行和排
 独立 Sol High 原复核及复看按用户 2026-12-03 授权满足原 DS-H 模型要求；此前提到 DS-H 待验的段落为历史状态。实际批次收益与尚未覆盖的故障验证不因模型替代而完成。
 
 简短复测：Python 3.12.10、隔离合成数据，`python -m pytest -q tests/integration/test_face_candidate_snapshot.py tests/unit/test_face_candidate_identity_batch.py tests/unit/test_p3_face_association.py --junitxml=test-results/face-closeout-check.xml --basetemp=.pytest-tmp/face-closeout-check --durations=3`，38 passed、0 skipped、退出 0。原 `sol-face-final-r1.xml` 为 109/109，其中与本次 38 项重叠；相关人物实现和该三组测试自 `656a5c5` 未改，不能把两组简单相加，也不称当前版本全量通过。此次没有进行真实图库、真实模型或有脸批次性能测量。
+
+
+## 2026-12-03 收口：限定范围的验证
+
+**SCOPED PASS（合成数据；非真实图库性能资格）**。本次无产品代码修改。沿用用户已接受的独立 Sol High 全受影响面审查及复看；新增故障测试为测试代码，未改变已审产品实现。当前实现、归组与人工修正、人物操作、人物详情、暂停恢复及刷新组合实际执行 `python -m pytest -q tests/integration/test_face_candidate_snapshot.py tests/integration/test_p3_face_correction_lifecycle.py tests/integration/test_p3_person_operations.py tests/integration/test_p4_person_detail_b.py tests/integration/test_p4_source_build_pause_face.py tests/unit/test_face_candidate_identity_batch.py tests/unit/test_p3_face_association.py tests/unit/test_refresh_pause.py tests/integration/test_p4_02y_library_refresh.py --junitxml=test-results/face-hotpath-closeout-20261203.xml --basetemp=.pytest-tmp/face-hotpath-closeout-20261203`：163 passed、0 skipped、退出 0。其后新加入事务内写入后异常注入：回滚后关系零写入、队列保留，重试后单一确认及清队列；该文件复跑 12/12，`test-results/face-hotpath-fault-20261203-r3.xml`，退出 0。两次为有重叠的组合证据，不相加。首次新测试和 r2 因测试夹具缺少 generation 外键失败，r2 修复写入命令亦失败；补齐夹具后 r3 通过，原 JUnit 保留。
+
+本任务涉及人物权威事务、缓存失效、发布和内部批处理：上述测试覆盖人为锁/排除/重启、损坏 ID 拒绝、同/异连接竞争与索引未完成拒绝、发布后再读、异常回滚重试、暂停恢复和内部统计。合成测试中的发布后故障覆盖使用原有证据；新故障测试的候选读取和发布调用被替身控制，不单独证明进程崩溃后的真实索引恢复。变更边界可界定，未触发依赖、迁移、广泛合流或发行的全套回归条件。Ruff、Python 编译及本任务文件 diff-check 通过。
+
+性能补测使用真实 `reconcile` 和候选读取、隔离 SQLite，30 个合成候选人物、20 个排队资产、512 维相同向量，六组交错运行；对照为当前代码每资产强制清除快照，并非旧版本。已有确认归属的 20 张照片：候选读取 20→1，耗时约 27.5–33.6→16.3–22.5 ms，结果及归属摘要一致。20 张未归属脸均产生疑似建议时，两边均读取 20 次，耗时范围重叠（约 72–80 与 66–89 ms），未证明该场景提速；这是预期的保守失效。结果和脚本在 `.tmp/face-hotpath-bench-3eea7c35/results.json`、`.tmp/face-hotpath-bench-d958c4b1/results.json`、`.tmp/face-hotpath-benchmark*.py`。前述小样本既不代表真实人物分布，也不是整库延迟或内存保证；人物总数增长、真实模型和真实图库收益仍未验证。
+
+未访问真实图库、未下载模型、未提交或推送。本次全工作区 `git diff --check` 同时发现其他并行地图任务卡的尾随空白，本任务未改动该文件。

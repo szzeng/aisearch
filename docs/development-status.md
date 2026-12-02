@@ -20,7 +20,7 @@
 
 ## Current task: P4-FACE-ASSOCIATION-HOTPATH-A（2026-12-02）
 
-第三项部分实现：规范 ID 批量解析、紧凑向量、保守候选快照及内部统计累计；复核发现的索引竞态已修复，人物组合 109/109，Sol High 复看无剩余已确认阻塞；2026-12-03 定向复测 38/38，真实收益及完整验收待完成。[任务卡](tasks/P4-FACE-ASSOCIATION-HOTPATH-A.md) · [报告](reports/P4-FACE-ASSOCIATION-HOTPATH-A.md)。
+**SCOPED PASS（合成数据）**：受影响组合 163/163，新增事务异常回滚及重试后定向 12/12（组合证据）；用户接受既有独立 Sol High 复核。合成批次显示已有归属脸可减少候选读取，待决策脸无可证实的快照收益；真实图库、真实模型及规模性能未验。[任务卡](tasks/P4-FACE-ASSOCIATION-HOTPATH-A.md) · [报告](reports/P4-FACE-ASSOCIATION-HOTPATH-A.md)。
 
 ## Current task: P4-MEDIA-DECODE-MEMORY-GUARD-A（2026-12-02）
 

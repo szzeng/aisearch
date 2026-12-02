@@ -260,3 +260,40 @@ def test_cached_batch_matches_fresh_candidate_reads_on_same_input(queued_catalog
         assert len(reference_calls) == 2 and len(optimized_calls) == 1
     finally:
         reference.close()
+
+
+def test_failed_assignment_rolls_back_and_retry_preserves_queue(queued_catalog, monkeypatch):
+    from p3_persons_page_fixtures import insert_face
+
+    catalog, coordinator = queued_catalog
+    face_id = insert_face(catalog, asset_id=1, sha256=f"{1:064x}", bbox=(0, 0, 100, 100), ordinal=0)
+    blob = struct.pack("<512f", 1.0, *([0.0] * 511))
+    with catalog.write() as conn:
+        conn.execute("INSERT INTO face_index_generations VALUES(?,?,?,?,?,'cosine','L2','READY',1,1,1)",
+                     (coordinator.generation_id, contract.FACE_SPACE_ID, contract.FACE_PROCESSOR_ID,
+                      contract.FACE_SPEC_REVISION, 512))
+        conn.execute("INSERT INTO persons(person_id,revision,created_at,updated_at) VALUES(1,1,1,1)")
+        conn.execute("INSERT INTO face_embeddings VALUES(?,?,?,512,'cosine','L2',?,?,1,1)",
+                     (face_id, contract.FACE_PROCESSOR_ID, contract.FACE_SPACE_ID, blob, sha256(blob).hexdigest()))
+    monkeypatch.setattr(coordinator, "candidates", lambda: [
+        face_index.Candidate("representative", 1, 99, (1.0,) + (0.0,) * 511)
+    ])
+    monkeypatch.setattr(coordinator, "process_all", lambda **_: 0)
+    confirm = face_index._confirm
+
+    def fail_after_confirm(*args, **kwargs):
+        confirm(*args, **kwargs)
+        raise RuntimeError("injected after assignment")
+
+    monkeypatch.setattr(face_index, "_confirm", fail_after_confirm)
+    with pytest.raises(RuntimeError, match="injected after assignment"):
+        face_index.reconcile(catalog, coordinator=coordinator, asset_ids=[1])
+    assert catalog.read_one("SELECT COUNT(*) FROM face_person_links WHERE face_id=?", (face_id,))[0] == 0
+    assert catalog.read_one("SELECT COUNT(*) FROM face_association_queue WHERE asset_id=1")[0] == 1
+
+    monkeypatch.setattr(face_index, "_confirm", confirm)
+    result = face_index.reconcile(catalog, coordinator=coordinator, asset_ids=[1])
+    assert result["processed"] == 1 and result["merged"] == 1
+    assert catalog.read_one("SELECT COUNT(*) FROM face_person_links WHERE face_id=? AND person_id=1 "
+                            "AND decision='CONFIRMED'", (face_id,))[0] == 1
+    assert catalog.read_one("SELECT COUNT(*) FROM face_association_queue WHERE asset_id=1")[0] == 0
