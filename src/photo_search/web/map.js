@@ -433,7 +433,7 @@
   function openAsset(id) {
     clearPhotoHover();
     if (window.AIPhotoInfo) {
-      var scope = gridScope, selection = cellPaging, preview = { handle: null, assetId: String(id), moving: false, alive: true, serial: 0, invalid: false, message: "" };
+      var scope = gridScope, preview = { handle: null, assetId: String(id), moving: false, alive: true, serial: 0, invalid: false, message: "" };
       function position() { return gridAssets.findIndex(function (asset) { return String(asset.asset_id) === preview.assetId; }); }
       function valid() { return preview.alive && preview.handle && preview.handle.dialog.open && !preview.invalid &&
         validGridScope(scope); }
@@ -544,21 +544,18 @@
   function loadMore() {
     if (clusterPaging) { loadClusterLeaves(); return; }
     if (!cursor || !validGridScope(gridScope)) return;
-    var id = sequence, expected = version, b = bbox, next = cursor, selection = cellPaging, scope = gridScope;
+    var next = cursor, scope = gridScope;
     $("more").disabled = true;
-    var q = params(b); q.set("limit", PAGE); q.set("cursor", next);
-    if (selection) { q.set("cell_id", selection.id); q.set("grid_zoom", selection.zoom); }
-    else if (orderMode === "capture_time_desc") q.set("order", orderMode);
-    (scope ? requestCellPage(scope, next) : req(API + "/assets?" + q.toString())).then(function (x) {
-      if (!current(id, expected) || bbox !== b || cursor !== next || cellPaging !== selection || !validGridScope(scope)) return;
-      if (x.member_version !== expected) { refresh(); return; }
+    requestCellPage(scope, next).then(function (x) {
+      if (cursor !== next || !validGridScope(scope)) return;
+      if (x.member_version !== scope.version) { refresh(); return; }
       drawGrid(x, false);
     }).catch(function (error) {
-      if (!current(id, expected) || bbox !== b || cursor !== next || cellPaging !== selection || !validGridScope(scope)) return;
+      if (cursor !== next || !validGridScope(scope)) return;
       $("more").disabled = false;
       if (error && error.status === 422) {
         $("more").disabled = true;
-        $("notice").textContent = selection ? "聚合照片已变化，请重新选择聚合。" : "照片列表已变化，请刷新地图。";
+        $("notice").textContent = scope.selection ? "聚合照片已变化，请重新选择聚合。" : "照片列表已变化，请刷新地图。";
       } else $("notice").textContent = "照片加载失败，请重试。";
     });
   }

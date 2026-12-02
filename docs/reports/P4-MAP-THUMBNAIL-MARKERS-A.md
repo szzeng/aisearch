@@ -38,3 +38,11 @@
 独立 Sol High 复核发现 422 失效误提示重试和列表/查看器并发续页竞态，修复并复看通过；无剩余已确认问题。`uv --cache-dir .uv-cache run --no-sync pytest -q tests/unit/test_p4_map_cluster_preview.py tests/unit/test_baidu_cell_paging.py tests/unit/test_p4_ui2_map_photo_hover.py tests/unit/test_photo_view_info_ui.py tests/unit/test_p4_map_virtual_grid.py --basetemp=.pytest-tmp/P4-MAP-CLUSTER-PREVIEW-r4 --junitxml=test-results/P4-MAP-CLUSTER-PREVIEW-r4.xml` 15/15；Node 语法、Ruff、diff-check 通过。r2 一例静态断言因更新 map.js 缓存版本失败，已更新对应资源期望并在 r3/r4 复跑通过。
 
 复核修复前的隔离真实浏览器：49 张聚合前后翻页、48→49 跨页、反向返回及 600px 窄屏下一张可用；修复后的浏览器续页由用户自行验证，记录 PENDING。未访问真实图库；无全仓、规模或正式发行结论。测试 AK 已从隔离配置清除。
+
+## 附近候选范围预览翻页
+
+附近候选列表支持查看器上一张/下一张和方向键，按默认或拍摄时间顺序浏览；跨页按现有游标按需请求，并与列表加载共用同一在途请求。结果按视野、排序、版本和列表快照失效；刷新时清游标并暂停续页。恢复旧列表前校验排序一致，避免旧顺序混入新列表；失效游标提示重新选择，临时错误允许重试。候选列表仍不是精确可见范围。
+
+`uv --cache-dir .uv-cache run --no-sync pytest -q tests/unit/test_p4_map_cluster_preview.py tests/unit/test_baidu_cell_paging.py tests/unit/test_p4_ui2_map_photo_hover.py tests/unit/test_photo_view_info_ui.py tests/unit/test_p4_map_virtual_grid.py tests/integration/test_p4_place_map_api.py tests/integration/test_baidu_map_grid_sizes.py --basetemp=.pytest-tmp/P4-MAP-NEARBY-PREVIEW-r7 --junitxml=test-results/P4-MAP-NEARBY-PREVIEW-r7.xml`：25/25，退出 0；Node 语法、Ruff 和 diff-check 通过。r5 有两项失败：旧顺序游标仍被额外验证、静态断言未适应排序校验；修复并在 r6/r7 复跑通过。
+
+独立 Sol High 复核发现旧排序续页和旧快照恢复混入新排序问题，修复并对主要修复复看；审查代理因工作区额度限制中断，最终清理后的完整复核结论 PENDING。用户要求自行验证界面，最终浏览器验收 PENDING。未访问真实图库、未作规模性能保证。
