@@ -1,3 +1,7 @@
+## Current task: P4-MAP-VIEWPORT-MEMBERSHIP-A（2026-12-03）
+
+**NO-GO / 设计阶段停止**：当前 0.1° 候选完整性及全局 WGS84 模式下 SDK 投影语义未证明；现有网格统计、游标仅绑定候选集合，密集边界资源未有可靠方案。未修改产品代码；SDK 合成探针、浏览器和独立 DS-H 审查均待验。[任务卡](tasks/P4-MAP-VIEWPORT-MEMBERSHIP-A.md) · [设计报告](reports/P4-MAP-VIEWPORT-MEMBERSHIP-A.md)。
+
 ## Current task: P4-MAP-THUMBNAIL-MARKERS-A（2026-12-02）
 
 **IMPLEMENTED / ACCEPTANCE PARTIAL**。真实 SDK 图标重绘前置探针通过；封面字段、最多 1000 封面/4 并发/128 图片缓存已实现，定向 JUnit 18/18；隔离浏览器观察聚合封面、成员点击、预览返回及放大后缓存封面。无圆点占位已实施，独立 Sol High 复核通过，JUnit 18/18；聚合及附近列表预览前后翻页已实现，附近扩展定向 25/25；Sol High 复看通过，界面待用户验；强制地图网格降一级以减少缩略图重叠，定向 17/17、Sol High 复核通过，用户反馈网格边界仍重叠，跨格成员协议超出本卡，已停止并记录；地图候选范围与实际视野不一致待独立设计；窄屏点击、缩小后重新聚合及大量冷图开销待验。[任务卡](tasks/P4-MAP-THUMBNAIL-MARKERS-A.md) · [报告](reports/P4-MAP-THUMBNAIL-MARKERS-A.md)。
