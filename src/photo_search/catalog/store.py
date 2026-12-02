@@ -595,9 +595,7 @@ def reconcile_missing_detail(
 ) -> dict[str, Any]:
     """The same single atomic reconciliation, plus the assets it just marked missing.
 
-    The ``UPDATE`` predicate is byte-for-byte the frozen one; P4-02Y only adds
-    ``RETURNING`` so the refresh can hand the newly unavailable assets to its
-    location-delta consumers (taken-time revision, search projection). The returned
+    The ``UPDATE`` predicate remains the frozen one. The returned
     ``asset_ids`` are a bounded sample - the count is always complete, the sample is only
     a routing hint and a larger overflow simply falls back to the full selector.
     """
@@ -610,24 +608,38 @@ def reconcile_missing_detail(
             "missing reconciliation must use a scan of the same source",
             details={"source_id": source_id, "scan_id": scan_id},
         )
-    rows = connection.execute(
-        "UPDATE file_locations SET availability = 'MISSING' "
-        "WHERE source_id = ? AND availability <> 'MISSING' "
-        "AND (last_seen_scan_id IS NULL OR last_seen_scan_id <> ?) "
-        "RETURNING asset_id",
-        (source_id, scan_id),
-    ).fetchall()
     limit = max(int(sample_limit), 0)
-    asset_ids: list[int] = []
-    truncated = False
-    for row in rows:
-        if row["asset_id"] is None:
-            continue
-        if len(asset_ids) >= limit:
-            truncated = True
-            break
-        asset_ids.append(int(row["asset_id"]))
-    return {"count": len(rows), "asset_ids": asset_ids, "truncated": truncated}
+    predicate = ("source_id = ? AND availability <> 'MISSING' "
+                 "AND (last_seen_scan_id IS NULL OR last_seen_scan_id <> ?)")
+    params = (source_id, scan_id)
+    started = not connection.in_transaction
+    if started:
+        connection.execute("BEGIN IMMEDIATE")
+    connection.execute("SAVEPOINT reconcile_missing_detail")
+    try:
+        count = int(connection.execute(
+            "SELECT COUNT(*) FROM file_locations WHERE " + predicate, params
+        ).fetchone()[0])
+        sample = connection.execute(
+            "SELECT asset_id FROM file_locations WHERE " + predicate +
+            " AND asset_id IS NOT NULL LIMIT ?", (*params, limit + 1)
+        ).fetchall()
+        changed = connection.execute(
+            "UPDATE file_locations SET availability = 'MISSING' WHERE " + predicate, params
+        ).rowcount
+        if changed != count:
+            raise RuntimeError("missing reconciliation count changed inside the transaction")
+        connection.execute("RELEASE SAVEPOINT reconcile_missing_detail")
+    except BaseException:
+        connection.execute("ROLLBACK TO SAVEPOINT reconcile_missing_detail")
+        connection.execute("RELEASE SAVEPOINT reconcile_missing_detail")
+        if started:
+            connection.rollback()
+        raise
+    if started and connection.isolation_level is None:
+        connection.commit()
+    return {"count": count, "asset_ids": [int(row["asset_id"]) for row in sample[:limit]],
+            "truncated": len(sample) > limit}
 
 
 def count_unbound_locations(

@@ -1,3 +1,19 @@
+## Current task: P4-SQL-BOUNDED-RESULTS-A（2026-12-02）
+
+第四项部分实现：缺失 reconciliation 有界样本及 profile 流式读取；定向 40/40、增补 7/7、扫描链路 63/63；50,000 条合成内存诊断及 artifact 文件故障组合 33/33 已记录，独立 Sol High 复核通过；完整并发故障仍待验。[任务卡](tasks/P4-SQL-BOUNDED-RESULTS-A.md) · [报告](reports/P4-SQL-BOUNDED-RESULTS-A.md)。
+
+## Current task: P4-FACE-ASSOCIATION-HOTPATH-A（2026-12-02）
+
+第三项部分实现：规范 ID 批量解析、紧凑向量、保守候选快照及内部统计累计；复核发现的索引竞态已修复，人物组合 109/109，Sol High 复看无剩余已确认阻塞；真实收益及完整验收待完成。[任务卡](tasks/P4-FACE-ASSOCIATION-HOTPATH-A.md) · [报告](reports/P4-FACE-ASSOCIATION-HOTPATH-A.md)。
+
+## Current task: P4-MEDIA-DECODE-MEMORY-GUARD-A（2026-12-02）
+
+用户要求四项连续实施后集中验收；第二项部分实现，RAW 业务及 ARW unpack 探针共用每进程单槽，解码/媒体组合 74/74，ARW 尺寸会话合并后受影响组合 66/66，等待取消组合 52/52、模拟内存耗尽后组合 84/84，OCR 等待超时修复后 97 passed / 11 skipped，4 个现有公开 ARW 样片尺寸与解码一致；Sol High 复核并复看修复；跨阶段缓存试验发现身份竞态及批次退化已撤回，最终受影响组合 183/183；跨进程上限、跨阶段重复 unpack、降采样质量及真实模型待完成。[任务卡](tasks/P4-MEDIA-DECODE-MEMORY-GUARD-A.md) · [报告](reports/P4-MEDIA-DECODE-MEMORY-GUARD-A.md)。
+
+## Current task: P4-FRONTEND-RESOURCE-LIFECYCLE-A（2026-12-02）
+
+**IMPLEMENTED / VALIDATION PENDING**。节点 Blob URL 及迟到请求管理、人物选中快照清理已实现；修正两项基线测试问题后受影响组合 37/37。隔离浏览器覆盖 2520 项列表、详情返回、搜索预览重搜及人物跨页选择；窄屏列表与搜索收藏及预览翻页已观察；迟到详情问题已修复并经 Sol High 复看；精确页数、Heap 和键盘全流程待验。[任务卡](tasks/P4-FRONTEND-RESOURCE-LIFECYCLE-A.md) · [报告](reports/P4-FRONTEND-RESOURCE-LIFECYCLE-A.md)。
+
 ## Current task: P4-MAP-PERF-MEMORY-GUARD-B（2026-12-01）
 
 **IMPLEMENTED / VALIDATION PENDING**。2026-12-02 简短定向复测 14/14；跨虚拟窗口键盘与 681–850px 页面滚动候选已修；隔离浏览器 10/25/50 页各 328 个 DOM、4 次往返 8 次收藏读取，日期与收藏部分验证；JUnit 65/65。隔离百度 SDK 底图、键盘标记和收藏/预览 smoke 通过；Terra High 发现反向导航 P2，修复后复审无新增 P0–P3、定向 26/26。用户接受 Terra High 代替 DS-H；JS Heap、离屏解码资源、聚合仍待完成。[任务卡](tasks/P4-MAP-PERF-MEMORY-GUARD-B.md) · [报告](reports/P4-MAP-PERF-MEMORY-GUARD-B.md)。
@@ -8,7 +24,7 @@
 
 ## Current task: P4-BAIDU-CONVERTOR-QPS-GUARD（2026-12-01）
 
-**IMPLEMENTED / USER SMOKE OK / VALIDATION PENDING**。候选限流、去重和旧图层保护已实现；真实合成 1000 点 10 次、双标签请求最多 2/秒，受影响 JUnit 31/31；用户简单测试未发现问题，故障及聚合实测、缓存实际内存和独立复核待完成。[任务卡](tasks/P4-BAIDU-CONVERTOR-QPS-GUARD.md) · [报告](reports/P4-BAIDU-CONVERTOR-QPS-GUARD.md)。
+**IMPLEMENTED / USER SMOKE OK / VALIDATION PENDING**。原限流、去重及旧图层保护基础上新增有界队列、过期清理和无回调拒绝；新增受影响组合 27/27，初次网格测试因 C 盘满失败，改用项目内临时目录复跑通过。Sol High 复核发现等待量低估并复看修复；真实 SDK 故障、聚合及缓存实际内存待验。[任务卡](tasks/P4-BAIDU-CONVERTOR-QPS-GUARD.md) · [报告](reports/P4-BAIDU-CONVERTOR-QPS-GUARD.md)。
 
 ## Current task: P4-SOURCE-BUILD-PAUSE-A（2026-12-01）
 

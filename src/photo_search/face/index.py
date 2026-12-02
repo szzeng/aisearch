@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import struct
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -63,7 +64,7 @@ class Candidate:
     face_id: str
     person_id: int
     asset_id: int
-    vector: tuple[float, ...]
+    vector: Sequence[float]
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,20 @@ class Decision:
     person_id: int | None
     similarity: float | None
     reason: str | None
+
+
+@dataclass
+class _CandidateSnapshot:
+    candidates: list[Candidate] | None = None
+    stamp: tuple[int, int] | None = None
+
+
+class _CandidateSnapshotChanged(RuntimeError):
+    """A candidate snapshot changed before its authority transaction began."""
+
+
+def _candidate_stamp(connection: sqlite3.Connection) -> tuple[int, int]:
+    return int(connection.execute("PRAGMA data_version").fetchone()[0]), connection.total_changes
 
 
 def diverse_representatives(pool: Sequence[Candidate]) -> list[Candidate]:
@@ -114,6 +129,19 @@ def blob_to_vector(blob: bytes, *, dimension: int) -> tuple[float, ...]:
             details={"dimension": int(dimension), "bytes": len(blob)},
         )
     return tuple(struct.unpack(f"<{int(dimension)}f", blob))
+
+
+def candidate_vector(blob: bytes, *, dimension: int) -> Sequence[float]:
+    """Expose compact immutable float32 values to the existing scalar cosine loop."""
+    if len(blob) != 4 * int(dimension):
+        raise CatalogError(
+            ARTIFACT_MISSING,
+            "a stored face vector does not match the pinned dimension",
+            details={"dimension": int(dimension), "bytes": len(blob)},
+        )
+    if sys.byteorder != "little" or struct.calcsize("f") != 4:
+        return blob_to_vector(blob, dimension=dimension)
+    return memoryview(bytes(blob)).cast("f")
 
 
 def cosine(first: Sequence[float], second: Sequence[float]) -> float:
@@ -374,7 +402,7 @@ class FaceIndexCoordinator:
         )
         if link is None:
             return False
-        locked, excluded = blocked_face_links(self.catalog.connection)
+        locked, excluded = blocked_face_links(self.catalog.connection, face_ids=[str(face["face_id"])])
         if (
             str(face["face_id"]) in locked
             or (
@@ -508,17 +536,22 @@ class FaceIndexCoordinator:
             (*generation_ids, contract.REPRESENTATIVE_POOL_SIZE),
         )
         locked, excluded = blocked_face_links(self.catalog.connection)
-        from photo_search.persons.identity import resolve_canonical_person_id
+        from photo_search.persons.identity import resolve_canonical_person_ids
+
+        canonical = resolve_canonical_person_ids(
+            self.catalog.connection,
+            [person_id for _, person_id in excluded] + [int(row["person_id"]) for row in rows],
+        )
 
         excluded = {
-            (face_id, resolve_canonical_person_id(self.catalog.connection, person_id))
+            (face_id, canonical[person_id])
             for face_id, person_id in excluded
         }
         pools: dict[int, list[Candidate]] = {}
         seen: set[str] = set()
         for row in rows:
             face_id = str(row["face_id"])
-            person_id = resolve_canonical_person_id(self.catalog.connection, int(row["person_id"]))
+            person_id = canonical[int(row["person_id"])]
             if face_id in locked or (face_id, person_id) in excluded:
                 continue
             pool = pools.setdefault(person_id, [])
@@ -530,7 +563,7 @@ class FaceIndexCoordinator:
                     face_id=face_id,
                     person_id=person_id,
                     asset_id=int(row["asset_id"]),
-                    vector=blob_to_vector(
+                    vector=candidate_vector(
                         bytes(row["vector_blob"]), dimension=contract.FACE_DIMENSION
                     ),
                 )
@@ -583,7 +616,9 @@ def human_control_tables(connection: sqlite3.Connection) -> set[str]:
     return {name for name in ("face_assignment_controls", "face_exclusions") if name in names}
 
 
-def blocked_face_links(connection: sqlite3.Connection) -> tuple[set[str], set[tuple[str, int]]]:
+def blocked_face_links(
+    connection: sqlite3.Connection, *, face_ids: Sequence[str] | None = None
+) -> tuple[set[str], set[tuple[str, int]]]:
     """The face links a human decision already refuses (ADR-0006 §6, ADR-0005 §5 in spirit).
 
     A ``MANUAL_UNASSIGNED`` face must not come back through a merge, and an effective link
@@ -594,6 +629,26 @@ def blocked_face_links(connection: sqlite3.Connection) -> tuple[set[str], set[tu
     tables = human_control_tables(connection)
     locked: set[str] = set()
     excluded: set[tuple[str, int]] = set()
+    if face_ids is not None:
+        identifiers = sorted({str(face_id) for face_id in face_ids})
+        for offset in range(0, len(identifiers), _IN_CHUNK):
+            batch = identifiers[offset : offset + _IN_CHUNK]
+            marks = ",".join("?" for _ in batch)
+            if "face_assignment_controls" in tables:
+                locked.update(
+                    str(row["face_id"]) for row in connection.execute(
+                        "SELECT face_id FROM face_assignment_controls "
+                        f"WHERE mode = 'MANUAL_UNASSIGNED' AND face_id IN ({marks})", batch
+                    )
+                )
+            if "face_exclusions" in tables:
+                excluded.update(
+                    (str(row["face_id"]), int(row["person_id"])) for row in connection.execute(
+                        "SELECT face_id, person_id FROM face_exclusions "
+                        f"WHERE active = 1 AND face_id IN ({marks})", batch
+                    )
+                )
+        return locked, excluded
     if "face_assignment_controls" in tables:
         locked = {
             str(row["face_id"])
@@ -772,6 +827,7 @@ def reconcile(
     asset_ids: Sequence[int] | None = None,
     publication_limit: int = 100_000,
     claim_check: Callable[[], bool] | None = None,
+    include_decisions: bool = True,
 ) -> dict[str, Any]:
     """Group every queued asset's faces conservatively, republishing as it goes.
 
@@ -790,8 +846,10 @@ def reconcile(
                     "late_control_conflicts": 0}
     selected = None if asset_ids is None else {int(asset) for asset in asset_ids}
     decisions: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
     processed = 0
     deferred = 0
+    snapshot = _CandidateSnapshot() if isinstance(catalog, Catalog) and isinstance(index, FaceIndexCoordinator) else None
     for row in queued_assets(catalog, spec_revision=str(spec_revision), asset_ids=asset_ids):
         if claim_check is not None and not claim_check():
             break
@@ -805,10 +863,33 @@ def reconcile(
         ):
             deferred += 1
             continue
-        outcome = _reconcile_asset(
-            catalog, index=index, asset_id=asset_id, spec_revision=str(spec_revision)
-        )
-        decisions.extend(outcome)
+        completed = False
+        for _ in range(3):
+            try:
+                outcome = _reconcile_asset(
+                    catalog, index=index, asset_id=asset_id, spec_revision=str(spec_revision),
+                    **({"snapshot": snapshot} if snapshot is not None else {}),
+                )
+                if outcome is None:
+                    raise _CandidateSnapshotChanged()
+                completed = True
+                break
+            except _CandidateSnapshotChanged:
+                if snapshot is not None:
+                    snapshot.candidates = None
+                    snapshot.stamp = None
+                if claim_check is not None and not claim_check():
+                    break
+        else:
+            deferred += 1
+            continue
+        if not completed:
+            break
+        for item in outcome:
+            action = str(item["action"])
+            counts[action] = counts.get(action, 0) + 1
+        if include_decisions:
+            decisions.extend(outcome)
         processed += 1
         if outcome:
             # Republish now, so the *next* asset already sees these groups as candidates.
@@ -820,17 +901,15 @@ def reconcile(
         "processed": processed,
         "deferred": deferred,
         "decisions": decisions,
-        "new_groups": sum(1 for item in decisions if item["action"] == "NEW_GROUP"),
-        "merged": sum(1 for item in decisions if item["action"] == "MERGE"),
-        "suggested": sum(1 for item in decisions if item["action"] == "SUGGESTED"),
-        "unassigned": sum(1 for item in decisions if item["action"] == "LOW_QUALITY_UNASSIGNED"),
-        "human_controlled": sum(1 for item in decisions if item["action"] == "HUMAN_CONTROLLED"),
+        "new_groups": counts.get("NEW_GROUP", 0),
+        "merged": counts.get("MERGE", 0),
+        "suggested": counts.get("SUGGESTED", 0),
+        "unassigned": counts.get("LOW_QUALITY_UNASSIGNED", 0),
+        "human_controlled": counts.get("HUMAN_CONTROLLED", 0),
         # ADR-0007 §4: the automatic pass refused these faces because their logical control
         # revision moved after the pass read it. The count is honest about a refusal that
         # wrote nothing, instead of reporting the face as freshly grouped.
-        "late_control_conflicts": sum(
-            1 for item in decisions if item["action"] == "LATE_CONTROL_CONFLICT"
-        ),
+        "late_control_conflicts": counts.get("LATE_CONTROL_CONFLICT", 0),
     }
 
 
@@ -940,17 +1019,9 @@ def _canonical_person_map(
     connection: sqlite3.Connection, person_ids: Sequence[int]
 ) -> dict[int, int]:
     """Map every named person id to its active person, following P3-03 merges once."""
-    from photo_search.persons.face_correction import canonical_person
+    from photo_search.persons.identity import resolve_canonical_person_ids
 
-    mapping: dict[int, int] = {}
-    for person_id in sorted({int(value) for value in person_ids}):
-        try:
-            mapping[int(person_id)] = canonical_person(connection, int(person_id))
-        except CatalogError:
-            # A dangling id cannot be resolved; treating it as its own person keeps the
-            # comparison total instead of turning a corrupt row into a crash.
-            mapping[int(person_id)] = int(person_id)
-    return mapping
+    return resolve_canonical_person_ids(connection, person_ids)
 
 
 def reconcile_asset(
@@ -984,7 +1055,8 @@ def _reconcile_asset(
     asset_id: int,
     spec_revision: str,
     observed_controls: Mapping[str, int] | None = None,
-) -> list[dict[str, Any]]:
+    snapshot: _CandidateSnapshot | None = None,
+) -> list[dict[str, Any]] | None:
     from photo_search.persons import face_correction
 
     if str(spec_revision) == contract.FACE_DETAIL_SPEC_REVISION:
@@ -996,9 +1068,22 @@ def _reconcile_asset(
         ) is None:
             return []
         if index.active_generation() is None or not _index_complete(catalog, index, asset_id=asset_id):
-            return []
+            return None if snapshot is not None else []
 
-    candidates = index.candidates()
+    candidate_stamp = None
+    if snapshot is None:
+        candidates = index.candidates()
+    else:
+        # Catalog writers use this same lock. A separate connection is detected by
+        # data_version, including a commit during the multi-query candidate read.
+        with catalog._lock:
+            candidate_stamp = _candidate_stamp(catalog.connection)
+            if snapshot.candidates is not None and snapshot.stamp == candidate_stamp:
+                candidates = snapshot.candidates
+            else:
+                candidates = index.candidates()
+                if _candidate_stamp(catalog.connection) != candidate_stamp:
+                    raise _CandidateSnapshotChanged()
     faces = asset_faces(catalog.connection, asset_id=asset_id, spec_revision=str(spec_revision))
     face_ids = [str(face["face_id"]) for face in faces]
     # ADR-0007 §4: the logical control revision that was observed when this pass claimed the
@@ -1016,6 +1101,18 @@ def _reconcile_asset(
     #: person inside a single photo.
     assigned_in_asset: list[tuple[int, tuple[float, ...]]] = []
     with catalog.write() as connection:
+        if candidate_stamp is not None and _candidate_stamp(connection) != candidate_stamp:
+            # Exit normally so Catalog.write can commit lease-clock recovery performed
+            # before yielding; no association rows have been touched. The caller retries.
+            return None
+        if snapshot is not None and (
+            index.active_generation() is None or not _index_complete(catalog, index, asset_id=asset_id)
+        ):
+            # Completeness may have changed before a snapshot retry. Recheck under the
+            # same write transaction as association, leaving the queue intact on refusal.
+            return None
+        changes_before = connection.total_changes
+        deleted_queue = 0
         # Both human facts are read again *inside* the write transaction: the control and
         # denial tables are the authority, and the candidate set above was only a snapshot.
         late = _control_revision_gate(connection, observed, face_ids)
@@ -1232,10 +1329,10 @@ def _reconcile_asset(
                 if str(spec_revision) == contract.FACE_DETAIL_SPEC_REVISION
                 else "face_association_queue"
             )
-            connection.execute(
+            deleted_queue = connection.execute(
                 f"DELETE FROM {queue_table} WHERE asset_id = ? AND spec_revision = ?",
                 (int(asset_id), str(spec_revision)),
-            )
+            ).rowcount
         # An assignment change changes which faces are representatives, so the affected
         # candidate rows are downgraded to PENDING_REPAIR and republished by the caller - the
         # same "human knowledge first, machine product catches up" semantics P2-03A
@@ -1253,4 +1350,14 @@ def _reconcile_asset(
                 artifact_id=str(row["artifact_id"]),
                 now_ms=catalog.now_ms(),
             )
+        if snapshot is not None:
+            # One queue deletion cannot change representatives or human facts. Every
+            # other local write and every commit from another connection invalidates.
+            if (not decisions and deleted_queue == 1
+                and connection.total_changes - changes_before == 1):
+                snapshot.candidates = candidates
+                snapshot.stamp = _candidate_stamp(connection)
+            else:
+                snapshot.candidates = None
+                snapshot.stamp = None
     return decisions

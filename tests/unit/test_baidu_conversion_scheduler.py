@@ -46,7 +46,7 @@ def test_same_origin_locks_serialize_and_space_tabs() -> None:
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 let tail=Promise.resolve(), starts=[], active=0,max=0;
 const locks={request(_name,_options,fn){let p=tail.then(fn);tail=p.catch(()=>{});return p}};
-function tab(){let w={navigator:{locks},BMap:{Point:function(lng,lat){this.lng=lng;this.lat=lat},
+function tab(){let w={navigator:{locks},AbortController,BMap:{Point:function(lng,lat){this.lng=lng;this.lat=lat},
  Convertor:function(){this.translate=(points,_f,_t,cb)=>{starts.push(Date.now());active++;max=Math.max(max,active);
  setTimeout(()=>{active--;cb({status:0,points})},20)}}}};
  let c={window:w,setTimeout,clearTimeout,Number,Promise,Array,Math,Map,Date,JSON};vm.createContext(c);
@@ -100,8 +100,104 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{
  let first=w.AISEARCH_BAIDU.convertPoints([[1,1]]).catch(e=>e.code);await wait(20);timeoutFn();
  assert.equal(await first,'timeout');mode='status';let second=w.AISEARCH_BAIDU.convertPoints([[2,2]]).catch(e=>e.code);
- await wait(650);assert.equal(calls,1);cb();assert.equal(await second,'status_25');
+ assert.equal(await second,'timeout'); await wait(650);assert.equal(calls,1);cb();
+ await wait(20);let third=w.AISEARCH_BAIDU.convertPoints([[2,2]]).catch(e=>e.code);
+ assert.equal(await third,'status_25');
  await wait(650);assert.equal(calls,2);assert.equal(w.AISEARCH_BAIDU.conversionStats().failures.timeout,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    subprocess.run([node, "-e", script], cwd=root, check=True, capture_output=True, text=True, encoding="utf-8", timeout=10)
+
+
+def test_queue_capacity_obsolete_cleanup_and_never_callback() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    root = Path(__file__).resolve().parents[2]
+    script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+let callbacks=[], timeoutFn, calls=0;
+const w={BMap:{Point:function(lng,lat){this.lng=lng;this.lat=lat},Convertor:function(){
+ this.translate=(pts,_f,_t,done)=>{calls++;callbacks.push(()=>done({status:0,points:pts}))}
+}}};
+const timer=(fn,ms)=>{if(ms===10000){timeoutFn=fn;return 0}return setTimeout(fn,ms)};
+const c={window:w,setTimeout:timer,clearTimeout,Number,Promise,Array,Math,Map,Set,Date,JSON};vm.createContext(c);
+vm.runInContext(fs.readFileSync('src/photo_search/web/map-config.js','utf8'),c);
+const points=(n,start)=>Array.from({length:n},(_,i)=>[(start+i)/10000,1]);
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+(async()=>{
+ let valid=true;
+ let a=w.AISEARCH_BAIDU.convertPoints(points(1000,0),()=>valid).catch(e=>e.code);
+ await wait(20);
+ let b=w.AISEARCH_BAIDU.convertPoints(points(1000,1000)).catch(e=>e.code);
+ let full=w.AISEARCH_BAIDU.convertPoints(points(1000,2000)).catch(e=>e.code);
+ assert.equal(await full,'queue_full');
+ valid=false;
+ let replacement=w.AISEARCH_BAIDU.convertPoints(points(1000,2000)).catch(e=>e.code);
+ assert.equal(await a,'obsolete');
+ timeoutFn(); assert.equal(await b,'timeout');assert.equal(await replacement,'timeout');
+ assert.equal(await w.AISEARCH_BAIDU.convertPoints([[3,1]]).catch(e=>e.code),'timeout');
+ assert.equal(calls,1,'the still-running SDK request never overlaps another');
+ callbacks.shift()();await wait(30);
+ let recovered=w.AISEARCH_BAIDU.convertPoints([[3,1]]); await wait(650);
+ assert.equal(calls,2);callbacks.shift()();assert.equal((await recovered)[0][0],3);
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    subprocess.run([node, "-e", script], cwd=root, check=True, capture_output=True, text=True, encoding="utf-8", timeout=10)
+
+
+def test_cross_tab_lock_wait_is_cancelled_without_sdk_overlap() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    root = Path(__file__).resolve().parents[2]
+    script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+let timeoutFn, requests=0, calls=0, aborted=0;
+const locks={request(_name,options,_fn){requests++;return new Promise((resolve,reject)=>{
+ options.signal.addEventListener('abort',()=>{aborted++;reject(Error('aborted'))});
+})}};
+const w={navigator:{locks},AbortController,BMap:{Point:function(){},Convertor:function(){this.translate=()=>{calls++}}}};
+const timer=(fn,ms)=>{if(ms===10000){timeoutFn=fn;return 1}return setTimeout(fn,ms)};
+const c={window:w,setTimeout:timer,clearTimeout,Number,Promise,Array,Math,Map,Set,Date,JSON};vm.createContext(c);
+vm.runInContext(fs.readFileSync('src/photo_search/web/map-config.js','utf8'),c);
+(async()=>{let pending=w.AISEARCH_BAIDU.convertPoints([[1,1]]).catch(e=>e.code);
+ await new Promise(r=>setTimeout(r,20));assert.equal(requests,1);timeoutFn();
+ assert.equal(await pending,'timeout');assert.equal(aborted,1);assert.equal(calls,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    subprocess.run([node, "-e", script], cwd=root, check=True, capture_output=True, text=True, encoding="utf-8", timeout=10)
+
+
+def test_obsolete_shared_subscriptions_still_count_until_settled() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    root = Path(__file__).resolve().parents[2]
+    script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+let callback;
+const w={BMap:{Point:function(lng,lat){this.lng=lng;this.lat=lat},Convertor:function(){
+ this.translate=(points,_f,_t,done)=>{callback=()=>done({status:0,points})}
+}}};
+const c={window:w,setTimeout,clearTimeout,Number,Promise,Array,Math,Map,Set,Date,JSON};
+vm.createContext(c);vm.runInContext(fs.readFileSync('src/photo_search/web/map-config.js','utf8'),c);
+(async()=>{
+ const held=w.AISEARCH_BAIDU.convertPoints([[1,1]]);
+ await new Promise(r=>setTimeout(r,20)); assert(callback);
+ let calls=[];
+ for(let i=0;i<4200;i++){
+   let live=true;
+   calls.push(w.AISEARCH_BAIDU.convertPoints([[1,1]],()=>live).catch(e=>e.code));
+   live=false;
+ }
+ const rejected=await Promise.all(calls.slice(3999));
+ assert(rejected.every(value=>value==='queue_full'));
+ callback(); await held;
+ assert((await Promise.all(calls.slice(0,3999))).every(value=>value==='obsolete'));
+ assert.equal((await w.AISEARCH_BAIDU.convertPoints([[1,1]]))[0][0],1);
+ const repeated=Array.from({length:1000},()=>[2,2]);
+ let pending=Array.from({length:4},()=>w.AISEARCH_BAIDU.convertPoints(repeated));
+ assert.equal(await w.AISEARCH_BAIDU.convertPoints(repeated).catch(e=>e.code),'queue_full');
+ await new Promise(r=>setTimeout(r,650));callback();
+ assert((await Promise.all(pending)).every(value=>value.length===1000));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
     subprocess.run([node, "-e", script], cwd=root, check=True, capture_output=True, text=True, encoding="utf-8", timeout=10)

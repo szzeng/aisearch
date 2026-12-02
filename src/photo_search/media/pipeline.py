@@ -246,6 +246,7 @@ class MediaGenerator:
         *,
         retry_failed: bool = False,
         source_ids: Sequence[int | None] | None = None,
+        wait_check: Callable[[], None] | None = None,
     ) -> MediaAttempt:
         started = time.perf_counter()
         artifact = self.cache.artifact_path(spec=spec, sha256=target.sha256)
@@ -280,16 +281,24 @@ class MediaGenerator:
             )
 
         errors: list[CatalogError] = []
+        from photo_search.media.raw_cr2 import processing_slot
+
         for row in present:
             self._require_free_space()
             absolute = Path(str(row["root_path"])) / str(row["relative_path"])
             try:
                 _require_unchanged(absolute, row)
-                decoded = load_normalized(absolute, long_edge=spec.long_edge)
-                _require_unchanged(absolute, row)
-                payload = render_jpeg(
-                    decoded.image, long_edge=spec.long_edge, quality=spec.jpeg_quality
-                )
+                with processing_slot(absolute, check=wait_check):
+                    decoded = load_normalized(absolute, long_edge=spec.long_edge)
+                    try:
+                        _require_unchanged(absolute, row)
+                        payload = render_jpeg(
+                            decoded.image, long_edge=spec.long_edge, quality=spec.jpeg_quality
+                        )
+                    finally:
+                        decoded.image.close()
+            except MediaInterrupted:
+                raise
             except CatalogError as error:
                 errors.append(error)
                 continue
@@ -357,6 +366,7 @@ class MediaGenerator:
         *,
         retry_failed_kinds: Sequence[str] = (),
         source_ids: Sequence[int | None] | None = None,
+        wait_check: Callable[[], None] | None = None,
     ) -> tuple[dict[str, MediaAttempt], int]:
         """Build missing CR2 thumbnail/preview outputs from one canonical RAW decode."""
         from photo_search.media import raw_arw, raw_cr2
@@ -435,111 +445,115 @@ class MediaGenerator:
                     target,
                     retry_failed=False,
                     source_ids=source_ids,
+                    **({"wait_check": wait_check} if wait_check is not None else {}),
                 )
             return outcomes, 0
 
-        # A format recovery is spent before decoding, so interruption cannot replay it.
-        # The catalog write transaction serializes competing claims for this data root.
-        claimed: set[str] = set()
-        for spec in list(to_generate):
-            if spec.kind not in retry_kinds:
-                continue
-            if self._claim_raw_format_retry(spec, target):
-                claimed.add(spec.kind)
-            else:
-                prior = prior_failures[spec.kind] or {}
-                outcomes[spec.kind] = self._attempt(
-                    spec, target, STATE_CACHED_FAILURE, started[spec.kind],
-                    code=_optional_text(prior.get("code")),
-                    message="format recovery already spent or could not be recorded",
-                )
-                to_generate.remove(spec)
-        if not to_generate:
-            return outcomes, 0
+        from photo_search.media.raw_cr2 import processing_slot
 
-        errors: dict[str, list[CatalogError]] = {spec.kind: [] for spec in to_generate}
-        still_pending = {spec.kind for spec in to_generate}
-        raw_decode_calls = 0
-        for row in present:
-            if not still_pending:
-                break
-            self._require_free_space()
-            absolute = Path(str(row["root_path"])) / str(row["relative_path"])
-            decoded = None
-            try:
-                _require_unchanged(absolute, row)
-                raw_decode_calls += 1
-                decoded = load_normalized(
-                    absolute, long_edge=max(spec.long_edge for spec in to_generate)
-                )
-                _require_unchanged(absolute, row)
-            except CatalogError as error:
-                if decoded is not None:
-                    decoded.image.close()
-                if error.code == DISK_SPACE_INSUFFICIENT:
-                    raise
-                for kind in still_pending:
-                    errors[kind].append(error)
-                continue
-            except Exception as error:  # isolate one broken location from its page
-                if decoded is not None:
-                    decoded.image.close()
-                wrapped = CatalogError(
-                    DECODE_FAILED,
-                    f"media pipeline failed for this input ({type(error).__name__}): {error}",
-                    details={"path": str(absolute)},
-                )
-                for kind in still_pending:
-                    errors[kind].append(wrapped)
-                continue
-
-            try:
-                for spec in to_generate:
-                    if spec.kind not in still_pending:
-                        continue
-                    try:
-                        payload = render_jpeg_from_source(
-                            decoded.image,
-                            long_edge=spec.long_edge,
-                            quality=spec.jpeg_quality,
-                        )
-                        self._require_free_space()
-                        published = self.cache.publish(artifacts[spec.kind], payload)
-                    except CatalogError as error:
-                        if error.code == DISK_SPACE_INSUFFICIENT:
-                            raise
-                        errors[spec.kind].append(error)
-                        continue
-                    except Exception as error:  # noqa: BLE001 - isolate output variants
-                        errors[spec.kind].append(
-                            CatalogError(
-                                DECODE_FAILED,
-                                f"media pipeline failed for this input ({type(error).__name__}): {error}",
-                                details={"path": str(absolute)},
-                            )
-                        )
-                        continue
+        with processing_slot(cr2_paths[0], check=wait_check):
+            # A format recovery is spent before decoding, so interruption cannot replay it.
+            # The catalog write transaction serializes competing claims for this data root.
+            claimed: set[str] = set()
+            for spec in list(to_generate):
+                if spec.kind not in retry_kinds:
+                    continue
+                if self._claim_raw_format_retry(spec, target):
+                    claimed.add(spec.kind)
+                else:
                     prior = prior_failures[spec.kind] or {}
-                    prior_note = prior.get("cr2_format_retry")
-                    if spec.kind in claimed or (
-                        isinstance(prior_note, dict) and prior_note.get("attempted")
-                    ):
-                        self._mark_raw_retry_success(spec, target)
-                    else:
-                        self.cache.clear_failure(spec=spec, sha256=target.sha256)
                     outcomes[spec.kind] = self._attempt(
-                        spec, target, STATE_GENERATED, started[spec.kind],
-                        source_format=decoded.source_format,
-                        width=decoded.width,
-                        height=decoded.height,
-                        orientation=decoded.orientation,
-                        artifact_path=str(published.path),
-                        bytes_written=published.bytes_written,
-                        locations_tried=len(errors[spec.kind]) + 1,
+                        spec, target, STATE_CACHED_FAILURE, started[spec.kind],
+                        code=_optional_text(prior.get("code")),
+                        message="format recovery already spent or could not be recorded",
                     )
-                    still_pending.discard(spec.kind)
-            finally:
-                decoded.image.close()
+                    to_generate.remove(spec)
+            if not to_generate:
+                return outcomes, 0
+
+            errors: dict[str, list[CatalogError]] = {spec.kind: [] for spec in to_generate}
+            still_pending = {spec.kind for spec in to_generate}
+            raw_decode_calls = 0
+            for row in present:
+                if not still_pending:
+                    break
+                self._require_free_space()
+                absolute = Path(str(row["root_path"])) / str(row["relative_path"])
+                decoded = None
+                try:
+                    _require_unchanged(absolute, row)
+                    raw_decode_calls += 1
+                    decoded = load_normalized(
+                        absolute, long_edge=max(spec.long_edge for spec in to_generate)
+                    )
+                    _require_unchanged(absolute, row)
+                except CatalogError as error:
+                    if decoded is not None:
+                        decoded.image.close()
+                    if error.code == DISK_SPACE_INSUFFICIENT:
+                        raise
+                    for kind in still_pending:
+                        errors[kind].append(error)
+                    continue
+                except Exception as error:  # isolate one broken location from its page
+                    if decoded is not None:
+                        decoded.image.close()
+                    wrapped = CatalogError(
+                        DECODE_FAILED,
+                        f"media pipeline failed for this input ({type(error).__name__}): {error}",
+                        details={"path": str(absolute)},
+                    )
+                    for kind in still_pending:
+                        errors[kind].append(wrapped)
+                    continue
+
+                try:
+                    for spec in to_generate:
+                        if spec.kind not in still_pending:
+                            continue
+                        try:
+                            payload = render_jpeg_from_source(
+                                decoded.image,
+                                long_edge=spec.long_edge,
+                                quality=spec.jpeg_quality,
+                            )
+                            self._require_free_space()
+                            published = self.cache.publish(artifacts[spec.kind], payload)
+                        except CatalogError as error:
+                            if error.code == DISK_SPACE_INSUFFICIENT:
+                                raise
+                            errors[spec.kind].append(error)
+                            continue
+                        except Exception as error:  # noqa: BLE001 - isolate output variants
+                            errors[spec.kind].append(
+                                CatalogError(
+                                    DECODE_FAILED,
+                                    f"media pipeline failed for this input ({type(error).__name__}): {error}",
+                                    details={"path": str(absolute)},
+                                )
+                            )
+                            continue
+                        prior = prior_failures[spec.kind] or {}
+                        prior_note = prior.get("cr2_format_retry")
+                        if spec.kind in claimed or (
+                            isinstance(prior_note, dict) and prior_note.get("attempted")
+                        ):
+                            self._mark_raw_retry_success(spec, target)
+                        else:
+                            self.cache.clear_failure(spec=spec, sha256=target.sha256)
+                        outcomes[spec.kind] = self._attempt(
+                            spec, target, STATE_GENERATED, started[spec.kind],
+                            source_format=decoded.source_format,
+                            width=decoded.width,
+                            height=decoded.height,
+                            orientation=decoded.orientation,
+                            artifact_path=str(published.path),
+                            bytes_written=published.bytes_written,
+                            locations_tried=len(errors[spec.kind]) + 1,
+                        )
+                        still_pending.discard(spec.kind)
+                finally:
+                    decoded.image.close()
 
         for spec in to_generate:
             if spec.kind in outcomes:
@@ -650,7 +664,16 @@ class MediaGenerator:
                     raise MediaInterrupted(
                         f"{spec.kind} batch cancelled after {processed} assets", summary=summary
                     )
-                attempt = self.build(spec, target, retry_failed=retry_failed)
+                def check_wait() -> None:
+                    if cancel_check is not None and cancel_check():
+                        raise MediaInterrupted(
+                            f"{spec.kind} batch cancelled after {processed} assets", summary=summary
+                        )
+
+                attempt = self.build(
+                    spec, target, retry_failed=retry_failed,
+                    **({"wait_check": check_wait} if cancel_check is not None else {}),
+                )
                 _accumulate(summary, attempt, failure_limit=failure_limit)
         except KeyboardInterrupt as error:
             raise MediaInterrupted(
@@ -688,10 +711,18 @@ class MediaGenerator:
                         "CR2 media batch cancelled",
                         summary={**summaries, "decode_attempts": decode_attempts},
                     )
+                def check_wait() -> None:
+                    if cancel_check is not None and cancel_check():
+                        raise MediaInterrupted(
+                            "CR2 media batch cancelled",
+                            summary={**summaries, "decode_attempts": decode_attempts},
+                        )
+
                 outcomes, attempts = self.build_cr2_pair(
                     target,
                     retry_failed_kinds=retries.get(target.asset_id, ()),
                     source_ids=source_ids,
+                    **({"wait_check": check_wait} if cancel_check is not None else {}),
                 )
                 decode_attempts += attempts
                 for spec in specs:

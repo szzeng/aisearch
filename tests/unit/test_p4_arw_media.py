@@ -79,6 +79,43 @@ def test_arw_requires_structure_identity_and_libraw(tmp_path: Path, monkeypatch)
     assert not raw_arw.is_arw(valid)
 
 
+def test_arw_unpack_probe_waits_for_live_raw_processing(tmp_path: Path, monkeypatch) -> None:
+    from threading import Event, Thread
+
+    path = tmp_path / "sample.arw"
+    _sony_tiff(path)
+    monkeypatch.setattr(raw_arw.importlib, "import_module", lambda _: FakeRawPy)
+    unpacked, done = Event(), Event()
+    monkeypatch.setattr(FakeRaw, "unpack", lambda _: unpacked.set())
+    result = []
+
+    def probe():
+        try:
+            result.append(raw_arw.is_arw(path))
+        finally:
+            done.set()
+
+    with raw_arw.raw_cr2.processing_slot(path):
+        thread = Thread(target=probe)
+        thread.start()
+        assert not unpacked.wait(0.2)
+        assert not done.is_set()
+    thread.join(2)
+    assert not thread.is_alive() and unpacked.is_set() and result == [True]
+
+
+def test_time_gps_and_semantic_reverify_arw(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "sample.arw"
+    _sony_tiff(path)
+    monkeypatch.setattr(raw_arw.importlib, "import_module", lambda _: FakeRawPy)
+    calls = []
+    monkeypatch.setattr(FakeRaw, "unpack", lambda _: calls.append(1))
+    read_time_fields(path)
+    _read_exif(path)
+    assert semantic.image_eligibility(path) == (True, "ARW")
+    assert len(calls) == 3  # conservative separate validation until safe reuse is available
+
+
 def test_jpeg_disguised_as_arw_is_not_accepted(tmp_path: Path) -> None:
     path = tmp_path / "fake.arw"
     Image.new("RGB", (16, 8), "red").save(path, "JPEG")
@@ -89,6 +126,34 @@ def test_jpeg_disguised_as_arw_is_not_accepted(tmp_path: Path) -> None:
         decode.load_normalized(path, long_edge=320)
     with pytest.raises(CatalogError):
         probe_original_frame(path)
+
+
+def test_arw_dimensions_verify_and_measure_in_one_session(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "sample.arw"
+    _sony_tiff(path)
+    monkeypatch.setattr(raw_arw.importlib, "import_module", lambda _: FakeRawPy)
+    calls = []
+    monkeypatch.setattr(FakeRaw, "open_file", lambda *_: calls.append("open"))
+    monkeypatch.setattr(FakeRaw, "unpack", lambda *_: calls.append("unpack"))
+    monkeypatch.setattr(FakeRaw, "close", lambda *_: calls.append("close"))
+    assert decode.read_normalized_dimensions(path) == (20, 40)
+    assert calls == ["open", "unpack", "close"]
+    calls.clear()
+    assert probe_original_frame(path) == (20, 40)
+    assert calls == ["open", "unpack", "close"]
+    monkeypatch.setattr(FakeRaw, "unpack", lambda *_: (_ for _ in ()).throw(ValueError()))
+    assert decode.read_normalized_dimensions(path) is None
+    with pytest.raises(CatalogError):
+        probe_original_frame(path)
+
+
+@pytest.mark.parametrize("flip,expected", [(0, (40, 20)), (5, (20, 40)), (6, (20, 40)), (7, (20, 40)), (8, (20, 40))])
+def test_arw_dimensions_preserve_libraw_orientation(tmp_path: Path, monkeypatch, flip, expected) -> None:
+    path = tmp_path / "sample.arw"
+    _sony_tiff(path)
+    monkeypatch.setattr(raw_arw.importlib, "import_module", lambda _: FakeRawPy)
+    monkeypatch.setattr(FakeRaw, "sizes", SimpleNamespace(iwidth=40, iheight=20, flip=flip))
+    assert decode.read_normalized_dimensions(path) == expected
 
 
 def test_dng_version_tag_is_rejected_even_with_sony_identity(tmp_path: Path, monkeypatch) -> None:

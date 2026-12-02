@@ -267,23 +267,49 @@ def extract_for_asset(
             INPUT_UNSTABLE,
             "the file bytes no longer match the catalogued content",
         )
-    decoded = _decode(location["absolute_path"])
-    _verify_unchanged(location, observed)
-    cache = engine_cache or OcrEngineCache()
-    engine = cache.engine(
-        data_root if data_root is not None else catalog.data_root,
-        resolved_device=resolved_device,
-        runtime_provider=runtime_provider,
-        precision=precision,
-        orientation_retry=True,
-    )
-    document = recognize_image(
-        engine,
-        decoded.image,
-        cancel=cancel,
-        deadline_ms=deadline_ms,
-        clock=clock,
-    )
+    from photo_search.media.raw_cr2 import processing_slot
+
+    wait_started: float | None = None
+    wait_elapsed_ms = 0.0
+    budget_ms = contract.DEFAULT_DEADLINE_MS if deadline_ms is None else int(deadline_ms)
+    now = clock or time.monotonic
+
+    def check_raw_wait() -> None:
+        nonlocal wait_started, wait_elapsed_ms
+        if cancel is not None and cancel():
+            raise OcrCancelled("the execution was cancelled while waiting for RAW processing")
+        current = now()
+        if wait_started is None:
+            wait_started = current
+        wait_elapsed_ms = max(0.0, (current - wait_started) * 1000.0)
+        if wait_elapsed_ms > budget_ms:
+            raise CatalogError(
+                OCR_DEADLINE_EXCEEDED,
+                "the OCR task budget was exhausted while waiting for RAW processing",
+                details={"deadline_ms": budget_ms},
+            )
+
+    with processing_slot(location["absolute_path"], check=check_raw_wait):
+        decoded = _decode(location["absolute_path"])
+        try:
+            _verify_unchanged(location, observed)
+            cache = engine_cache or OcrEngineCache()
+            engine = cache.engine(
+                data_root if data_root is not None else catalog.data_root,
+                resolved_device=resolved_device,
+                runtime_provider=runtime_provider,
+                precision=precision,
+                orientation_retry=True,
+            )
+            document = recognize_image(
+                engine,
+                decoded.image,
+                cancel=cancel,
+                deadline_ms=(max(0, int(budget_ms - wait_elapsed_ms)) if wait_started is not None else deadline_ms),
+                clock=clock,
+            )
+        finally:
+            decoded.image.close()
     payload = build_payload(
         input_revision=str(input_revision),
         location_id=int(location["location_id"]),

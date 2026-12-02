@@ -226,7 +226,7 @@ def probe_original_frame(path: str | Path) -> tuple[int, int]:
     """
     candidate = Path(path)
     if candidate.suffix.lower() == ".arw":
-        size = raw_cr2.read_normalized_dimensions(candidate) if raw_arw.is_arw(candidate) else None
+        size = raw_arw.read_normalized_dimensions(candidate)
         if size is None or size[0] <= 0 or size[1] <= 0:
             raise CatalogError(DECODE_FAILED, "the ARW source frame cannot be measured safely")
         return size

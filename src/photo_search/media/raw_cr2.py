@@ -12,7 +12,7 @@ import importlib
 import os
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -23,6 +23,7 @@ from photo_search.catalog.errors import DECODE_FAILED, RUNTIME_CAPABILITY_UNAVAI
 CR2_MARKER = b"CR\x02\x00"
 MAX_RAW_PIXELS = 120_000_000
 _RAW_LOCK = threading.Lock()
+_RAW_PROCESSING_SLOT = threading.BoundedSemaphore(1)
 _METRIC_LOCK = threading.Lock()
 _METRICS = {"cr2_preview_used": 0, "cr2_raw_fallback": 0, "cr2_decode_failed": 0}
 
@@ -54,6 +55,33 @@ def is_cr2(path: str | Path) -> bool:
             return has_cr2_header(stream.read(16))
     except OSError:
         return False
+
+
+@contextmanager
+def processing_slot(
+    path: str | Path, *, check: Callable[[], None] | None = None
+) -> Iterator[None]:
+    """Bound concurrently owned RAW frames in business paths within this process.
+
+    The decode lock alone ends before its returned image is consumed. The slot instead
+    remains held through rendering or inference and image close; it does not coordinate
+    separate processes. Waiters can check cancellation/deadline without taking the slot.
+    """
+    candidate = Path(path)
+    if candidate.suffix.lower() != ".arw" and not is_cr2(candidate):
+        yield
+        return
+    if check is not None:
+        check()
+    while not _RAW_PROCESSING_SLOT.acquire(timeout=0.1):
+        if check is not None:
+            check()
+    try:
+        if check is not None:
+            check()
+        yield
+    finally:
+        _RAW_PROCESSING_SLOT.release()
 
 
 def runtime_available() -> bool:
@@ -97,11 +125,12 @@ def encoder_input(path: str | Path, *, temp_root: str | Path) -> Iterator[Path]:
     os.close(descriptor)
     temporary = Path(name)
     try:
-        image, _, _ = decode(candidate)
-        try:
-            image.save(temporary, format="JPEG", quality=95, optimize=False)
-        finally:
-            image.close()
+        with processing_slot(candidate):
+            image, _, _ = decode(candidate)
+            try:
+                image.save(temporary, format="JPEG", quality=95, optimize=False)
+            finally:
+                image.close()
         yield temporary
     finally:
         temporary.unlink(missing_ok=True)
@@ -111,8 +140,8 @@ def decode(path: str | Path, *, max_pixels: int | None = None) -> tuple[Image.Im
     """Decode a CR2 into the canonical upright RGB image and report rawpy's source facts.
 
     LibRaw applies the camera orientation while postprocessing.  We return orientation 1 so
-    Pillow does not apply an EXIF transform a second time.  RAW processing is serialized to
-    bound concurrent full-resolution allocations.
+    Pillow does not apply an EXIF transform a second time. RAW processing and conversion are
+    serialized; returned images can still overlap after this lock is released.
     """
     candidate = Path(path)
     if not is_cr2(candidate):
@@ -160,7 +189,16 @@ def _decode_verified(
                     use_auto_wb=False,
                     no_auto_bright=True,
                 )
-        image = Image.fromarray(pixels).convert("RGB")
+            # LibRaw owns additional buffers until its context closes. Release them
+            # before constructing the PIL image, while keeping the decode lock held.
+            image = Image.fromarray(pixels)
+            if image.mode != "RGB":
+                try:
+                    converted = image.convert("RGB")
+                finally:
+                    image.close()
+                image = converted
+            del pixels
     except CatalogError as error:
         if raw_format == "CR2" and error.code == DECODE_FAILED:
             _record_metric("cr2_decode_failed")

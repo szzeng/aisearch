@@ -424,20 +424,26 @@ def extract_for_asset(
             INPUT_UNSTABLE,
             "the file bytes no longer match the catalogued content",
         )
-    decoded = _decode(location["absolute_path"], preserve_source_detail=preserve_source_detail)
-    _verify_unchanged(location, observed)
-    check_task()
-    cache = engine_cache or FaceEngineCache()
-    engine = cache.engine(data_root if data_root is not None else catalog.data_root, device=str(device))
-    remaining_ms = max(1, budget_ms - int((now() - started) * 1000.0))
-    document = analyze_image(
-        engine,
-        decoded.image,
-        cancel=cancel,
-        deadline_ms=remaining_ms,
-        clock=clock,
-        preserve_source_detail=preserve_source_detail,
-    )
+    from photo_search.media.raw_cr2 import processing_slot
+
+    with processing_slot(location["absolute_path"], check=check_task):
+        decoded = _decode(location["absolute_path"], preserve_source_detail=preserve_source_detail)
+        try:
+            _verify_unchanged(location, observed)
+            check_task()
+            cache = engine_cache or FaceEngineCache()
+            engine = cache.engine(data_root if data_root is not None else catalog.data_root, device=str(device))
+            remaining_ms = max(1, budget_ms - int((now() - started) * 1000.0))
+            document = analyze_image(
+                engine,
+                decoded.image,
+                cancel=cancel,
+                deadline_ms=remaining_ms,
+                clock=clock,
+                preserve_source_detail=preserve_source_detail,
+            )
+        finally:
+            decoded.image.close()
     payload = build_payload(
         input_revision=str(input_revision),
         location_id=int(location["location_id"]),

@@ -292,6 +292,7 @@ class FaceDetailRunner:
                 spec_revision=contract.FACE_DETAIL_SPEC_REVISION,
                 asset_ids=[item["asset_id"]],
                 limit=1,
+                include_decisions=False,
                 publication_limit=400,
             )
             batches.sync_jobs(catalog, batch_id)

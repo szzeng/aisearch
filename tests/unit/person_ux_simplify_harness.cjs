@@ -66,7 +66,7 @@ vm.createContext(context);
 let personCode=fs.readFileSync('src/photo_search/web/persons.js','utf8').replace('window.AIPersonTools = { install,','window.AIPersonTools = { _state: state, install,');
 vm.runInContext(personCode,context);
 let code=fs.readFileSync('src/photo_search/web/persons-albums.js','utf8');
-code=code.replace('  if (document.readyState === "loading")','  globalThis.album={state,mutate,preview,loadPreviewReviews,loadChoices,submitEdit,submitVisibility,createPersonFromFace,addSelectionToCollection,renderInboxFace,renderFaceManagement,loadHiddenFaces,loadCollectionPeople,openAlbum,backToLibrary,setLibraryView,refreshPeopleViews,notifyPeopleChanged,selectInboxCandidateGroup};\n  if (document.readyState === "loading")');
+code=code.replace('  if (document.readyState === "loading")','  globalThis.album={state,inboxFaceSnapshots,mutate,preview,loadPreviewReviews,loadChoices,submitEdit,submitVisibility,createPersonFromFace,addSelectionToCollection,renderInboxFace,renderFaceManagement,loadHiddenFaces,loadCollectionPeople,openAlbum,backToLibrary,setLibraryView,refreshPeopleViews,notifyPeopleChanged,selectInboxCandidateGroup};\n  if (document.readyState === "loading")');
 vm.runInContext(code,context);
 const flush=async()=>{await new Promise(setImmediate);await new Promise(setImmediate);};
 const clickBox=(box,extra={})=>{const before=box.checked;box.checked=!before;const event=box.fire('click',extra);if(event?.defaultPrevented)box.checked=before;else box.fire('change');deferred.splice(0).forEach(fn=>fn());return event;};
@@ -141,8 +141,9 @@ const button=(root,text)=>{const found=descendants(root).find(e=>e.tag==='button
  }
  if(scenario==='ignored_refresh'){
   album.state.ignoredObject='faces';album.state.ignoreState='TEMPORARY';
+  const beforeIgnored=requests.length;
   assert(album.setLibraryView('ignored'));await flush();
-  assert(!requests.some(r=>r.url==='/api/v1/capabilities'),'entering ignored faces does not load recognition-tool capabilities');
+  assert(!requests.slice(beforeIgnored).some(r=>r.url==='/api/v1/capabilities'),'entering ignored faces does not load recognition-tool capabilities');
   let start=requests.length;await album.refreshPeopleViews();await flush();
   const refreshed=requests.slice(start).map(r=>r.url);
   assert(refreshed.some(url=>url.includes('/faces/inbox/hidden/groups?')&&url.includes('ignore_state=TEMPORARY')),
@@ -187,6 +188,8 @@ const button=(root,text)=>{const found=descendants(root).find(e=>e.tag==='button
   get('pa-inbox-hidden-batch-toggle').fire('click');album.notifyPeopleChanged();
   const beforeImplicit=reads();await album.selectInboxCandidateGroup('candidate:1','all',false);await flush();await flush();
   assert.equal(album.state.inboxBatchMode,true);
+  assert.equal(album.inboxFaceSnapshots.size,2,'group selection retains only selected face snapshots');
+  assert.equal(album.inboxFaceSnapshots.get(f(4).face_id).control_revision,3,'unrendered group members retain their revision');
   assert.equal(reads(),beforeImplicit+2,'selecting a candidate group implicitly opens and refreshes the chooser');
   await change('people');album.notifyPeopleChanged();
   const beforePeople=reads();get('pa-batch-toggle').fire('click');await flush();await flush();

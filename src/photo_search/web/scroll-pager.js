@@ -135,6 +135,47 @@
     };
   }
 
+  // Each URL belongs to one DOM owner. Removed subtrees are inspected once,
+  // without repeatedly scanning every currently visible image.
+  function createObjectUrlStore() {
+    var urls = new Map();
+    var epoch = 0;
+    function release(owner) {
+      var url = urls.get(owner);
+      if (!url) return;
+      urls.delete(owner);
+      URL.revokeObjectURL(url);
+    }
+    function removedTree(node) {
+      if (!node || node.isConnected) return;
+      release(node);
+      if (node.querySelectorAll) Array.prototype.forEach.call(node.querySelectorAll("*"), release);
+    }
+    if (typeof MutationObserver === "function" && document.documentElement) {
+      new MutationObserver(function (records) {
+        records.forEach(function (record) {
+          Array.prototype.forEach.call(record.removedNodes, removedTree);
+        });
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    }
+    return {
+      token: function () { return epoch; },
+      alive: function (owner, token) { return epoch === token && owner && owner.isConnected !== false; },
+      create: function (owner, token, blob) {
+        if (!this.alive(owner, token)) return null;
+        release(owner);
+        var url = URL.createObjectURL(blob);
+        urls.set(owner, url);
+        return url;
+      },
+      release: release,
+      releaseAll: function () {
+        epoch += 1;
+        Array.from(urls.keys()).forEach(release);
+      },
+    };
+  }
+
   function trimGrid(list, maximum) {
     if (!list || !list.children) return 0;
     var tiles = Array.prototype.filter.call(list.children, function (child) {
@@ -205,5 +246,5 @@
     spacer.style.height = pixels + "px";
   }
 
-  window.PhotoScrollPager = { create: create, trimGrid: trimGrid, getSpacerHeight: getSpacerHeight, setSpacerHeight: setSpacerHeight };
+  window.PhotoScrollPager = { create: create, createObjectUrlStore: createObjectUrlStore, trimGrid: trimGrid, getSpacerHeight: getSpacerHeight, setSpacerHeight: setSpacerHeight };
 })();

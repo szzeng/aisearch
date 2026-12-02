@@ -341,7 +341,7 @@
     state.peopleLoadPromise = null; state.peopleLoadBinding = null;
     state.busy.delete("people"); state.busy.delete("inbox"); state.busy.delete("hidden-faces");
     state.selectedPeople.clear(); state.selectedPeopleSnapshots.clear();
-    state.selectedInboxFaces.clear(); state.selectedHiddenFaces.clear(); inboxFaceSnapshots.clear();
+    state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); state.selectedHiddenFaces.clear();
     state.inboxConfirmationsPending = false;
     state.selectAnchors.clear(); state.batchMode = false; state.inboxBatchMode = false; state.hiddenBatchMode = false;
     state.detailBatchSeq++;
@@ -634,13 +634,16 @@
     syncInboxFaceCards($("inbox-cards")); syncInboxFaceCards($("inbox-hidden-cards"));
     if (openingCollectionChoice) loadCollectionChoices();
   }
-  function toggleInboxFace(faceId, hidden) {
+  function toggleInboxFace(faceId, hidden, face) {
     if (!(hidden ? state.hiddenBatchMode : state.inboxBatchMode) || state.writing || state.pendingWrite || state.faceVisibilityBusy) { renderFaceManagement(); return; }
     const selected = hidden ? state.selectedHiddenFaces : state.selectedInboxFaces;
     state.selectAnchors.set("faces:" + (hidden ? "hidden:list" : "inbox:list"), faceId);
-    if (selected.has(faceId)) selected.delete(faceId);
+    if (selected.has(faceId)) { selected.delete(faceId); if (!hidden) inboxFaceSnapshots.delete(faceId); }
     else if (selected.size >= 500) { message("一次最多选择 500 张脸，请先提交当前选择。"); renderFaceManagement(); return; }
-    else selected.add(faceId);
+    else {
+      selected.add(faceId);
+      if (!hidden) inboxFaceSnapshots.set(faceId, { ...face });
+    }
     renderFaceManagement();
   }
   function loadedInboxCards(hidden) {
@@ -658,13 +661,13 @@
     if (from < 0 || to < 0) { state.selectAnchors.set(key, card.faceId); return false; }
     const range = cards.slice(Math.min(from, to), Math.max(from, to) + 1);
     if (set.size + range.filter((item) => !set.has(item.faceId)).length > 500) { message("这次连选会超过 500 张脸，未更改已有选择。"); return true; }
-    range.forEach((item) => set.add(item.faceId)); state.selectAnchors.set(key, card.faceId); renderFaceManagement(); return true;
+    range.forEach((item) => { if (!set.has(item.faceId) && !hidden) inboxFaceSnapshots.set(item.faceId, { ...item.face }); set.add(item.faceId); }); state.selectAnchors.set(key, card.faceId); renderFaceManagement(); return true;
   }
   function clearInboxSelection() {
     const hidden = Boolean(arguments[0]);
     if (!(hidden ? state.hiddenBatchMode : state.inboxBatchMode) || state.writing || state.pendingWrite || state.faceVisibilityBusy) return;
     const selected = hidden ? state.selectedHiddenFaces : state.selectedInboxFaces;
-    selected.forEach((id) => inboxFaceSnapshots.delete(id)); selected.clear();
+    if (!hidden) selected.forEach((id) => inboxFaceSnapshots.delete(id)); selected.clear();
     state.selectAnchors.delete("faces:" + (hidden ? "hidden:list" : "inbox:list")); renderFaceManagement();
   }
   async function editSelectedInbox(action) {
@@ -693,6 +696,7 @@
     try {
       const result = await api("/faces/inbox/visibility", { face_ids: ids, hidden, ignore_state: ignoreState });
       selected.clear();
+      if (hidden) inboxFaceSnapshots.clear();
       if (state.libraryView === "faces") await loadInbox(false, expanded);
       if (state.inboxHiddenVisible) await loadHiddenFaces(false, expandedHidden);
       message("已" + action + " " + result.changed + " 张人脸。", true);
@@ -1392,7 +1396,7 @@
           const result = await api(collectionPath(collection, "/faces"), { action: "add", face_ids: faceIds,
             expected_revision: Number(collection.revision), hide_after_add: hideAfterAdd });
           faceAdded = Number(result.changed || 0); collection = { ...collection, revision: Number(result.revision), face_member_count: Number(collection.face_member_count || 0) + faceAdded };
-          state.selectedInboxFaces.clear(); state.selectedHiddenFaces.clear(); state.inboxCursor = null; state.inboxHiddenCursor = null;
+          state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); state.selectedHiddenFaces.clear(); state.inboxCursor = null; state.inboxHiddenCursor = null;
         } catch (error) { failures.push("人脸：" + errorText(error)); }
       }
       state.collectionById.set(String(collection.collection_id), collection);
@@ -1466,7 +1470,6 @@
     card.faceId = String(face.face_id); card.face = face; card.hiddenFace = Boolean(hiddenFace);
     card.rangeScope = (hiddenFace ? "hidden:" : "inbox:") + (groupDetails ? "group:" + groupDetails.groupKey : "list");
     const selected = (card.hiddenFace ? state.selectedHiddenFaces : state.selectedInboxFaces).has(card.faceId);
-    if (!selected) inboxFaceSnapshots.set(card.faceId, { ...face });
     const selection = node("input"); selection.type = "checkbox"; selection.className = "pt-avatar-checkbox";
     selection.checked = selected; selection.setAttribute("aria-label", hiddenFace ? "选择这张已忽略人脸" : "选择这张待整理人脸");
     selection.addEventListener("click", (event) => {
@@ -1484,7 +1487,8 @@
       if (selection.checked) {
         if (!set.has(card.faceId) && set.size >= 500) { message("一次最多选择 500 张脸，请先提交当前选择。"); renderFaceManagement(); return; }
         set.add(card.faceId);
-      } else set.delete(card.faceId);
+        if (!card.hiddenFace) inboxFaceSnapshots.set(card.faceId, { ...face });
+      } else { set.delete(card.faceId); if (!card.hiddenFace) inboxFaceSnapshots.delete(card.faceId); }
       state.selectAnchors.set("faces:" + (card.hiddenFace ? "hidden:list" : "inbox:list"), card.faceId);
       renderFaceManagement();
     });
@@ -1535,7 +1539,7 @@
       if (contains(card.avatarWrapper, event.target) || contains(card.referenceSide, event.target)) return;
       if (hiddenFace ? state.hiddenBatchMode : state.inboxBatchMode) {
         if (event.shiftKey && selectInboxRange(card, event)) return;
-        toggleInboxFace(card.faceId, card.hiddenFace);
+        toggleInboxFace(card.faceId, card.hiddenFace, card.face);
       }
     });
     container.append(card);
@@ -1619,13 +1623,13 @@
     const seq = hiddenFace ? state.hiddenFaceSeq : state.inboxSeq;
     const route = hiddenFace ? "/faces/inbox/hidden/groups/" : "/faces/inbox/groups/";
     const values = hiddenFace ? { limit: 30, ignore_state: state.ignoreState } : { limit: 30, kind, quality_view: state.qualityView };
-    const faces = []; let cursor = null;
+    const faces = []; const faceSnapshots = new Map(); let cursor = null;
     try {
       do {
         const pageValues = cursor ? { ...values, cursor } : values;
         const page = await api(route + encodeURIComponent(groupKey) + params(pageValues));
         if ((hiddenFace ? seq !== state.hiddenFaceSeq : seq !== state.inboxSeq)) throw new Error("待整理列表已变化，请刷新后重新选择。");
-        (page.faces || []).forEach((face) => { const id = String(face.face_id || ""); if (id && !faces.includes(id)) faces.push(id); });
+        (page.faces || []).forEach((face) => { const id = String(face.face_id || ""); if (id && !faces.includes(id)) { faces.push(id); if (!hiddenFace) faceSnapshots.set(id, { ...face }); } });
         if (faces.length > 500) throw new Error("本组超过 500 张脸，请在组内分页逐批选择。");
         cursor = page.has_more ? page.next_cursor : null;
         if (page.has_more && !cursor) throw new Error("候选组分页已失效，请刷新后重试。");
@@ -1633,7 +1637,7 @@
       const additions = faces.filter((id) => !selected.has(id));
       if (selected.size + additions.length > 500) { message("加入本组会超过 500 张脸，未更改已有选择。"); return; }
       if (!faces.length || !window.confirm("明确选择本组当前的 " + faces.length + " 张脸？提交时只发送这些 face_id，不会确认人物身份。")) return;
-      additions.forEach((id) => selected.add(id));
+      additions.forEach((id) => { selected.add(id); if (!hiddenFace) inboxFaceSnapshots.set(id, faceSnapshots.get(id)); });
       if (hiddenFace) state.hiddenBatchMode = true; else state.inboxBatchMode = true;
       renderFaceManagement();
       message("已选择本组 " + faces.length + " 张脸；可加入合集或继续逐脸整理。", true);
@@ -1912,7 +1916,7 @@
     const cleared = state.selectedPeople.size + state.selectedInboxFaces.size;
     state.qualityView = view;
     $("quality-toggle").checked = view === "all";
-    state.selectedPeople.clear(); state.selectedInboxFaces.clear();
+    state.selectedPeople.clear(); state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear();
     state.inboxSeq++; state.inboxFilterSeq++; state.listSeq++; state.listCursor = null; state.inboxCursor = null;
     renderPeopleManagement(); renderFaceManagement();
     if (cleared) message("切换整理范围，已清除 " + cleared + " 项选择。", true);
@@ -2568,7 +2572,7 @@
     try {
       const result = await api(intent.path, intent.body, intent.method);
       state.pendingWrite = null; $("write-retry").hidden = true;
-      if (path === "/face-assignments/batch") { state.selectedInboxFaces.clear(); state.selectedHiddenFaces.clear(); }
+      if (path === "/face-assignments/batch") { state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); state.selectedHiddenFaces.clear(); }
       if (/\/persons\/merge$/.test(path)) { state.selectedPeople.clear(); state.selectedPeopleSnapshots.clear(); renderPeopleManagement(); }
       await refreshAfterWrite(result, label);
       return result;
@@ -2754,7 +2758,7 @@
     if (!state.peoplePager) $("more").addEventListener("click", () => loadPeople(true)); $("inbox-more").addEventListener("click", () => loadInbox(true));
     $("inbox-kind").addEventListener("change", () => {
       const cleared = state.selectedInboxFaces.size;
-      state.selectedInboxFaces.clear(); state.inboxCursor = null;
+      state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); state.inboxCursor = null;
       state.selectAnchors.delete("faces:inbox:list");
       state.inboxSeq++; state.inboxFilterSeq++; renderFaceManagement();
       if (cleared) message("切换待整理原因，已清除 " + cleared + " 项人脸选择。", true);
@@ -2887,7 +2891,7 @@
     $("create-person").addEventListener("click", createPersonFromFace);
     $("undo-dismiss").addEventListener("click", () => { clearTimeout(state.undoTimer); state.undoTimer = null; state.operation = null; $("undo-bar").hidden = true; });
     if (typeof window !== "undefined") window.addEventListener("pagehide", () => {
-      state.selectedPeople.clear(); state.selectedInboxFaces.clear(); state.selectedHiddenFaces.clear();
+      state.selectedPeople.clear(); state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); state.selectedHiddenFaces.clear();
       [state.peoplePager, state.collectionPager, state.collectionPeoplePager, state.photoPager].forEach((pager) => { if (pager) pager.setEnabled(false); });
     });
     window.addEventListener("pageshow", syncDirectoryPagers);

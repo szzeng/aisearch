@@ -2225,6 +2225,7 @@ def _face_stage(
                     catalog, data_root=data_root, asset_ids=sorted(assets)[:ENRICH_LIMIT],
                     source_detail=bool(source_detail),
                     engine_cache=engine_cache,
+                    include_decisions=False,
                     **({"claim_check": face_claim_allowed} if pause_control is not None else {}),
                     progress_callback=lambda update: _set_activity(
                         status,

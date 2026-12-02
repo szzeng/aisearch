@@ -2,7 +2,11 @@
 (function () {
   "use strict";
   var baiduPromise = null, baiduKey = null;
-  var pendingConversions = new Map(), conversionQueue = [], conversionRunning = false;
+  var pendingConversions = new Map(), conversionQueue = [], conversionHead = 0, conversionRunning = false;
+  var conversionStalled = false, queueLimit = 2000, subscriberLimit = 4000;
+  // Count every result slot until all conversions for that request settle, including
+  // obsolete callers and repeated/cached points retained by a pending Promise.all.
+  var liveSubscriptions = 0;
   var lastConversionStart = -Infinity, conversionStarts = [];
   function clock() { return window.performance && window.performance.now ? window.performance.now() : Date.now(); }
   var conversionStats = { calls: 0, maxQps: 0, batchSizes: {}, cacheHits: 0, inFlightHits: 0,
@@ -50,7 +54,10 @@
     return baiduPromise;
   }
   function conversionError(code) {
-    var error = new Error(code === "obsolete" ? "地图视野已更新" : "地图坐标转换失败");
+    var message = code === "obsolete" ? "地图视野已更新" :
+      code === "queue_full" ? "地图转换请求过多，请稍后重试" :
+      code === "timeout" ? "地图转换超时，请稍后重试" : "地图坐标转换失败";
+    var error = new Error(message);
     error.code = code; return error;
   }
   function countFailure(code) {
@@ -58,6 +65,24 @@
   }
   function isWanted(entry) {
     return entry.users.some(function (valid) { return !valid || valid(); });
+  }
+  function pruneConversions() {
+    pendingConversions.forEach(function (item) {
+      item.users = item.users.filter(function (valid) { return !valid || valid(); });
+    });
+    conversionQueue = conversionQueue.slice(conversionHead).filter(function (item) {
+      if (item.users.length) return true;
+      if (pendingConversions.get(item.key) === item) pendingConversions.delete(item.key);
+      conversionStats.obsolete++; item.reject(conversionError("obsolete")); return false;
+    });
+    conversionHead = 0;
+  }
+  function rejectQueued(code) {
+    conversionQueue.slice(conversionHead).forEach(function (item) {
+      if (pendingConversions.get(item.key) === item) pendingConversions.delete(item.key);
+      item.reject(conversionError(code));
+    });
+    conversionQueue = []; conversionHead = 0;
   }
   function delay(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
   function runConversion(entries, retry) {
@@ -81,10 +106,15 @@
       }
       // A timed-out SDK request cannot be cancelled. Keep the lane/lock until its callback
       // arrives so a late request cannot overlap a subsequent one.
-      var timeout = setTimeout(function () { expired = true; conversionStats.executionMs += clock() - started; rejectEntries("timeout"); }, 10000);
+      var timeout = setTimeout(function () {
+        expired = true; conversionStalled = true;
+        conversionStats.executionMs += clock() - started;
+        rejectEntries("timeout"); rejectQueued("timeout");
+      }, 10000);
       function finish(result, failure) {
         if (settled) return;
         settled = true; clearTimeout(timeout);
+        if (expired) conversionStalled = false;
         if (!expired) conversionStats.executionMs += clock() - started;
         if (!expired) {
           var code = failure;
@@ -131,13 +161,15 @@
       var run = function () {
         return delay(Math.max(0, lastConversionStart + conversionInterval - clock())).then(function () {
           var entries = [];
-          while (conversionQueue.length && entries.length < conversionBatch) {
-            var item = conversionQueue.shift();
+          while (conversionHead < conversionQueue.length && entries.length < conversionBatch) {
+            var item = conversionQueue[conversionHead++];
             if (!isWanted(item)) {
               pendingConversions.delete(item.key); conversionStats.obsolete++;
               item.reject(conversionError("obsolete"));
             } else entries.push(item);
           }
+          if (conversionHead === conversionQueue.length) { conversionQueue = []; conversionHead = 0; }
+          else if (conversionHead >= 1000) { conversionQueue = conversionQueue.slice(conversionHead); conversionHead = 0; }
           if (!entries.length) return;
           var start = clock();
           return runConversion(entries).then(function () {
@@ -145,18 +177,30 @@
           });
         });
       };
-      if (!conversionQueue.length) { conversionRunning = false; return; }
+      if (conversionHead >= conversionQueue.length) { conversionRunning = false; return; }
       var locks = window.navigator && window.navigator.locks;
+      var lockTimedOut = false;
       var operation = Promise.resolve().then(function () {
-        return locks && typeof locks.request === "function" ?
-          locks.request("aisearch-baidu-convertor-v1", {mode: "exclusive"}, run) : run();
+        if (!locks || typeof locks.request !== "function") return run();
+        var Controller = window.AbortController || (typeof AbortController === "function" && AbortController);
+        if (!Controller) throw conversionError("exception");
+        var controller = new Controller();
+        var waitTimer = setTimeout(function () { lockTimedOut = true; controller.abort(); }, 10000);
+        try {
+          return Promise.resolve(locks.request("aisearch-baidu-convertor-v1", {
+            mode: "exclusive", signal: controller.signal,
+          }, function () {
+            clearTimeout(waitTimer);
+            if (lockTimedOut) throw conversionError("timeout");
+            return run();
+          })).finally(function () { clearTimeout(waitTimer); });
+        } catch (error) { clearTimeout(waitTimer); throw error; }
       });
       Promise.resolve(operation).then(step, function () {
         // If the lock service fails, reject queued work rather than silently bypass it.
-        conversionQueue.splice(0).forEach(function (item) {
-          pendingConversions.delete(item.key); item.reject(conversionError("exception"));
-        });
-        countFailure("exception"); conversionRunning = false;
+        var code = lockTimedOut ? "timeout" : "exception";
+        rejectQueued(code);
+        countFailure(code); conversionRunning = false;
       });
     }
     Promise.resolve().then(step);
@@ -168,8 +212,28 @@
         !Number.isFinite(p[1]) || Math.abs(p[0]) > 180 || Math.abs(p[1]) > 90;
     })) return Promise.reject(conversionError("invalid_result_coordinate"));
     if (isCurrent && !isCurrent()) return Promise.reject(conversionError("obsolete"));
+    if (conversionStalled) return Promise.reject(conversionError("timeout"));
+    pruneConversions();
+    var unique = new Set(), newItems = 0;
+    points.forEach(function (point) {
+      var key = point[0] + "," + point[1];
+      if (unique.has(key) || conversionCache.has(key)) return;
+      unique.add(key);
+      if (!pendingConversions.has(key)) newItems++;
+    });
+    var reserved = unique.size ? points.length : 0;
+    if (conversionQueue.length - conversionHead + newItems > queueLimit || liveSubscriptions + reserved > subscriberLimit) {
+      return Promise.reject(conversionError("queue_full"));
+    }
     var alive = true;
     function wanted() { return alive && (!isCurrent || isCurrent()); }
+    var subscribed = new Map();
+    var remaining = unique.size;
+    liveSubscriptions += reserved;
+    function settledSubscription() {
+      remaining--;
+      if (!remaining) liveSubscriptions -= reserved;
+    }
     var result = points.map(function (point) {
       var key = point[0] + "," + point[1], cached = conversionCache.get(key), item;
       if (cached) {
@@ -177,11 +241,22 @@
         return Promise.resolve(cached);
       }
       item = pendingConversions.get(key);
-      if (item) { conversionStats.inFlightHits++; item.users.push(wanted); return item.promise; }
-      item = { key: key, point: point.slice(), users: [wanted], queued: clock() };
-      item.promise = new Promise(function (resolve, reject) { item.resolve = resolve; item.reject = reject; });
-      pendingConversions.set(key, item); conversionQueue.push(item);
-      return item.promise;
+      if (item) {
+        conversionStats.inFlightHits++;
+        if (subscribed.has(key)) return subscribed.get(key);
+        item.users.push(wanted);
+      } else {
+        item = { key: key, point: point.slice(), users: [wanted], queued: clock() };
+        item.promise = new Promise(function (resolve, reject) { item.resolve = resolve; item.reject = reject; });
+        pendingConversions.set(key, item); conversionQueue.push(item);
+      }
+      var subscription = item.promise.then(function (value) {
+        settledSubscription(); return value;
+      }, function (error) {
+        settledSubscription(); throw error;
+      });
+      subscribed.set(key, subscription);
+      return subscription;
     });
     pumpConversions();
     return Promise.all(result).then(function (values) {

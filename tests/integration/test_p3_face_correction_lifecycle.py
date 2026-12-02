@@ -47,6 +47,26 @@ def test_a_face_without_a_control_row_reads_as_auto_allowed_revision_zero(
     assert env.control(seeded["face"]) is None
 
 
+def test_missing_candidate_person_refuses_the_whole_asset_without_writes(env):
+    from types import SimpleNamespace
+
+    from photo_search.face.index import Candidate
+
+    seeded = env.seeded_pair()
+    before_links = [tuple(row) for row in env.face_links(seeded["face"])]
+    before_queue = [tuple(row) for row in env.catalog.read_all(
+        "SELECT * FROM face_association_queue WHERE asset_id=?", (seeded["asset_id"],)
+    )]
+    index = SimpleNamespace(candidates=lambda: [Candidate("synthetic", 999999, 1, (1.0,) * 512)])
+    with pytest.raises(CatalogError) as error:
+        env.reconcile_asset(seeded["asset_id"], coordinator=index)
+    assert error.value.code == PERSON_NOT_FOUND
+    assert [tuple(row) for row in env.face_links(seeded["face"])] == before_links
+    assert [tuple(row) for row in env.catalog.read_all(
+        "SELECT * FROM face_association_queue WHERE asset_id=?", (seeded["asset_id"],)
+    )] == before_queue
+
+
 def test_late_exclusion_before_reconcile_commit_keeps_existing_links(
     env: FaceCorrectionHarness, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -211,7 +211,6 @@ class LibraryRequirements:
     """Catalog-current assets with PRESENT locations and a digest of their revisions."""
 
     asset_ids: tuple[int, ...]
-    sha256_by_asset: dict[int, str]
     digest: str
 
     @property
@@ -225,21 +224,18 @@ def catalog_requirements(target: Any) -> LibraryRequirements:
     File readability and media eligibility are classified separately by indexable_assets.
     """
     connection = _connection_of(target)
-    rows = connection.execute(_SEARCHABLE_SQL).fetchall()
-    pairs: list[tuple[int, str]] = []
-    revisions: dict[int, str] = {}
-    for row in rows:
+    asset_ids: list[int] = []
+    digest = sha256()
+    for row in connection.execute(_SEARCHABLE_SQL):
         asset_id = int(_value(row, "asset_id", 0))
         revision = str(_value(row, "sha256", 1))
-        pairs.append((asset_id, revision))
-        revisions[asset_id] = revision
-    digest = sha256(
-        "\n".join(f"{asset_id}:{revision}" for asset_id, revision in pairs).encode("utf-8")
-    ).hexdigest()
+        if asset_ids:
+            digest.update(b"\n")
+        digest.update(f"{asset_id}:{revision}".encode("utf-8"))
+        asset_ids.append(asset_id)
     return LibraryRequirements(
-        asset_ids=tuple(asset_id for asset_id, _ in pairs),
-        sha256_by_asset=revisions,
-        digest=digest,
+        asset_ids=tuple(asset_ids),
+        digest=digest.hexdigest(),
     )
 
 
@@ -257,15 +253,14 @@ def indexable_assets(
     from photo_search.indexing import semantic
 
     connection = _connection_of(target)
-    rows = {
-        int(_value(row, "asset_id", 0)): row
-        for row in connection.execute(_SEARCHABLE_SQL).fetchall()
-    }
+    rows = iter(connection.execute(_SEARCHABLE_SQL))
+    row = next(rows, None)
     indexable: list[int] = []
     labels: dict[str, int] = {}
     for asset_id in requirements.asset_ids:
-        row = rows.get(int(asset_id))
-        if row is None:  # pragma: no cover - the two reads share one snapshot in practice
+        while row is not None and int(_value(row, "asset_id", 0)) < int(asset_id):
+            row = next(rows, None)
+        if row is None or int(_value(row, "asset_id", 0)) != int(asset_id):
             labels["NO_PRESENT_LOCATION"] = labels.get("NO_PRESENT_LOCATION", 0) + 1
             continue
         path = Path(str(_value(row, "root_path", 3))) / str(_value(row, "relative_path", 2))
@@ -274,6 +269,7 @@ def indexable_assets(
             indexable.append(int(asset_id))
         else:
             labels[str(label)] = labels.get(str(label), 0) + 1
+        row = next(rows, None)
     return tuple(indexable), labels
 
 
@@ -330,14 +326,13 @@ def coverage_report(
     ).fetchall()
     missing_sample = tuple(int(_value(row, "asset_id", 0)) for row in missing_rows)
     covered = min(int(covered), int(required))
-    artifact_rows = connection.execute(
-        _CONFIRMED_ENTRIES_SQL, (str(space_id), str(generation_id))
-    ).fetchall()
-    unreadable = tuple(
-        str(_value(row, "artifact_id", 0))
-        for row in artifact_rows
-        if str(_value(row, "lifecycle_state", 5)) != "PUBLISHED"
-    )
+    artifact_count = 0
+    unreadable_list = []
+    for row in connection.execute(_CONFIRMED_ENTRIES_SQL, (str(space_id), str(generation_id))):
+        artifact_count += 1
+        if str(_value(row, "lifecycle_state", 5)) != "PUBLISHED":
+            unreadable_list.append(str(_value(row, "artifact_id", 0)))
+    unreadable = tuple(unreadable_list)
     return CoverageReport(
         generation_id=str(generation_id),
         space_id=str(space_id),
@@ -356,8 +351,8 @@ def coverage_report(
         stale_entries=int(states.get("STALE", 0)),
         confirmed_entries=int(states.get("CONFIRMED", 0)),
         unreadable_artifacts=unreadable,
-        artifacts_checked=len(artifact_rows),
-        artifacts_verified=min(len(artifact_rows), int(full_artifact_verify_max)),
+        artifacts_checked=artifact_count,
+        artifacts_verified=min(artifact_count, int(full_artifact_verify_max)),
         out_of_scope=dict(out_of_scope or {}),
     )
 
@@ -379,9 +374,7 @@ def verify_artifacts(
     being counted as coverage.
     """
     connection = _connection_of(target)
-    rows = connection.execute(
-        _CONFIRMED_ENTRIES_SQL, (str(space_id), str(generation_id))
-    ).fetchall()
+    rows = connection.execute(_CONFIRMED_ENTRIES_SQL, (str(space_id), str(generation_id)))
     unreadable: list[str] = []
     for index, row in enumerate(rows):
         artifact_id = str(_value(row, "artifact_id", 0))

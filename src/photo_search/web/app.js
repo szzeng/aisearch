@@ -142,7 +142,8 @@
     // One active run; other source builds can wait in its queue.
     refreshRunning: false,
     refreshStatus: {},
-    objectUrls: [],
+    thumbnailUrls: null,
+    detailUrls: null,
     observer: null,
     storageBackupLoaded: false,
       libraryRetention: { cursor: 0, overview: null, items: [] },
@@ -322,13 +323,18 @@
   }
 
   function releaseObjectUrls() {
-    while (state.objectUrls.length) {
-      URL.revokeObjectURL(state.objectUrls.pop());
-    }
+    if (state.thumbnailUrls) state.thumbnailUrls.releaseAll();
+  }
+
+  function objectUrlStore(detail) {
+    var key = detail ? "detailUrls" : "thumbnailUrls";
+    if (!state[key]) state[key] = window.PhotoScrollPager.createObjectUrlStore();
+    return state[key];
   }
 
   // --------------------------------------------------------------------- images
-  function fetchArtifact(path) {
+  function fetchArtifact(path, owner, detail) {
+    var store = objectUrlStore(detail), token = store.token();
     // ``no-cache`` revalidates on every use: the artifact bytes are immutable, but the
     // ``X-Original-Available`` header is a live fact and must never be served stale.
     return fetch(API + path, { credentials: "same-origin", cache: "no-cache" }).then(function (
@@ -337,8 +343,8 @@
       var available = response.headers.get("X-Original-Available");
       if (response.ok) {
         return response.blob().then(function (blob) {
-          var url = URL.createObjectURL(blob);
-          state.objectUrls.push(url);
+          var url = store.create(owner, token, blob);
+          if (!url) return { cancelled: true };
           return { ok: true, url: url, originalAvailable: available };
         });
       }
@@ -348,6 +354,7 @@
           return null;
         })
         .then(function (payload) {
+          if (!store.alive(owner, token)) return { cancelled: true };
           return {
             ok: false,
             status: response.status,
@@ -395,8 +402,9 @@
     var assetId = frame.dataset.assetId;
     var label = frame.dataset.relativeLabel || "资产 #" + assetId;
     noteInFrame(frame, "tile-note", "缩略图加载中…");
-    fetchArtifact("/assets/" + assetId + "/thumbnail")
+    fetchArtifact("/assets/" + assetId + "/thumbnail", frame, false)
       .then(function (result) {
+        if (result.cancelled) return;
         clearFrame(frame);
         frame.dataset.state = result.ok ? "ready" : "failed";
         if (result.ok) {
@@ -405,6 +413,7 @@
           image.loading = "lazy";
           image.decoding = "async";
           image.addEventListener("error", function () {
+            objectUrlStore(false).release(frame);
             clearFrame(frame);
             frame.dataset.state = "failed";
             noteInFrame(frame, "tile-note", "缩略图无法显示（IMAGE_UNREADABLE）");
@@ -422,6 +431,7 @@
         );
       })
       .catch(function () {
+        if (frame.isConnected === false) return;
         clearFrame(frame);
         frame.dataset.state = "failed";
         noteInFrame(frame, "tile-note", "缩略图请求失败（NETWORK_ERROR）");
@@ -3254,6 +3264,7 @@
 
   function renderDetail(assetId) {
     showView("detail");
+    if (state.detailUrls) state.detailUrls.releaseAll();
     window.scrollTo(0, 0);
     state.detailPreviewFit = null;
     if (state.detailInfoMount) state.detailInfoMount.dispose();
@@ -3382,7 +3393,8 @@
       image.className = "detail-preview-image";
     }
 
-    fetchArtifact("/assets/" + assetId + "/preview").then(function (preview) {
+    fetchArtifact("/assets/" + assetId + "/preview", holder, true).then(function (preview) {
+      if (preview.cancelled) return;
       if (preview.ok) {
         showPreviewArtifact(preview, "预览：" + label);
         text(caption, preview.originalAvailable === "false" ? "预览可用；原文件当前不可用。" : "预览");
@@ -3392,7 +3404,8 @@
         return;
       }
       caption.textContent = "预览不可用（" + preview.code + "），正在回退缩略图…";
-      return fetchArtifact("/assets/" + assetId + "/thumbnail").then(function (thumb) {
+      return fetchArtifact("/assets/" + assetId + "/thumbnail", holder, true).then(function (thumb) {
+        if (thumb.cancelled) return;
         if (thumb.ok) {
           showPreviewArtifact(thumb, "缩略图：" + label);
           text(
@@ -3533,6 +3546,7 @@
     var image = document.createElement("img");
     image.alt = altText;
     image.addEventListener("error", function () {
+      if (state.detailUrls) state.detailUrls.release(holder);
       clearFrame(holder);
       noteInFrame(holder, "error", "图片无法显示（IMAGE_UNREADABLE）");
     });
@@ -3620,6 +3634,10 @@
 
   function showView(name) {
     var previousView = state.currentView;
+    if (previousView === "detail" && name !== "detail") {
+      state.detailSeq = (state.detailSeq || 0) + 1;
+      if (state.detailUrls) state.detailUrls.releaseAll();
+    }
     if (previousView === "sources" && name !== "sources") {
       pruneSourceDetailConsumers(++state.sourceDetailGeneration);
     }
@@ -3643,7 +3661,6 @@
     if (name !== "detail" && state.detailInfoMount) {
       state.detailInfoMount.dispose();
       state.detailInfoMount = null;
-      state.detailSeq = (state.detailSeq || 0) + 1;
     }
     ["sources", "browse", "detail", "photoCollections", "photoCollection", "photoSmartCollection", "memories"].forEach(function (view) {
       var section = els.views[view];

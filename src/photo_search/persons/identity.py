@@ -17,6 +17,7 @@ even a corrupted catalog cannot make it loop.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 from typing import Any
 
 from photo_search.persons.contracts import fail
@@ -78,6 +79,48 @@ def resolve_canonical_person_id(connection: sqlite3.Connection, person_id: int) 
             )
         current = target
     return int(current)
+
+
+def resolve_canonical_person_ids(
+    connection: sqlite3.Connection, person_ids: Iterable[int]
+) -> dict[int, int]:
+    """Resolve a set from one redirect snapshot, preserving the single-id errors."""
+    requested_ids = {int(value) for value in person_ids}
+    if not requested_ids:
+        return {}
+    redirects = {
+        int(row["person_id"]): row["merged_into"]
+        for row in connection.execute("SELECT person_id, merged_into FROM persons")
+    }
+    limit = len(redirects)
+    result: dict[int, int] = {}
+    for requested in sorted(requested_ids):
+        if requested not in redirects:
+            raise fail("PERSON_NOT_FOUND", f"person {requested} does not exist", person_id=requested)
+        seen = {requested}
+        current = requested
+        steps = 0
+        while redirects[current] is not None:
+            steps += 1
+            target = int(redirects[current])
+            if target in seen or steps > limit:
+                raise fail(
+                    "PERSON_REDIRECT_CYCLE",
+                    "the person redirect chain does not end at an active person",
+                    person_id=requested,
+                    steps=steps,
+                )
+            seen.add(target)
+            if target not in redirects:
+                raise fail(
+                    "PERSON_REDIRECT_CYCLE",
+                    "the person redirect chain points at a missing person",
+                    person_id=requested,
+                    missing_person_id=target,
+                )
+            current = target
+        result[requested] = current
+    return result
 
 
 def resolve_redirect(connection: sqlite3.Connection, person_id: int) -> dict[str, Any]:

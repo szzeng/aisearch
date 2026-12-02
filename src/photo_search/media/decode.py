@@ -163,7 +163,11 @@ def load_normalized(
             if orientation is None:
                 orientation = _read_orientation(source)
             upright = ImageOps.exif_transpose(source)
-            upright.load()
+            try:
+                upright.load()
+            except BaseException:
+                upright.close()
+                raise
             width, height = upright.size
             mode = source.mode
     except CatalogError:
@@ -209,7 +213,7 @@ def load_normalized(
 def read_normalized_dimensions(path: Path) -> tuple[int, int] | None:
     """Read an image's upright pixel dimensions from its header without decoding pixels."""
     if path.suffix.lower() == ".arw":
-        return raw_cr2.read_normalized_dimensions(path) if raw_arw.is_arw(path) else None
+        return raw_arw.read_normalized_dimensions(path)
     if raw_cr2.is_cr2(path):
         return raw_cr2.read_normalized_dimensions(path)
     heif.ensure_heif_support()
@@ -234,10 +238,14 @@ def render_jpeg(image: Image.Image, *, long_edge: int, quality: int) -> bytes:
     ``image`` is consumed: it is the orientation-normalised image owned by the caller.
     """
     prepared = prepare_output_mode(image)
-    prepared.thumbnail((long_edge, long_edge), Image.Resampling.LANCZOS)
-    buffer = io.BytesIO()
-    prepared.save(buffer, format="JPEG", quality=int(quality), optimize=False)
-    return buffer.getvalue()
+    try:
+        prepared.thumbnail((long_edge, long_edge), Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        prepared.save(buffer, format="JPEG", quality=int(quality), optimize=False)
+        return buffer.getvalue()
+    finally:
+        if prepared is not image:
+            prepared.close()
 
 
 def render_jpeg_from_source(
@@ -297,9 +305,17 @@ def prepare_output_mode(image: Image.Image) -> Image.Image:
         image.mode == "P" and "transparency" in image.info
     ):
         rgba = image.convert("RGBA")
-        canvas = Image.new("RGB", rgba.size, (255, 255, 255))
-        canvas.paste(rgba, mask=rgba.split()[-1])
-        return canvas
+        try:
+            canvas = Image.new("RGB", rgba.size, (255, 255, 255))
+            try:
+                with rgba.getchannel("A") as alpha:
+                    canvas.paste(rgba, mask=alpha)
+            except BaseException:
+                canvas.close()
+                raise
+            return canvas
+        finally:
+            rgba.close()
     return image.convert("RGB")
 
 

@@ -103,6 +103,46 @@ def test_semantic_eligibility_is_cr2_header_and_runtime_gated(tmp_path, monkeypa
     assert semantic.image_eligibility(impostor) == (False, "UNIDENTIFIED")
 
 
+@pytest.mark.parametrize("operation", ["unpack", "postprocess"])
+def test_raw_memory_error_closes_decoder_and_releases_slot(tmp_path, monkeypatch, operation) -> None:
+    source = tmp_path / "sample.cr2"
+    _write_cr2_header(source)
+    monkeypatch.setattr(raw_cr2.importlib, "import_module", lambda _: _FakeRawPy)
+    closed = []
+    monkeypatch.setattr(_FakeRaw, "__exit__", lambda *_: closed.append(True))
+
+    def out_of_memory(*args, **kwargs):
+        raise MemoryError("synthetic exhaustion")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(_FakeRaw, operation, out_of_memory)
+        with pytest.raises(CatalogError) as error:
+            with raw_cr2.processing_slot(source):
+                raw_cr2.decode(source)
+        assert error.value.code == DECODE_FAILED
+    assert closed == [True]
+    with raw_cr2.processing_slot(source):
+        image, _, _ = raw_cr2.decode(source)
+        image.close()
+
+
+def test_raw_closes_libraw_before_constructing_pillow_image(tmp_path, monkeypatch) -> None:
+    source = tmp_path / "sample.cr2"
+    _write_cr2_header(source)
+    monkeypatch.setattr(raw_cr2.importlib, "import_module", lambda _: _FakeRawPy)
+    closed = []
+    monkeypatch.setattr(_FakeRaw, "__exit__", lambda *_: closed.append(True))
+    original = raw_cr2.Image.fromarray
+
+    def convert(pixels):
+        assert closed == [True]
+        return original(pixels)
+
+    monkeypatch.setattr(raw_cr2.Image, "fromarray", convert)
+    image, _, _ = raw_cr2.decode(source)
+    image.close()
+
+
 def test_encoder_input_cleans_temporary_cr2_conversion_after_failure(tmp_path, monkeypatch) -> None:
     source = tmp_path / "sample.cr2"
     _write_cr2_header(source)

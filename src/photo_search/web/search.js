@@ -121,7 +121,7 @@
     requestCounter: 0,
     coverageLoaded: false,
     coverageLoading: false,
-    objectUrls: [],
+    thumbnailUrls: null,
     observer: null,
     person: {
       //: person_id -> the row the server last sent for it (the source of an option label).
@@ -821,20 +821,24 @@
   }
 
   function releaseObjectUrls() {
-    while (state.objectUrls.length) {
-      URL.revokeObjectURL(state.objectUrls.pop());
-    }
+    if (state.thumbnailUrls) state.thumbnailUrls.releaseAll();
   }
 
-  function fetchArtifact(path) {
+  function objectUrlStore() {
+    if (!state.thumbnailUrls) state.thumbnailUrls = window.PhotoScrollPager.createObjectUrlStore();
+    return state.thumbnailUrls;
+  }
+
+  function fetchArtifact(path, owner) {
+    var store = objectUrlStore(), token = store.token();
     return fetch(API + path, { credentials: "same-origin", cache: "no-cache" }).then(function (
       response
     ) {
       var available = response.headers.get("X-Original-Available");
       if (response.ok) {
         return response.blob().then(function (blob) {
-          var url = URL.createObjectURL(blob);
-          state.objectUrls.push(url);
+          var url = store.create(owner, token, blob);
+          if (!url) return { cancelled: true };
           return { ok: true, url: url, originalAvailable: available };
         });
       }
@@ -844,6 +848,7 @@
           return null;
         })
         .then(function (payload) {
+          if (!store.alive(owner, token)) return { cancelled: true };
           return {
             ok: false,
             code: (payload && payload.code) || "HTTP_" + response.status,
@@ -3602,8 +3607,9 @@
     var assetId = frame.dataset.assetId;
     var perfRequestId = frame.dataset.perfRequestId || "";
     noteInFrame(frame, "tile-note", "缩略图加载中…");
-    fetchArtifact("/assets/" + encodeURIComponent(assetId) + "/thumbnail")
+    fetchArtifact("/assets/" + encodeURIComponent(assetId) + "/thumbnail", frame)
       .then(function (result) {
+        if (result.cancelled) return;
         clearFrame(frame);
         frame.dataset.state = result.ok ? "ready" : "failed";
         if (result.ok) {
@@ -3612,6 +3618,7 @@
           image.loading = "lazy";
           image.decoding = "async";
           image.addEventListener("error", function () {
+            objectUrlStore().release(frame);
             clearFrame(frame);
             frame.dataset.state = "failed";
             frame.dataset.perfImageState = "failed";
@@ -3645,6 +3652,7 @@
         perfThumb(perfRequestId, assetId, false);
       })
       .catch(function () {
+        if (frame.isConnected === false) return;
         clearFrame(frame);
         frame.dataset.state = "failed";
         frame.dataset.perfImageState = "failed";

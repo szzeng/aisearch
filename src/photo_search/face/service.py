@@ -656,6 +656,7 @@ def detect(
     source_detail: bool = False,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     claim_check: Callable[[], bool] | None = None,
+    include_decisions: bool = True,
 ) -> dict[str, Any]:
     """The whole closed loop: queue, detect, publish candidates, group conservatively."""
     targets = face_targets(catalog, asset_ids=asset_ids, limit=limit)
@@ -718,7 +719,8 @@ def detect(
     if claim_check is None or claim_check():
         association = reconcile(
             catalog, coordinator=index, spec_revision=spec_revision,
-            asset_ids=[int(target["asset_id"]) for target in all_targets], **gate,
+            asset_ids=[int(target["asset_id"]) for target in all_targets],
+            **({"include_decisions": False} if not include_decisions else {}), **gate,
         )
     if claim_check is None or claim_check():
         published_again = catch_up_index(catalog, coordinator=index, **gate)

@@ -1,5 +1,13 @@
 # P4-BAIDU-CONVERTOR-QPS-GUARD 执行记录
 
+## 2026-12-02 队列有界与无回调续做
+
+待处理坐标最多 2000，订阅最多 4000；入队前清理已失效的视野，重复坐标每次请求只登记一次，队满按整次请求明确拒绝；按游标出队避免逐项数组移动。SDK 超时保留底层锁，清退排队任务并拒绝同页后续请求；迟到回调后恢复。其他标签等待 Web Lock 最多 10 秒并取消等待，不放开仍在运行的 SDK 调用。跨标签等待需要 AbortController，不支持则失败关闭。
+
+`pytest -q tests/unit/test_baidu_conversion_scheduler.py tests/unit/test_baidu_map_engine.py tests/unit/test_baidu_sdk_loader.py tests/unit/test_p4_map_virtual_grid.py tests/unit/test_p4_place_map_tianditu_config.py --junitxml=test-results/baidu-queue-bounded-r2.xml --basetemp=.pytest-tmp/baidu-queue-bounded-r2`：17 passed，退出 0；模拟覆盖满队列、过期视野、永不回调、迟到恢复、跨标签锁等待取消。资源版本已更新。真实 SDK 故障、浏览器、现有地图待验项目和独立审查仍 PENDING；不因单元测试标 PASS。
+
+扩大组合增加地图 API 与网格集成：`baidu-queue-bounded-r3.xml` 三个网格夹具报磁盘满，因本机 C 盘无剩余空间，部分 SQLite 临时文件默认落在系统 TEMP；将本次 TEMP/TMP 指向项目 `.tmp/baidu-bounded-temp` 后原组合重跑 `baidu-queue-bounded-r4.xml` 27/27、退出 0。未清理系统文件或调整权限。三条原失败由复跑关闭，历史结果保留。
+
 状态：PARTIAL / NOT ACCEPTED。未提交或推送；未访问真实图库。
 
 现有 `conversionTail` 仅在当前页面串行，没有请求间隔；多标签页分别拥有队列；缓存仅保存已完成结果，没有进行中去重。每批 10、上限 1000，最坏需 100 次；moveend 和 zoomend 共用 250ms 防抖，但重复视野仍会刷新。旧视野在下一批前检查，但已排队和进行中的请求不共享。账号可能还有其他应用使用同一服务，未核实账号流量。详情地图使用 SDK 全局 WGS84 模式而非该转换入口。
@@ -37,3 +45,5 @@
 最终候选受影响组合 `test-results/baidu-qps-final100.xml`：31 passed、0 failed/errors/skipped、退出 0；Node 4 个受影响文件语法、Ruff 和 diff-check 均通过。未运行全量套件。真实批次及网络结果对应相同调度行为，但等待时间统计在其后修正，未再声称测量修正后统计值。
 
 2026-12-01 用户反馈：简单测试未发现问题，并授权提交推送；未记录具体测试环境与操作范围。独立 DS-H 复核、故障和聚合场景及缓存内存验证仍待完成，不将其标记为完整验收。
+
+2026-12-02 用户指定独立 GPT-6.2 Sol High 对四项优化及百度队列做受影响面复核，代替原路由；本次不是 DS-H。发现人物归组索引并发检查、详情迟到响应、地图真实等待量三项问题，修复后同一审查者复看无剩余已确认阻塞；RAW 释放顺序建议亦修复。 按每个待完成请求的全部结果槽计数，直到该请求全部底层坐标结束才释放，覆盖重复坐标、缓存混合及过期调用。独立复审用 4200 个单点和 100 个千点重复请求探针确认边界；前端组合 46/46。隔离浏览器地图列表可见、底图不可用，真实 SDK 故障待验。

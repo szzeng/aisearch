@@ -58,23 +58,37 @@ def is_arw_candidate(path: str | Path) -> bool:
 
 def is_arw(path: str | Path) -> bool:
     """Check real Sony RAW structure and confirm that LibRaw can unpack the file."""
+    return _probe(path, dimensions=False) is True
+
+
+def read_normalized_dimensions(path: str | Path) -> tuple[int, int] | None:
+    """Verify and measure in one LibRaw session, without a second file open."""
+    result = _probe(path, dimensions=True)
+    return result if isinstance(result, tuple) else None
+
+
+def _probe(path: str | Path, *, dimensions: bool) -> bool | tuple[int, int] | None:
     if not is_arw_candidate(path):
-        return False
+        return None
     try:
         rawpy = importlib.import_module("rawpy")
-        with raw_cr2._RAW_LOCK:
-            raw = rawpy.RawPy()
-            try:
-                raw.open_file(str(path))
-                width, height = int(raw.sizes.iwidth), int(raw.sizes.iheight)
-                if width <= 0 or height <= 0 or width * height > raw_cr2.MAX_RAW_PIXELS:
-                    return False
-                raw.unpack()
-                return True
-            finally:
-                raw.close()
+        with raw_cr2.processing_slot(path):
+            with raw_cr2._RAW_LOCK:
+                raw = rawpy.RawPy()
+                try:
+                    raw.open_file(str(path))
+                    width, height = int(raw.sizes.iwidth), int(raw.sizes.iheight)
+                    if width <= 0 or height <= 0 or width * height > raw_cr2.MAX_RAW_PIXELS:
+                        return None
+                    flip = int(raw.sizes.flip) if dimensions else 0
+                    raw.unpack()
+                    if not dimensions:
+                        return True
+                    return (height, width) if flip in (5, 6, 7, 8) else (width, height)
+                finally:
+                    raw.close()
     except Exception:  # malformed files and unsupported runtime fail closed
-        return False
+        return None
 
 
 def decode(path: str | Path, *, max_pixels: int | None = None):
@@ -104,11 +118,12 @@ def encoder_input(path: str | Path, *, temp_root: str | Path) -> Iterator[Path]:
     os.close(descriptor)
     temporary = Path(name)
     try:
-        image, _, _ = decode(path)
-        try:
-            image.save(temporary, format="JPEG", quality=95, optimize=False)
-        finally:
-            image.close()
+        with raw_cr2.processing_slot(path):
+            image, _, _ = decode(path)
+            try:
+                image.save(temporary, format="JPEG", quality=95, optimize=False)
+            finally:
+                image.close()
         yield temporary
     finally:
         temporary.unlink(missing_ok=True)

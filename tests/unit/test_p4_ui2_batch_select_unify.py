@@ -43,12 +43,12 @@ assert.deepEqual(Array.from(ui.selectedIds()),[2,3,4,5,6]);
 assert.deepEqual(root.children.slice(1,6).map(row=>row.querySelectorAll('input[type=checkbox]')[0].checked),[true,true,true,true,true]);
 box(4).fire('click');box(4).checked=false;box(4).fire('change');
 assert.deepEqual(Array.from(ui.selectedIds()),[2,3,5,6]);
-assert.match(summary.textContent,/已选择 4 个资产/);
+assert.match(summary.textContent,/已选择 4 张照片/);
 ui.state.selection['99']=true;ui.selectPage();assert.equal(ui.selectedIds().length,11);
 ui.invertLoadedSuggestions();assert.deepEqual(Array.from(ui.selectedIds()),[99]);
 assert.equal(root.children[0].getAttribute('data-selected'),'false');
 ui.clearSuggestionSelection();assert.deepEqual(Array.from(ui.selectedIds()),[]);
-assert.equal(summary.textContent,'已选择 0 个资产');
+assert.equal(summary.textContent,'已选择 0 张照片');
 assert.equal(ui.state.selectionAnchor,null);
 """)
 
@@ -126,7 +126,7 @@ class Element {
 const elements=new Map(),get=id=>{if(!elements.has(id))elements.set(id,new Element('div'));return elements.get(id);},writes=[];
 const context={URLSearchParams,Date,Map,Set,WeakSet,document:{readyState:'loading',cookie:'ps_csrf=csrf',addEventListener(){},getElementById:get,createElement:t=>new Element(t)},window:{location:{search:'',href:'http://local/persons'},addEventListener(){},confirm:()=>true},fetch:async(url,options={})=>{if(options.method&&options.method!=='GET'){writes.push({url,body:JSON.parse(options.body)});return {ok:true,status:200,json:async()=>({changed:writes.at(-1).body.face_ids.length})};}return {ok:true,status:200,json:async()=>({cards:[],faces:[],has_more:false,next_cursor:null})};},setTimeout:()=>1,clearTimeout(){}};
 let source=fs.readFileSync('src/photo_search/web/persons-albums.js','utf8');
-source=source.replace('  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();','  globalThis.__probe={state,renderInboxFace,renderInboxGroup,renderFaceManagement,loadedInboxCards,selectInboxRange,clearInboxSelection,submitInboxVisibility,setPreview(fn){preview=fn;}};\n  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();');
+source=source.replace('  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();','  globalThis.__probe={state,inboxFaceSnapshots,renderInboxFace,renderInboxGroup,renderFaceManagement,loadedInboxCards,selectInboxRange,clearInboxSelection,submitInboxVisibility,setPreview(fn){preview=fn;}};\n  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();');
 vm.createContext(context);vm.runInContext(source,context);
 const ui=context.__probe,face=id=>({face_id:id,asset_id:id,thumbnail_url:null,suggestions:[{person_id:1,name:'参考人物',thumbnail_url:null}],control_revision:1});
 // This test owns selection; the shared viewer has its own modal/navigation tests.
@@ -137,6 +137,7 @@ const clickBox=(box,event={})=>{const before=box.checked;box.checked=!before;con
  ui.state.inboxBatchMode=true;ui.renderFaceManagement();
  const inbox=get('pa-inbox-cards'),g1=new Element('details'),g2=new Element('details');g1.open=true;g2.open=true;g1.groupKey='candidate:a';g2.groupKey='candidate:b';inbox.append(g1,g2);
  ui.renderInboxFace(g1,face(101),false,g1);ui.renderInboxFace(g1,face(102),false,g1);ui.renderInboxFace(g2,face(103),false,g2);
+ assert.equal(ui.inboxFaceSnapshots.size,0,'rendering unselected faces does not retain snapshots');
  const htmlCollection=items=>Object.assign({length:items.length,[Symbol.iterator]:function*(){yield* items;}},items);
  g1.children=htmlCollection(g1.children);g2.children=htmlCollection(g2.children);
  assert.equal(ui.loadedInboxCards(false).length,3,'visible face traversal supports DOM HTMLCollection children');
@@ -156,8 +157,10 @@ const clickBox=(box,event={})=>{const before=box.checked;box.checked=!before;con
  const firstClick=clickBox(boxes[0]);assert.equal(firstClick.defaultPrevented,false,'ordinary selection uses native checkbox change');
  const shift=clickBox(boxes[2],{shiftKey:true});assert.equal(shift.defaultPrevented,true,'range selection suppresses the native endpoint toggle');
  assert.deepEqual(Array.from(ui.state.selectedInboxFaces),['101','102','103'],'Shift spans expanded candidate groups in visible order');
+ assert.equal(ui.inboxFaceSnapshots.size,3,'range selection retains each selected face revision');
  assert.equal(boxes[1].checked,true);assert.equal(boxes[2].checked,true);
  clickBox(boxes[1]);assert.deepEqual(Array.from(ui.state.selectedInboxFaces),['101','103'],'unchecking one face preserves the other selected faces');assert.equal(boxes[1].checked,false);
+ assert.equal(ui.inboxFaceSnapshots.has('102'),false,'deselect releases the snapshot');
  ui.state.selectAnchors.set('faces:inbox:list','102');
  const collapsed=ui.renderInboxGroup({group_key:'candidate:77',face:face(301),candidate_name:'候选',photo_count:2},'candidate',false);
  collapsed.open=false;collapsed.fire('toggle');
@@ -170,6 +173,7 @@ const clickBox=(box,event={})=>{const before=box.checked;box.checked=!before;con
  assert.equal(writes.length,0,'selection alone does not issue a business request');
  assert.deepEqual(Array.from(ui.state.selectedInboxFaces),['101','103']);assert.deepEqual(Array.from(ui.state.selectedHiddenFaces),['201'],'pending and ignored faces retain independent selection domains');
  ui.clearInboxSelection(false);assert.deepEqual(Array.from(ui.state.selectedInboxFaces),[]);assert.deepEqual(Array.from(ui.state.selectedHiddenFaces),['201'],'pending clear does not clear the ignored-face selection');
+ assert.equal(ui.inboxFaceSnapshots.size,0,'clear releases all selected snapshots');
  ui.clearInboxSelection(true);assert.deepEqual(Array.from(ui.state.selectedHiddenFaces),[]);
  assert.equal(ui.state.batchMode,false,'face management does not depend on the people-list batch mode');
  ui.state.selectedInboxFaces=new Set(['101','103']);ui.state.inboxBatchMode=true;
