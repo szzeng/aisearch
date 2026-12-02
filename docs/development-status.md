@@ -1,3 +1,6 @@
+## Current task: P4-MAP-VIEWPORT-SDK-PROBE-A（2026-12-03）
+
+**SDK_PROBE_NO_GO / 限本次直接投影路线**：真实 SDK 北京样本中 BD09 投影对齐中心；日期变更线跨线视野出现最大 156,545 CSS px 往返偏差，异步同步及部分坐标合同未验证。未修改产品代码；[任务卡](tasks/P4-MAP-VIEWPORT-SDK-PROBE-A.md) · [报告](reports/P4-MAP-VIEWPORT-SDK-PROBE-A.md)。原严格视野 NO-GO 保留。
 ## Current task: P4-MAP-SCREEN-CLUSTER-A（2026-12-03）
 
 **BLOCKED / SDK PROJECTION PRECONDITION**：真实百度 SDK 静止视图投影点目测接近标记中心，缩放后探针点偏移且可能过期；同步位置、锚点及 2 CSS px 误差尚未验证，隔离测试 AK 已清除。按任务停止条件未修改产品代码；需完善同步前置探针后继续。[任务卡](tasks/P4-MAP-SCREEN-CLUSTER-A.md) · [报告](reports/P4-MAP-SCREEN-CLUSTER-A.md)。
