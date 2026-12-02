@@ -29,3 +29,9 @@ IMPLEMENTATION PARTIAL / VALIDATION PENDING，基线 `4666720`。候选行和排
 补充固定随机种子、多人物的 512 维向量对照：逐个余弦值、最终归组决策和代表脸选择与原 tuple 路径完全一致；定向组合 37/37（`test-results/face-memoryview-r3.xml`），退出 0。首次静态检查提示新增 import 顺序，整理后复查通过。该合成对照不替代真实模型及独立审查。
 
 2026-12-02 用户指定独立 GPT-6.2 Sol High 对四项优化及百度队列做受影响面复核，代替原路由；本次不是 DS-H。发现人物归组索引并发检查、详情迟到响应、地图真实等待量三项问题，修复后同一审查者复看无剩余已确认阻塞；RAW 释放顺序建议亦修复。 写事务内重新确认索引完整性；未就绪时不写归组、不删队列并计 deferred。对真实 SQLite 外部提交将索引设为 PENDING_REPAIR 的竞态做了测试；复修后人物受影响组合 109/109（`test-results/sol-face-final-r1.xml`）。
+
+## 2026-12-03 审查要求确认
+
+独立 Sol High 原复核及复看按用户 2026-12-03 授权满足原 DS-H 模型要求；此前提到 DS-H 待验的段落为历史状态。实际批次收益与尚未覆盖的故障验证不因模型替代而完成。
+
+简短复测：Python 3.12.10、隔离合成数据，`python -m pytest -q tests/integration/test_face_candidate_snapshot.py tests/unit/test_face_candidate_identity_batch.py tests/unit/test_p3_face_association.py --junitxml=test-results/face-closeout-check.xml --basetemp=.pytest-tmp/face-closeout-check --durations=3`，38 passed、0 skipped、退出 0。原 `sol-face-final-r1.xml` 为 109/109，其中与本次 38 项重叠；相关人物实现和该三组测试自 `656a5c5` 未改，不能把两组简单相加，也不称当前版本全量通过。此次没有进行真实图库、真实模型或有脸批次性能测量。

@@ -2,13 +2,15 @@
 
 **IMPLEMENTED / ACCEPTANCE PARTIAL**。真实 SDK 图标重绘前置探针通过；封面字段、最多 1000 封面/4 并发/128 图片缓存已实现，定向 JUnit 18/18；隔离浏览器观察聚合封面、成员点击、预览返回及放大后缓存封面。无圆点占位已实施，独立 Sol High 复核通过，JUnit 18/18；聚合及附近列表预览前后翻页已实现，附近扩展定向 25/25；Sol High 复看通过，界面待用户验；强制地图网格降一级以减少缩略图重叠，定向 17/17、Sol High 复核通过，用户反馈网格边界仍重叠，跨格成员协议超出本卡，已停止并记录；地图候选范围与实际视野不一致待独立设计；窄屏点击、缩小后重新聚合及大量冷图开销待验。[任务卡](tasks/P4-MAP-THUMBNAIL-MARKERS-A.md) · [报告](reports/P4-MAP-THUMBNAIL-MARKERS-A.md)。
 
+**2026-12-03 审查要求确认**：用户接受已有通过的 Terra High / Sol High 复核替代原 DS-H 模型要求。相关任务卡和报告已更新；简要复核仍按实际覆盖范围记录，尚未完成的实现及验收不因审查模型替代而通过。
+
 ## Current task: P4-SQL-BOUNDED-RESULTS-A（2026-12-02）
 
 **SCOPED PASS（2026-12-03）**：缺失 reconciliation 和 profile 有界检查已完成；事务异常清理、文件检查分页与并发拒绝已补齐，受影响组合 116/116，独立 Sol High 复核及复看通过。真实磁盘及持续写入下的重试频率未量化。[任务卡](tasks/P4-SQL-BOUNDED-RESULTS-A.md) · [报告](reports/P4-SQL-BOUNDED-RESULTS-A.md)。
 
 ## Current task: P4-FACE-ASSOCIATION-HOTPATH-A（2026-12-02）
 
-第三项部分实现：规范 ID 批量解析、紧凑向量、保守候选快照及内部统计累计；复核发现的索引竞态已修复，人物组合 109/109，Sol High 复看无剩余已确认阻塞；真实收益及完整验收待完成。[任务卡](tasks/P4-FACE-ASSOCIATION-HOTPATH-A.md) · [报告](reports/P4-FACE-ASSOCIATION-HOTPATH-A.md)。
+第三项部分实现：规范 ID 批量解析、紧凑向量、保守候选快照及内部统计累计；复核发现的索引竞态已修复，人物组合 109/109，Sol High 复看无剩余已确认阻塞；2026-12-03 定向复测 38/38，真实收益及完整验收待完成。[任务卡](tasks/P4-FACE-ASSOCIATION-HOTPATH-A.md) · [报告](reports/P4-FACE-ASSOCIATION-HOTPATH-A.md)。
 
 ## Current task: P4-MEDIA-DECODE-MEMORY-GUARD-A（2026-12-02）
 
@@ -75,7 +77,7 @@
 
 ## Current task: P4-PLACE-CN-AUTO（2026-11-26）
 
-**IMPLEMENTED / VALIDATION PENDING**：refresh 在 GPS 后自动推进 CN 全量或增量处理，复用现有表和版本标记；合成 5,101 条跨批次及 5,000 条续做通过。受影响 JUnit 91/91，最后并发初始化修正后 CN/UI 定向 18/18；为组合证据。用户指定的 Terra High 简要独立复核发现的两项状态展示问题已修复并复看通过，修复后 CN/UI JUnit 19/19；非原定 DS-H 全影响面审查。内置浏览器不可用，任务卡完整故障矩阵仍 PENDING，未访问真实图库。详见[任务卡](tasks/P4-PLACE-CN-AUTO.md)和[报告](reports/P4-PLACE-CN-AUTO.md)。
+**IMPLEMENTED / VALIDATION PENDING**：refresh 在 GPS 后自动推进 CN 全量或增量处理，复用现有表和版本标记；合成 5,101 条跨批次及 5,000 条续做通过。受影响 JUnit 91/91，最后并发初始化修正后 CN/UI 定向 18/18；为组合证据。用户接受已有 Terra High 简要独立复核作为本任务审查，两项状态展示问题修复并复看通过，修复后 CN/UI JUnit 19/19。内置浏览器不可用，任务卡完整故障矩阵仍 PENDING，未访问真实图库。详见[任务卡](tasks/P4-PLACE-CN-AUTO.md)和[报告](reports/P4-PLACE-CN-AUTO.md)。
 
 ## Previous task: P4-PHOTO-RANDOM-BROWSE-TIME（2026-11-26）
 

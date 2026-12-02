@@ -23,3 +23,7 @@ IMPLEMENTED / VALIDATION PENDING：节点资源回收、失效请求防护和选
 ## 用户指定复核（2026-12-02）
 
 独立 GPT-6.2 Sol High 已复核受影响面并复看修复，无剩余已确认阻塞；这是用户指定的审查，不是 DS-H。任务的未实现内容与必需验收仍保持 PENDING，详见[报告](../reports/P4-FRONTEND-RESOURCE-LIFECYCLE-A.md)。
+
+## 2026-12-03 审查要求确认
+
+独立 Sol High 已通过的受影响面复核及复看，按用户 2026-12-03 授权满足原 DS-H 模型要求。浏览器精确页数、可用 heap 及键盘全流程仍未完成。
