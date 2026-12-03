@@ -232,7 +232,9 @@ def test_gallery_management_loads_source_paths_separately_from_details() -> None
     cards = script.split("function renderSources()", 1)[1].split("function addSourceRename", 1)[0]
     assert "source.root_path" not in cards
     assert 'detail.root_path' not in script
-    assert "任务与统计明细（按需读取）" in script
+    assert "任务与统计明细" in script
+    assert "刷新统计" in cards
+    assert "loadSourceDetail(source, detailContent, generation, true)" not in cards
     # Server-supplied text is scrubbed before it is shown (P1-05 report §8.1).
     assert "PATH_LIKE" in script
     assert "错误详情包含本机路径" in script
@@ -1317,7 +1319,6 @@ ui.setup((path, options) => {
 }, (_source, payload, panel) => { panel.stage = payload.progress.stages.semantic.state; }, () => {
   ui.state.sourceDetailGeneration++;
   bPanel = {};
-  open(b, bPanel);
   ui.pruneSourceDetailConsumers(ui.state.sourceDetailGeneration);
 });
 
@@ -1325,22 +1326,20 @@ ui.setup((path, options) => {
   open(b, bPanel);
   detailCalls[0].resolve({body: detail("UNBUILT")});
   await flush();
-  assert.equal(bPanel.stage, "UNBUILT");
-
+  assert.equal(ui.state.sourceDetails["2"].progress.stages.semantic.state, "UNBUILT");
   const registration = ui.loadSources();
   replyWithSummary(0);
   await registration;
-  assert.equal(bPanel.stage, "UNBUILT");
-  assert.equal(detailCalls.length, 1, "registering C should keep the cache for B");
+  assert.equal(detailCalls.length, 1, "registration must not automatically fetch details");
   const oldAPanel = {};
   open(a, oldAPanel);
-
+  ui.state.sourceStatisticsSnapshots["2"] = {source_id:"2", root_fingerprint:"a".repeat(64), counts:{assets:1}, stale:false};
   ui.pollRefresh();
   await flush();
   assert.equal(detailCalls[1].signal.aborted, true);
-  assert.equal(summaries.length, 2);
-  assert.equal(bPanel.stage, undefined, "stale progress should be removed before the summary replies");
-  assert.equal(detailCalls[2].path, "/sources/2", "open B should reload without waiting for the summary");
+  assert.equal(ui.state.sourceStatisticsSnapshots["2"].stale, true);
+  assert.equal(ui.state.sourceDetails["2"], undefined);
+  assert.equal(detailCalls.length, 2, "terminal state must not automatically fetch details");
   const summaryError = {code: "TEMP", message: "summary temporarily unavailable"};
   if (summaryOutcome === "superseded") {
     const latestSummary = ui.loadSources();
@@ -1354,32 +1353,27 @@ ui.setup((path, options) => {
   }
   await flush();
   assert.equal(ui.state.sourcesLoadFailed, summaryOutcome !== "ok");
-  const summariesAfterTerminal = summaries.length;
-  assert.deepEqual(detailCalls.map(call => call.path), ["/sources/2", "/sources/1", "/sources/2"],
-    "a scoped refresh of A must fetch current progress for open B");
   detailCalls[1].resolve({body: detail("UNBUILT")});
-  detailCalls[2].resolve({body: detail("SEARCHABLE")});
   await flush();
-  assert.equal(oldAPanel.stage, undefined);
+  assert.equal(oldAPanel.stage, undefined, "late old result must not render");
   assert.equal(ui.state.sourceDetails["1"], undefined);
-  assert.equal(bPanel.stage, "SEARCHABLE");
-
+  const summariesAfterTerminal = summaries.length;
   ui.pollRefresh();
   await flush();
-  assert.equal(summaries.length, summariesAfterTerminal,
-    "a terminal status for the same refresh must not reload again");
-  assert.equal(detailCalls.length, 3);
-  assert.equal(Object.keys(ui.state.sourceDetailRequests).length, 0);
-
+  assert.equal(summaries.length, summariesAfterTerminal, "repeated terminal is deduplicated");
+  assert.equal(detailCalls.length, 2);
   terminal = {...terminal, refresh_id: "round-2"};
   ui.pollRefresh();
   await flush();
   assert.equal(summaries.length, summariesAfterTerminal + 1);
   replyWithSummary(summariesAfterTerminal);
   await flush();
-  assert.equal(detailCalls[3].path, "/sources/2");
-  detailCalls[3].resolve({body: detail("SEARCHABLE")});
+  assert.equal(detailCalls.length, 2, "a later terminal also remains manual-only");
+  open(b, bPanel);
+  assert.equal(detailCalls[2].path, "/sources/2");
+  detailCalls[2].resolve({body: detail("SEARCHABLE")});
   await flush();
+  assert.equal(ui.state.sourceDetails["2"].progress.stages.semantic.state, "SEARCHABLE");
   assert.equal(Object.keys(ui.state.sourceDetailRequests).length, 0);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """

@@ -1,0 +1,11 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const document={readyState:'loading',addEventListener(){}}; const window={AbortController};
+let code=fs.readFileSync('src/photo_search/web/app.js','utf8');
+code=code.replace('  if (document.readyState === "loading")', `  globalThis.ui={state,pollJob,setup(run){request=run; els={sourcesStatus:{}}; progressNode=()=>null; setStatus=()=>{}; loadSources=()=>Promise.resolve();}};
+  if (document.readyState === "loading")`);
+const context={document,window,clearTimeout,setTimeout};vm.createContext(context);vm.runInContext(code,context);
+const ui=context.ui;let signal={aborted:false};let pending={key:'2',consumers:new Map(),controller:{abort(){signal.aborted=true}}};
+ui.state.sourceStatisticsSnapshots={'1':{stale:false},'2':{stale:false}};
+ui.state.sourceDetails={'1':{},'2':{}};ui.state.sourceDetailRequests={'2':pending};ui.state.sourceDetailActive=pending;
+ui.setup(path=>{assert.match(path,/^\/jobs\?/);return Promise.resolve({body:{jobs:[{job_id:9,state:'SUCCEEDED',attempts:1,max_attempts:1,progress:1}]}})});
+ui.pollJob(1,9);setImmediate(()=>{try{assert.equal(ui.state.sourceStatisticsSnapshots['1'].stale,true);assert.equal(ui.state.sourceStatisticsSnapshots['2'].stale,true);assert.equal(Object.keys(ui.state.sourceDetails).length,0);assert.equal(signal.aborted,true);}catch(e){console.error(e);process.exitCode=1;}});

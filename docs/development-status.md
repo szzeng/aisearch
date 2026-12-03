@@ -1,3 +1,7 @@
+## Current task: P4-SOURCE-STATISTICS-CACHE-A（2026-12-03）
+
+**IMPLEMENTATION PARTIAL / VALIDATION PENDING**：前端历史快照、手动刷新与终态过期候选已实现；独立 Terra High 复核发现的问题已修复并复看，定向 19/19；前端组合 100 passed / 11 failed，11 项与基线相同。用户反馈简单测试无问题；内置浏览器本会话不可用，窄屏、建库并行等具体场景仍待验。[任务卡](tasks/P4-SOURCE-STATISTICS-CACHE-A.md) · [报告](reports/P4-SOURCE-STATISTICS-CACHE-A.md)。
+
 ## Current task: P4-PHOTO-VIEWER-NAV-A（2026-12-03）
 
 **CLI 定向补验 / 测试改动独立复核通过**：用户选择个人项目优先 CLI，补测失败后 refresh、时间轴反向跨页和地图模拟范围，JUnit 60/60，本轮测试改动独立复核无覆盖削弱；真实人物 Forward/焦点、回收后滚动和地图 SDK 仍未验证。[任务卡](tasks/P4-PHOTO-VIEWER-NAV-A.md) · [报告](reports/P4-PHOTO-VIEWER-NAV-A.md)。
