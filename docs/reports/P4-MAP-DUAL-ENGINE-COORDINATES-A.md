@@ -183,3 +183,8 @@ MapLibre 保留 WGS84 和原生聚合，缩略图改为 40px、圆角白边，�
 定向 `test-results/screen-cells-final-r2.xml` 58/58、pytest exit 0，覆盖相邻格、非连锁、拾取映射、两种坐标模式、分页、失效和 1000 格；新增无效 JSON 处理后 `test-results/screen-cells-after-validation.xml` 2/2、pytest exit 0，分批证据不冒称同一次组合。首次 `screen-cells-r1.xml` 因合成两格成员不足 49 断言失败，调整合成缩放后通过；Ruff、compileall、Node 语法和 diff-check exit 0。
 
 真实 40px 图标锚点、运动事件及拾取、窄屏和高密地图尚未在真实 SDK 验证，旧 48px 探针不代表全球合同；超出投影检查条件仍可能有重叠。百度严格视野和本屏幕聚合均不记录完整 PASS；未访问真实图库、未提交或推送。
+
+
+## 2026-12-03 MapLibre 最大缩放聚合
+
+地图最大缩放为 19，原原生聚合只到 16，超过后重叠照片分离。将 GeoJSON 数据源最高缩放和 clusterMaxZoom 同设 19，保持 40px 聚合半径和原成员查询。资源版本更新。定向 `test-results/maplibre-maxzoom.xml` 2/2、pytest exit 0，Node 和 diff-check exit 0。隔离合成图库打开过地图并操作至放大按钮禁用；用户表示自行测试，未继续界面验收，不能据此声称最大缩放聚合效果已验证。测试服务已停止，合成设置中的 Key 已清除。未提交或推送。

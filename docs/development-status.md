@@ -2,7 +2,7 @@
 
 **A PARTIAL / B PARTIAL / C NO_GO**：合成浏览器验证双地图聚合、分页及预览，百度缩略图缩小并提前聚合；真实 SDK 101 点分 100+1 转换，已准备样本重开、移动和缩放无新增转换。跨浏览器重复请求 P2、中途暂停恢复与完整资源释放仍未关闭；严格视野继续使用近似模式。定向 JUnit 71/71；历史失败与基线对照、许可及其他限制见[任务卡](tasks/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)及[报告](reports/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)。
 
-百度视野续查：已接入百度坐标直接查询、无控件自动准备和普通视野跨网格屏幕聚合；MapLibre 缩略图及聚合点击已对齐。定向 CLI 58/58、补充 2/2，独立 Sol High 复核通过；真实 SDK 40px 锚点、运动、拾取及浏览器验收仍待完成，详见报告。
+百度视野续查：已接入百度坐标直接查询、无控件自动准备和普通视野跨网格屏幕聚合；MapLibre 缩略图及聚合点击已对齐。定向 CLI 58/58、补充 2/2，独立 Sol High 复核通过；真实 SDK 40px 锚点、运动、拾取及浏览器验收仍待完成，详见报告。 MapLibre 最大缩放聚合已调整至 19 级，定向 2/2，界面由用户自行验证。
 
 ## Current task: P4-MAP-VIEWPORT-CANDIDATE-ENVELOPE-A（2026-12-03）
 

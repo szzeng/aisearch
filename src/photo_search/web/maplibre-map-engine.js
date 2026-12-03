@@ -73,7 +73,7 @@
       var source = map.getSource("photos");
       if (source) source.setData(data);
       else {
-        map.addSource("photos", {type:"geojson", data:data, cluster:cluster, clusterRadius:40, clusterMaxZoom:16,
+        map.addSource("photos", {type:"geojson", data:data, cluster:cluster, maxzoom:19, clusterRadius:40, clusterMaxZoom:19,
           clusterProperties:{cover_asset_id:["min",["get","cover_asset_id"]]}});
         map.addLayer({id:"photo-circle",type:"circle",source:"photos",paint:{"circle-radius":20,"circle-color":"#2463eb","circle-stroke-color":"#fff","circle-stroke-width":2}});
         map.addLayer({id:"photo-image",type:"symbol",source:"photos",
