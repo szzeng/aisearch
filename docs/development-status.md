@@ -1,3 +1,7 @@
+## Current task: P4-PERSON-MATCH-THRESHOLD-047（2026-12-03）
+
+**SCOPED PASS / TERRA HIGH REVIEW PASS**：自动归组 0.47，人工重新分组与同图比较保留 0.50；合成组合 140 passed / 6 skipped、补充 44/44 及 17/17，重叠不相加。用户指定的独立 Terra High 全受影响面复核无 P0–P3，补跑 23/23；真实图库准确率未验。[任务卡](tasks/P4-PERSON-MATCH-THRESHOLD-047.md) · [报告](reports/P4-PERSON-MATCH-THRESHOLD-047.md)。
+
 ## Current task: P4-MAP-VIEWPORT-SDK-PROBE-A（2026-12-03）
 
 **SDK_PROBE_NO_GO / 正向复测停止**：日期线 10 级跨线视野西侧点正向投影 -156101 CSS px，仅东点可见并拾取，东点中心误差约 0.32 CSS px；完整脱敏数据与截图已保存。按停止条件未继续 zoom 16、移动、缩放和尺寸变化；严格视野 NO-GO 保留，未修改产品代码。[任务卡](tasks/P4-MAP-VIEWPORT-SDK-PROBE-A.md) · [报告](reports/P4-MAP-VIEWPORT-SDK-PROBE-A.md)。

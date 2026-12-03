@@ -141,12 +141,14 @@ def test_historical_calibration_is_preserved_and_personal_policy_is_explicit() -
     # Public defaults informed this user-authorized trial; they are not fabricated
     # measurements of the user's library or a rewriting of the original calibration.
     assert measured["merge_threshold"] == 0.56
-    assert contract.MERGE_THRESHOLD == 0.50
+    assert contract.MERGE_THRESHOLD == 0.47
     assert contract.SUGGEST_THRESHOLD == measured["suggest_threshold"] == 0.29
     assert contract.DETECT_SCORE_THRESHOLD == 0.50
     assert contract.ASSOCIATION_POLICY["merge_threshold"] == contract.MERGE_THRESHOLD
     assert contract.ASSOCIATION_POLICY["reference_model"] == "buffalo_l"
-    assert contract.MERGE_THRESHOLD == 1 - contract.ASSOCIATION_POLICY["reference_cosine_distance"]
+    assert contract.ASSOCIATION_POLICY["previous_merge_threshold"] == 1 - contract.ASSOCIATION_POLICY["reference_cosine_distance"]
+    assert contract.ASSOCIATION_POLICY_REVISION == "personal-album-candidates-047-v3"
+    assert contract.MANUAL_REGROUP_THRESHOLD == contract.SAME_IMAGE_COMPARISON_THRESHOLD == 0.50
     assert float(measured["max_impostor"]) < contract.SUGGEST_THRESHOLD < contract.MERGE_THRESHOLD
     assert contract.MERGE_THRESHOLD <= float(measured["min_genuine"])
 

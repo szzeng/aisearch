@@ -57,3 +57,21 @@ def test_pool_and_final_representative_bounds_and_ties_are_deterministic(monkeyp
     pool = [candidate(1, 1, "best"), candidate(1, 0.8, "first"), candidate(1, 0.8, "tie")]
     pool.append(candidate(1, 0, "outside-pool"))
     assert [c.face_id for c in diverse_representatives(pool)] == ["best", "first"]
+
+
+@pytest.mark.parametrize(("local", "action"), [(0.48, "NEW_GROUP"), (0.50, "SUGGESTED")])
+def test_same_photo_comparison_retains_050_guard(local, action):
+    decision = decide_for_face(
+        quality_state="OK", vector=vector(1), candidates=[],
+        person_in_asset=set(), in_asset=[(1, vector(local))],
+    )
+    assert decision.action == action
+    if action == "SUGGESTED":
+        assert decision.reason == contract.REASON_SAME_IMAGE_CONFLICT
+
+
+def test_manual_regroup_keeps_050_while_auto_merges_048():
+    args = dict(quality_state="OK", vector=vector(1), candidates=[candidate(7, 0.48)],
+                person_in_asset=set())
+    assert decide_for_face(**args).action == "MERGE"
+    assert decide_for_face(**args, merge_threshold=contract.MANUAL_REGROUP_THRESHOLD).action == "SUGGESTED"

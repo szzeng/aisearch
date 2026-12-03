@@ -60,7 +60,7 @@ def test_cli_rematches_drained_borderline_faces_without_models_and_keeps_human_f
         )[0]["person_id"]
         index.process_all(now_ms=2)
         pending_asset, pending = stored_face(
-            harness, "borderline.jpg", revision=revision, similarity=0.53
+            harness, "borderline.jpg", revision=revision, similarity=0.48
         )
         _, removed = stored_face(harness, "removed.jpg", revision=revision)
         harness.set_control(removed, "MANUAL_UNASSIGNED")
@@ -72,7 +72,7 @@ def test_cli_rematches_drained_borderline_faces_without_models_and_keeps_human_f
         harness.set_control(manual, "MANUAL_ASSIGNED")
         index.process_all(now_ms=3)
         with monkeypatch.context() as old:
-            old.setattr(contract, "MERGE_THRESHOLD", 0.56)
+            old.setattr(contract, "MERGE_THRESHOLD", 0.50)
             outcome = reconcile_asset(
                 harness.catalog, asset_id=pending_asset, coordinator=index, spec_revision=revision
             )
@@ -88,7 +88,8 @@ def test_cli_rematches_drained_borderline_faces_without_models_and_keeps_human_f
         manual_link = dict(harness.effective_link(manual))
         assert main(["rematch", "--data-root", str(harness.catalog.data_root), "--json"]) == 0
         result = json.loads(capsys.readouterr().out)["rematch"]
-        assert result["merge_threshold"] == 0.50
+        assert result["merge_threshold"] == 0.47
+        assert result["policy_revision"] == "personal-album-candidates-047-v3"
         assert result["merged"] == 1
         assert harness.effective_link(pending)["person_id"] == person
         assert harness.effective_link(removed) is None
@@ -97,8 +98,12 @@ def test_cli_rematches_drained_borderline_faces_without_models_and_keeps_human_f
         assert dict(harness.effective_link(manual)) == manual_link
         for table, rows in before.items():
             assert [tuple(r) for r in harness.catalog.read_all(f"SELECT * FROM {table}")] == rows
+        before_again = [tuple(r) for r in harness.catalog.read_all("SELECT * FROM face_person_links ORDER BY face_id, person_id")]
+        person_count = harness.catalog.read_one("SELECT COUNT(*) FROM persons")[0]
         again = rematch_unassigned(harness.catalog)
         assert again["merged"] == 0
+        assert [tuple(r) for r in harness.catalog.read_all("SELECT * FROM face_person_links ORDER BY face_id, person_id")] == before_again
+        assert harness.catalog.read_one("SELECT COUNT(*) FROM persons")[0] == person_count
         assert harness.effective_link(removed) is None
     finally:
         harness.close()

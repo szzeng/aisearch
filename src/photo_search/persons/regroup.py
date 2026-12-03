@@ -264,6 +264,7 @@ def apply(
                     vector=vector,
                     candidates=usable,
                     person_in_asset=occupied,
+                    merge_threshold=contract.MANUAL_REGROUP_THRESHOLD,
                 )
             )
             outcome = "VECTOR_UNAVAILABLE" if decision is None else decision.action
@@ -278,7 +279,7 @@ def apply(
                     and other["asset_id"] != asset_id
                     and other["quality_state"] == "OK"
                     and v is not None
-                    and association.cosine(vector, v) >= contract.MERGE_THRESHOLD
+                    and association.cosine(vector, v) >= contract.MANUAL_REGROUP_THRESHOLD
                 ]
                 if peers:
                     target = association._new_person(connection, now_ms=now)

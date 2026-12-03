@@ -35,7 +35,7 @@ def candidate(person_id: int, vec: tuple[float, ...], *, face_id: str = "f") -> 
 
 
 @pytest.mark.parametrize(
-    ("similarity", "action"), [(0.4999, "SUGGESTED"), (0.50, "MERGE"), (0.53, "MERGE")]
+    ("similarity", "action"), [(0.4699, "SUGGESTED"), (0.47, "MERGE"), (0.48, "MERGE"), (0.50, "MERGE")]
 )
 def test_personal_merge_threshold_boundary(similarity: float, action: str) -> None:
     probe = vector(similarity, (1 - similarity * similarity) ** 0.5)
@@ -209,3 +209,13 @@ def test_a_person_already_present_in_the_picture_forces_a_conflict_record() -> N
     )
     assert decision.action == "SUGGESTED"
     assert decision.reason == contract.REASON_SAME_IMAGE_CONFLICT
+
+
+def test_low_quality_similarity_090_remains_suggested() -> None:
+    decision = decide_for_face(
+        quality_state="LOW", vector=vector(1),
+        candidates=[candidate(7, vector(0.90, (1 - 0.90**2) ** 0.5))],
+        person_in_asset=set(),
+    )
+    assert decision.action == "SUGGESTED"
+    assert decision.reason == contract.REASON_LOW_QUALITY

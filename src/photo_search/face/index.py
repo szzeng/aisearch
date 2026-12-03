@@ -770,6 +770,7 @@ def decide_for_face(
     candidates: Sequence[Candidate],
     person_in_asset: set[int],
     in_asset: Sequence[tuple[int, Sequence[float]]] = (),
+    merge_threshold: float | None = None,
 ) -> Decision:
     """The pure decision function of one face, so the policy is directly testable.
 
@@ -782,6 +783,8 @@ def decide_for_face(
     person instead of being silently merged into it. A low-quality face never takes that path
     either - it is only ever suggested, never a confirmed member.
     """
+    if merge_threshold is None:
+        merge_threshold = contract.MERGE_THRESHOLD
     best_by_person: dict[int, float] = {}
     for candidate in candidates:
         score = cosine(vector, candidate.vector)
@@ -792,7 +795,7 @@ def decide_for_face(
         for other_person, other_vector in in_asset:
             occupied.add(int(other_person))
             score = cosine(vector, other_vector)
-            if score >= contract.MERGE_THRESHOLD:
+            if score >= contract.SAME_IMAGE_COMPARISON_THRESHOLD:
                 best_by_person[int(other_person)] = max(
                     score, best_by_person.get(int(other_person), -2.0)
                 )
@@ -809,7 +812,7 @@ def decide_for_face(
         return Decision("LOW_QUALITY_UNASSIGNED", None, similarity, None)
     if similarity < contract.SUGGEST_THRESHOLD:
         return Decision("NEW_GROUP", None, similarity, None)
-    if similarity < contract.MERGE_THRESHOLD:
+    if similarity < merge_threshold:
         return Decision("SUGGESTED", person_id, similarity, contract.REASON_BORDERLINE)
     if runner_up is not None and similarity - runner_up < contract.NEAR_TIE_MARGIN:
         return Decision("SUGGESTED", person_id, similarity, contract.REASON_NEAR_TIE)

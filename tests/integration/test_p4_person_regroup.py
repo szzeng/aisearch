@@ -97,8 +97,8 @@ def test_ten_faces_use_existing_safe_policy(env, monkeypatch, case, groups, rema
         values = [vector(i + 1) for i in range(10)]
     if case == "borderline":
         v = list(vector(1))
-        v[1] = 0.46
-        v[4] = (1 - 0.46**2) ** 0.5
+        v[1] = 0.48
+        v[4] = (1 - 0.48**2) ** 0.5
         values = [tuple(v)] * 10
     source, faces = setup(h, values, "LOW" if case == "low" else "OK")
     known = None
@@ -407,3 +407,15 @@ def test_compatible_detail_representative_outbox_is_resumed(env):
     result = h.service.regroup_faces(**payload(h, source, faces))
     assert (result["grouped_faces"], result["new_persons"]) == (10, 0)
     assert {h.effective_link(f)["person_id"] for f in faces} == {known}
+
+
+def test_cross_photo_peer_at_048_does_not_create_a_person(env):
+    first = vector(1)
+    second = tuple(0.48 if i == 1 else (1 - 0.48**2) ** 0.5 if i == 2 else 0.0 for i in range(512))
+    source, faces = setup(env, [first, second])
+    before = env.catalog.read_one("SELECT COUNT(*) FROM persons")[0]
+    result = env.service.regroup_faces(**payload(env, source, faces))
+    assert result["new_persons"] == 0 and result["grouped_faces"] == 0
+    assert result["remaining_faces"] == 2
+    assert env.catalog.read_one("SELECT COUNT(*) FROM persons")[0] == before
+    assert all(env.effective_link(face) is None for face in faces)

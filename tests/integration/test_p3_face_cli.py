@@ -230,7 +230,7 @@ def test_the_api_capabilities_block_serves_the_face_facts(api_env) -> None:
     assert faces["state"] == "NOT_RUN"
     assert faces["processor_id"] == contract.FACE_PROCESSOR_ID
     assert faces["dimension"] == contract.FACE_DIMENSION
-    assert faces["thresholds"]["merge"] == contract.MERGE_THRESHOLD
+    assert faces["thresholds"]["merge"] == contract.MERGE_THRESHOLD == 0.47
     assert faces["weights_present"] is False
     serialised = json.dumps(body["faces"], ensure_ascii=False)
     assert str(api_env.data_root) not in serialised

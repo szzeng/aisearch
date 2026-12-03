@@ -25,10 +25,11 @@ the P3-02 eight-identity measurement and its original derivation:
     MERGE          = max_impostor + 0.8 * gap      (0.2061 + 0.8 * 0.4372 = 0.5559 -> 0.56)
     SUGGEST        = max_impostor + 0.2 * gap      (0.2061 + 0.2 * 0.4372 = 0.2936 -> 0.29)
 
-The user-authorized personal-album policy now uses merge=0.50, referencing Immich's
-buffalo_l default cosine distance=0.50. This is a trial policy, not a new measured
-calibration or an accuracy claim. Suggest=0.29 and all human/quality/conflict guards
-remain unchanged. Association reads stored vectors; detection identity is unchanged.
+The user-authorized personal-album trial changes automatic merge similarity from 0.50
+to 0.47. The earlier 0.50 policy referenced Immich's buffalo_l cosine distance=0.50;
+the new value is not a measured calibration or an accuracy claim. Suggest=0.29 and
+manual regroup, same-image, human and quality guards remain unchanged. Association
+reads stored vectors; detection identity is unchanged.
 """
 
 from __future__ import annotations
@@ -206,8 +207,10 @@ QUALITY_LOW_SCORE = "LOW_DETECTION_SCORE"
 # ------------------------------------------------------------------- association
 #: Current association policy; these scores are similarities, never probabilities.
 SUGGEST_THRESHOLD = 0.29
-MERGE_THRESHOLD = 0.50
-ASSOCIATION_POLICY_REVISION = "personal-album-candidates-050-v2"
+MERGE_THRESHOLD = 0.47
+MANUAL_REGROUP_THRESHOLD = 0.50
+SAME_IMAGE_COMPARISON_THRESHOLD = 0.50
+ASSOCIATION_POLICY_REVISION = "personal-album-candidates-047-v3"
 #: A guard rather than a calibrated value: no fixture produced a near-tie, so this only
 #: decides that an ambiguous best/second-best pair goes to human confirmation.
 NEAR_TIE_MARGIN = 0.08
@@ -272,10 +275,12 @@ CALIBRATION: dict[str, Any] = {
 
 ASSOCIATION_POLICY: dict[str, Any] = {
     "revision": ASSOCIATION_POLICY_REVISION,
-    "selected_at": "2026-10-04",
+    "selected_at": "2026-12-03",
+    "previous_revision": "personal-album-candidates-050-v2",
+    "previous_merge_threshold": 0.50,
     "merge_threshold": MERGE_THRESHOLD,
     "suggest_threshold": SUGGEST_THRESHOLD,
-    "basis": "user-authorized personal trial; not a new local calibration",
+    "basis": "user-authorized personal trial from 0.50 to 0.47; not a new local calibration or private-library accuracy validation",
     "reference": "https://docs.immich.app/install/config-file/",
     "reference_model": "buffalo_l",
     "reference_cosine_distance": 0.50,

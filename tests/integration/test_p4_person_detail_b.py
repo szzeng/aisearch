@@ -683,3 +683,27 @@ def test_jpeg_draft_frame_mapping_protects_manual_unassigned_and_unknown_frame(a
         catalog.connection, asset_id=asset, spec_revision=contract.FACE_DETAIL_SPEC_REVISION
     ) == {new}
     assert settle(catalog, asset)["decisions"][0]["action"] == "PROVISIONAL_HOLD"
+
+
+@pytest.mark.parametrize("detail", [False, True])
+def test_automatic_profiles_merge_048_without_changing_prior_confirmation(api_env, detail):
+    catalog = api_env.service.catalog
+    photos = seed_library(api_env, {"threshold-known.jpg": [], "threshold-new.jpg": []})
+    known_asset = photos["threshold-known.jpg"]["asset_id"]
+    known_face = publish(catalog, known_asset, [record()])[0]
+    person = add_person(catalog, name="阈值人物")
+    add_link(catalog, known_face, person)
+    FaceIndexCoordinator(catalog).process_all(now_ms=2)
+    prior = tuple(catalog.read_one("SELECT * FROM face_person_links WHERE face_id=?", (known_face,)))
+    asset = photos["threshold-new.jpg"]["asset_id"]
+    seed = (1 / 0.48**2 - 1) ** 0.5
+    face = publish(catalog, asset, [record(seed=seed)], source=detail, automatic=detail)[0]
+    if detail:
+        result = settle(catalog, asset)
+    else:
+        index = FaceIndexCoordinator(catalog)
+        index.process_all(now_ms=3)
+        result = reconcile(catalog, coordinator=index, asset_ids=[asset], limit=1)
+    assert result["merged"] == 1 and result["new_groups"] == 0
+    assert catalog.read_one("SELECT person_id FROM face_person_links WHERE face_id=? AND decision='CONFIRMED'", (face,))[0] == person
+    assert tuple(catalog.read_one("SELECT * FROM face_person_links WHERE face_id=?", (known_face,))) == prior
