@@ -129,7 +129,7 @@
       var image = { canvas: canvas, id: "map-count-" + key };
       icons.set(key, image); return image;
     }
-    layer = new window.BMap.PointLayer({ enablePicked: true, icon: icon, iconSize: [48, 48], renderStage: "poi" });
+    layer = new window.BMap.PointLayer({ enablePicked: true, icon: icon, iconSize: [40, 40], renderStage: "poi" });
     map.addLayer(layer);
     layer.addEventListener("click", function (event) {
       var properties = event && event.value && event.value.properties;

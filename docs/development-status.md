@@ -1,6 +1,6 @@
 ## Current task: P4-MAP-DUAL-ENGINE-COORDINATES-A（2026-12-03）
 
-**A PARTIAL / B PARTIAL / C NO_GO**：百度坐标候选持久化已实现；CLI 聚焦 65/65，另有受影响组合 168 passed / 1 skipped。独立审查指出跨浏览器配置仍可能重复发送，许可及真实 SDK 坐标合同未验证，B 不标 PASS。A 的浏览器及既有宽范围回归限制仍在。详见[任务卡](tasks/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)及[报告](reports/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)。
+**A PARTIAL / B PARTIAL / C NO_GO**：合成浏览器验证双地图聚合、分页及预览，百度缩略图缩小并提前聚合；真实 SDK 101 点分 100+1 转换，已准备样本重开、移动和缩放无新增转换。跨浏览器重复请求 P2、中途暂停恢复与完整资源释放仍未关闭；严格视野继续使用近似模式。定向 JUnit 71/71；历史失败与基线对照、许可及其他限制见[任务卡](tasks/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)及[报告](reports/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)。
 
 ## Current task: P4-MAP-VIEWPORT-CANDIDATE-ENVELOPE-A（2026-12-03）
 

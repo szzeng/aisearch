@@ -730,9 +730,9 @@ def _map_points(
             return response
         # Forced Baidu grids are anchored to the world, not the moving viewport.
         # The legacy grid keeps its existing viewport-relative contract.
-        # Thumbnail markers are 48 CSS pixels wide; use coarser world cells so
-        # nearby markers are more likely to cluster before they overlap.
-        level = max(0, min(20, int(zoom) + (1 if grid else 2)))
+        # Baidu thumbnail markers render at 40 CSS pixels. Coarser world cells
+        # reduce overlap while their membership stays tied to the returned level.
+        level = max(1 if grid else 0, min(20, int(zoom) + (-1 if grid else 2)))
         xexpr, xargs, yexpr, yargs = (
             _world_grid_expression(level) if grid else _grid_expression(bbox, level)
         )

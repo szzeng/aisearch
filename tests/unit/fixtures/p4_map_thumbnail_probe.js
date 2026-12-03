@@ -11,7 +11,7 @@ vm.createContext(c); vm.runInContext(fs.readFileSync('src/photo_search/web/baidu
 const f=(id,count=1)=>({type:'Feature',geometry:{type:'Point',coordinates:[id,0]},properties:{cover_asset_id:id,asset_count:count,cell_id:'cell'}});
 (async()=>{
  const e=w.AISEARCH_BAIDU_ENGINE.create('map',p=>selected=p);
- assert.equal(layer.opts.renderStage,'poi');
+ assert.equal(layer.opts.renderStage,'poi'); assert.deepStrictEqual(Array.from(layer.opts.iconSize),[40,40]);
  await e.setData({member_version:1,features:Array.from({length:60},(_,i)=>f(i+1,2))});
  assert.equal(calls,1); assert.equal(images.length,4); assert.equal(layer.data.features.length,0);
  while(images.some(i=>i.onload)) { const i=images.find(x=>x.onload); i.onload(); }
