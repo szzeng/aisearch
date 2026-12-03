@@ -77,7 +77,7 @@ const context = {
     hide() { this.element.style.display="none"; }
   } },
   fetch(url) { requests.push(url); return Promise.reject(new Error('unexpected fetch')); },
-  setTimeout, clearTimeout, location: { href: '', search: '' },
+  setTimeout, clearTimeout, setInterval, clearInterval, location: { href: '', search: '' },
   globalThis: null
 };
 context.globalThis = context;

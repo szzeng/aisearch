@@ -1,6 +1,6 @@
 ## Current task: P4-PHOTO-VIEWER-NAV-A（2026-12-03）
 
-**VALIDATION PENDING**：已修独立复核发现的导航、写入和恢复问题，个人项目定向 JUnit 102/102；最后增量独立复看无新确定性问题；人物真实 Forward、失败后实际恢复链、回收页及地图视野仍待验。[任务卡](tasks/P4-PHOTO-VIEWER-NAV-A.md) · [报告](reports/P4-PHOTO-VIEWER-NAV-A.md)。
+**CLI 定向补验 / 测试改动独立复核通过**：用户选择个人项目优先 CLI，补测失败后 refresh、时间轴反向跨页和地图模拟范围，JUnit 60/60，本轮测试改动独立复核无覆盖削弱；真实人物 Forward/焦点、回收后滚动和地图 SDK 仍未验证。[任务卡](tasks/P4-PHOTO-VIEWER-NAV-A.md) · [报告](reports/P4-PHOTO-VIEWER-NAV-A.md)。
 
 ## Current task: P4-MAP-DUAL-ENGINE-COORDINATES-A（2026-12-03）
 

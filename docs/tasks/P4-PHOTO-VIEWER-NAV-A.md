@@ -408,3 +408,7 @@ IMPLEMENTED / VALIDATION PENDING：已接入公共查看器、时间轴反向游
 ## 修复续记（2026-12-03）
 
 个人项目定向组合 102/102，原独立审查者复看人物两处调用链未发现新的确定性问题；最后新增模拟回归经独立复看无新的确定性缺陷，实际失败后重试链仍待验证。人物真实 Forward/焦点、反向跨回收页与真实地图视野仍未验，保持 VALIDATION PENDING。详见[报告](../reports/P4-PHOTO-VIEWER-NAV-A.md)。
+
+## CLI 定向补验（2026-12-03）
+
+用户允许个人项目优先 CLI：scope 变更失败后实际 refresh 路径、时间轴反向跨页返回、地图聚合/迟到及模拟中心缩放已补验；定向 JUnit 60/60，本轮测试改动独立复核无覆盖削弱。真实浏览器人物 Forward/焦点、回收后滚动与地图 SDK 仍未验证，详见[报告](../reports/P4-PHOTO-VIEWER-NAV-A.md)。

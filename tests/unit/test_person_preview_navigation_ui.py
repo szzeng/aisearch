@@ -180,14 +180,15 @@ const pages = () => requests.filter(r => r.url.includes("/photos") && r.url.incl
     get("pa-photos").children[0].fire("click"); await flush();
     assert.equal(timelineNavCalls.length,1,"an ordinary photo card never reuses the hidden timeline adapter");
   } else if (scenario === "shared_write_scope") {
-    let release; ui.state.person=null;ui.state.collection={collection_id:5,instance_token:"a",revision:2};ui.state.collectionMode="photos";
+    let release, refreshCalls=0; ui.state.person=null;ui.state.collection={collection_id:5,instance_token:"a",revision:2};ui.state.collectionMode="photos";
     ui.state.timelineScopeKey="collection:5:a:1";
-    ui.state.timeline={setScope:()=>new Promise(resolve=>{release=resolve;})};
+    ui.state.timeline={setScope:()=>new Promise(resolve=>{release=resolve;}),refresh:()=>{refreshCalls++;return new Promise(resolve=>{release=resolve;});}};
     let settled=false;const pending=ui.showTimeline(false,undefined,{}).then(()=>{settled=true;});
     await flush();assert.equal(settled,false,"revision change waits for scoped page");
     release(null);await assert.rejects(pending,/刷新未完成/);
-    ui.state.timelineScopeKey="collection:5:a:1";
-    const retry=ui.showTimeline(false,undefined,{});release({});assert.equal(await retry,true);
+    assert.equal(ui.state.timelineScopeKey,"collection:5:a:2");
+    const retry=ui.showTimeline(false,undefined,{});await flush();assert.equal(refreshCalls,1,"retry uses the new scope's refresh path");
+    release({});assert.equal(await retry,true);
   } else if (scenario === "shared_write_reopen") {
     await ui.preview(30); await flush();
     const initialOptions=sharedOptions, initialListSeq=ui.state.photoListSeq;

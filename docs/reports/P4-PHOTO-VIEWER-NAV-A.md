@@ -42,3 +42,13 @@
 原独立审查者复看最新两处人物接线，代码未发现新的确定性缺陷，独立定向 36/36（`test-results/viewer-independent-person-recheck.xml`）；先前修复复看有继续发现并修复的问题，不将它写成最终全受影响面审查 PASS。最后新增的两条模拟测试在最终 102 项组合中通过；这些最后增量尚未由审查者复看。此前隔离浏览器确认首页现存卡片焦点、时间轴/搜索/地图离线列表和窄屏；人物真实 Forward 和焦点、反向跨已回收页面、真实地图视野仍 PENDING。未做全仓或大图库压力测试；未访问真实图库。任务状态保持 **VALIDATION PENDING**。
 
 最后增量独立复看：未发现新的确定性产品缺陷；人物定向 19/19（`test-results/viewer-review-person-final.xml`，与最终组合重叠）。`shared_write_scope` 的 retry 使用手动重置 key 的 stub，真实失败后走 `timeline.refresh` 的恢复链未证明；`shared_write_reopen` 直接调用回调并模拟 handle，不代表真实浏览器 Forward 或焦点通过。整体仍保持 VALIDATION PENDING。
+
+## 2026-12-03 CLI 定向补验
+
+用户同意个人项目以 CLI 定向测试及独立复核为主要证据，未实际观察的浏览器/地图行为作为限制。合成人物合集 scope 版本变化后，测试按真实控制流保留新 key：首次 setScope 延迟并失败、随后走 refresh 重试；时间轴模拟导航前后各 55 张，跨已保留页边界再返回，检查实际 before_cursor 请求和顺序；地图合成聚合探针覆盖成员版本、续页与迟到响应，悬停探针检查打开相片后模拟地图中心和缩放不变。
+
+定向命令：`.venv/Scripts/python.exe -m pytest -q tests/unit/test_person_preview_navigation_ui.py tests/unit/test_p4_ui_photos.py tests/unit/test_p4_map_cluster_preview.py tests/unit/test_p4_ui2_map_photo_hover.py tests/unit/test_photo_view_info_ui.py tests/unit/test_p4_perf_timeline.py --junitxml=test-results/viewer-cli-validation-r2.xml --basetemp=.pytest-tmp/viewer-cli-validation-r2`；60 passed、0 skipped、退出 0。首次同组合 `viewer-cli-validation-final.xml` 为 56 passed、1 failed、3 errors、退出 1：地图旧 probe 缺 `clearInterval`，资源版本静态断言为旧版；补充计时器 stub 并对齐现有版本后完整复跑，不删除覆盖。Ruff、diff-check 通过。
+
+这些测试是 Node/隔离合成数据，不是原生浏览器、真实地图 SDK 或真实图库验证。人物真实 Forward/焦点、真实地图中心/缩放/bbox、已回收后真实滚动位置及长期内存仍未验证。当前为 CLI 范围内验证，独立复核待返回，不宣称完整浏览器验收。
+
+本轮四个测试文件独立只读复核：未发现删除或削弱原断言，补充浏览器计时器 stub 及资源版本期望与当前代码一致；审查者核对最终 XML 为 60 项、0 failures/errors/skips。进程退出 0 由本次 pytest 命令记录；Node 模拟、固定数据与真实浏览器/SDK 的边界不变。
