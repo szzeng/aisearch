@@ -1,3 +1,7 @@
+## Current task: P4-PERSON-GROUP-BATCH-CONFIRM-A（2026-12-03）
+
+**IMPLEMENTED / VALIDATION PENDING**：候选组批量确认已实现，定向 8/8、Node 和 diff 检查通过；501 张整组拒绝定向通过；用户自行验证界面，独立 DS-H 复核待完成。[任务卡](tasks/P4-PERSON-GROUP-BATCH-CONFIRM-A.md) · [报告](reports/P4-PERSON-GROUP-BATCH-CONFIRM-A.md)。
+
 ## Current task: P4-SOURCE-STATISTICS-CACHE-A（2026-12-03）
 
 **IMPLEMENTATION PARTIAL / VALIDATION PENDING**：前端历史快照、手动刷新与终态过期候选已实现；独立 Terra High 复核发现的问题已修复并复看，定向 19/19；前端组合 100 passed / 11 failed，11 项与基线相同。用户反馈简单测试无问题；内置浏览器本会话不可用，窄屏、建库并行等具体场景仍待验。[任务卡](tasks/P4-SOURCE-STATISTICS-CACHE-A.md) · [报告](reports/P4-SOURCE-STATISTICS-CACHE-A.md)。

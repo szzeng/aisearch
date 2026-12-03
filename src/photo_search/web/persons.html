@@ -17,7 +17,7 @@
     <script src="/web/photo-timeline.js?v=p4-viewer-nav-a-6" defer></script>
     <script src="/web/persons.js?v=p4-ui2-person-batch-ux-fix-a-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1" defer></script>
-    <script src="/web/persons-albums.js?v=p4-viewer-nav-a-6" defer></script>
+    <script src="/web/persons-albums.js?v=p4-person-group-batch-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
   <body class="app-shell">
@@ -150,6 +150,7 @@
             <span id="pa-inbox-selection-count" class="hint" role="status" aria-live="polite" hidden></span><button id="pa-inbox-clear" type="button" hidden>清空选择</button>
             <button id="pa-inbox-hide-temporary" type="button" hidden disabled>暂时忽略所选人脸</button>
             <button id="pa-inbox-hide-excluded" type="button" hidden disabled>排除所选人脸</button>
+            <button id="pa-inbox-confirm-candidate" type="button" hidden></button>
             <button id="pa-inbox-assign" type="button" hidden disabled>移到已有的人物</button>
             <button id="pa-inbox-unassign" type="button" hidden disabled>从人物移出</button>
             <button id="pa-inbox-auto" type="button" hidden disabled>恢复自动判断（保留排除）</button>
