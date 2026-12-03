@@ -1,6 +1,6 @@
 ## Current task: P4-MAP-VIEWPORT-SDK-PROBE-A（2026-12-03）
 
-**SDK_PROBE_NO_GO / 正向续验停止**：日期线 10 级同视野西侧点正向投影约 -156101 CSS px，只观察并拾取到东侧；zoom 16、双点拾取和图标误差未完成，截图未落盘。保留逆向往返异常及严格视野 NO-GO；未修改产品代码。[任务卡](tasks/P4-MAP-VIEWPORT-SDK-PROBE-A.md) · [报告](reports/P4-MAP-VIEWPORT-SDK-PROBE-A.md)。
+**SDK_PROBE_NO_GO / 正向复测停止**：日期线 10 级跨线视野西侧点正向投影 -156101 CSS px，仅东点可见并拾取，东点中心误差约 0.32 CSS px；完整脱敏数据与截图已保存。按停止条件未继续 zoom 16、移动、缩放和尺寸变化；严格视野 NO-GO 保留，未修改产品代码。[任务卡](tasks/P4-MAP-VIEWPORT-SDK-PROBE-A.md) · [报告](reports/P4-MAP-VIEWPORT-SDK-PROBE-A.md)。
 ## Current task: P4-MAP-SCREEN-CLUSTER-A（2026-12-03）
 
 **BLOCKED / SDK PROJECTION PRECONDITION**：真实百度 SDK 静止视图投影点目测接近标记中心，缩放后探针点偏移且可能过期；同步位置、锚点及 2 CSS px 误差尚未验证，隔离测试 AK 已清除。按任务停止条件未修改产品代码；需完善同步前置探针后继续。[任务卡](tasks/P4-MAP-SCREEN-CLUSTER-A.md) · [报告](reports/P4-MAP-SCREEN-CLUSTER-A.md)。
