@@ -119,6 +119,7 @@ class ApiContext:
         self.model_resource_gate = ModelResourceGate()
         self._data_root_lease: Any | None = None
         self._embedding_candidate_manager: Any | None = None
+        self.map_preferences_init_failed = False
 
     def set_data_root_lease(self, lease: Any | None) -> None:
         """Record the actual lifespan-owned data-root lease; booleans cannot stand in for it."""

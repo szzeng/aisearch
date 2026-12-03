@@ -34,12 +34,12 @@ def test_identical_cluster_opens_members_before_cluster_disappears(observed):
     # The source's clusterMaxZoom=16; at expansion zoom 17 the two points overlap unclustered.
     assert observed["identical"]["leaves_calls"] > 0, observed["identical"]
     assert observed["identical"]["members"] == 2, observed["identical"]
-    assert observed["identical"]["detailHrefs"] == ["/#/asset/17", "/#/asset/18"], observed["identical"]
+    assert observed["identical"]["detailHrefs"] == ["/#/asset/18", "/#/asset/17"], observed["identical"]
 
 
 def test_late_old_view_response_is_ignored(observed):
     assert observed["race"]["version"] == 2, observed["race"]
-    assert observed["race"]["title"] == "当前范围 · 2 张照片", observed["race"]
+    assert observed["race"]["title"] == "附近候选范围 · 2 张照片", observed["race"]
 
 
 """The focus response must survive either normal map load order."""

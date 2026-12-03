@@ -12,7 +12,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from photo_search.api.catalog_reads import map_count_cache, run_catalog_read
-from photo_search.api.routes import service_of
+from photo_search.api.routes import _read_bounded_body, service_of
+from photo_search.taken_time import contract as time_contract
 from photo_search.taken_time import read as time_read
 
 router = APIRouter(prefix="/api/v1/map", tags=["map"])
@@ -32,6 +33,102 @@ def _provider_config(request: Request):
 
 def _private_response(body: dict[str, Any]) -> JSONResponse:
     return JSONResponse(body, headers={"Cache-Control": "no-store, private"})
+
+
+@router.get("/baidu/coordinate-progress")
+async def baidu_coordinate_progress(request: Request) -> JSONResponse:
+    from photo_search.baidu_coordinates import progress
+
+    result = await run_catalog_read(_read(request), progress)
+    return _private_response({**result, "contract": "UNVERIFIED"})
+
+
+@router.get("/baidu/coordinate-revisions")
+async def baidu_coordinate_revisions(request: Request) -> JSONResponse:
+    from photo_search.baidu_coordinates import revisions
+
+    return _private_response(await run_catalog_read(_read(request), revisions))
+
+
+@router.put("/baidu/coordinate-automatic")
+async def baidu_coordinate_automatic(request: Request) -> JSONResponse:
+    try:
+        body = json.loads(await _read_bounded_body(request, limit=65536))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=422, detail="invalid automatic setting") from exc
+    if not isinstance(body, dict) or set(body) != {"enabled"} or type(body["enabled"]) is not bool:
+        raise HTTPException(status_code=422, detail="invalid automatic setting")
+    await request.app.state.api.run_foreground_write("baidu_coordinate_automatic", enabled=body["enabled"])
+    return _private_response({"automatic": body["enabled"]})
+
+
+@router.post("/baidu/coordinate-batch")
+async def baidu_coordinate_batch(request: Request) -> JSONResponse:
+    from photo_search.baidu_coordinates import pending_batch
+
+    try:
+        body = json.loads(await _read_bounded_body(request, limit=65536))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=422, detail="invalid coordinate cursor") from exc
+    if not isinstance(body, dict) or set(body) != {"after_asset_id"}:
+        raise HTTPException(status_code=422, detail="invalid coordinate cursor")
+    try:
+        result = await run_catalog_read(_read(request), pending_batch, after_asset_id=body["after_asset_id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="invalid coordinate cursor") from exc
+    return _private_response({"items": result})
+
+
+@router.post("/baidu/coordinate-candidates")
+async def baidu_coordinate_candidates(request: Request) -> JSONResponse:
+    try:
+        body = json.loads(await _read_bounded_body(request, limit=65536))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=422, detail="invalid coordinate batch") from exc
+    if not isinstance(body, dict) or set(body) != {"items"}:
+        raise HTTPException(status_code=422, detail="invalid coordinate batch")
+    try:
+        count = await request.app.state.api.run_foreground_write("baidu_coordinate_save", candidates=body["items"])
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail="invalid coordinate batch") from exc
+    return _private_response({"saved": count, "contract": "UNVERIFIED"})
+
+
+@router.get("/engine-preferences")
+async def engine_preferences(request: Request) -> JSONResponse:
+    from photo_search.map_engine_preferences import read
+    from photo_search.map_provider_config import MapProviderConfigError
+
+    if request.app.state.api.map_preferences_init_failed:
+        raise HTTPException(status_code=503, detail="map preferences unavailable")
+    try:
+        return _private_response(read(request.app.state.api.settings.data_root))
+    except MapProviderConfigError as exc:
+        raise HTTPException(status_code=500, detail="map preferences unavailable") from exc
+
+
+@router.put("/engine-preferences")
+async def update_engine_preferences(request: Request) -> JSONResponse:
+    from photo_search.map_engine_preferences import write
+    from photo_search.map_provider_config import MapProviderConfigError
+
+    try:
+        body = await request.json()
+        if (not isinstance(body, dict) or not body or set(body) - {"engine", "view_engine", "view"}
+                or ("view_engine" in body) != ("view" in body)
+                or ("engine" in body and body["engine"] is None)
+                or ("view_engine" in body and body["view_engine"] is None)):
+            raise MapProviderConfigError("invalid map preferences")
+        if request.app.state.api.map_preferences_init_failed and "engine" not in body:
+            raise MapProviderConfigError("select a map engine to restore preferences")
+        result = write(request.app.state.api.settings.data_root, engine=body.get("engine"),
+                       view_engine=body.get("view_engine"), view=body.get("view"))
+    except MapProviderConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="map preferences could not be saved") from exc
+    request.app.state.api.map_preferences_init_failed = False
+    return _private_response(result)
 
 
 @router.get("/provider-settings")
@@ -260,6 +357,14 @@ def _bounded_grid(rows: Iterable[Any], level: int) -> tuple[list[list[Any]], int
             if len(current) > 9:
                 current[8] += row[8]
                 current[9] += row[9]
+            if len(current) > 15:
+                current[10] += row[10]
+                current[11] += row[11]
+                current[12] += row[12]
+                if row[13] is not None:
+                    current[13] = row[13] if current[13] is None else min(current[13], row[13])
+                    current[14] = row[14] if current[14] is None else max(current[14], row[14])
+                current[15] += row[15]
 
     for row in rows:
         shift = original_level - level
@@ -407,10 +512,10 @@ def _map_assets(
 ) -> dict[str, Any]:
     if order not in {"asset_id_desc", "capture_time_desc"}:
         raise HTTPException(status_code=422, detail="unsupported map asset order")
-    if order == "capture_time_desc" and (asset_id is not None or cell_id is not None):
+    if order == "capture_time_desc" and asset_id is not None:
         raise HTTPException(
             status_code=422,
-            detail="capture-time browsing is available for the complete viewport only",
+            detail="capture-time browsing is unavailable for a single asset",
         )
     bbox = _valid_bbox(west, south, east, north)
     explicit_world = (west, south, east, north) == (-180.0, -90.0, 180.0, 90.0)
@@ -484,7 +589,11 @@ def _map_assets(
                 "AND m.taken_at_sort IS NOT NULL THEN 0 ELSE 1 END"
                 if trusted_time else "1"
             )
-            sort_key_sql = "m.taken_at_sort" if trusted_time else "NULL"
+            sort_key_sql = (
+                "CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
+                "AND m.taken_at_sort IS NOT NULL THEN m.taken_at_sort ELSE NULL END"
+                if trusted_time else "NULL"
+            )
             time_where = where
             time_args = list(args)
             if cursor:
@@ -543,7 +652,8 @@ def _map_assets(
             "member_version": version,
             **(
                 {"order": order, "catalog_filter_revision": catalog_revision,
-                 "candidate_scope": "complete_current_viewport"}
+                 "time_rules_version": time_rules_version,
+                 "candidate_scope": "grid_cell" if cell_id is not None else "complete_current_viewport"}
                 if order == "capture_time_desc" else {}
             ),
         }
@@ -558,16 +668,21 @@ async def map_points(
     north: float | None = None,
     zoom: int = 3,
     grid: bool = False,
+    include_capture: bool = False,
+    baidu_candidates: bool = False,
 ) -> dict[str, Any]:
     return await run_catalog_read(
-        _read(request), _map_points, west=west, south=south, east=east, north=north, zoom=zoom, grid=grid,
+        _read(request), _map_points, west=west, south=south, east=east, north=north, zoom=zoom, grid=grid, include_capture=include_capture, baidu_candidates=baidu_candidates,
     )
 
 
 def _map_points(
     db: Any, *, west: float | None = None, south: float | None = None,
     east: float | None = None, north: float | None = None, zoom: int = 3, grid: bool = False,
+    include_capture: bool = False, baidu_candidates: bool = False,
 ) -> dict[str, Any]:
+    from photo_search.baidu_coordinates import PROCESSOR_VERSION
+
     bbox = _valid_bbox(west, south, east, north)
     if not 0 <= int(zoom) <= 22:
         raise HTTPException(status_code=422, detail="zoom must be between 0 and 22")
@@ -577,25 +692,42 @@ def _map_points(
         version = _revision(conn)
         total = _exact_total(db, conn, version=version, source=source, where=where, args=args)
         if total <= MAX_PHOTO_POINTS and not grid:
+            trusted = include_capture and time_read.rules_version_matches(conn)
+            fields = (", CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
+                      "AND m.taken_at_sort IS NOT NULL THEN m.taken_at_sort ELSE NULL END"
+                      if trusted else ", NULL")
+            joined = source + (" LEFT JOIN asset_metadata AS m USING(asset_id)" if trusted else "")
+            if baidu_candidates:
+                joined += (" LEFT JOIN asset_geo_baidu_coordinates b ON b.asset_id=a.asset_id"
+                           " AND b.geo_fact_id=g.geo_fact_id AND b.input_revision=g.input_revision"
+                           " AND b.fact_revision=g.fact_revision AND b.datum='BAIDU_JSAPI_UNVERIFIED'"
+                           " AND b.processor_version=?")
+                fields += ", b.longitude, b.latitude"
             rows = conn.execute(
-                f"SELECT a.asset_id,g.longitude,g.latitude FROM {source} WHERE {where} ORDER BY a.asset_id",
-                args,
+                f"SELECT a.asset_id,g.longitude,g.latitude{fields} FROM {joined} WHERE {where} ORDER BY a.asset_id",
+                ([PROCESSOR_VERSION] if baidu_candidates else []) + args,
             ).fetchall()
             features = [
                 {
                     "type": "Feature",
                     "geometry": {"type": "Point", "coordinates": [float(r[1]), float(r[2])]},
-                    "properties": {"asset_id": int(r[0]), "cover_asset_id": int(r[0])},
+                    "properties": {
+                        "asset_id": int(r[0]), "cover_asset_id": int(r[0]),
+                        **({"baidu_candidate": [float(r[4]), float(r[5])]} if baidu_candidates and r[4] is not None else {}),
+                        **({"capture_sort": None if r[3] is None else int(r[3]),
+                            "capture_time": None if r[3] is None else time_contract.normalize_bound(int(r[3]))}
+                           if include_capture else {}),
+                    },
                 }
                 for r in rows
             ]
-            return {
-                "type": "FeatureCollection",
-                "features": features,
-                "mode": "photos",
-                "total": total,
-                "member_version": version,
-            }
+            response = {"type": "FeatureCollection", "features": features, "mode": "photos",
+                        "total": total, "member_version": version}
+            if include_capture:
+                revision_row = conn.execute("SELECT revision FROM catalog_filter_revision WHERE revision_id=1").fetchone()
+                response["catalog_filter_revision"] = int(revision_row[0]) if revision_row else 0
+                response["time_rules_version"] = time_read.rules_version(conn)
+            return response
         # Forced Baidu grids are anchored to the world, not the moving viewport.
         # The legacy grid keeps its existing viewport-relative contract.
         # Thumbnail markers are 48 CSS pixels wide; use coarser world cells so
@@ -604,9 +736,21 @@ def _map_points(
         xexpr, xargs, yexpr, yargs = (
             _world_grid_expression(level) if grid else _grid_expression(bbox, level)
         )
+        candidate_fields = ""
+        candidate_args: list[Any] = []
+        if baidu_candidates:
+            source += (" LEFT JOIN asset_geo_baidu_coordinates b ON b.asset_id=a.asset_id"
+                       " AND b.geo_fact_id=g.geo_fact_id AND b.input_revision=g.input_revision"
+                       " AND b.fact_revision=g.fact_revision AND b.datum='BAIDU_JSAPI_UNVERIFIED'"
+                       " AND b.processor_version=?")
+            candidate_args.append(PROCESSOR_VERSION)
+            candidate_fields = (", COUNT(b.asset_id), COALESCE(SUM(b.longitude),0), "
+                                "COALESCE(SUM(CASE WHEN b.longitude < 0 THEN b.longitude+360 "
+                                "ELSE b.longitude END),0), MIN(b.longitude), MAX(b.longitude), "
+                                "COALESCE(SUM(b.latitude),0)")
         rows, level = _bounded_grid(conn.execute(
-            f"SELECT ({xexpr}) gx, ({yexpr}) gy, COUNT(*) n, MIN(g.longitude),MAX(g.longitude),MIN(g.latitude),MAX(g.latitude),MIN(a.asset_id),SUM(g.longitude),SUM(g.latitude) FROM {source} WHERE {where} GROUP BY gx,gy ORDER BY gx,gy",
-            [*xargs, *yargs, *args],
+            f"SELECT ({xexpr}) gx, ({yexpr}) gy, COUNT(*) n, MIN(g.longitude),MAX(g.longitude),MIN(g.latitude),MAX(g.latitude),MIN(a.asset_id),SUM(g.longitude),SUM(g.latitude){candidate_fields} FROM {source} WHERE {where} GROUP BY gx,gy ORDER BY gx,gy",
+            [*xargs, *yargs, *candidate_args, *args],
         ), level)
         features = [
             {
@@ -620,6 +764,10 @@ def _map_points(
                 },
                 "properties": {
                     "cell_id": f"{'w:' if grid else ''}{int(r[0])}:{int(r[1])}",
+                    **({"baidu_candidate": [((float(r[12] if r[14] - r[13] > 180 else r[11])
+                                              / int(r[2]) + 180) % 360) - 180,
+                                             float(r[15]) / int(r[2])]}
+                       if baidu_candidates and int(r[10]) == int(r[2]) else {}),
                     "asset_count": int(r[2]),
                     "cover_asset_id": int(r[7]),
                     "cell_bounds": {

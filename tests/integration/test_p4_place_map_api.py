@@ -207,6 +207,18 @@ def test_map_capture_time_order_pages_the_complete_viewport_and_binds_revisions(
         assert [row["asset_id"] for row in body["assets"]] == [ids[1], ids[2]]
         assert [row["capture_time"]["taken_at_sort"] for row in body["assets"]] == [300, 200]
         assert body["next_cursor"]
+        points = (await client.get("/api/v1/map/points", params={"include_capture": "true"})).json()
+        by_id = {feature["properties"]["asset_id"]: feature["properties"] for feature in points["features"]}
+        assert [by_id[asset_id]["capture_sort"] for asset_id in ids] == [100, 300, 200]
+        assert points["catalog_filter_revision"] == body["catalog_filter_revision"]
+        assert points["time_rules_version"] == body["time_rules_version"]
+        assert "capture_sort" not in (await client.get("/api/v1/map/points")).json()["features"][0]["properties"]
+        world = {"west": -180, "south": -90, "east": 180, "north": 90}
+        cells = (await client.get("/api/v1/map/points", params={**world, "grid": "true", "zoom": 0})).json()
+        cell = next(feature["properties"] for feature in cells["features"] if feature["geometry"]["coordinates"][0] > 100)
+        ordered_cell = await client.get("/api/v1/map/assets", params={**world, "cell_id": cell["cell_id"], "grid_zoom": cell["grid_zoom"], "order": "capture_time_desc", "limit": 2})
+        assert ordered_cell.status_code == 200
+        assert [row["asset_id"] for row in ordered_cell.json()["assets"]] == [ids[1], ids[2]]
         second = await client.get("/api/v1/map/assets", params={
             "limit": 2, "order": "capture_time_desc", "cursor": body["next_cursor"],
         })
@@ -219,5 +231,139 @@ def test_map_capture_time_order_pages_the_complete_viewport_and_binds_revisions(
             "limit": 2, "order": "capture_time_desc", "cursor": body["next_cursor"],
         })
         assert stale.status_code == 422
+
+    api_env.scenario(scenario)
+
+
+def test_cell_capture_order_is_stable_across_page_and_rejects_stale_cursor(api_env):
+    _seed_map(api_env, 60)
+    catalog = api_env.service.catalog
+    with catalog.write() as conn:
+        rows = conn.execute("SELECT asset_id FROM asset_geo_facts WHERE longitude > 100 AND status='VALID' ORDER BY asset_id").fetchall()
+        for index, row in enumerate(rows):
+            conn.execute("INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) VALUES(?,?,'EXIF_ORIGINAL','MEDIUM')", (row[0], index * 100))
+    async def scenario(client):
+        await api_env.authenticate(client)
+        world = {"west": -180, "south": -90, "east": 180, "north": 90}
+        points = (await client.get("/api/v1/map/points", params={**world, "grid": "true", "zoom": 0})).json()
+        cell = next(f["properties"] for f in points["features"] if f["geometry"]["coordinates"][0] > 100)
+        query = {**world, "cell_id": cell["cell_id"], "grid_zoom": cell["grid_zoom"], "order": "capture_time_desc", "limit": 48}
+        first = (await client.get("/api/v1/map/assets", params=query)).json()
+        assert first["total"] > 48 and first["next_cursor"]
+        second = (await client.get("/api/v1/map/assets", params={**query, "cursor": first["next_cursor"]})).json()
+        all_rows = first["assets"] + second["assets"]
+        assert len({row["asset_id"] for row in all_rows}) == first["total"]
+        keys = [row["capture_time"]["taken_at_sort"] if row["capture_time"] is not None else -1 for row in all_rows]
+        assert keys == sorted(keys, reverse=True)
+        with catalog.write() as conn:
+            conn.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
+        assert (await client.get("/api/v1/map/assets", params={**query, "cursor": first["next_cursor"]})).status_code == 422
+    api_env.scenario(scenario)
+
+
+def test_cell_unknown_capture_times_page_by_asset_id(api_env):
+    _seed_map(api_env, 60)
+    catalog = api_env.service.catalog
+    with catalog.write() as conn:
+        rows = conn.execute("SELECT asset_id FROM asset_geo_facts WHERE longitude > 100 AND status='VALID' ORDER BY asset_id").fetchall()
+        for index, row in enumerate(rows):
+            conn.execute("INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) VALUES(?,?,'EXIF_ROOT','LOW')", (row[0], index * 100))
+    async def scenario(client):
+        await api_env.authenticate(client)
+        world = {"west": -180, "south": -90, "east": 180, "north": 90}
+        points = (await client.get("/api/v1/map/points", params={**world, "grid": "true", "zoom": 0})).json()
+        cell = next(f["properties"] for f in points["features"] if f["geometry"]["coordinates"][0] > 100)
+        query = {**world, "cell_id": cell["cell_id"], "grid_zoom": cell["grid_zoom"], "order": "capture_time_desc", "limit": 48}
+        first = (await client.get("/api/v1/map/assets", params=query)).json()
+        assert first["total"] > 48 and first["next_cursor"]
+        second = (await client.get("/api/v1/map/assets", params={**query, "cursor": first["next_cursor"]})).json()
+        ids = [row["asset_id"] for row in first["assets"] + second["assets"]]
+        assert len(set(ids)) == first["total"]
+        assert ids == sorted(ids, reverse=True)
+    api_env.scenario(scenario)
+
+
+def test_baidu_candidates_are_bounded_resumable_and_invalidated(api_env):
+    _seed_map(api_env)
+    catalog = api_env.service.catalog
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        assert (await client.post("/api/v1/map/baidu/coordinate-batch", json={"after_asset_id": 0})).status_code == 403
+        progress = (await client.get("/api/v1/map/baidu/coordinate-progress")).json()
+        assert (progress["total"], progress["ready"], progress["automatic"]) == (16, 0, False)
+        batch = (await client.post("/api/v1/map/baidu/coordinate-batch", headers=headers,
+                                   json={"after_asset_id": 0})).json()["items"]
+        assert len(batch) == 16 <= 100
+        before = catalog.read_one("SELECT revision FROM map_member_revision")[0]
+        derived_before = catalog.read_one("SELECT revision FROM baidu_coordinate_revision")[0]
+        rows = [{"asset_id": x["asset_id"], "geo_fact_id": x["geo_fact_id"],
+                 "input_revision": x["input_revision"], "fact_revision": x["fact_revision"],
+                 "source_longitude": x["longitude"], "source_latitude": x["latitude"],
+                 "longitude": x["longitude"], "latitude": x["latitude"]} for x in batch]
+        saved = await client.post("/api/v1/map/baidu/coordinate-candidates", headers=headers, json={"items": rows})
+        assert saved.status_code == 200 and saved.json()["saved"] == 16
+        repeated = await client.post("/api/v1/map/baidu/coordinate-candidates", headers=headers, json={"items": rows})
+        assert repeated.json()["saved"] == 0
+        conflict = dict(rows[0], longitude=rows[0]["longitude"] + 0.001)
+        assert (await client.post("/api/v1/map/baidu/coordinate-candidates", headers=headers,
+                                  json={"items": [conflict]})).json()["saved"] == 0
+        assert (await client.post("/api/v1/map/baidu/coordinate-batch", headers=headers,
+                                  json={"after_asset_id": 10**30})).status_code == 422
+        assert (await client.post("/api/v1/map/baidu/coordinate-candidates", headers=headers,
+                                  content="{" )).status_code == 422
+        assert catalog.read_one("SELECT revision FROM map_member_revision")[0] == before
+        assert catalog.read_one("SELECT revision FROM baidu_coordinate_revision")[0] == derived_before + 16
+        progress = (await client.get("/api/v1/map/baidu/coordinate-progress")).json()
+        assert (progress["ready"], progress["pending"]) == (16, 0)
+        empty = await client.post("/api/v1/map/baidu/coordinate-batch", headers=headers, json={"after_asset_id": 0})
+        assert empty.json()["items"] == []
+        point = (await client.get("/api/v1/map/points", params={"west":-1, "south":-1, "east":1, "north":1,
+                            "zoom":8, "grid":"true", "baidu_candidates":"true"})).json()
+        assert point["total"] == 2
+        assert all(x["properties"]["baidu_candidate"] == [0.0, 0.0] for x in point["features"])
+        with catalog.write() as conn:
+            conn.execute("UPDATE asset_geo_facts SET fact_revision=fact_revision+1 WHERE asset_id=?", (rows[0]["asset_id"],))
+        stale = await client.post("/api/v1/map/baidu/coordinate-candidates", headers=headers, json={"items": [rows[0]]})
+        assert stale.json()["saved"] == 0
+        progress = (await client.get("/api/v1/map/baidu/coordinate-progress")).json()
+        assert (progress["ready"], progress["pending"]) == (15, 1)
+        pending = (await client.post("/api/v1/map/baidu/coordinate-batch", headers=headers,
+                                     json={"after_asset_id": 0})).json()["items"]
+        assert [x["asset_id"] for x in pending] == [rows[0]["asset_id"]]
+        enabled = await client.put("/api/v1/map/baidu/coordinate-automatic", headers=headers, json={"enabled": True})
+        assert enabled.json()["automatic"] is True
+
+    api_env.scenario(scenario)
+
+
+def test_baidu_grid_fold_preserves_wrapped_candidate_coordinates():
+    from photo_search.api.map_api import _bounded_grid
+
+    rows = [[0, 0, 1, -179.0, -179.0, 0, 0, 1, -179.0, 0, 1, -179.0, 181.0, -179.0, -179.0, 0],
+            [1, 0, 1, 179.0, 179.0, 0, 0, 2, 179.0, 0, 1, 179.0, 179.0, 179.0, 179.0, 0]]
+    from unittest.mock import patch
+
+    with patch("photo_search.api.map_api.MAX_GRID_CELLS", 1):
+        result, level = _bounded_grid(rows, 1)
+    row = result[0]
+    assert level == 0 and row[10] == row[2] == 2
+    assert row[14] - row[13] > 180
+    assert abs(((row[12] / row[2] + 180) % 360) - 180) == 180
+
+
+def test_baidu_pending_batch_has_100_item_limit_and_cursor(api_env):
+    _seed_map(api_env, count=105)
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        first = (await client.post("/api/v1/map/baidu/coordinate-batch", headers=headers,
+                                   json={"after_asset_id": 0})).json()["items"]
+        assert len(first) == 100
+        second = (await client.post("/api/v1/map/baidu/coordinate-batch", headers=headers,
+                                    json={"after_asset_id": first[-1]["asset_id"]})).json()["items"]
+        assert len(second) == 1 and second[0]["asset_id"] > first[-1]["asset_id"]
 
     api_env.scenario(scenario)

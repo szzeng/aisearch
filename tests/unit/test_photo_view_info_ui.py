@@ -27,7 +27,7 @@ def test_all_photo_pages_load_the_versioned_shared_viewer() -> None:
     web = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web"
     for page in ("index.html", "search.html", "persons.html", "places.html", "map.html"):
         document = (web / page).read_text(encoding="utf-8")
-        assert "/web/photo-info.js?v=p4-ui2-overall-ux-polish-8" in document
+        assert "/web/photo-info.js?v=p4-dual-engine-b" in document
         assert "/web/photo-info.css?v=p4-photo-ocr-display-a-1" in document
         assert 'data-shell-page="favorites" href="/?view=favorites"' in document
     assert "search.js?v=p4-resource-lifecycle-a" in (web / "search.html").read_text(encoding="utf-8")

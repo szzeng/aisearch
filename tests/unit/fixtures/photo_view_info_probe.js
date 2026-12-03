@@ -31,7 +31,8 @@ class FakeMap { constructor(container,options){this.container=container;this.opt
 const BMap={Map:FakeMap,Point:class { constructor(lng,lat){this.lng=lng;this.lat=lat;} },Marker:class { constructor(point){this.point=point;} }};
 const resizeObservers=[];
 class FakeResizeObserver { constructor(callback){this.callback=callback;this.disconnected=false;resizeObservers.push(this);} observe(){} disconnect(){this.disconnected=true;} }
-const window={location:{href:"/"},AISEARCH_BAIDU:{load:async()=>BMap},addEventListener(){},removeEventListener(){}};
+let preferredMap="baidu", libreMarkerRemoved=0;
+const window={location:{href:"/"},AISEARCH_MAP_ENGINE:{preferred:async()=>preferredMap,loadLibre:async()=>{}},AISEARCH_BAIDU:{load:async()=>BMap},addEventListener(){},removeEventListener(){}};
 const fetches=[]; const faceWrites=[]; const changeTokens=[]; let releaseDetail,releaseFavoriteState,releaseOcr,faceWriteStatus=200;
 window.localStorage={setItem:(key,value)=>changeTokens.push({key,value}),getItem:()=>null};
 const ok=body=>({ok:true,status:200,json:async()=>body});
@@ -83,8 +84,11 @@ const context={document,window,setTimeout:()=>0,BMap,BMAP_NORMAL_MAP:"normal",BM
   if(url.includes("/map/assets")) return ok({total:url.includes("asset_id=301")||url.includes("asset_id=302")?0:1});
   if(url.endsWith("/geo")) return ok({status:"VALID",input_revision:"sha-101",datum_status:"WGS84",normalized_wgs84:{latitude:0,longitude:0}});
   if(url==="/api/v1/map/baidu/provider-runtime") return ok({status:"CONFIGURED",ak:"fake-map-key",default_layer:"normal"});
+  if(url==="/api/v1/map/provider-runtime") return ok({status:"CONFIGURED",key:"synthetic-secret",default_layer:"vector"});
   throw new Error("unexpected request: "+url);
 }};
+context.maplibregl={Map:class { constructor(options){this.options=options;this.events={};this.removed=false;maps.push(this)} on(name,fn){this.events[name]=fn} remove(){this.removed=true} },Marker:class {setLngLat(){return this}addTo(){return this}remove(){libreMarkerRemoved++}}};
+window.AISEARCH_MAP_CONFIG={buildStyle:()=>({})};
 vm.createContext(context); vm.runInContext(fs.readFileSync("src/photo_search/web/photo-info.js","utf8"),context);
 const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function walk(n){if(fn(n))out.push(n);(n.children||[]).forEach(walk);}walk(root);return out;};
 (async()=>{
@@ -131,6 +135,12 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal((fetches.filter(url=>url.endsWith("/faces"))).length,1,"the face list is fetched once");
   assert.equal(fetches.filter(url=>/\/persons\/\d+$/.test(url)).length,0,"canonical person names and avatars do not trigger per-person requests");
   first.dispose(); assert.equal(maps[0].removed,true);
+  preferredMap="maplibre"; const libreHost=new Element("aside");document.body.append(libreHost);
+  const libre=context.window.AIPhotoInfo.render(libreHost,101);await flush();await flush();
+  const libreMap=maps.at(-1); assert.equal(typeof libreMap.events.error,"function","asynchronous tile errors have a handler");
+  libreMap.events.error({error:new Error("https://example.invalid/?tk=synthetic-secret")});
+  assert.equal(libreMap.removed,true);assert.equal(libreMarkerRemoved,1);assert.match(libreHost.textContent,/地图暂不可用/);
+  assert(!libreHost.textContent.includes("synthetic-secret"),"failure message does not reveal the key"); libre.dispose(); maps.pop(); preferredMap="baidu";
   const ocrRaceHost=new Element("aside"); document.body.append(ocrRaceHost);
   context.window.AIPhotoInfo.render(ocrRaceHost,901); await flush(); await flush();
   assert.equal(typeof releaseOcr,"function","the first photo's OCR response is pending after its base information loads");

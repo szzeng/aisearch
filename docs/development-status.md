@@ -1,3 +1,7 @@
+## Current task: P4-MAP-DUAL-ENGINE-COORDINATES-A（2026-12-03）
+
+**A PARTIAL / B PARTIAL / C NO_GO**：百度坐标候选持久化已实现；CLI 聚焦 65/65，另有受影响组合 168 passed / 1 skipped。独立审查指出跨浏览器配置仍可能重复发送，许可及真实 SDK 坐标合同未验证，B 不标 PASS。A 的浏览器及既有宽范围回归限制仍在。详见[任务卡](tasks/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)及[报告](reports/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)。
+
 ## Current task: P4-PERSON-MATCH-THRESHOLD-047（2026-12-03）
 
 **SCOPED PASS / TERRA HIGH REVIEW PASS**：自动归组 0.47，人工重新分组与同图比较保留 0.50；合成组合 140 passed / 6 skipped、补充 44/44 及 17/17，重叠不相加。用户指定的独立 Terra High 全受影响面复核无 P0–P3，补跑 23/23；真实图库准确率未验。[任务卡](tasks/P4-PERSON-MATCH-THRESHOLD-047.md) · [报告](reports/P4-PERSON-MATCH-THRESHOLD-047.md)。

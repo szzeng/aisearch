@@ -2,7 +2,7 @@ const fs = require('fs'), vm = require('vm'), assert = require('assert');
 let layer, calls = 0, images = [], frames = [], selected, rejectSetData = false, failDrawCount = 0, deferIcons = false;
 class FakeImage { constructor() { this.naturalWidth=40; this.naturalHeight=30; images.push(this); } set src(value) { this.url=value; } }
 function PointLayer(opts) { this.opts=opts; this.setData=d=>{if(rejectSetData) throw new Error("SDK error"); this.data=d;this.draws=(this.draws||0)+1; this.lastIcons=deferIcons ? [] : d.features.map(f=>opts.icon(f.properties).id)}; this.clearData=()=>{this.data=null}; this.addEventListener=(n,f)=>{this.click=f}; layer=this; }
-function FakeMap() { this.addLayer=()=>{}; }
+let destroyed=0; function FakeMap() { this.addLayer=()=>{}; this.destroy=()=>destroyed++; }
 const ops=[];
 function context() { return {beginPath(){},arc(){},fill(){},stroke(){},fillText(t){ops.push(['text',t])},save(){},restore(){},roundRect(){},clip(){},drawImage(i){if(failDrawCount>0){failDrawCount--;throw new Error('draw failure')} ops.push(['image',i.url])},measureText(t){return {width:t.length*7}}}; }
 const w={BMap:{Map:FakeMap,PointLayer},setTimeout:(f,ms)=>{assert.equal(ms,250);frames.push(f)},AISEARCH_BAIDU:{convertPoints:p=>{calls++;return Promise.resolve(p)}}};
@@ -70,5 +70,9 @@ const f=(id,count=1)=>({type:'Feature',geometry:{type:'Point',coordinates:[id,0]
  while(images.some(i=>i.onload)) images.find(i=>i.onload).onload();
  assert.equal(layer.opts.icon(f(5007).properties).id.startsWith('map-photo-'),true);
  e.clear();
-
+ await e.setData({member_version:8,features:Array.from({length:8},(_,i)=>f(6000+i))});
+ const active=images.filter(i=>i.onload);assert.equal(active.length,4);
+ const staleCallback=active[0].onload;e.destroy();assert.equal(destroyed,1);
+ assert(active.every(i=>i.onload===null && i.onerror===null && i.url===''),'destroy cancels in-flight thumbnail requests');
+ staleCallback();assert.equal(images.filter(i=>i.onload).length,0,'late callback cannot restart queue');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -268,6 +268,28 @@
   function getConversionStats() { return JSON.parse(JSON.stringify(conversionStats)); }
   window.AISEARCH_BAIDU = Object.freeze({ load: loadBaidu, convertPoints: convertBaiduPoints,
     conversionStats: getConversionStats });
+  var librePromise = null;
+  function loadLibre() {
+    if (window.maplibregl) return Promise.resolve(window.maplibregl);
+    if (!document.querySelector('link[data-maplibre-css]')) {
+      var css = document.createElement("link"); css.rel="stylesheet"; css.href="/web/vendor/maplibre-4.7.1/dist/maplibre-gl.css"; css.dataset.maplibreCss="true"; document.head.appendChild(css);
+    }
+    if (!librePromise) librePromise = new Promise(function (resolve, reject) {
+      var script = document.createElement("script");
+      script.src = "/web/vendor/maplibre-4.7.1/dist/maplibre-gl.js";
+      script.onload = function () { resolve(window.maplibregl); };
+      script.onerror = function () { script.remove(); librePromise = null; reject(new Error("地图组件不可用")); };
+      document.head.appendChild(script);
+    });
+    return librePromise;
+  }
+  function preferences() {
+    return fetch("/api/v1/map/engine-preferences", {credentials:"same-origin",cache:"no-store"}).then(function (r) {
+      if (!r.ok) throw new Error("地图偏好不可用"); return r.json();
+    });
+  }
+  function preferredEngine() { return preferences().then(function (state) { return state.engine; }); }
+  window.AISEARCH_MAP_ENGINE = Object.freeze({loadLibre:loadLibre, preferred:preferredEngine, preferences:preferences});
   var HOST = "https://t0.tianditu.gov.cn/DataServer";
   var ATTRIBUTION = '© <a href="https://www.tianditu.gov.cn/">天地图</a> 国家地理信息公共服务平台 · 审图号：GS（2025）1508号';
   function tileUrl(layer, key) {
@@ -287,10 +309,10 @@
     if (!key) return { version: 8, sources: {}, layers: [] };
     var src = sources(key), visible = layerIds(layer);
     return { version: 8, sources: src, layers: [
-      { id: "td-vec-layer", type: "raster", source: "td-vec", minzoom: 0, maxzoom: 18, layout: { visibility: visible.indexOf("td-vec-layer") >= 0 ? "visible" : "none" } },
-      { id: "td-cva-layer", type: "raster", source: "td-cva", minzoom: 0, maxzoom: 18, layout: { visibility: visible.indexOf("td-cva-layer") >= 0 ? "visible" : "none" } },
-      { id: "td-img-layer", type: "raster", source: "td-img", minzoom: 0, maxzoom: 18, layout: { visibility: visible.indexOf("td-img-layer") >= 0 ? "visible" : "none" } },
-      { id: "td-cia-layer", type: "raster", source: "td-cia", minzoom: 0, maxzoom: 18, layout: { visibility: visible.indexOf("td-cia-layer") >= 0 ? "visible" : "none" } }
+      { id: "td-vec-layer", type: "raster", source: "td-vec", minzoom: 0, layout: { visibility: visible.indexOf("td-vec-layer") >= 0 ? "visible" : "none" } },
+      { id: "td-cva-layer", type: "raster", source: "td-cva", minzoom: 0, layout: { visibility: visible.indexOf("td-cva-layer") >= 0 ? "visible" : "none" } },
+      { id: "td-img-layer", type: "raster", source: "td-img", minzoom: 0, layout: { visibility: visible.indexOf("td-img-layer") >= 0 ? "visible" : "none" } },
+      { id: "td-cia-layer", type: "raster", source: "td-cia", minzoom: 0, layout: { visibility: visible.indexOf("td-cia-layer") >= 0 ? "visible" : "none" } }
     ] };
   }
   window.AISEARCH_MAP_CONFIG = Object.freeze({ provider: "tianditu", attribution: ATTRIBUTION,

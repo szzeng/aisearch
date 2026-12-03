@@ -34,6 +34,8 @@ _WRITE_OPERATIONS = frozenset({
 
 
 _CATALOG_OPERATIONS = {
+    "baidu_coordinate_save": ("baidu_coordinates", "save_batch"),
+    "baidu_coordinate_automatic": ("baidu_coordinates", "set_automatic"),
     "favorite": ("favorites", "set_favorite"),
     "favorites_batch": ("favorites", "set_favorites_batch"),
     "photo_collection_create": ("photo_collections", "create_collection"),

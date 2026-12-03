@@ -184,9 +184,13 @@ def _apply_migration(connection: sqlite3.Connection, version: int, path: Path) -
         "INSERT INTO metadata(key, value) VALUES('{key}', '{version}') "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value;"
     ).format(key=schema.SCHEMA_VERSION_KEY, version=version)
+    # New catalogs get a durable creation-generation marker in the same transaction
+    # as the first schema version; upgrades never replay migration 1.
+    bootstrap = ("INSERT INTO metadata(key,value) VALUES('catalog_bootstrap_generation','1');"
+                 if version == 1 else "")
     try:
         connection.executescript(
-            f"BEGIN IMMEDIATE;\n{script}\n{bump}\nCOMMIT;\n"
+            f"BEGIN IMMEDIATE;\n{script}\n{bump}\n{bootstrap}\nCOMMIT;\n"
         )
     except sqlite3.Error as error:
         try:

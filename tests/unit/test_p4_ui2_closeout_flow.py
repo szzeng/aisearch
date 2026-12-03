@@ -143,10 +143,13 @@ def test_map_full_detail_return_saves_only_the_view_and_reloads_authoritative_me
     assert "drawGrid(assets, true);" in fetch_snapshot
     assert "hasValidMapReturn" in draw_detail
     assert "mapReturn.version !== null && isFinite(Number(mapReturn.version))" in draw_detail
-    assert 'try { sessionStorage.removeItem(MAP_RETURN_KEY); } catch (_) {}' in map_init
+    assert 'sessionStorage.getItem(MAP_RETURN_KEY)' in map_init
+    assert map_init.index('sessionStorage.getItem(MAP_RETURN_KEY)') < map_init.index('sessionStorage.removeItem(MAP_RETURN_KEY)')
+    assert "saved.engine !== engineName" in map_init
     assert "saved.version === s.member_version" in map_init
-    assert "savedCenter[0] >= -180" in map_init and "savedCenter[1] >= -90" in map_init
-    assert "Number(saved.zoom) >= 0" in map_init and "Number(saved.zoom) <= 19" in map_init
+    assert "sc[0]>=-180" in map_init and "sc[0]<=180" in map_init
+    assert "sc[1]>=-90" in map_init and "sc[1]<=90" in map_init
+    assert "isFinite(Number(saved.zoom))" in map_init and "saved.zoom>=0" in map_init and "saved.zoom<=19" in map_init
 
 
 def test_legacy_default_snapshot_seeds_the_current_history_entry() -> None:

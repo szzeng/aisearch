@@ -211,7 +211,8 @@
     if (state.mapAuthError) {
       window.removeEventListener("aisearch-baidu-auth-error", state.mapAuthError); state.mapAuthError = null;
     }
-    if (state.map) { try { state.map.destroy(); } catch (_) {} state.map = null; }
+    if (state.mapMarker) { try { state.mapMarker.remove(); } catch (_) {} state.mapMarker=null; }
+    if (state.map) { try { if (state.map.remove) state.map.remove(); else state.map.destroy(); } catch (_) {} state.map = null; }
   }
   function showMap(host, asset, assetId, state) {
     var block = node("section", undefined, "photo-info-map");
@@ -225,23 +226,38 @@
       if (!state.active || !canvas.isConnected) return;
       disposeMap(state); canvas.textContent = "地图暂不可用；已知坐标：" + asset.latitude + ", " + asset.longitude;
     }
-    state.mapAuthError = unavailable;
-    window.addEventListener("aisearch-baidu-auth-error", unavailable);
-    fetch("/api/v1/map/baidu/provider-runtime", {credentials:"same-origin", cache:"no-store"})
-      .then(function (response) { if (!response.ok) throw new Error("地图配置不可用"); return response.json(); })
-      .then(function (runtime) {
+    window.AISEARCH_MAP_ENGINE.preferred().then(function (name) {
+      if (!state.active || !canvas.isConnected) return;
+      var api = name === "baidu" ? "/api/v1/map/baidu/provider-runtime" : "/api/v1/map/provider-runtime";
+      return fetch(api, {credentials:"same-origin", cache:"no-store"}).then(function (response) {
+        if (!response.ok) throw new Error("地图配置不可用"); return response.json();
+      }).then(function (runtime) {
         if (!state.active || !canvas.isConnected) return;
-        if (runtime.status !== "CONFIGURED" || !runtime.ak || !window.AISEARCH_BAIDU) throw new Error("地图未配置");
-        return window.AISEARCH_BAIDU.load(runtime.ak).then(function () {
+        var key=name === "baidu" ? runtime.ak : runtime.key;
+        if (runtime.status !== "CONFIGURED" || !key) throw new Error("地图未配置");
+        if (name === "baidu") {
+          state.mapAuthError=unavailable; window.addEventListener("aisearch-baidu-auth-error",unavailable);
+          return window.AISEARCH_BAIDU.load(key).then(function () {
+            if (!state.active || !canvas.isConnected) return;
+            var point=new BMap.Point(asset.longitude,asset.latitude);
+            state.map=new BMap.Map(canvas,{enableDragging:false,enableScrollWheelZoom:false});
+            state.map.centerAndZoom(point,12);
+            state.map.setMapType(runtime.default_layer === "satellite" ? BMAP_SATELLITE_MAP : runtime.default_layer === "hybrid" ? BMAP_HYBRID_MAP : BMAP_NORMAL_MAP);
+            state.map.addOverlay(new BMap.Marker(point));
+          });
+        }
+        return window.AISEARCH_MAP_ENGINE.loadLibre().then(function () {
           if (!state.active || !canvas.isConnected) return;
-          var point = new BMap.Point(asset.longitude, asset.latitude);
-          state.map = new BMap.Map(canvas, {enableDragging:false, enableScrollWheelZoom:false});
-          state.map.centerAndZoom(point, 12);
-          state.map.setMapType(runtime.default_layer === "satellite" ? BMAP_SATELLITE_MAP :
-            runtime.default_layer === "hybrid" ? BMAP_HYBRID_MAP : BMAP_NORMAL_MAP);
-          state.map.addOverlay(new BMap.Marker(point));
+          state.map=new maplibregl.Map({container:canvas,center:[asset.longitude,asset.latitude],zoom:12,interactive:false,style:window.AISEARCH_MAP_CONFIG.buildStyle(key,runtime.default_layer)});
+          var currentMap=state.map;
+          currentMap.on("error",function () {
+            // Do not log SDK errors: a tile URL may contain the private Key.
+            if (state.map === currentMap) unavailable();
+          });
+          state.mapMarker=new maplibregl.Marker().setLngLat([asset.longitude,asset.latitude]).addTo(currentMap);
         });
-      }).catch(unavailable);
+      });
+    }).catch(unavailable);
   }
   function faceRequestId() { return "photo-face-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2); }
   function renderFaceManager(section, assetId, state, body, reload) {

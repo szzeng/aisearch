@@ -22,3 +22,13 @@ def test_thumbnail_queue_and_layer_behavior():
     root = Path(__file__).resolve().parents[2]
     subprocess.run([shutil.which("node"), "tests/unit/fixtures/p4_map_thumbnail_probe.js"],
                    cwd=root, check=True, capture_output=True, text=True, timeout=20)
+
+
+def test_baidu_uses_persisted_coordinates_without_reconversion():
+    subprocess.run([shutil.which("node"), "tests/unit/fixtures/p4_baidu_persisted_coordinates_probe.js"],
+                   check=True, capture_output=True, text=True, encoding="utf-8")
+
+
+def test_baidu_automatic_preparation_does_not_start_after_settings_close():
+    subprocess.run([shutil.which("node"), "tests/unit/fixtures/p4_baidu_preparation_race_probe.js"],
+                   check=True, capture_output=True, text=True, encoding="utf-8", timeout=15)

@@ -29,6 +29,8 @@ CORE_TABLES = {
     "active_search_profile",
     "assets",
     "asset_geo_facts",
+    "asset_geo_baidu_coordinates",
+    "baidu_coordinate_revision",
     # P4-00B: the derived taken-time fact of every already-processed asset (ADR-0011 §2), plus
     # the library-level ``taken_time_rules_version`` key inside ``metadata``.
     "asset_metadata",
@@ -1008,7 +1010,7 @@ def _seed_legacy_smart_cache(db_path: Path) -> None:
 def test_photo_smart_policy_migration_creates_nullable_identity_in_new_catalog(tmp_path: Path) -> None:
     db_path = _db_path(tmp_path)
     migrated = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert migrated.schema_version == 44
+    assert migrated.schema_version == SUPPORTED
     connection = open_readonly(db_path)
     try:
         columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(photo_smart_cache_state)")}
@@ -1025,7 +1027,7 @@ def test_photo_smart_policy_migration_preserves_legacy_rule_exclusions_and_cache
     _create_historical_catalog(db_path, 42)
     _seed_legacy_smart_cache(db_path)
     migrated = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert migrated.previous_version == 42 and migrated.applied == (43, 44)
+    assert migrated.previous_version == 42 and migrated.applied == (43, 44, 45)
     connection = open_readonly(db_path)
     try:
         cache = connection.execute(
@@ -1090,7 +1092,7 @@ def test_retention_scope_0044_upgrade_and_failure_rollback(tmp_path: Path, monke
         assert failure.value.code == MIGRATION_FAILED
         assert inspect_database(db_path) == 43
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 43 and upgraded.applied == (44,)
+    assert upgraded.previous_version == 43 and upgraded.applied == (44, 45)
     connection = open_readonly(db_path)
     try:
         assert connection.execute("SELECT cleanup_scope FROM library_retention_runs WHERE run_id='old-run'").fetchone()[0] == "MISSING"
@@ -1171,3 +1173,34 @@ def test_a_build_without_migration_scripts_fails_loudly(
             assert schema.business_tables(connection) == []
         finally:
             connection.close()
+
+
+def test_baidu_0045_upgrade_and_failure_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = _db_path(tmp_path)
+    _create_historical_catalog(db_path, 44)
+    _seed_legacy_smart_cache(db_path)
+    broken = tmp_path / "migrations-0045-broken"
+    shutil.copytree(schema.MIGRATIONS_DIR, broken)
+    migration = broken / "0045_baidu_coordinates.sql"
+    migration.write_text(migration.read_text(encoding="utf-8") + "\nSELECT baidu_fault;\n", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, "MIGRATIONS_DIR", broken)
+        with pytest.raises(CatalogError) as failure:
+            migrate_database(db_path, data_root=_data_root(tmp_path))
+        assert failure.value.code == MIGRATION_FAILED
+        assert inspect_database(db_path) == 44
+        old = open_readonly(db_path)
+        try:
+            assert "asset_geo_baidu_coordinates" not in schema.business_tables(old)
+            assert old.execute("SELECT COUNT(*) FROM photo_smart_exclusions WHERE smart_id=1").fetchone()[0] == 1
+        finally:
+            old.close()
+    upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
+    assert upgraded.previous_version == 44 and upgraded.applied == (45,)
+    connection = open_readonly(db_path)
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM photo_smart_exclusions WHERE smart_id=1").fetchone()[0] == 1
+        assert connection.execute("SELECT revision FROM baidu_coordinate_revision").fetchone()[0] == 1
+        assert list(connection.execute("PRAGMA foreign_key_check")) == []
+    finally:
+        connection.close()

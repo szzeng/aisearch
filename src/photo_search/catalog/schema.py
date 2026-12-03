@@ -87,7 +87,8 @@ from photo_search.catalog.errors import SCHEMA_INCONSISTENT, CatalogError
 # bounded keyset fence, cross-batch counters, and retry budget for cleanup runs. 0043 adds
 # a nullable smart-cache policy identity so pre-policy COMBINED snapshots can be refused;
 # 0044 preserves the explicitly authorized cleanup scope across restarts.
-SUPPORTED_SCHEMA_VERSION = 44
+# 0045 isolates unverified Baidu coordinate candidates from authoritative GPS.
+SUPPORTED_SCHEMA_VERSION = 45
 SCHEMA_VERSION_KEY = "schema_version"
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

@@ -69,7 +69,7 @@ const context = {
     createElement(tag) { return new Node(tag); }, querySelectorAll() { return []; },
     addEventListener(name, fn) { (docListeners[name] ||= []).push(fn); }
   },
-  window: { innerHeight: 600, getComputedStyle(node) { return node === grid ? {gridTemplateColumns: "200px 200px 200px", rowGap: "8px"} : {overflowY: "auto"}; } },
+  window: { addEventListener(){}, innerHeight: 600, getComputedStyle(node) { return node === grid ? {gridTemplateColumns: "200px 200px 200px", rowGap: "8px"} : {overflowY: "auto"}; } },
   BMap: { Point: class { constructor(lng,lat){this.lng=lng;this.lat=lat;} }, Marker: class {
     constructor(point) { this.lngLat=[point.lng,point.lat]; this.element={style:{display:"none"}}; markers.push(this); }
     setPosition(point) { this.lngLat=[point.lng,point.lat]; }

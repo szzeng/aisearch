@@ -73,6 +73,15 @@ def create_app(
             raise RuntimeError("the startup data-root lease is not live")
         api.set_data_root_lease(lease)
         try:
+            # Capture upgrade vs first install before any recovery worker opens the catalog.
+            # Failure leaves the catalog untouched and is surfaced by the preferences API.
+            from photo_search.map_engine_preferences import initialize as initialize_map_preferences
+
+            try:
+                initialize_map_preferences(api.settings.data_root)
+                api.map_preferences_init_failed = False
+            except Exception:  # noqa: BLE001 - map configuration cannot block the application.
+                api.map_preferences_init_failed = True
             begin_app_lease_owner(str(api.settings.data_root.resolve()))
             api.recover_clock_rollback_after_lock()
             api.embedding_candidate_manager().recover_after_lock()

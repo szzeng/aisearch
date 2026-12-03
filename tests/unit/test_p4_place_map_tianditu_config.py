@@ -15,7 +15,7 @@ const fs=require('fs'),vm=require('vm');const context={window:{}};vm.createConte
 vm.runInContext(fs.readFileSync('src/photo_search/web/map-config.js','utf8'),context);
 const c=context.window.AISEARCH_MAP_CONFIG,s=c.sourceTemplates('fake key/with?chars');
 process.stdout.write(JSON.stringify({provider:c.provider,attribution:c.attribution,source:s,
-  vector:c.layerIds('vector'),imagery:c.layerIds('imagery'),test:c.testTileUrl('fake key/with?chars')}));
+  vector:c.layerIds('vector'),imagery:c.layerIds('imagery'),style:c.buildStyle('fake','vector'),test:c.testTileUrl('fake key/with?chars')}));
 """
     result = subprocess.run([node, "-e", script], cwd=root, check=True, capture_output=True, text=True, encoding="utf-8", timeout=10)
     body = json.loads(result.stdout)
@@ -25,6 +25,7 @@ process.stdout.write(JSON.stringify({provider:c.provider,attribution:c.attributi
         source = body["source"][source_id]
         assert source["type"] == "raster" and source["tileSize"] == 256 and source["maxzoom"] == 18
         assert f"https://t0.tianditu.gov.cn/DataServer?T={layer}&x={{x}}&y={{y}}&l={{z}}&tk=fake%20key%2Fwith%3Fchars" == source["tiles"][0]
+    assert all(layer.get("maxzoom", 24) > 19 for layer in body["style"]["layers"])
     assert body["vector"] == ["td-vec-layer", "td-cva-layer"]
     assert body["imagery"] == ["td-img-layer", "td-cia-layer"]
     assert body["test"].endswith("?T=vec_w&x=0&y=0&l=1&tk=fake%20key%2Fwith%3Fchars")

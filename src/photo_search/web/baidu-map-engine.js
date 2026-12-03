@@ -139,9 +139,18 @@
       var token = ++generation, features = data.features || [];
       selectable = false; queue = []; candidates = new Set(); candidateProperties = new Map(); failed = new Set(); converted = null;
       if (features.length > 1000) return Promise.reject(new Error("地图网格超出上限"));
-      return window.AISEARCH_BAIDU.convertPoints(features.map(function (f) { return f.geometry.coordinates; }),
-        function () { return token === generation; })
-        .then(function (points) {
+      var missing = [], positions = [];
+      features.forEach(function (feature, index) {
+        var ready = feature.properties && feature.properties.baidu_candidate;
+        if (Array.isArray(ready) && ready.length === 2 && ready.every(Number.isFinite)) positions[index] = ready;
+        else missing.push(index);
+      });
+      var conversion = missing.length ? window.AISEARCH_BAIDU.convertPoints(
+        missing.map(function (index) { return features[index].geometry.coordinates; }),
+        function () { return token === generation; }) : Promise.resolve([]);
+      return conversion.then(function (values) {
+          missing.forEach(function (index, i) { positions[index] = values[i]; });
+          var points = positions;
           if (token !== generation) return false;
           icons.clear(); version = data.member_version == null ? "" : data.member_version;
           converted = { type: "FeatureCollection", features: features.map(function (f, index) {
@@ -155,8 +164,12 @@
         });
     }
     function invalidate() { generation++; selectable = false; queue = []; candidates = new Set(); candidateProperties = new Map(); failed = new Set(); converted = null; }
-    function clear() { invalidate(); layer.clearData(); icons.clear(); }
-    return { map: map, setData: setData, invalidate: invalidate, clear: clear, bounds: function () { return candidateBounds(map); } };
+    function clear() {
+      invalidate(); layer.clearData(); icons.clear(); pictures.clear();
+      active.forEach(function (img) { img.onload = img.onerror = null; img.src = ""; }); active.clear();
+    }
+    function destroy() { clear(); if (map.destroy) map.destroy(); }
+    return { map: map, setData: setData, invalidate: invalidate, clear: clear, destroy: destroy, bounds: function () { return candidateBounds(map); } };
   }
   window.AISEARCH_BAIDU_ENGINE = Object.freeze({ create: create, candidateBounds: candidateBounds });
 })();
