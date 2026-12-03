@@ -1,32 +1,10 @@
 ## Current task: P4-MAP-DUAL-ENGINE-COORDINATES-A（2026-12-03）
 
-**A PARTIAL / B PARTIAL / C NO_GO**：合成浏览器验证双地图聚合、分页及预览，百度缩略图缩小并提前聚合；真实 SDK 101 点分 100+1 转换，已准备样本重开、移动和缩放无新增转换。跨浏览器重复请求 P2、中途暂停恢复与完整资源释放仍未关闭；严格视野继续使用近似模式。定向 JUnit 71/71；历史失败与基线对照、许可及其他限制见[任务卡](tasks/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)及[报告](reports/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)。
-
-百度视野续查：已接入百度坐标直接查询、无控件自动准备和普通视野跨网格屏幕聚合；MapLibre 缩略图及聚合点击已对齐。定向 CLI 58/58、补充 2/2，独立 Sol High 复核通过；真实 SDK 40px 锚点、运动、拾取及浏览器验收仍待完成，详见报告。 MapLibre 最大缩放聚合已调整至 19 级，定向 2/2，界面由用户自行验证。
-
-## Current task: P4-MAP-VIEWPORT-CANDIDATE-ENVELOPE-A（2026-12-03）
-
-**NO-GO / 已测直接方案**：标准 Mercator 与 SDK 边界不符；伦敦、北京 8 点数值匹配仅为有限样本，日期线分支偏差 156545 CSS px，保守覆盖及剩余矩阵未证明。未修改产品代码。[任务卡](tasks/P4-MAP-VIEWPORT-CANDIDATE-ENVELOPE-A.md) · [报告](reports/P4-MAP-VIEWPORT-CANDIDATE-ENVELOPE-A.md)。原严格视野 NO-GO 保留。
+**功能已实现，定向验证通过；部分真实 SDK 场景待实际使用验证。** 双地图、百度坐标自动增量准备、直接视野及跨格聚合分页已实现；MapLibre 数据源 maxzoom 20、聚合 19、地图最大 19。定向 CLI 31/31，复用既有独立审查；百度边界/特殊地区及跨浏览器重复转换仍有限制。详见[任务卡](tasks/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)及[报告](reports/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)。
 
 ## Current task: P4-PERSON-MATCH-THRESHOLD-047（2026-12-03）
 
 **SCOPED PASS / TERRA HIGH REVIEW PASS**：自动归组 0.47，人工重新分组与同图比较保留 0.50；合成组合 140 passed / 6 skipped、补充 44/44 及 17/17，重叠不相加。用户指定的独立 Terra High 全受影响面复核无 P0–P3，补跑 23/23；真实图库准确率未验。[任务卡](tasks/P4-PERSON-MATCH-THRESHOLD-047.md) · [报告](reports/P4-PERSON-MATCH-THRESHOLD-047.md)。
-
-## Current task: P4-MAP-VIEWPORT-SDK-PROBE-A（2026-12-03）
-
-**SDK_PROBE_NO_GO / 正向复测停止**：日期线 10 级跨线视野西侧点正向投影 -156101 CSS px，仅东点可见并拾取，东点中心误差约 0.32 CSS px；完整脱敏数据与截图已保存。按停止条件未继续 zoom 16、移动、缩放和尺寸变化；严格视野 NO-GO 保留，未修改产品代码。[任务卡](tasks/P4-MAP-VIEWPORT-SDK-PROBE-A.md) · [报告](reports/P4-MAP-VIEWPORT-SDK-PROBE-A.md)。
-## Current task: P4-MAP-SCREEN-CLUSTER-A（2026-12-03）
-
-**BLOCKED / SDK PROJECTION PRECONDITION**：真实百度 SDK 静止视图投影点目测接近标记中心，缩放后探针点偏移且可能过期；同步位置、锚点及 2 CSS px 误差尚未验证，隔离测试 AK 已清除。按任务停止条件未修改产品代码；需完善同步前置探针后继续。[任务卡](tasks/P4-MAP-SCREEN-CLUSTER-A.md) · [报告](reports/P4-MAP-SCREEN-CLUSTER-A.md)。
-## Current task: P4-MAP-VIEWPORT-MEMBERSHIP-A（2026-12-03）
-
-**NO-GO / 设计阶段停止**：当前 0.1° 候选完整性及全局 WGS84 模式下 SDK 投影语义未证明；现有网格统计、游标仅绑定候选集合，密集边界资源未有可靠方案。未修改产品代码；SDK 合成探针、浏览器和独立 DS-H 审查均待验。[任务卡](tasks/P4-MAP-VIEWPORT-MEMBERSHIP-A.md) · [设计报告](reports/P4-MAP-VIEWPORT-MEMBERSHIP-A.md)。
-
-## Current task: P4-MAP-THUMBNAIL-MARKERS-A（2026-12-02）
-
-**IMPLEMENTED / ACCEPTANCE PARTIAL**。真实 SDK 图标重绘前置探针通过；封面字段、最多 1000 封面/4 并发/128 图片缓存已实现，定向 JUnit 18/18；隔离浏览器观察聚合封面、成员点击、预览返回及放大后缓存封面。无圆点占位已实施，独立 Sol High 复核通过，JUnit 18/18；聚合及附近列表预览前后翻页已实现，附近扩展定向 25/25；Sol High 复看通过，界面待用户验；强制地图网格降一级以减少缩略图重叠，定向 17/17、Sol High 复核通过，用户反馈网格边界仍重叠，跨格成员协议超出本卡，已停止并记录；地图候选范围与实际视野不一致待独立设计；窄屏点击、缩小后重新聚合及大量冷图开销待验。[任务卡](tasks/P4-MAP-THUMBNAIL-MARKERS-A.md) · [报告](reports/P4-MAP-THUMBNAIL-MARKERS-A.md)。
-
-**2026-12-03 审查要求确认**：用户接受已有通过的 Terra High / Sol High 复核替代原 DS-H 模型要求。相关任务卡和报告已更新；简要复核仍按实际覆盖范围记录，尚未完成的实现及验收不因审查模型替代而通过。
 
 ## Current task: P4-SQL-BOUNDED-RESULTS-A（2026-12-02）
 

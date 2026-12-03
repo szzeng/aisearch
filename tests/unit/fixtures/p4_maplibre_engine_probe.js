@@ -17,7 +17,7 @@ vm.runInNewContext(fs.readFileSync('src/photo_search/web/maplibre-map-engine.js'
  const engine=ctx.window.AISEARCH_MAPLIBRE_ENGINE.create('map',{center:[0,0],zoom:3,key:'x',layer:'vector',onSelect(){selected++},onCluster(id,_coord,count){assert.equal(id,7);assert.equal(count,9);clustered++}});
  assert.deepStrictEqual(JSON.parse(JSON.stringify(engine.bounds())),{west:170,south:-20,east:-170,north:30});
  const features=Array.from({length:200},(_,i)=>({type:'Feature',geometry:{type:'Point',coordinates:[1,2]},properties:{asset_id:i+1,cover_asset_id:i+1}}));
- await engine.setData({type:'FeatureCollection',mode:'photos',features}); assert.strictEqual(imageRequests.length,4); assert.strictEqual(sources.photos.data.cluster,true); assert.equal(sources.photos.data.clusterRadius,40); assert.equal(sources.photos.data.maxzoom,19); assert.equal(sources.photos.data.clusterMaxZoom,19); assert.equal(layers["photo-image"].layout["icon-size"],40/48);
+ await engine.setData({type:'FeatureCollection',mode:'photos',features}); assert.strictEqual(imageRequests.length,4); assert.strictEqual(sources.photos.data.cluster,true); assert.equal(sources.photos.data.clusterRadius,40); assert.equal(sources.photos.data.maxzoom,20); assert.equal(sources.photos.data.clusterMaxZoom,19); assert.equal(layers["photo-image"].layout["icon-size"],40/48);
  events.click({point:{}}); assert.strictEqual(selected,1);
  events.styleimagemissing({id:'map-count-9'}); assert(images.has('map-count-9'),'cluster count badge is rendered without remote glyphs'); badgeOnly=true; events.click({point:{}}); assert.equal(clustered,1,'badge-only hit opens its cluster'); badgeOnly=false;
  imageRequests[0].onload(); timers.filter(Boolean).forEach(fn=>fn()); timers=[];

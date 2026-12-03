@@ -188,3 +188,10 @@ MapLibre 保留 WGS84 和原生聚合，缩略图改为 40px、圆角白边，�
 ## 2026-12-03 MapLibre 最大缩放聚合
 
 地图最大缩放为 19，原原生聚合只到 16，超过后重叠照片分离。将 GeoJSON 数据源最高缩放和 clusterMaxZoom 同设 19，保持 40px 聚合半径和原成员查询。资源版本更新。定向 `test-results/maplibre-maxzoom.xml` 2/2、pytest exit 0，Node 和 diff-check exit 0。隔离合成图库打开过地图并操作至放大按钮禁用；用户表示自行测试，未继续界面验收，不能据此声称最大缩放聚合效果已验证。测试服务已停止，合成设置中的 Key 已清除。未提交或推送。
+
+
+## 2026-12-03 简单收尾
+
+基于 master `0dbd6a5`：MapLibre GeoJSON 数据源 `maxzoom=20`、`clusterMaxZoom=19`，地图 `maxZoom=19`，资源缓存版本同步更新。此前用户确认上一版最大缩放功能测试可以；本轮数值调整尚待实际使用验证。核对百度直接范围、自动增量准备、跨格聚合、分页的当前实现，复用既有独立审查和测试；没有运行日期线实验或无关全量测试。
+
+定向 `test-results/dual-engine-closeout.xml`：31/31、pytest exit 0；Ruff、MapLibre Node 语法与 diff-check exit 0。状态和任务卡已合并历史任务的当前结论，原探针报告仍保留供追溯；真实 SDK 边界及跨浏览器重复转换限制仍未解除。
