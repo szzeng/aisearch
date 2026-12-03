@@ -1,3 +1,7 @@
+## Schema 45 地点包兼容修复（2026-12-03）
+
+**已修改 / 验证待完成**：兼容审核上限升至 45；用户要求不测试，实际打包及独立审查未执行。[任务卡](tasks/P4-MAP-DUAL-ENGINE-COORDINATES-A.md) · [报告](reports/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)。
+
 ## Current task: P4-PERSON-GROUP-BATCH-CONFIRM-A（2026-12-03）
 
 **IMPLEMENTED / VALIDATION PENDING**：候选组批量确认已实现，定向 8/8、Node 和 diff 检查通过；501 张整组拒绝定向通过；用户自行验证界面，独立 DS-H 复核待完成。[任务卡](tasks/P4-PERSON-GROUP-BATCH-CONFIRM-A.md) · [报告](reports/P4-PERSON-GROUP-BATCH-CONFIRM-A.md)。

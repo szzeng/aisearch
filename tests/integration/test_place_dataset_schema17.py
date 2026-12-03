@@ -136,7 +136,11 @@ def test_schema16_package_recovers_into_empty_schema17_catalog(tmp_path):
         (5, 39, 42, True),
         (5, 39, 43, True),
         (5, 39, 44, True),
-        (5, 39, 45, False),
+        (5, 39, 45, True),
+        (18, 18, 45, True),
+        (5, 15, 45, False),
+        (46, 46, 45, False),
+        (18, 18, 46, False),
         (43, 43, 42, False),
         (5, 15, 42, False),
     ],
@@ -180,7 +184,7 @@ def test_future_schema_bridge_requires_review_ceiling_to_advance():
     )
 
 
-@pytest.mark.parametrize("supported", [17, 20, 21, 32, 33, 40, 41, 42])
+@pytest.mark.parametrize("supported", [17, 20, 21, 32, 33, 40, 41, 42, 45])
 def test_schema_bridge_still_rejects_corrupt_files(tmp_path, supported):
     package = tmp_path / "package"
     build_package(package, compatible=(5, 16))
