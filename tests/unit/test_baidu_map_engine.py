@@ -55,3 +55,60 @@ c.probe.setState({centerAndZoom:(p,z)=>{center=[p.lng,p.lat,z]}},{version:7,asse
 c.probe.applyFocusIntent();assert.deepStrictEqual(center,[0,0,14]);assert.equal(refreshes,1);
 """
     subprocess.run([node, "-e", script], cwd=root, check=True, capture_output=True, text=True, timeout=20)
+
+
+def test_baidu_direct_bounds_require_unrotated_matching_projection() -> None:
+    node = shutil.which("node")
+    script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const w={BMap:{Point:class{constructor(lng,lat){this.lng=lng;this.lat=lat}}}};
+const c={window:w,Map,Number,Math,Promise};vm.createContext(c);
+let source=fs.readFileSync('src/photo_search/web/baidu-map-engine.js','utf8');
+source=source.replace('Object.freeze({ create: create, candidateBounds: candidateBounds })',
+                      'Object.freeze({ create: create, candidateBounds: candidateBounds, directBounds: directBounds })');
+vm.runInContext(source,c);
+let heading=0,broken=false;const map={getBounds:()=>({getSouthWest:()=>({lng:116,lat:39}),getNorthEast:()=>({lng:117,lat:40})}),
+getSize:()=>({width:800,height:400}),getHeading:()=>heading,getTilt:()=>0,
+pointToPixel:p=>({x:(p.lng-116)*800+(broken?5:0),y:(40-p.lat)*400})};
+assert.equal(w.AISEARCH_BAIDU_ENGINE.directBounds(map).coordinate_mode,'baidu');
+heading=1;assert.equal(w.AISEARCH_BAIDU_ENGINE.directBounds(map),null);
+heading=0;broken=true;assert.equal(w.AISEARCH_BAIDU_ENGINE.directBounds(map),null);
+"""
+    subprocess.run([node, "-e", script], check=True, capture_output=True, text=True, timeout=20)
+
+def test_baidu_screen_clusters_merge_across_cells_without_chaining() -> None:
+    node = shutil.which("node")
+    script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const w={BMap:{Point:class{constructor(lng,lat){this.lng=lng;this.lat=lat}}}};
+const c={window:w,Map,Number,Math,Promise};vm.createContext(c);
+let code=fs.readFileSync('src/photo_search/web/baidu-map-engine.js','utf8');
+code=code.replace('Object.freeze({ create: create, candidateBounds: candidateBounds })',
+                  'Object.freeze({ create: create, candidateBounds: candidateBounds, mergeScreenCells: mergeScreenCells })');
+vm.runInContext(code,c);
+const map={getBounds:()=>({getSouthWest:()=>({lng:116,lat:39}),getNorthEast:()=>({lng:117,lat:40})}),getSize:()=>({width:300,height:200}),pointToPixel:p=>({x:(p.lng-116)*300,y:(40-p.lat)*200})};
+const f=(id,x,count,cover)=>({type:'Feature',geometry:{type:'Point',coordinates:[116+x/300,39.75]},properties:{cell_id:id,grid_zoom:4,asset_count:count,cover_asset_id:cover}});
+const result=w.AISEARCH_BAIDU_ENGINE.mergeScreenCells(map,[f('w:1:1',40,2,9),f('w:2:1',74,1,3),f('w:3:1',108,1,7)]);
+assert.equal(result.length,2,'near anchors merge but do not chain');
+assert.deepStrictEqual(Array.from(result[0].properties.cell_ids),['w:1:1','w:2:1']);
+assert.equal(result[0].properties.asset_count,3);assert.equal(result[0].properties.cover_asset_id,3);
+assert(!('cell_id' in result[0].properties));assert.equal(result[1].properties.cell_id,'w:3:1');
+"""
+    subprocess.run([node, "-e", script], check=True, capture_output=True, text=True, timeout=20)
+
+def test_baidu_group_click_preserves_cell_members_with_sdk_properties() -> None:
+    node = shutil.which("node")
+    script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');let layer, selected;
+class Point {constructor(lng,lat){this.lng=lng;this.lat=lat}}
+class FakeMap {addLayer(){} getBounds(){return {getSouthWest:()=>({lng:116,lat:39}),getNorthEast:()=>({lng:117,lat:40})}} getSize(){return {width:300,height:200}} pointToPixel(p){return {x:(p.lng-116)*300,y:(40-p.lat)*200}}}
+class PointLayer {constructor(){layer=this} addEventListener(_n,fn){this.click=fn} setData(x){this.data=x} clearData(){}}
+const w={BMap:{Map:FakeMap,PointLayer,Point},setTimeout:fn=>fn(),AISEARCH_BAIDU:{convertPoints(){throw Error('unexpected conversion')}}};
+const c={window:w,Map,Set,Number,Math,Promise,document:{createElement:()=>({getContext:()=>({})})}};
+vm.createContext(c);vm.runInContext(fs.readFileSync('src/photo_search/web/baidu-map-engine.js','utf8'),c);
+const f=(id,x,cover)=>({type:'Feature',geometry:{type:'Point',coordinates:[116+x/300,39.75]},properties:{cell_id:id,grid_zoom:4,asset_count:1,cover_asset_id:cover,baidu_candidate:[116+x/300,39.75]}});
+(async()=>{const e=w.AISEARCH_BAIDU_ENGINE.create('map',p=>selected=p);await e.setData({features:[f('w:1:1',40,9),f('w:2:1',74,3)],member_version:1});
+assert.equal(layer.data.features.length,1);const props=layer.data.features[0].properties;assert(!('cell_ids' in props));layer.click({value:{properties:props}});assert.deepStrictEqual(Array.from(selected.cell_ids),['w:1:1','w:2:1']);assert.equal(selected.asset_count,2);console.log('ok')})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    result = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True, timeout=20)
+    assert result.stdout.strip() == "ok"

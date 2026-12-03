@@ -46,7 +46,7 @@ def revisions(catalog: Any) -> dict[str, Any]:
 
 
 def set_automatic(catalog: Any, enabled: bool) -> None:
-    """Only explicit client consent enables automatic preparation."""
+    """Persist the user preference for automatic preparation."""
     if type(enabled) is not bool:
         raise ValueError("invalid automatic setting")
     with catalog.write() as conn:

@@ -1,12 +1,12 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 let nodes={},pending=[], viewers=[];
 function el(id){return nodes[id] ||= {textContent:'',hidden:false,disabled:false,children:[],appendChild(x){this.children.push(x)},setAttribute(){},querySelectorAll(){return []}}}
-const w={AIPhotoInfo:{open(id,options){const handle={dialog:{open:true},assetId:String(id),setAsset(id){this.assetId=String(id);options.onAssetChange(this.assetId,this)},setPosition(t){this.position=t},setNavigationEnabled(p,n){this.prev=p;this.next=n},setNote(t){this.note=t},close(){this.dialog.open=false;options.onClose()}};viewers.push({handle,options});options.onAssetChange(String(id),handle);return handle;},navigateToDetails(){}}};
-const c={window:w,document:{readyState:'loading',addEventListener(){},getElementById:el,createElement:()=>({appendChild(){},setAttribute(){},className:'',dataset:{}})}, URLSearchParams,Promise,Number,Math,Map,location:{href:''},fetch:url=>new Promise((resolve,reject)=>pending.push({url,resolve,reject}))};
+const w={addEventListener(){},AIPhotoInfo:{open(id,options){const handle={dialog:{open:true},assetId:String(id),setAsset(id){this.assetId=String(id);options.onAssetChange(this.assetId,this)},setPosition(t){this.position=t},setNavigationEnabled(p,n){this.prev=p;this.next=n},setNote(t){this.note=t},close(){this.dialog.open=false;options.onClose()}};viewers.push({handle,options});options.onAssetChange(String(id),handle);return handle;},navigateToDetails(){}}};
+const c={window:w,document:{cookie:'ps_csrf=test',readyState:'loading',addEventListener(){},getElementById:el,createElement:()=>({appendChild(){},setAttribute(){},className:'',dataset:{}})}, URLSearchParams,Promise,Number,Math,Map,location:{href:''},fetch:(url,options)=>new Promise((resolve,reject)=>pending.push({url,options,resolve,reject}))};
 let code=fs.readFileSync('src/photo_search/web/map.js','utf8').replace('  if (document.readyState === "loading")','  globalThis.probe={openCell,openAsset,loadMore,selectCluster,nativeSetup(fake){engine=fake;map={getZoom(){return 17}};engineName="maplibre";orderMode="capture_time_desc";captureRevision=5;captureRules=1;bbox={west:1,south:2,east:3,north:4};sequence++;version=9;},restoreWithNewOrder(){cellPaging=null;orderMode="asset_id_desc";sequence++;restoreState={version:9,bbox:bbox,order:"capture_time_desc",assets:[{asset_id:777}],cursor:"old"};return fetchSnapshot(sequence,bbox,0)},setOrderOnly(order){orderMode=order},getAssets(){return gridAssets.map(x=>x.asset_id)},setState(){bbox={west:1,south:2,east:3,north:4};sequence=7;version=9;},setNearby(order){cellPaging=null;clusterPaging=null;orderMode=order;sequence++;drawGrid({total:49,assets:Array.from({length:48},(_,i)=>({asset_id:200+i})),next_cursor:"near"},true);}};\n  if (document.readyState === "loading")');
 vm.createContext(c);vm.runInContext(code,c);
 const flush=()=>new Promise(setImmediate), tick=async()=>{for(let i=0;i<5;i++)await flush()},respond=(r,body)=>r.resolve({ok:true,json:async()=>body});
-(async()=>{c.probe.setState();c.probe.openCell('1:2',4,50);respond(pending.shift(),{member_version:9,total:50,assets:Array.from({length:48},(_,i)=>({asset_id:i+1})),next_cursor:'next'});await tick();
+(async()=>{c.probe.setState();c.probe.openCell(['w:0:0','w:1:0'],4,49);let combined=pending.shift();assert(combined.url.endsWith('/assets/cells'));assert.equal(combined.options.method,'POST');assert.equal(JSON.parse(combined.options.body).cell_ids.length,2);respond(combined,{member_version:9,total:49,assets:Array.from({length:48},(_,i)=>({asset_id:i+1})),next_cursor:'more'});await tick();c.probe.loadMore();combined=pending.shift();assert.equal(JSON.parse(combined.options.body).cursor,'more');respond(combined,{member_version:9,total:49,assets:[{asset_id:49}],next_cursor:null});await tick();assert.equal(c.probe.getAssets().length,49);c.probe.setState();c.probe.openCell('1:2',4,50);respond(pending.shift(),{member_version:9,total:50,assets:Array.from({length:48},(_,i)=>({asset_id:i+1})),next_cursor:'next'});await tick();
  c.probe.openAsset(48);let {handle,options}=viewers.at(-1);assert.equal(handle.position,'第 48 / 50 张');assert(handle.prev && handle.next);
  options.navigation.previous();assert.equal(handle.assetId,'47');options.navigation.next();assert.equal(handle.assetId,'48');
  options.navigation.next();let request=pending.shift();assert(request.url.includes('cell_id=1%3A2')&&request.url.includes('cursor=next'));options.navigation.next();assert.equal(pending.length,0);
@@ -39,12 +39,12 @@ const flush=()=>new Promise(setImmediate), tick=async()=>{for(let i=0;i<5;i++)aw
  c.probe.nativeSetup(fake);c.probe.selectCluster(3,[1,2],50);await tick();request=pending.shift();respond(request,{member_version:9,catalog_filter_revision:6,time_rules_version:1});await tick();
  assert.equal(pending.length,2,'changed catalog revision triggers a fresh snapshot');
  respond(pending.shift(),{member_version:9,total:0,mode:'grid',features:[]});respond(pending.shift(),{member_version:9,total:0,assets:[],next_cursor:null,catalog_filter_revision:6,time_rules_version:1});await tick();
- let releaseA,releaseB; const raceEngine={...fake,clusterZoom:id=>new Promise(resolve=>{if(id===1)releaseA=resolve;else releaseB=resolve;})};
+ let releaseA,releaseB; const raceEngine={...fake,clusterLeaves:id=>new Promise(resolve=>{if(id===1)releaseA=()=>resolve(leaves);else releaseB=()=>resolve(leaves);})};
  c.probe.nativeSetup(raceEngine); c.probe.selectCluster(1,[1,2],50); c.probe.selectCluster(2,[1,2],50);
- releaseB(17); await tick(); request=pending.shift();respond(request,{member_version:9,catalog_filter_revision:5,time_rules_version:1});await tick();
- request=pending.shift();respond(request,{member_version:9,catalog_filter_revision:5,time_rules_version:1});await tick();
- const afterB=c.probe.getAssets().join(','); releaseA(17);await tick();assert.equal(pending.length,0,'late cluster cannot replace newer selection');assert.equal(c.probe.getAssets().join(','),afterB);
- c.probe.selectCluster(1,[1,2],50); c.probe.openAsset(c.probe.getAssets()[0]); releaseA(17);await tick();assert.equal(pending.length,0,'single-photo click cancels pending cluster');viewers.at(-1).handle.close();
+ let checkA=pending.shift(),checkB=pending.shift();respond(checkA,{member_version:9,catalog_filter_revision:5,time_rules_version:1});respond(checkB,{member_version:9,catalog_filter_revision:5,time_rules_version:1});
+ releaseB(); await tick(); request=pending.shift();respond(request,{member_version:9,catalog_filter_revision:5,time_rules_version:1});await tick();
+ const afterB=c.probe.getAssets().join(','); releaseA();await tick();assert.equal(pending.length,0,'late cluster cannot replace newer selection');assert.equal(c.probe.getAssets().join(','),afterB);
+ c.probe.selectCluster(1,[1,2],50); const lateCheck=pending.shift(); c.probe.openAsset(c.probe.getAssets()[0]); respond(lateCheck,{member_version:9,catalog_filter_revision:5,time_rules_version:1}); releaseA();await tick();assert.equal(pending.length,0,'single-photo click cancels pending cluster');viewers.at(-1).handle.close();
  c.probe.nativeSetup(fake); c.probe.setNearby('capture_time_desc'); c.probe.selectCluster(3,[1,2],50);await tick();
  const pendingCluster=pending.shift();c.probe.openAsset(247);({handle,options}=viewers.at(-1));
  respond(pendingCluster,{member_version:9,catalog_filter_revision:5,time_rules_version:1});await tick();
@@ -53,5 +53,5 @@ const flush=()=>new Promise(setImmediate), tick=async()=>{for(let i=0;i<5;i++)aw
  const restore=c.probe.restoreWithNewOrder(); assert.equal(pending.length,2);
  respond(pending.shift(),{member_version:9,total:2,mode:'grid',features:[]});
  respond(pending.shift(),{member_version:9,total:2,assets:[{asset_id:4},{asset_id:3}],next_cursor:null});
- await restore; assert.equal(c.probe.getAssets().join(','),'4,3','saved different ordering cannot replace the current result');
+ await restore; assert.equal(c.probe.getAssets().join(','),'4,3','saved different ordering cannot replace the current result'); process.stdout.write('ok');
 })().catch(e=>{console.error(e);process.exitCode=1});

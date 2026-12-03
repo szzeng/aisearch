@@ -29,6 +29,14 @@ def test_baidu_uses_persisted_coordinates_without_reconversion():
                    check=True, capture_output=True, text=True, encoding="utf-8")
 
 
-def test_baidu_automatic_preparation_does_not_start_after_settings_close():
+def test_baidu_automatic_preparation_does_not_start_after_page_hide():
     subprocess.run([shutil.which("node"), "tests/unit/fixtures/p4_baidu_preparation_race_probe.js"],
+                   check=True, capture_output=True, text=True, encoding="utf-8", timeout=15)
+
+def test_baidu_preparation_pauses_and_resumes_saved_batches():
+    subprocess.run([shutil.which("node"), "tests/unit/fixtures/p4_baidu_pause_resume_probe.js"],
+                   check=True, capture_output=True, text=True, encoding="utf-8", timeout=15)
+
+def test_baidu_automatic_preparation_starts_without_opening_settings():
+    subprocess.run([shutil.which("node"), "tests/unit/fixtures/p4_baidu_auto_prepare_probe.js"],
                    check=True, capture_output=True, text=True, encoding="utf-8", timeout=15)

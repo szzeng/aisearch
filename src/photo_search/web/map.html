@@ -6,11 +6,11 @@
 <link rel="stylesheet" href="/web/map.css?v=p4-dual-engine-b-2">
 <link rel="stylesheet" href="/web/photo-info.css?v=p4-photo-ocr-display-a-1">
 <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
-<script src="/web/maplibre-map-engine.js?v=p4-dual-engine-a-5" defer></script>
-<script src="/web/baidu-map-engine.js?v=p4-dual-engine-b-2" defer></script>
+<script src="/web/maplibre-map-engine.js?v=p4-dual-engine-a-6" defer></script>
+<script src="/web/baidu-map-engine.js?v=p4-dual-engine-b-4" defer></script>
 <script src="/web/favorites-ui.js?v=p4-map-memory-guard-b-2" defer></script>
     <script src="/web/photo-info.js?v=p4-dual-engine-b" defer></script>
-<script src="/web/map.js?v=p4-dual-engine-b-1" defer></script>    <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
+<script src="/web/map.js?v=p4-dual-engine-b-6" defer></script>    <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell map-page"><a class="skip-link" href="#main">跳到主要内容</a>
 <aside class="app-sidebar" aria-label="应用导航"><a class="app-brand" href="/" aria-label="本机图片搜索首页">相册</a>
@@ -36,13 +36,6 @@
 <label for="map-default-layer">默认底图</label><select id="map-default-layer"><option value="normal">标准地图</option><option value="satellite">卫星影像</option><option value="hybrid">混合地图</option></select>
 <p><a id="map-key-link" href="https://lbsyun.baidu.com/apiconsole/key" target="_blank" rel="noreferrer">百度地图官方 AK 申请入口</a></p>
 <p id="map-connection-status" class="hint" role="status"></p>
-<section id="baidu-coordinate-preparation" hidden>
-<h3>百度坐标准备</h3>
-<p>将照片的 GPS 坐标发送给百度进行转换；不会发送照片、文件名或路径。坐标规则和持久化许可尚未验证。</p>
-<p id="baidu-coordinate-progress" role="status">尚未读取进度。</p>
-<button id="baidu-coordinate-start" type="button">开始准备</button>
-<button id="baidu-coordinate-pause" type="button" disabled>暂停</button>
-<label class="baidu-coordinate-auto"><input id="baidu-coordinate-auto" type="checkbox"> 打开地图设置时自动准备新照片</label>
-</section>
+
 </form></dialog>
 </body></html>

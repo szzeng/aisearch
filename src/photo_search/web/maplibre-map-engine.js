@@ -35,7 +35,9 @@
               var c = document.createElement("canvas"), ctx = c.getContext("2d"); c.width = c.height = 48;
               var side = Math.min(img.naturalWidth, img.naturalHeight);
               if (side) {
-                ctx.drawImage(img, (img.naturalWidth-side)/2, (img.naturalHeight-side)/2, side, side, 0, 0, 48, 48);
+                ctx.save(); ctx.beginPath(); ctx.roundRect(2,2,44,44,7); ctx.clip();
+                ctx.drawImage(img, (img.naturalWidth-side)/2, (img.naturalHeight-side)/2, side, side, 2, 2, 44, 44);
+                ctx.restore(); ctx.beginPath(); ctx.roundRect(2,2,44,44,7); ctx.strokeStyle="white"; ctx.lineWidth=2; ctx.stroke();
                 var id = "map-photo-" + asset;
                 try { if (!map.hasImage(id)) map.addImage(id, ctx.getImageData(0, 0, 48, 48)); images.add(id); scheduleIconFilter(); } catch (_) {}
               }
@@ -50,11 +52,11 @@
     map.on("styleimagemissing", function (event) {
       var id=event && event.id, match=typeof id === "string" && /^map-count-([2-9][0-9]*|1[0-9]+)$/.exec(id);
       if (!match || badges.has(id) || badges.size >= 1000) return;
-      var c=document.createElement("canvas"), ctx=c.getContext("2d"); c.width=32; c.height=20;
-      ctx.fillStyle="#2463eb"; ctx.beginPath(); ctx.roundRect(0,0,32,20,10); ctx.fill();
+      var c=document.createElement("canvas"), ctx=c.getContext("2d"); c.width=Math.max(20,match[1].length*8+10); c.height=20;
+      ctx.fillStyle="#2463eb"; ctx.beginPath(); ctx.roundRect(0,0,c.width,20,9); ctx.fill();
       ctx.fillStyle="#fff"; ctx.font="bold 12px sans-serif"; ctx.textAlign="center"; ctx.textBaseline="middle";
-      ctx.fillText(match[1],16,10,30);
-      try { map.addImage(id,ctx.getImageData(0,0,32,20)); badges.add(id); } catch (_) {}
+      ctx.fillText(match[1],c.width/2,10,c.width-4);
+      try { map.addImage(id,ctx.getImageData(0,0,c.width,20)); badges.add(id); } catch (_) {}
     });
     function removeSource() {
       ["photo-count", "photo-image", "photo-circle"].forEach(function (id) { if (map.getLayer(id)) map.removeLayer(id); });
@@ -71,12 +73,12 @@
       var source = map.getSource("photos");
       if (source) source.setData(data);
       else {
-        map.addSource("photos", {type:"geojson", data:data, cluster:cluster, clusterRadius:64, clusterMaxZoom:16,
+        map.addSource("photos", {type:"geojson", data:data, cluster:cluster, clusterRadius:40, clusterMaxZoom:16,
           clusterProperties:{cover_asset_id:["min",["get","cover_asset_id"]]}});
         map.addLayer({id:"photo-circle",type:"circle",source:"photos",paint:{"circle-radius":20,"circle-color":"#2463eb","circle-stroke-color":"#fff","circle-stroke-width":2}});
         map.addLayer({id:"photo-image",type:"symbol",source:"photos",
           filter:["in",["to-string",["get","cover_asset_id"]],["literal",[]]],
-          layout:{"icon-image":["concat","map-photo-",["to-string",["get","cover_asset_id"]]],"icon-allow-overlap":true}});
+          layout:{"icon-image":["concat","map-photo-",["to-string",["get","cover_asset_id"]]],"icon-allow-overlap":true,"icon-size":40/48}});
         map.addLayer({id:"photo-count",type:"symbol",source:"photos",
           filter:[">",["coalesce",["get","point_count"],["get","asset_count"],1],1],
           layout:{"icon-image":["concat","map-count-",["to-string",["coalesce",["get","point_count"],["get","asset_count"],1]]],
@@ -109,7 +111,8 @@
     });
     map.on("click", function (event) {
       if (!selectable || !map.getLayer("photo-circle")) return;
-      var f = map.queryRenderedFeatures(event.point,{layers:["photo-circle"]})[0]; if (!f) return;
+      var hitLayers = ["photo-count", "photo-image", "photo-circle"].filter(function (id) { return Boolean(map.getLayer(id)); });
+      var f = map.queryRenderedFeatures(event.point,{layers:hitLayers})[0]; if (!f) return;
       var p = f.properties || {};
       if (p.cluster) options.onCluster(p.cluster_id, f.geometry.coordinates, p.point_count);
       else options.onSelect(p);
@@ -123,8 +126,7 @@
     function invalidate() { generation++; selectable = false; clearImages(); }
     function destroy() { invalidate(); destroyed = true; badges.clear(); map.remove(); }
     return {map:map, setData:setData, invalidate:invalidate, clear:invalidate, destroy:destroy, bounds:bounds,
-      clusterLeaves:function (id, limit, offset) { return map.getSource("photos").getClusterLeaves(id,limit,offset); },
-      clusterZoom:function (id) { return map.getSource("photos").getClusterExpansionZoom(id); }};
+      clusterLeaves:function (id, limit, offset) { return map.getSource("photos").getClusterLeaves(id,limit,offset); }};
   }
   window.AISEARCH_MAPLIBRE_ENGINE = Object.freeze({create:create});
 })();

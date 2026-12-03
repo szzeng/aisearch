@@ -148,7 +148,7 @@ def test_thumbnail_grid_merges_nearby_points_and_keeps_members(api_env):
         await api_env.authenticate(client)
         bounds = {"west": 112, "south": 21, "east": 114, "north": 23, "grid": "true"}
         clustered = (await client.get("/api/v1/map/points", params={**bounds, "zoom": 10})).json()
-        assert clustered["total"] == 2 and clustered["grid_zoom"] == 9
+        assert clustered["total"] == 2 and clustered["grid_zoom"] == 10
         assert len(clustered["features"]) == 1
         cell = clustered["features"][0]["properties"]
         assert cell["asset_count"] == 2 and cell["cover_asset_id"] == min(ids)
@@ -158,7 +158,7 @@ def test_thumbnail_grid_merges_nearby_points_and_keeps_members(api_env):
         following = (await client.get("/api/v1/map/assets", params={**bounds, "cell_id": cell["cell_id"],
             "grid_zoom": cell["grid_zoom"], "limit": 1, "cursor": result["next_cursor"]})).json()
         assert {result["assets"][0]["asset_id"], following["assets"][0]["asset_id"]} == set(ids)
-        expanded = (await client.get("/api/v1/map/points", params={**bounds, "zoom": 13})).json()
+        expanded = (await client.get("/api/v1/map/points", params={**bounds, "zoom": 12})).json()
         assert len(expanded["features"]) == 2
         ordinary = (await client.get("/api/v1/map/points", params={"west":112,"south":21,"east":114,"north":23,"zoom":10})).json()
         assert ordinary["mode"] == "photos" and len(ordinary["features"]) == 2

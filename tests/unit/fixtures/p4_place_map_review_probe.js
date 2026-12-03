@@ -12,7 +12,7 @@ function setup(fetchImpl) {
   const context={URLSearchParams,Promise,Math,JSON,Error,Array,String,Number,Map,Set,document,
     window:{scrollY:0,addEventListener(){},scrollTo(){},requestAnimationFrame(){},AISEARCH_MAP_CONFIG:{layerIds:()=>[]}},
     BMap:{Point:function(lng,lat){this.lng=lng;this.lat=lat}},BMAP_NORMAL_MAP:1,BMAP_SATELLITE_MAP:2,BMAP_HYBRID_MAP:3,
-    sessionStorage:{getItem(){return null},setItem(){}},location:{search:'',href:''},setTimeout(){return 1},clearTimeout(){},
+    sessionStorage:{getItem(){return null},setItem(){}},location:{search:'',href:''},setTimeout(){return 1},clearTimeout(){},setInterval(){return 1},clearInterval(){},
     fetch(url,options){calls.push(url);return fetchImpl(url,options)}};
   vm.createContext(context);
   let src=fs.readFileSync('src/photo_search/web/map.js','utf8');

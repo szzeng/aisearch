@@ -367,3 +367,92 @@ def test_baidu_pending_batch_has_100_item_limit_and_cursor(api_env):
         assert len(second) == 1 and second[0]["asset_id"] > first[-1]["asset_id"]
 
     api_env.scenario(scenario)
+
+def test_baidu_viewport_uses_same_saved_members_for_points_and_pages(api_env):
+    from photo_search.baidu_coordinates import PROCESSOR_VERSION
+
+    _seed_map(api_env, count=75)
+    catalog = api_env.service.catalog
+    async def scenario(client):
+        await api_env.authenticate(client)
+        bounds = {"west": 119.99, "south": 29.99, "east": 121.0, "north": 31.0,
+                  "coordinate_mode": "baidu"}
+        assert (await client.get("/api/v1/map/points", params=bounds)).status_code == 409
+        with catalog.write() as conn:
+            conn.execute("""INSERT INTO asset_geo_baidu_coordinates
+                (asset_id,geo_fact_id,input_revision,fact_revision,latitude,longitude,datum,processor_version,updated_at)
+                SELECT a.asset_id,g.geo_fact_id,g.input_revision,g.fact_revision,g.latitude,g.longitude,
+                       'BAIDU_JSAPI_UNVERIFIED',?,1 FROM assets a JOIN asset_geo_facts g USING(asset_id)
+                WHERE g.status='VALID' AND g.input_revision=a.sha256 AND g.latitude IS NOT NULL
+                  AND EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id AND l.availability='PRESENT')""",
+                         (PROCESSOR_VERSION,))
+            conn.execute("UPDATE asset_geo_baidu_coordinates SET longitude=0,latitude=0 WHERE asset_id=(SELECT MAX(asset_id) FROM asset_geo_baidu_coordinates)")
+        points = (await client.get("/api/v1/map/points", params={**bounds, "zoom": 10})).json()
+        assert points["mode"] == "grid" and all("baidu_candidate" in f["properties"] for f in points["features"])
+        page = (await client.get("/api/v1/map/assets", params={**bounds, "limit": 48})).json()
+        assert points["total"] == page["total"] > 48
+        assert sum(f["properties"]["asset_count"] for f in points["features"]) == page["total"]
+        assert points["baidu_coordinate_revision"] == page["baidu_coordinate_revision"]
+        assert page["next_cursor"]
+        old_cursor = page["next_cursor"]
+        second = (await client.get("/api/v1/map/assets", params={**bounds, "limit": 48, "cursor": old_cursor})).json()
+        assert len({x["asset_id"] for x in page["assets"]+second["assets"]}) == page["total"]
+        group_cells = [f["properties"]["cell_id"] for f in points["features"][:2]]
+        assert len(group_cells) == 2
+        group_body = {**bounds, "grid_zoom": points["grid_zoom"], "cell_ids": group_cells,
+                      "member_version": points["member_version"],
+                      "baidu_coordinate_revision": points["baidu_coordinate_revision"], "limit": 48}
+        merged = await client.post("/api/v1/map/assets/cells", headers=api_env.post_headers(await api_env.authenticate(client)), json=group_body)
+        assert merged.status_code == 200
+        assert merged.json()["total"] == sum(f["properties"]["asset_count"] for f in points["features"][:2])
+        for feature in points["features"]:
+            cell = feature["properties"]
+            group = (await client.get("/api/v1/map/assets", params={**bounds, "cell_id": cell["cell_id"], "grid_zoom": cell["grid_zoom"]})).json()
+            assert group["total"] == cell["asset_count"]
+        with catalog.write() as conn:
+            conn.execute("UPDATE asset_geo_baidu_coordinates SET longitude=longitude+0.00001 WHERE asset_id=(SELECT MIN(asset_id) FROM asset_geo_baidu_coordinates)")
+        assert (await client.get("/api/v1/map/assets", params={**bounds, "limit": 48, "cursor": old_cursor})).status_code == 422
+        assert (await client.post("/api/v1/map/assets/cells", headers=api_env.post_headers(await api_env.authenticate(client)), json=group_body)).status_code == 409
+        with catalog.write() as conn:
+            conn.execute("UPDATE asset_geo_facts SET fact_revision=fact_revision+1 WHERE asset_id=(SELECT MIN(asset_id) FROM asset_geo_baidu_coordinates)")
+        assert (await client.get("/api/v1/map/points", params=bounds)).status_code == 409
+        assert (await client.get("/api/v1/map/assets", params=bounds)).status_code == 409
+    api_env.scenario(scenario)
+
+def test_baidu_combined_cells_keep_members_and_cursor_versions(api_env):
+    _seed_map(api_env, count=75)
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        bounds = {"west": 119.99, "south": 29.99, "east": 121.0, "north": 31.0}
+        points = (await client.get("/api/v1/map/points", params={**bounds, "grid": "true", "zoom": 9})).json()
+        cells = sorted((f["properties"] for f in points["features"]), key=lambda f: -f["asset_count"])[:2]
+        assert len(cells) == 2 and sum(c["asset_count"] for c in cells) > 48
+        body = {**bounds, "grid_zoom": points["grid_zoom"], "cell_ids": [c["cell_id"] for c in cells],
+                "member_version": points["member_version"], "limit": 48, "order": "capture_time_desc"}
+        first = await client.post("/api/v1/map/assets/cells", headers=headers, json=body)
+        assert first.status_code == 200
+        first = first.json()
+        assert first["total"] == sum(c["asset_count"] for c in cells)
+        assert len(first["assets"]) == 48 and first["next_cursor"]
+        body["cursor"] = first["next_cursor"]
+        body["cell_ids"].reverse()
+        second = (await client.post("/api/v1/map/assets/cells", headers=headers, json=body)).json()
+        assert len({x["asset_id"] for x in first["assets"] + second["assets"]}) == first["total"]
+        assert (await client.post("/api/v1/map/assets/cells", headers=headers,
+                json={**body, "cell_ids": [body["cell_ids"][0]] * 2})).status_code == 422
+        assert (await client.post("/api/v1/map/assets/cells", headers=headers,
+                json={**body, "member_version": points["member_version"] + 1})).status_code == 409
+        assert (await client.post("/api/v1/map/assets/cells", headers=headers,
+                json={**body, "cell_ids": None})).status_code == 422
+        assert (await client.post("/api/v1/map/assets/cells", headers=headers,
+                json={**body, "cell_ids": ["w:" + "9" * 5000 + ":0", "w:1:1"]})).status_code == 422
+        assert (await client.post("/api/v1/map/assets/cells", headers=headers,
+                json={**body, "west": 10**1000})).status_code == 422
+        thousand = [f"w:{i}:0" for i in range(1000)]
+        assert (await client.post("/api/v1/map/assets/cells", headers=headers,
+                json={**body, "grid_zoom": 10, "cell_ids": thousand, "cursor": None})).status_code == 422
+        thousand_body = {k: v for k, v in body.items() if k != "cursor"}
+        assert (await client.post("/api/v1/map/assets/cells", headers=headers,
+                json={**thousand_body, "grid_zoom": 10, "cell_ids": thousand})).status_code == 200
+    api_env.scenario(scenario)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import math
 from collections.abc import Iterable
@@ -305,6 +306,46 @@ def _where(bbox: tuple[float, float, float, float] | None) -> tuple[str, list[An
     return " AND ".join(parts), args
 
 
+def _coordinate_scope(db: Any, conn: Any, bbox: tuple[float, float, float, float] | None,
+                      mode: str) -> tuple[str, list[Any], str, int | None]:
+    if mode not in {"wgs84", "baidu"}:
+        raise HTTPException(status_code=422, detail="unsupported coordinate mode")
+    if mode == "wgs84":
+        where, args = _where(bbox)
+        return where, args, _from_sql(bbox), None
+    from photo_search.baidu_coordinates import PROCESSOR_VERSION
+
+    if bbox is None or bbox[0] > bbox[2]:
+        raise HTTPException(status_code=409, detail="baidu viewport unsupported")
+    member = _revision(conn)
+    derived = int(conn.execute("SELECT revision FROM baidu_coordinate_revision WHERE singleton=1").fetchone()[0])
+    cache = map_count_cache(db)
+    key = ("baidu-ready", member, derived, PROCESSOR_VERSION)
+    missing = cache.get(key)
+    if missing is None:
+        valid, valid_args = _where(None)
+        missing = int(conn.execute(
+            "SELECT COUNT(*) FROM assets a JOIN asset_geo_facts g USING(asset_id) "
+            "LEFT JOIN asset_geo_baidu_coordinates b USING(asset_id) "
+            f"WHERE {valid} AND NOT COALESCE((b.geo_fact_id=g.geo_fact_id "
+            "AND b.input_revision=g.input_revision AND b.fact_revision=g.fact_revision "
+            "AND b.datum='BAIDU_JSAPI_UNVERIFIED' AND b.processor_version=?),0)",
+            [*valid_args, PROCESSOR_VERSION],
+        ).fetchone()[0])
+        cache.put(key, missing)
+    if missing:
+        raise HTTPException(status_code=409, detail="baidu coordinates incomplete")
+    where, args = _where(None)
+    where += (" AND b.geo_fact_id=g.geo_fact_id AND b.input_revision=g.input_revision"
+              " AND b.fact_revision=g.fact_revision AND b.datum='BAIDU_JSAPI_UNVERIFIED'"
+              " AND b.processor_version=? AND b.latitude>=? AND b.latitude<=?"
+              " AND b.longitude>=? AND b.longitude<=?")
+    w, south, east, north = bbox
+    args.extend([PROCESSOR_VERSION, south, north, w, east])
+    source = "assets a JOIN asset_geo_facts g USING(asset_id) JOIN asset_geo_baidu_coordinates b USING(asset_id)"
+    return where, args, source, derived
+
+
 def _grid_expression(
     bbox: tuple[float, float, float, float] | None, level: int
 ) -> tuple[str, list[Any], str, list[Any]]:
@@ -396,7 +437,7 @@ def _from_sql(bbox: tuple[float, float, float, float] | None) -> str:
     return "assets a JOIN asset_geo_facts AS g USING(asset_id)"
 
 
-def _exact_total(db: Any, connection: Any, *, version: int, source: str,
+def _exact_total(db: Any, connection: Any, *, version: Any, source: str,
                  where: str, args: list[Any]) -> int:
     # The caller has already read `version` inside this same read_snapshot.
     # Migration 0017 bumps it for all geo changes, asset sha/state/delete and
@@ -414,7 +455,7 @@ def _exact_total(db: Any, connection: Any, *, version: int, source: str,
 
 
 def _asset_id_page(conn: Any, *, source: str, where: str, args: list[Any],
-                   total: int, before: int, size: int) -> list[Any]:
+                   total: int, before: int, size: int, probe_dense: bool = True) -> list[Any]:
     """Seek dense viewports without sorting every matching GPS row.
 
     Probe only the next bounded window of raw asset IDs. If it contains a full
@@ -424,7 +465,7 @@ def _asset_id_page(conn: Any, *, source: str, where: str, args: list[Any],
     if total == 0:
         return []
     columns = "a.asset_id,a.created_at,g.latitude,g.longitude"
-    if total > MAX_PHOTO_POINTS:
+    if probe_dense and total > MAX_PHOTO_POINTS:
         floor = conn.execute(
             "SELECT MIN(asset_id) FROM (SELECT asset_id FROM assets "
             "WHERE asset_id<? ORDER BY asset_id DESC LIMIT ?)",
@@ -496,19 +537,59 @@ async def map_assets(
     cell_id: str | None = None,
     grid_zoom: int | None = None,
     order: str = "asset_id_desc",
+    coordinate_mode: str = "wgs84",
 ) -> dict[str, Any]:
     return await run_catalog_read(
         _read(request), _map_assets, west=west, south=south, east=east, north=north,
         limit=limit, cursor=cursor, asset_id=asset_id, cell_id=cell_id,
-        grid_zoom=grid_zoom, order=order,
+        grid_zoom=grid_zoom, order=order, coordinate_mode=coordinate_mode,
     )
+
+
+@router.post("/assets/cells")
+async def map_assets_cells(request: Request) -> dict[str, Any]:
+    try:
+        body = json.loads(await _read_bounded_body(request, limit=65536))
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        raise HTTPException(status_code=422, detail="invalid cells request") from exc
+    allowed = {"west", "south", "east", "north", "grid_zoom", "cell_ids", "member_version",
+               "baidu_coordinate_revision", "coordinate_mode", "limit", "cursor", "order"}
+    if not isinstance(body, dict) or not set(body) <= allowed or not {"west", "south", "east", "north", "grid_zoom", "cell_ids", "member_version"} <= set(body):
+        raise HTTPException(status_code=422, detail="invalid cells request")
+    if not isinstance(body["cell_ids"], list) or not 2 <= len(body["cell_ids"]) <= MAX_GRID_CELLS:
+        raise HTTPException(status_code=422, detail="invalid grid cells")
+    for key in ("west", "south", "east", "north"):
+        value = body[key]
+        bound = 180 if key in ("west", "east") else 90
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not -bound <= value <= bound:
+            raise HTTPException(status_code=422, detail="invalid cells request")
+    for key in ("grid_zoom", "limit"):
+        if key in body and (isinstance(body[key], bool) or not isinstance(body[key], int)):
+            raise HTTPException(status_code=422, detail="invalid cells request")
+    if ("cursor" in body and (not isinstance(body["cursor"], str) or len(body["cursor"]) > 4096)) or (
+            "order" in body and not isinstance(body["order"], str)) or (
+            "coordinate_mode" in body and not isinstance(body["coordinate_mode"], str)):
+        raise HTTPException(status_code=422, detail="invalid cells request")
+    cells = body.pop("cell_ids")
+    expected = body.pop("member_version")
+    derived = body.pop("baidu_coordinate_revision", None)
+    if isinstance(expected, bool) or not isinstance(expected, int) or expected < 1:
+        raise HTTPException(status_code=422, detail="invalid member version")
+    if derived is not None and (isinstance(derived, bool) or not isinstance(derived, int) or derived < 1):
+        raise HTTPException(status_code=422, detail="invalid coordinate version")
+    if body.get("coordinate_mode", "wgs84") == "baidu" and derived is None:
+        raise HTTPException(status_code=422, detail="coordinate version required")
+    return await run_catalog_read(_read(request), _map_assets, cell_ids=cells,
+                                  expected_version=expected, expected_derived_revision=derived, **body)
 
 
 def _map_assets(
     db: Any, *, west: float | None = None, south: float | None = None,
     east: float | None = None, north: float | None = None, limit: int = 48,
     cursor: str | None = None, asset_id: int | None = None, cell_id: str | None = None,
-    grid_zoom: int | None = None, order: str = "asset_id_desc",
+    grid_zoom: int | None = None, order: str = "asset_id_desc", coordinate_mode: str = "wgs84",
+    cell_ids: list[str] | None = None, expected_version: int | None = None,
+    expected_derived_revision: int | None = None,
 ) -> dict[str, Any]:
     if order not in {"asset_id_desc", "capture_time_desc"}:
         raise HTTPException(status_code=422, detail="unsupported map asset order")
@@ -521,8 +602,7 @@ def _map_assets(
     explicit_world = (west, south, east, north) == (-180.0, -90.0, 180.0, 90.0)
     size = max(1, min(100, int(limit)))
     with db.read_snapshot() as conn:
-        where, args = _where(bbox)
-        source = _from_sql(bbox)
+        where, args, source, derived_revision = _coordinate_scope(db, conn, bbox, coordinate_mode)
         if asset_id is not None:
             where += " AND a.asset_id=?"
             args.append(int(asset_id))
@@ -546,17 +626,46 @@ def _map_assets(
             )
             where += f" AND ({xexpr})=? AND ({yexpr})=?"
             args.extend([*xargs, gx, *yargs, gy])
+        cells_digest = None
+        if cell_ids is not None:
+            if (cell_id is not None or asset_id is not None or not isinstance(cell_ids, list)
+                    or not 2 <= len(cell_ids) <= MAX_GRID_CELLS or grid_zoom is None
+                    or isinstance(grid_zoom, bool) or not isinstance(grid_zoom, int)
+                    or not 0 <= grid_zoom <= 20 or (bbox is None and not explicit_world)):
+                raise HTTPException(status_code=422, detail="invalid grid cells")
+            scale = 2 ** grid_zoom
+            parsed = []
+            for value in cell_ids:
+                if not isinstance(value, str):
+                    raise HTTPException(status_code=422, detail="invalid grid cells")
+                parts = value.split(":")
+                if len(parts) != 3 or parts[0] != "w" or not all(x.isascii() and x.isdigit() and len(x) <= 7 for x in parts[1:]):
+                    raise HTTPException(status_code=422, detail="invalid grid cells")
+                gx, gy = map(int, parts[1:])
+                if gx >= scale or gy >= scale or value != f"w:{gx}:{gy}":
+                    raise HTTPException(status_code=422, detail="invalid grid cells")
+                parsed.append((gx, gy))
+            if len(set(parsed)) != len(parsed):
+                raise HTTPException(status_code=422, detail="duplicate grid cells")
+            parsed.sort()
+            cells_digest = hashlib.sha256(json.dumps(parsed, separators=(",", ":")).encode()).hexdigest()
+            xexpr, xargs, yexpr, yargs = _world_grid_expression(grid_zoom)
+            where += f" AND (({xexpr})*?+({yexpr})) IN (SELECT value FROM json_each(?))"
+            args.extend([*xargs, scale, *yargs, json.dumps([x * scale + y for x, y in parsed])])
         version = _revision(conn)
+        if expected_version is not None and (version != expected_version or derived_revision != expected_derived_revision):
+            raise HTTPException(status_code=409, detail="map snapshot changed")
         catalog_revision_row = conn.execute(
             "SELECT revision FROM catalog_filter_revision WHERE revision_id=1"
         ).fetchone()
         catalog_revision = int(catalog_revision_row[0]) if catalog_revision_row else 0
         time_rules_version = time_read.rules_version(conn)
         fingerprint = json.dumps(
-            [bbox, asset_id, cell_id, grid_zoom, size, version]
-            if order == "asset_id_desc"
-            else [bbox, asset_id, cell_id, grid_zoom, size, version, order,
-                  catalog_revision, time_rules_version],
+            ([bbox, asset_id, cell_id, grid_zoom, size, version] if order == "asset_id_desc"
+             else [bbox, asset_id, cell_id, grid_zoom, size, version, order,
+                   catalog_revision, time_rules_version])
+            + ([coordinate_mode, derived_revision] if coordinate_mode == "baidu" else [])
+            + (["cells", cells_digest] if cells_digest is not None else []),
             separators=(",", ":"),
         )
         after = 0
@@ -580,7 +689,7 @@ def _map_assets(
                 raise HTTPException(
                     status_code=422, detail="invalid or expired map cursor"
                 ) from exc
-        total = _exact_total(db, conn, version=version, source=source, where=where, args=args)
+        total = _exact_total(db, conn, version=(version, derived_revision), source=source, where=where, args=args)
         if order == "capture_time_desc":
             trusted_time = time_read.rules_version_matches(conn)
             source_with_time = source + " LEFT JOIN asset_metadata AS m USING(asset_id)"
@@ -614,6 +723,7 @@ def _map_assets(
             rows = _asset_id_page(
                 conn, source=source, where=where, args=args, total=total,
                 before=after or 9223372036854775807, size=size + 1,
+                probe_dense=coordinate_mode != "baidu",
             )
         has_more = len(rows) > size
         rows = rows[:size]
@@ -650,6 +760,7 @@ def _map_assets(
             "total": int(total),
             "next_cursor": next_cursor,
             "member_version": version,
+            **({"baidu_coordinate_revision": derived_revision, "coordinate_mode": coordinate_mode} if coordinate_mode == "baidu" else {}),
             **(
                 {"order": order, "catalog_filter_revision": catalog_revision,
                  "time_rules_version": time_rules_version,
@@ -670,42 +781,46 @@ async def map_points(
     grid: bool = False,
     include_capture: bool = False,
     baidu_candidates: bool = False,
+    coordinate_mode: str = "wgs84",
 ) -> dict[str, Any]:
     return await run_catalog_read(
-        _read(request), _map_points, west=west, south=south, east=east, north=north, zoom=zoom, grid=grid, include_capture=include_capture, baidu_candidates=baidu_candidates,
+        _read(request), _map_points, west=west, south=south, east=east, north=north, zoom=zoom, grid=grid, include_capture=include_capture, baidu_candidates=baidu_candidates, coordinate_mode=coordinate_mode,
     )
 
 
 def _map_points(
     db: Any, *, west: float | None = None, south: float | None = None,
     east: float | None = None, north: float | None = None, zoom: int = 3, grid: bool = False,
-    include_capture: bool = False, baidu_candidates: bool = False,
+    include_capture: bool = False, baidu_candidates: bool = False, coordinate_mode: str = "wgs84",
 ) -> dict[str, Any]:
     from photo_search.baidu_coordinates import PROCESSOR_VERSION
 
     bbox = _valid_bbox(west, south, east, north)
+    if coordinate_mode == "baidu":
+        grid = True
+        baidu_candidates = True
     if not 0 <= int(zoom) <= 22:
         raise HTTPException(status_code=422, detail="zoom must be between 0 and 22")
     with db.read_snapshot() as conn:
-        where, args = _where(bbox)
-        source = _from_sql(bbox)
+        where, args, source, derived_revision = _coordinate_scope(db, conn, bbox, coordinate_mode)
         version = _revision(conn)
-        total = _exact_total(db, conn, version=version, source=source, where=where, args=args)
+        total = _exact_total(db, conn, version=(version, derived_revision), source=source, where=where, args=args)
         if total <= MAX_PHOTO_POINTS and not grid:
             trusted = include_capture and time_read.rules_version_matches(conn)
             fields = (", CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
                       "AND m.taken_at_sort IS NOT NULL THEN m.taken_at_sort ELSE NULL END"
                       if trusted else ", NULL")
             joined = source + (" LEFT JOIN asset_metadata AS m USING(asset_id)" if trusted else "")
-            if baidu_candidates:
+            if baidu_candidates and coordinate_mode != "baidu":
                 joined += (" LEFT JOIN asset_geo_baidu_coordinates b ON b.asset_id=a.asset_id"
                            " AND b.geo_fact_id=g.geo_fact_id AND b.input_revision=g.input_revision"
                            " AND b.fact_revision=g.fact_revision AND b.datum='BAIDU_JSAPI_UNVERIFIED'"
                            " AND b.processor_version=?")
+            if baidu_candidates:
                 fields += ", b.longitude, b.latitude"
             rows = conn.execute(
                 f"SELECT a.asset_id,g.longitude,g.latitude{fields} FROM {joined} WHERE {where} ORDER BY a.asset_id",
-                ([PROCESSOR_VERSION] if baidu_candidates else []) + args,
+                ([PROCESSOR_VERSION] if baidu_candidates and coordinate_mode != "baidu" else []) + args,
             ).fetchall()
             features = [
                 {
@@ -723,6 +838,8 @@ def _map_points(
             ]
             response = {"type": "FeatureCollection", "features": features, "mode": "photos",
                         "total": total, "member_version": version}
+            if coordinate_mode == "baidu":
+                response.update(baidu_coordinate_revision=derived_revision, coordinate_mode=coordinate_mode)
             if include_capture:
                 revision_row = conn.execute("SELECT revision FROM catalog_filter_revision WHERE revision_id=1").fetchone()
                 response["catalog_filter_revision"] = int(revision_row[0]) if revision_row else 0
@@ -732,18 +849,20 @@ def _map_points(
         # The legacy grid keeps its existing viewport-relative contract.
         # Baidu thumbnail markers render at 40 CSS pixels. Coarser world cells
         # reduce overlap while their membership stays tied to the returned level.
-        level = max(1 if grid else 0, min(20, int(zoom) + (-1 if grid else 2)))
+        level = max(1 if grid else 0, min(20, int(zoom) + (0 if grid else 2)))
         xexpr, xargs, yexpr, yargs = (
             _world_grid_expression(level) if grid else _grid_expression(bbox, level)
         )
         candidate_fields = ""
         candidate_args: list[Any] = []
         if baidu_candidates:
-            source += (" LEFT JOIN asset_geo_baidu_coordinates b ON b.asset_id=a.asset_id"
+            if coordinate_mode != "baidu":
+                source += (" LEFT JOIN asset_geo_baidu_coordinates b ON b.asset_id=a.asset_id"
                        " AND b.geo_fact_id=g.geo_fact_id AND b.input_revision=g.input_revision"
                        " AND b.fact_revision=g.fact_revision AND b.datum='BAIDU_JSAPI_UNVERIFIED'"
                        " AND b.processor_version=?")
-            candidate_args.append(PROCESSOR_VERSION)
+            if coordinate_mode != "baidu":
+                candidate_args.append(PROCESSOR_VERSION)
             candidate_fields = (", COUNT(b.asset_id), COALESCE(SUM(b.longitude),0), "
                                 "COALESCE(SUM(CASE WHEN b.longitude < 0 THEN b.longitude+360 "
                                 "ELSE b.longitude END),0), MIN(b.longitude), MAX(b.longitude), "
@@ -789,4 +908,5 @@ def _map_points(
             "total": total,
             "grid_zoom": level,
             "member_version": version,
+            **({"baidu_coordinate_revision": derived_revision, "coordinate_mode": coordinate_mode} if coordinate_mode == "baidu" else {}),
         }
