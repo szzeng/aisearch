@@ -27,14 +27,14 @@ def test_all_photo_pages_load_the_versioned_shared_viewer() -> None:
     web = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web"
     for page in ("index.html", "search.html", "persons.html", "places.html", "map.html"):
         document = (web / page).read_text(encoding="utf-8")
-        assert "/web/photo-info.js?v=p4-dual-engine-b" in document
-        assert "/web/photo-info.css?v=p4-photo-ocr-display-a-1" in document
+        assert "/web/photo-info.js?v=p4-viewer-nav-a-6" in document
+        assert "/web/photo-info.css?v=p4-viewer-nav-a-6" in document
         assert 'data-shell-page="favorites" href="/?view=favorites"' in document
-    assert "search.js?v=p4-resource-lifecycle-a" in (web / "search.html").read_text(encoding="utf-8")
+    assert "search.js?v=p4-viewer-nav-a-6" in (web / "search.html").read_text(encoding="utf-8")
     assert "persons.js?v=p4-ui2-person-batch-ux-fix-a-1" in (web / "persons.html").read_text(encoding="utf-8")
-    assert "persons-albums.js?v=p4-resource-lifecycle-a" in (web / "persons.html").read_text(encoding="utf-8")
-    assert "places-albums.js?v=p4-ui2-photo-detail-entry-a-1" in (web / "places.html").read_text(encoding="utf-8")
-    assert "/web/app.js?v=p4-resource-lifecycle-a" in (web / "index.html").read_text(encoding="utf-8")
+    assert "persons-albums.js?v=p4-viewer-nav-a-6" in (web / "persons.html").read_text(encoding="utf-8")
+    assert "places-albums.js?v=p4-viewer-nav-a-6" in (web / "places.html").read_text(encoding="utf-8")
+    assert "/web/app.js?v=p4-viewer-nav-a-6" in (web / "index.html").read_text(encoding="utf-8")
     assert "/web/map.js?v=" in (web / "map.html").read_text(encoding="utf-8")
     assert 'event.target === dialog' in (web / "places-albums.js").read_text(encoding="utf-8"), "the place viewer fallback closes on backdrop clicks"
     assert 'element("button", "thumb-frame")' in (web / "app.js").read_text(encoding="utf-8")
@@ -276,4 +276,49 @@ function page(url,referrer=""){
         encoding="utf-8",
         timeout=10,
     )
+    assert result.returncode == 0, result.stderr
+
+
+def test_loaded_viewer_stops_after_scope_expiry_but_retries_transient_failure() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const document={readyState:"loading",addEventListener(){}};
+const window={};
+let source=fs.readFileSync("src/photo_search/web/app.js","utf8");
+source=source.replace('  if (document.readyState === "loading")','  globalThis.make=loadedViewerNavigation;globalThis.makeDom=domViewerNavigation;\n  if (document.readyState === "loading")');
+const context={window,document};vm.createContext(context);vm.runInContext(source,context);
+(async()=>{
+ const rows=[{asset_id:1},{asset_id:2}];let mode="transient", selected=[], note="", enabled=[];
+ const handle={dialog:{open:true},setPosition(){},setNavigationEnabled:(a,b)=>enabled=[a,b],setNote:value=>note=value,setAsset:id=>selected.push(id)};
+ const nav=context.make(()=>rows,()=>true,()=>true,async()=>mode==="stale"?{viewerInvalid:true}:false);
+ nav.changed(2,handle);await nav.next();
+ assert.deepEqual(enabled,[true,true],"temporary failure keeps existing navigation available");
+ assert.match(note,/加载失败.*重试/,"temporary failure is visible in the open viewer");
+ mode="stale";await nav.next();
+ assert.deepEqual(enabled,[false,false],"a stale cursor disables both directions");
+ assert.match(note,/范围已变化/);nav.previous();nav.select("1");assert.deepEqual(selected,[]);
+ assert.equal(nav.getWindow().length,0,"stale members no longer appear in the thumbnail window");
+ let release, selectedAfter=[];
+ const oldDialog={open:true}, newDialog={open:true};
+ const oldHandle={dialog:oldDialog,setPosition(){},setNavigationEnabled(){},setNote(){},setAsset:id=>selectedAfter.push(id)};
+ const newHandle={...oldHandle,dialog:newDialog};
+ const lateNav=context.make(()=>rows,()=>true,()=>true,()=>new Promise(resolve=>{release=resolve;}));
+ lateNav.changed(2,oldHandle);const pending=lateNav.next();oldDialog.open=false;
+ lateNav.changed(1,newHandle);rows.push({asset_id:3});release(true);await pending;
+ assert.deepEqual(selectedAfter,[],"a late continuation cannot move a reopened viewer");
+ const container={}, tiles=Array.from({length:300},(_,i)=>({dataset:{assetId:String(i+1)},parentElement:container}));
+ tiles.forEach((tile,i)=>{tile.previousElementSibling=tiles[i-1]||null;tile.nextElementSibling=tiles[i+1]||null;});
+ let current=150, domNav, domEnabled=[];
+ const domHandle={dialog:{open:true},setPosition(){},setNavigationEnabled:(a,b)=>domEnabled=[a,b],setNote(){},
+  setAsset:id=>{current=Number(id);domNav.changed(id,domHandle);}};
+ domNav=context.makeDom(tiles[149],container,()=>true,()=>false,null);domNav.changed(150,domHandle);
+ assert.equal(domNav.getWindow().length,21,"collection thumbnail access remains bounded at deep positions");
+ domNav.select("155");assert.equal(current,155);domNav.previous();assert.equal(current,154);
+ assert.deepEqual(domEnabled,[true,true]);
+ domNav.select("299");assert.equal(current,154,"selection outside the bounded window is rejected");
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr

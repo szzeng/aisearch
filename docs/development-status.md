@@ -1,3 +1,7 @@
+## Current task: P4-PHOTO-VIEWER-NAV-A（2026-12-03）
+
+**VALIDATION PENDING**：已修独立复核发现的导航、写入和恢复问题，个人项目定向 JUnit 102/102；最后增量独立复看无新确定性问题；人物真实 Forward、失败后实际恢复链、回收页及地图视野仍待验。[任务卡](tasks/P4-PHOTO-VIEWER-NAV-A.md) · [报告](reports/P4-PHOTO-VIEWER-NAV-A.md)。
+
 ## Current task: P4-MAP-DUAL-ENGINE-COORDINATES-A（2026-12-03）
 
 **功能已实现，定向验证通过；部分真实 SDK 场景待实际使用验证。** 双地图、百度坐标自动增量准备、直接视野及跨格聚合分页已实现；MapLibre 数据源 maxzoom 20、聚合 19、地图最大 19。定向 CLI 31/31，复用既有独立审查；百度边界/特殊地区及跨浏览器重复转换仍有限制。详见[任务卡](tasks/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)及[报告](reports/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)。

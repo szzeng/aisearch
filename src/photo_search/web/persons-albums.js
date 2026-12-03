@@ -2088,7 +2088,7 @@
         },
         renderAsset(item) {
           const id = Number(item.asset_id);
-          const card = button("", event => preview(id, event.currentTarget), "pa-photo-card");
+          const card = button("", event => preview(id, event.currentTarget, null, item), "pa-photo-card");
           card.setAttribute("aria-label", "查看照片 " + id);
           card.append(picture(photoURL(id, "thumbnail"), "照片 " + id, "pa-photo"));
           const sourceLabel = item.time_basis === "library" ? "加入图库时间"
@@ -2101,7 +2101,6 @@
           if (item.display_time && sourceLabel) card.append(node("small", sourceLabel, "pa-photo-source"));
           return card;
         },
-        onOpen(item, card) { preview(Number(item.asset_id), card); },
         onPage(body, page, values) {
           if (!values.cursor) {
             state.photoIds = [];
@@ -2118,13 +2117,23 @@
         onRestoreAsset(card) { if (card) card.scrollIntoView({ block: "center" }); },
       } });
     } else if (key !== state.timelineScopeKey) {
-      state.photoIds = []; state.photoListSeq++; state.timeline.setScope(scope);
+      state.photoIds = []; state.photoListSeq++;
+      const scopePage = state.timeline.setScope(scope);
       delete $("timeline").dataset.collectionExpired;
       delete $("timeline").dataset.collectionGone;
       $("timeline-refresh").hidden = true;
+      state.timelineScopeKey = key;
+      if (faceRefresh) return Promise.resolve(scopePage).then(page => {
+        if (!page) throw new Error("人物合集时间轴刷新未完成");
+        return true;
+      });
     } else {
-      if (faceRefresh && state.timeline.refresh) state.timeline.refresh();
-      else state.timeline.reset();
+      if (faceRefresh && state.timeline.refresh) {
+        return Promise.resolve(state.timeline.refresh()).then(page => {
+          if (!page) throw new Error("人物照片时间轴刷新未完成");
+          return true;
+        });
+      } else state.timeline.reset();
     }
     state.timelineScopeKey = key;
     return Promise.resolve(true);
@@ -2194,7 +2203,7 @@
       if (!stillCurrent() || !state.person || state.person.person_id !== person.person_id) return;
       state.person = updated; albumHeading();
       // Reuse the current album/search scope; do not recreate or close the viewer.
-      await loadPhotos(false, binding);
+      if (!await loadPhotos(false, binding)) throw new Error("人物照片列表刷新未完成");
     } else if (collection) {
       // Supersede reads started before the write, even if their busy guards are set.
       state.collectionSeq++; state.busy.delete("collectionPeopleLoad");
@@ -2205,14 +2214,20 @@
       if (state.collectionMode === "photos") {
         state.collectionFaceLoadedIds = []; state.collectionFaceCards = new Map();
         $("collection-faces").replaceChildren();
-        await loadPhotos(false, binding);
-      } else await Promise.all([loadCollectionPeople(false, updated), loadCollectionFaces(false, updated)]);
+        if (!await loadPhotos(false, binding)) throw new Error("合集照片列表刷新未完成");
+      } else {
+        const refreshed = await Promise.all([loadCollectionPeople(false, updated), loadCollectionFaces(false, updated)]);
+        if (refreshed.some(value => value === false)) throw new Error("人物合集刷新未完成");
+      }
     } else if (!$("library").hidden) {
       await refreshPeopleViews();
     }
   }
   function createPreviewUI(assetId, returnFocus) {
     const albumViewSeq = state.albumViewSeq;
+    const viewerTimelineOwner = state.previewTimelineOwner;
+    const viewerTimelineNavigation = state.previewTimelineNavigation;
+    const viewerListSeq = state.photoListSeq;
     if (!window.AIPhotoInfo) {
       const dialog = $("preview"), image = $("preview-image");
       state.previewUI = { dialog, image, note: $("preview-note"), faces: $("preview-faces"),
@@ -2243,8 +2258,19 @@
     }); review.hidden = true;
     extension.append(note, faces, faceDetail, review);
     state.previewUI = { note, faces, faceDetail, review };
+    const viewerUI = state.previewUI;
     state.previewHandle = window.AIPhotoInfo.open(assetId, {
-      title: "人物照片", alt: "人物相册照片", extension: extension, returnFocus: returnFocus, people: false,
+      title: "人物照片", alt: "人物相册照片", extension: extension, returnFocus: id =>
+        viewerTimelineOwner && viewerTimelineOwner.viewerFocusTarget ? viewerTimelineOwner.viewerFocusTarget(id) : returnFocus, people: false,
+      onNavigationReopen: (id, handle) => {
+        if (state.albumViewSeq !== albumViewSeq || (viewerTimelineNavigation && state.timeline !== viewerTimelineOwner) ||
+            (!viewerTimelineNavigation && (state.photoListSeq !== viewerListSeq || !state.photoIds.includes(Number(id))))) {
+          handle.setNavigationEnabled(false, false); handle.setNote("照片范围已变化，请关闭后重新打开。"); return;
+        }
+        state.previewTimelineOwner = viewerTimelineOwner; state.previewTimelineNavigation = viewerTimelineNavigation;
+        state.previewHandle = handle; state.previewAssetId = Number(id); state.previewListSeq = state.photoListSeq;
+        state.previewUI = viewerUI; viewerUI.dialog = handle.dialog; updatePreviewNavigation();
+      },
       onOpenFullDetails: function (id) { window.AIPhotoInfo.navigateToDetails(id, "persons"); },
       onFaces: function (id, page) {
         if (Number(id) !== Number(state.previewAssetId) || !state.previewHandle || !state.previewHandle.dialog.open) return;
@@ -2255,8 +2281,21 @@
       },
       onFacesChanged: () => refreshAfterPhotoFaceWrite(albumViewSeq),
       beforeClose: () => !state.writing && !state.pendingWrite,
-      navigation: { previous: () => movePreview(-1), next: () => movePreview(1) },
+      navigation: state.previewTimelineNavigation || { previous: () => movePreview(-1), next: () => movePreview(1),
+        getWindow: () => {
+          const index = previewPosition();
+          return index < 0 ? [] : state.photoIds.slice(Math.max(0, index - 10), index + 11).map((id) => ({ asset_id: id }));
+        },
+        select: (id) => {
+          const index = previewPosition(), target = state.photoIds.findIndex((item) => String(item) === id);
+          if (index >= 0 && target >= 0) return movePreview(target - index);
+        } },
       onClose: () => {
+        const navigation = state.previewTimelineNavigation, owner = state.previewTimelineOwner;
+        const last = navigation && navigation.current(), valid = navigation && navigation.valid();
+        if (navigation) navigation.dispose();
+        state.previewTimelineNavigation = null; state.previewTimelineOwner = null;
+        if (valid && last && state.timeline === owner && owner.setReturnAnchor && String(last.asset_id) !== String(assetId)) (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
         state.previewSeq++; state.previewAssetId = null; state.previewHandle = null; state.previewUI = null;
         updatePreviewNavigation();
       }
@@ -2265,13 +2304,14 @@
   }
   function updatePreviewNavigation() {
     if (!state.previewHandle) return;
+    if (state.previewTimelineNavigation) { state.previewTimelineNavigation.refresh(); return; }
     const index = previewPosition(); const enabled = index >= 0 && state.previewHandle.dialog.open;
     state.previewHandle.setPosition(enabled ? "第 " + (index + 1) + " 张" : "");
     state.previewHandle.setNavigationEnabled(enabled && index > 0 && !state.previewMoving && !state.writing,
       enabled && !state.previewMoving && !state.writing && (index < state.photoIds.length - 1 || Boolean(state.photoCursor)));
   }
   async function movePreview(step) {
-    if (state.previewMoving || state.writing || !state.previewHandle || !state.previewHandle.dialog.open) return;
+    if (state.previewMoving || state.writing || state.pendingWrite || !state.previewHandle || !state.previewHandle.dialog.open) return;
     const index = previewPosition(); if (index < 0 || index + step < 0) return;
     const listSeq = state.photoListSeq; const previewSeq = state.previewSeq;
     state.previewMoving = true; updatePreviewNavigation();
@@ -2326,11 +2366,18 @@
           : faces.length ? "请使用照片信息栏中的“管理人脸”整理单张人脸。" + (page.has_more ? "此处仅展示前 200 张脸。" : "")
             : "没有可整理的人脸；尚未分析、没有检测到或识别更新待确认时会出现这种情况。";
   }
-  async function preview(id, returnFocus, focusFace) {
+  async function preview(id, returnFocus, focusFace, timelineItem) {
     const seq = ++state.previewSeq;
     state.previewAssetId = id; state.previewListSeq = state.photoListSeq; state.previewFocusFace = focusFace || null;
-    if (!state.previewHandle) createPreviewUI(id, returnFocus);
-    else state.previewHandle.setAsset(id);
+    if (!state.previewHandle && timelineItem && state.timeline && state.timeline.viewerNavigation) {
+      state.previewTimelineOwner = state.timeline;
+      state.previewTimelineNavigation = state.timeline.viewerNavigation(timelineItem, item => { preview(Number(item.asset_id)); return true; },
+        () => !state.writing && !state.pendingWrite);
+    }
+    if (!state.previewHandle) {
+      createPreviewUI(id, returnFocus);
+      if (state.previewTimelineNavigation) state.previewTimelineNavigation.bind(state.previewHandle);
+    } else state.previewHandle.setAsset(id);
     previewNode("faces").replaceChildren();
     previewNode("review").hidden = true;
     previewNode("note").textContent = "正在读取这张照片的人脸……";

@@ -3466,7 +3466,8 @@
     var preview = state.search.preview;
     var currentHistoryState = window.history && window.history.state;
     preview.handle = window.AIPhotoInfo.open(assetId, {
-      title: "搜索结果照片", alt: "搜索结果照片", extension: extension, people: false, returnFocus: returnFocus,
+      title: "搜索结果照片", alt: "搜索结果照片", extension: extension, people: false,
+      returnFocus: function (id) { return findSearchPreviewTrigger(id) || returnFocus; },
       historyEntryKey: currentHistoryState && currentHistoryState.photoViewerKey,
       onFindSimilar: function (id) {
         prepareSearchSimilarReturn();
@@ -3480,7 +3481,15 @@
         prepareSearchDetailReturn();
         window.location.href = "/persons?person_id=" + encodeURIComponent(id) + "&from_photo=photo";
       },
-      navigation: { previous: function () { moveSearchPreview(-1); }, next: function () { moveSearchPreview(1); } },
+      navigation: { previous: function () { return moveSearchPreview(-1); }, next: function () { return moveSearchPreview(1); },
+        getWindow: function () {
+          var index = searchPreviewPosition();
+          return index < 0 ? [] : state.search.hits.slice(Math.max(0, index - 10), index + 11);
+        },
+        select: function (id) {
+          var index = searchPreviewPosition(), target = state.search.hits.findIndex(function (hit) { return String(hit.asset_id) === id; });
+          if (index >= 0 && target >= 0) return moveSearchPreview(target - index);
+        } },
       onFavoriteChanged: function (_id, result) {
         if (window.PhotoFavorites) window.PhotoFavorites.invalidate(els.resultGrid);
         if (state.search.favoritesOnly && Number((result || {}).changed || 0) > 0) {
@@ -3574,7 +3583,7 @@
     preview.moving = true;
     updateSearchPreviewNavigation();
     var load = index + step >= state.search.hits.length ? continueSearch() : Promise.resolve(true);
-    Promise.resolve(load).then(function (succeeded) {
+    return Promise.resolve(load).then(function (succeeded) {
       if (previewSeq !== preview.seq || listVersion !== preview.listVersion || !preview.handle || !preview.handle.dialog.open) return;
       if (!succeeded) {
         text(els.searchPreviewNote, "下一页结果没有加载成功，请再点“下一张”重试。");

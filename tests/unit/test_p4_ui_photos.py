@@ -92,6 +92,7 @@ class Element {
   replaceChildren(...nodes){this.children=[];this.textContent="";this.append(...nodes);}
   replaceChild(next,old){const i=this.children.indexOf(old);if(i>=0){this.children[i]=next;next.parent=this;}return old;}
   addEventListener(name,fn){this.events[name]=fn;}
+  removeEventListener(name){delete this.events[name];}
   fire(name){if(this.events[name])this.events[name]({target:this,currentTarget:this,preventDefault(){}});}
   setAttribute(k,v){this.attrs[k]=String(v);}
   getAttribute(k){return this.attrs[k]||null;}
@@ -132,6 +133,50 @@ const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();await new Pro
 const find=(selector)=>host.querySelector(selector);
 (async()=>{
   await settle();
+  // Exercise bounded viewer paging with strict scope invalidation independently of the grid.
+  const viewerHost=new Element("div"), rows=Array.from({length:160},(_,i)=>pageItem(i+1,String(i+1),"2022-02-28"));
+  const calls=[]; let holdRecovery=false, releaseRecovery;
+  const viewerMount=context.window.PhotoTimeline.mount({host:viewerHost,scope:{kind:"all"},adapter:{
+    fetchPage:async params=>{calls.push(params);if(params.anchor && holdRecovery) await new Promise(resolve=>{releaseRecovery=resolve;});let assets=rows.slice(0,50), previous_cursor=null,next_cursor="50";
+      if(params.before_cursor){const at=Number(params.before_cursor)-1;assets=rows.slice(Math.max(0,at-50),at);previous_cursor=at>50?assets[0].anchor:null;next_cursor=null;}
+      else if(params.cursor){const at=Number(params.cursor);assets=rows.slice(at,at+50);next_cursor=at+50<rows.length?assets.at(-1).anchor:null;}
+      return {assets,next_cursor,previous_cursor,catalog_filter_revision:1};},
+    renderAsset:item=>{const card=new Element("button");card.className="photo-timeline__card";return card;}
+  }});
+  await settle();
+  let shown=80, enabled=[];
+  const viewer={dialog:{open:true},setPosition(){},setNavigationEnabled:(a,b)=>{enabled=[a,b];},setAsset:id=>{shown=Number(id);},setNote(){}};
+  const nav=viewerMount.viewerNavigation(rows[79]); nav.bind(viewer); await settle();
+  assert.equal(calls.filter(p=>p.before_cursor).length,1);assert.equal(calls.filter(p=>p.cursor).length,1);
+  assert.equal(nav.getWindow().length,21);assert.deepEqual(enabled,[true,true]);
+  nav.select("89"); assert.equal(shown,89,"thumbnail selection preserves timeline order and identity");
+  nav.previous(); assert.equal(shown,88,"previous follows the same adapter");
+  const savedQuery=viewerHost.querySelector, liveCard={scrollIntoView(){this.scrolled=true;}};
+  viewerHost.querySelector=selector=>selector.includes('.photo-timeline__item[data-asset-id="88"]')?{firstElementChild:liveCard}:savedQuery.call(viewerHost,selector);
+  const generationBeforeReturn=viewerMount.snapshot().generation;
+  assert.equal(await viewerMount.restoreViewerAsset(88,"88"),liveCard);
+  assert.equal(liveCard.scrolled,true,"an existing card is restored directly");
+  assert.equal(viewerMount.snapshot().generation,generationBeforeReturn,"direct return does not reset the timeline");
+  viewerHost.querySelector=savedQuery;
+  viewer.dialog.open=false; const last=nav.current(); assert.equal(last.asset_id,88);
+  assert.equal(nav.valid(),true,"closed viewer retains valid scope for return positioning");
+  nav.dispose(); const reopened={...viewer,dialog:{open:true}};
+  assert.equal(nav.reopen(reopened,88),true,"same scope and revision can restore the disposed viewer");
+  await settle(); await nav.next(); assert.equal(shown,89,"reopened viewer can navigate again");
+  reopened.dialog.open=false;nav.dispose();
+  viewerHost.querySelector=()=>null; holdRecovery=true;
+  const recovery=viewerMount.restoreViewerAsset(89,"89");
+  const afterForward={...viewer,dialog:{open:true}}, recoveringNav=nav.reopen(afterForward,89);
+  assert.ok(recoveringNav && typeof recoveringNav.then==="function","Forward waits for an in-flight anchor recovery");
+  holdRecovery=false;releaseRecovery();await recovery;
+  assert.equal(await recoveringNav,true,"same scope is rebound after anchor recovery completes");
+  await settle();afterForward.dialog.open=false;nav.dispose(); viewerHost.querySelector=savedQuery;
+  await viewerMount.setScope({kind:"source",source_id:7}); assert.equal(nav.valid(),false,"scope change invalidates old navigation");
+  assert.equal(nav.reopen({...viewer,dialog:{open:true}},89),false,"a different scope cannot revive the old viewer");
+  viewerHost.querySelector=()=>null;
+  await viewerMount.restoreViewerAsset(88,"88");
+  assert.ok(calls.some(p=>p.anchor==="88"),"a recycled card falls back to bounded anchor positioning");
+  viewerMount.dispose();
   host.querySelectorAll(".photo-timeline__card")[0].fire("click");
   assert.deepEqual(opened,[1],"custom timeline cards forward exactly one open event");
   assert.equal(mount.snapshot().timeBasis,"library");

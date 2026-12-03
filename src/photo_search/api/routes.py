@@ -2015,6 +2015,7 @@ async def list_timeline_assets(
     seek_month: int | None = Query(default=None, ge=1, le=12),
     cursor: str | None = Query(default=None, max_length=2048),
     anchor: str | None = Query(default=None, max_length=2048),
+    before_cursor: str | None = Query(default=None, max_length=2048),
     limit: int | None = Query(default=None, ge=1, le=200),
 ) -> dict[str, Any]:
     service = service_of(request)
@@ -2039,6 +2040,7 @@ async def list_timeline_assets(
         seek_month=seek_month,
         cursor=cursor,
         anchor=anchor,
+        before_cursor=before_cursor,
         limit=limit,
     )
 

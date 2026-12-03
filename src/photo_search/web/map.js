@@ -693,7 +693,10 @@
           window.AIPhotoInfo.navigateToDetails(assetId, "map");
         } };
       if (scope && gridAssets.some(function (asset) { return String(asset.asset_id) === String(id); })) {
-        options.navigation = { previous: function () { movePreview(-1); }, next: function () { movePreview(1); } };
+        options.navigation = { previous: function () { return movePreview(-1); }, next: function () { return movePreview(1); },
+          getWindow: function () { var index = position(); return valid() && index >= 0 ? gridAssets.slice(Math.max(0, index - 10), index + 11) : []; },
+          select: function (id) { var index = position(), target = gridAssets.findIndex(function (asset) { return String(asset.asset_id) === id; });
+            if (valid() && index >= 0 && target >= 0) return movePreview(target - index); } };
         options.onAssetChange = function (assetId, handle) {
           preview.handle = handle; preview.assetId = String(assetId); preview.alive = true; updateNavigation();
         };

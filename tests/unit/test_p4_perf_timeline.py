@@ -197,3 +197,42 @@ def test_timeline_worker_preserves_stale_cursor_and_reposition_anchor(api_env):
         assert positioned.json()["catalog_filter_revision"] == changed
 
     api_env.scenario(scenario)
+
+@pytest.mark.parametrize("basis", ["capture", "library"])
+def test_reverse_timeline_walk_matches_forward_over_multiple_pages(api_env, basis):
+    catalog = api_env.service.catalog
+    _seed(catalog)
+    with catalog.write() as db:
+        for asset_id in range(146, 176):
+            db.execute(
+                "INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES (?,?,1,?,'ACTIVE')",
+                (asset_id, f"{asset_id:064x}", 1700000000000),
+            )
+    forward = _walk(catalog, time_basis=basis)
+    assert len(forward) > 150
+    cursor = forward[-1]["anchor"]
+    backwards = [forward[-1]]
+    while cursor:
+        page = timeline_page(catalog, time_basis=basis, before_cursor=cursor, limit=13)
+        backwards = page["assets"] + backwards
+        cursor = page["previous_cursor"]
+    assert [row["asset_id"] for row in backwards] == [row["asset_id"] for row in forward]
+
+
+def test_reverse_cursor_rejects_stale_and_conflicting_parameters(api_env):
+    catalog = api_env.service.catalog
+    _seed(catalog)
+    page = timeline_page(catalog, limit=2)
+    token = page["assets"][-1]["anchor"]
+    from photo_search.api.errors import ApiError
+    with pytest.raises(ApiError):
+        timeline_page(catalog, before_cursor="")
+    for params in ({"cursor": token}, {"anchor": token}, {"seek_month": 1}, {"seek_year": 2023}):
+        with pytest.raises(ApiError):
+            timeline_page(catalog, before_cursor=token, **params)
+    with pytest.raises(ApiError):
+        timeline_page(catalog, before_cursor=token, time_basis="library")
+    with catalog.write() as db:
+        revision.bump_filter_revision(db, cause="TEST_REVERSE_STALE", now_ms=1)
+    with pytest.raises(ApiError):
+        timeline_page(catalog, before_cursor=token)

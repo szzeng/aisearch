@@ -274,7 +274,7 @@
           view.setAttribute("aria-label", "查看照片 " + item.asset_id);
           var image = el("img"); image.loading = "lazy"; image.decoding = "async"; image.alt = "";
           image.src = api + "/assets/" + encodeURIComponent(item.asset_id) + "/thumbnail";
-          view.appendChild(image); view.addEventListener("click", function () { showPreview(item.asset_id, view); });
+          view.appendChild(image); view.addEventListener("click", function () { showPreview(item.asset_id, view, item); });
           card.appendChild(view);
           var dateLabel = item.display_time || (item.date_state === "unknown"
             ? "日期未知 · 按加入图库日期" : item.date_state === "pending"
@@ -353,8 +353,21 @@
     }
     if (!route.hasAlbumParam && isManagementHash(hash)) { showManagement(hash, "replace"); return; }
   }
-  function showPreview(assetId, returnFocus) {
-    if (window.AIPhotoInfo) { window.AIPhotoInfo.open(assetId, { returnFocus: returnFocus, onOpenFullDetails: function (id) { window.AIPhotoInfo.navigateToDetails(id, "places"); } }); return; }
+  function showPreview(assetId, returnFocus, item) {
+    if (window.AIPhotoInfo) {
+      var owner = timeline, navigation = item && owner && owner.viewerNavigation ? owner.viewerNavigation(item) : null;
+      var viewer = window.AIPhotoInfo.open(assetId, { returnFocus: function (id) {
+        return navigation && owner && owner.viewerFocusTarget ? owner.viewerFocusTarget(id) : returnFocus;
+      }, navigation: navigation || undefined,
+        onOpenFullDetails: function (id) { window.AIPhotoInfo.navigateToDetails(id, "places"); },
+        onClose: function () {
+          var last = navigation && navigation.current(), valid = navigation && navigation.valid();
+          if (navigation) navigation.dispose();
+          if (valid && last && timeline === owner && String(last.asset_id) !== String(assetId)) (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
+        } });
+      if (navigation) navigation.bind(viewer);
+      return;
+    }
     var dialog = document.createElement("dialog"); dialog.className = "album-preview";
     var close = el("button", null, "关闭"); close.type = "button"; close.addEventListener("click", function () { dialog.close(); dialog.remove(); });
     var image = el("img"); image.alt = "照片预览"; image.src = api + "/assets/" + encodeURIComponent(assetId) + "/preview";

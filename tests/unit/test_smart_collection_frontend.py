@@ -77,6 +77,12 @@ window.__request=(path)=>{
 (async()=>{
   assert.equal(await ui.loadPhotoSmartAssets(false),true);
   assert.equal(ui.state.photoSmart.assetCursor,"results-next");
+  document.querySelector=()=>({open:true});
+  assert.equal(await ui.loadPhotoSmartAssets(true),false,"background paging stays paused while the viewer is open");
+  assert.equal(await ui.loadPhotoSmartAssets(true,false,true),true,"an explicit viewer request uses the existing scoped cursor");
+  document.querySelector=()=>null;
+  ui.resetPhotoSmartView("results","rank");
+  assert.equal(await ui.loadPhotoSmartAssets(false),true);
   window.__request=(path,options)=>{
     calls.push(path);
     if(path.endsWith("/exclusions/10")) return Promise.resolve({body:{revision:3,exclusions_revision:8}});

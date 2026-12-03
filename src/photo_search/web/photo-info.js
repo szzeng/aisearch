@@ -268,32 +268,47 @@
     var refresh = node("button", "刷新当前照片人脸"); refresh.type = "button";
     var stale = false;
     function writeFace(path, method, value) {
-      return writeRequest(path, method, value).then(function (result) {
+      if (state.faceWrites || state.faceUncertain || state.scopeUncertain) return Promise.reject({status:423, message:"请先等待写入结束并刷新人脸状态。"});
+      if (state.canFaceWrite && !state.canFaceWrite()) return Promise.reject({status:423, message:"照片正在切换，请稍后操作。"});
+      state.faceWrites += 1; state.faceWriteVersion += 1;
+      return writeRequest(path, method, value).catch(function (error) {
+        if (!error.status || error.status >= 500) state.faceUncertain = true;
+        throw error;
+      }).then(function (result) {
         // The write is confirmed even if the viewer was closed while it ran.
         // Keep refresh failures separate from an unknown write result.
         if (typeof state.onFacesChanged === "function") {
-          Promise.resolve().then(function () { return state.onFacesChanged(Number(assetId), result); })
+          return Promise.resolve().then(function () { return state.onFacesChanged(Number(assetId), result); })
             .catch(function () {
               if (!state.active) return;
+              state.scopeUncertain = true;
               if (!state.faceRefreshWarning) {
-                state.faceRefreshWarning = node("p", "", "hint"); state.faceRefreshWarning.setAttribute("role", "status");
+                state.faceRefreshWarning = node("div", "", "hint"); state.faceRefreshWarning.setAttribute("role", "status");
                 section.append(state.faceRefreshWarning);
               }
-              state.faceRefreshWarning.textContent = "人脸已保存；人物列表刷新失败，请刷新列表查看，不要重复提交。";
-            });
-        } else {
-          try { window.localStorage.setItem("aisearch.persons.changed", faceRequestId()); }
-          catch (error) { /* Other pages still refresh when explicitly reopened. */ }
+              state.faceRefreshWarning.replaceChildren(node("span", "人脸已保存；人物列表刷新失败，请刷新列表查看，不要重复提交。"));
+              var retry = node("button", "重试刷新人物列表"); retry.type = "button";
+              retry.addEventListener("click", function () {
+                if (state.faceWrites) return;
+                state.faceWrites += 1; retry.disabled = true;
+                Promise.resolve().then(function () { return state.onFacesChanged(Number(assetId), result); }).then(function () {
+                  state.scopeUncertain = false; state.faceRefreshWarning.remove(); state.faceRefreshWarning = null;
+                }).catch(function () { retry.disabled = false; }).finally(function () { state.faceWrites -= 1; });
+              });
+              state.faceRefreshWarning.append(retry);
+            }).then(function () { return result; });
         }
+        try { window.localStorage.setItem("aisearch.persons.changed", faceRequestId()); }
+        catch (error) { /* Other pages still refresh when explicitly reopened. */ }
         return result;
-      });
+      }).finally(function () { state.faceWrites -= 1; });
     }
     function setStale(message) {
       stale = true; panel.dataset.stale = "true"; status.textContent = message;
       panel.querySelectorAll("button, input").forEach(function (control) { control.disabled = true; });
       refresh.disabled = false;
     }
-    refresh.addEventListener("click", function () { refresh.disabled = true; reload().catch(function () { refresh.disabled = false; status.textContent = "刷新失败，请稍后重试。"; }); });
+    refresh.addEventListener("click", function () { refresh.disabled = true; reload().then(function () { if (state.active) refresh.disabled = false; }).catch(function () { refresh.disabled = false; status.textContent = "刷新失败，请稍后重试。"; }); });
     toggle.addEventListener("click", function () {
       panel.hidden = !panel.hidden; toggle.setAttribute("aria-expanded", String(!panel.hidden));
       if (panel.hidden || panel.dataset.rendered === "true") return;
@@ -428,11 +443,17 @@
   }
   function renderPeople(host, assetId, state) {
     var section = host.parentElement || host.parentNode;
-    function paint(body) {
+    function paint(body, confirmsCurrentWrite) {
       if (!state.active) return;
+      if (confirmsCurrentWrite) state.faceUncertain = false;
       host.replaceChildren();
       Array.prototype.slice.call(section.children).filter(function (item) { return item.className === "photo-face-manager-toggle" || item.className === "photo-face-manager"; }).forEach(function (item) { item.remove(); });
-      function reload() { return request("/assets/" + encodeURIComponent(assetId) + "/faces").then(paint); }
+      function reload() {
+        var writeVersion = state.faceWriteVersion, readVersion = ++state.faceReadVersion, noWriteAtStart = state.faceWrites === 0;
+        return request("/assets/" + encodeURIComponent(assetId) + "/faces").then(function (body) {
+          if (noWriteAtStart && writeVersion === state.faceWriteVersion && readVersion === state.faceReadVersion && state.faceWrites === 0) paint(body, true);
+        });
+      }
       renderFaceManager(section, assetId, state, body, reload);
       if (typeof state.onFaces === "function") state.onFaces(Number(assetId), body);
       var byPerson = new Map();
@@ -486,7 +507,8 @@
     if (prior) prior.dispose();
     var state = { active: true, map: null, seq: ++serial, onPerson: options && options.onPerson,
       onFaces: options && options.onFaces, onFacesError: options && options.onFacesError,
-      onFacesChanged: options && options.onFacesChanged };
+      onFacesChanged: options && options.onFacesChanged, canFaceWrite: options && options.canFaceWrite,
+      faceWrites: 0, faceWriteVersion: 0, faceReadVersion: 0, faceUncertain: false, scopeUncertain: false };
     var seq = state.seq;
     var disclosure = node("details", undefined, "photo-info-details");
     disclosure.open = true;
@@ -632,7 +654,7 @@
       }).catch(function () { if (current()) content.append(node("p", "GPS 信息暂时无法读取。", "hint")); });
       loadOcrText();
     }).catch(function (error) { if (current()) content.replaceChildren(node("p", "照片信息暂时无法读取。" + (error.status === 401 ? "请重新打开本机应用。" : ""), "error")); });
-    var mount = { dispose: function () {
+    var mount = { isNavigationBlocked: function () { return state.faceWrites > 0 || state.faceUncertain || state.scopeUncertain; }, dispose: function () {
       state.active = false; state.seq++; disposeMap(state);
       if (mounts.get(host) === mount) mounts.delete(host);
     } };
@@ -696,13 +718,28 @@
       var next = node("button", "下一张 →"); next.type = "button";
       controls.append(previous, position, next);
     }
-    figure.append(controls); layout.append(figure);
+    figure.append(controls);
+    var strip = null, stripToggle = null;
+    if (options.navigation && typeof options.navigation.getWindow === "function" && typeof options.navigation.select === "function") {
+      stripToggle = node("button", "隐藏缩略图", "photo-viewer-strip-toggle"); stripToggle.type = "button";
+      stripToggle.setAttribute("aria-expanded", "true");
+      controls.append(stripToggle);
+      strip = node("div", undefined, "photo-viewer-strip");
+      strip.setAttribute("aria-label", "照片缩略图");
+      stripToggle.addEventListener("click", function () {
+        strip.hidden = !strip.hidden;
+        stripToggle.textContent = strip.hidden ? "显示缩略图" : "隐藏缩略图";
+        stripToggle.setAttribute("aria-expanded", String(!strip.hidden));
+      });
+      figure.append(strip);
+    }
+    layout.append(figure);
     var panel = node("aside", undefined, "photo-info-panel"); layout.append(panel);
     var extension = node("section", undefined, "photo-viewer-extension");
     if (options.extension) extension.append(options.extension);
     dialog.setAttribute("aria-labelledby", title.id);
     dialog.append(heading, layout, extension); document.body.append(dialog);
-    var mounted = null, generation = 0, currentAssetId = null, historyOwned = false, closingFromHistory = false, navigatingToDetails = false, navigatingToSimilar = false;
+    var mounted = null, navBusy = false, generation = 0, currentAssetId = null, historyOwned = false, closingFromHistory = false, navigatingToDetails = false, navigatingToSimilar = false;
     var historyKey = options.historyEntryKey || "photo-viewer-" + serial;
     function viewerHistoryState() {
       var current = window.history.state && typeof window.history.state === "object"
@@ -761,7 +798,16 @@
       if (suppress || event.target !== image || !preview.naturalWidth || !preview.naturalHeight) return;
       if (preview.mode === "fit") { preview.mode = "zoom"; applyScale(1); } else fitPreview();
     });
+    var lastWheelNavigation = 0;
     stage.addEventListener("wheel", function (event) {
+      if (!event.ctrlKey && options.navigation && event.deltaY && !event.altKey && !event.metaKey && !event.shiftKey) {
+        event.preventDefault();
+        var now = Date.now(), button = event.deltaY < 0 ? previous : next;
+        if (now - lastWheelNavigation < 250 || !button || button.disabled || !preview.naturalWidth || dragging ||
+            (document.querySelector && document.querySelector("dialog[open]") !== dialog)) return;
+        lastWheelNavigation = now; button.click();
+        return;
+      }
       if (!event.ctrlKey || !preview.naturalWidth || event.target !== image) return;
       event.preventDefault(); var rect = stage.getBoundingClientRect();
       preview.mode = "zoom"; applyScale(preview.scale * (event.deltaY < 0 ? 1.25 : 1 / 1.25), event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
@@ -819,10 +865,11 @@
       favoriteButton.setAttribute("aria-pressed", "false");
       favoriteButton.setAttribute("aria-label", "正在读取收藏状态");
       [zoomOut, fit, actual, zoomIn].forEach(function (button) { button.disabled = true; }); zoomLabel.textContent = "读取尺寸中…";
-      imageNote.textContent = "正在加载照片预览…"; image.alt = options.alt || "照片大图"; image.removeAttribute("src");
+      imageNote.textContent = "正在加载照片预览…"; image.alt = "照片 #" + currentAssetId; image.removeAttribute("src");
       if (mounted) mounted.dispose();
       panel.replaceChildren();
       var renderOptions = Object.assign({}, options, nextOptions || {}), callerOnDetail = renderOptions.onDetail;
+      renderOptions.canFaceWrite = function () { return !navBusy; };
       renderOptions.onDetail = function (detail) {
         var locations = (detail.locations || []).slice().sort(function (a, b) { return (a.availability === "PRESENT" ? 0 : 1) - (b.availability === "PRESENT" ? 0 : 1); });
         title.textContent = fileName(locations[0], currentAssetId);
@@ -922,7 +969,17 @@
       });
       if (typeof options.onAssetChange === "function") options.onAssetChange(currentAssetId, handle);
     }
-    function canClose() { return typeof options.beforeClose !== "function" || options.beforeClose(currentAssetId, handle) !== false; }
+    function canClose() { return !(mounted && mounted.isNavigationBlocked && mounted.isNavigationBlocked()) &&
+      (typeof options.beforeClose !== "function" || options.beforeClose(currentAssetId, handle) !== false); }
+    function canNavigate() { return !navBusy && canClose() && !(mounted && mounted.isNavigationBlocked && mounted.isNavigationBlocked()); }
+    function runNavigation(action, id) {
+      if (!action || !dialog.open || !canNavigate()) return;
+      navBusy = true;
+      var result;
+      try { result = action(id, currentAssetId, handle); }
+      catch (error) { navBusy = false; throw error; }
+      Promise.resolve(result).catch(function () { if (dialog.open) imageNote.textContent = "照片切换失败，请重试。"; }).finally(function () { navBusy = false; });
+    }
     function dismiss() { if (dialog.open && canClose()) dialog.close(); }
     fullDetails.disabled = typeof options.onOpenFullDetails !== "function";
     fullDetails.addEventListener("click", function () {
@@ -987,17 +1044,43 @@
         });
         restoreHandle = open(currentAssetId, restoreOptions);
         dialog = restoreHandle.dialog;
+        var restoredNavigation = !options.navigation || typeof options.navigation.reopen !== "function" ||
+          options.navigation.reopen(handle, currentAssetId);
+        var restoredDialog = restoreHandle.dialog, restoredAsset = currentAssetId;
+        Promise.resolve(restoredNavigation).then(function (ok) {
+          if (ok && dialog === restoredDialog && dialog.open && typeof options.onNavigationReopen === "function") options.onNavigationReopen(restoredAsset, handle);
+        }).catch(function () { if (dialog === restoredDialog && dialog.open) restoreHandle.setNote("恢复照片导航失败，请重新打开。"); });
         return;
       }
       if (!dialog.open) return;
       if (!canClose()) { window.history.pushState(viewerHistoryState(), "", window.location.href); return; }
       closingFromHistory = true; dismiss();
     };
+    function refreshNavigationWindow() {
+      if (!strip || !dialog.open) return;
+      var items = options.navigation.getWindow(currentAssetId) || [];
+      strip.replaceChildren();
+      items.slice(0, 31).forEach(function (item) {
+        var id = String(item.asset_id), thumb = node("button", undefined, "photo-viewer-thumb");
+        thumb.type = "button"; thumb.setAttribute("aria-label", "查看照片 " + id);
+        var active = id === String(currentAssetId);
+        thumb.setAttribute("aria-current", active ? "true" : "false");
+        var img = node("img"); img.alt = ""; img.loading = "lazy"; img.decoding = "async";
+        img.src = item.thumbnail_url || API + "/assets/" + encodeURIComponent(id) + "/thumbnail";
+        thumb.append(img);
+        thumb.addEventListener("click", function () {
+          if (id !== String(currentAssetId)) runNavigation(options.navigation.select, id);
+        });
+        strip.append(thumb);
+        if (active && typeof thumb.offsetLeft === "number") strip.scrollLeft = Math.max(0, thumb.offsetLeft - strip.offsetLeft - (strip.clientWidth - thumb.offsetWidth) / 2);
+      });
+    }
     var handle = { dialog: dialog, image: image, panel: panel, extension: extension, controls: controls, title: title,
       close: dismiss, setAsset: setAsset, setPosition: function (value) { if (position) position.textContent = value || ""; },
-      setNavigationEnabled: function (previousEnabled, nextEnabled) { if (!options.navigation) return; controls.children[5].disabled = !previousEnabled; controls.children[7].disabled = !nextEnabled; },
+      setNavigationEnabled: function (previousEnabled, nextEnabled) { if (!options.navigation) return; controls.children[5].disabled = !previousEnabled; controls.children[7].disabled = !nextEnabled; refreshNavigationWindow(); },
+      refreshNavigationWindow: refreshNavigationWindow,
       setNote: function (value) { imageNote.textContent = value || ""; } };
-    if (options.navigation) { controls.children[5].addEventListener("click", function () { if (options.navigation.previous) options.navigation.previous(currentAssetId, handle); }); controls.children[7].addEventListener("click", function () { if (options.navigation.next) options.navigation.next(currentAssetId, handle); }); }
+    if (options.navigation) { controls.children[5].addEventListener("click", function () { runNavigation(function () { return options.navigation.previous && options.navigation.previous(currentAssetId, handle); }); }); controls.children[7].addEventListener("click", function () { runNavigation(function () { return options.navigation.next && options.navigation.next(currentAssetId, handle); }); }); }
     if (typeof ResizeObserver !== "undefined") { var observer = new ResizeObserver(function () { if (!dialog.open) return; if (preview.mode === "fit") fitPreview(); else clampPan(); }); observer.observe(stage); observer.observe(panel); dialog.addEventListener("close", function () { observer.disconnect(); }); }
     close.addEventListener("click", dismiss);
     dialog.addEventListener("cancel", function (event) { if (!canClose()) event.preventDefault(); });
@@ -1007,8 +1090,8 @@
       if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName || ""))) return;
       if (document.querySelector && document.querySelector("dialog[open]") !== dialog) return;
       event.preventDefault();
-      var action = event.key === "ArrowLeft" ? options.navigation.previous : options.navigation.next;
-      if (action) action(currentAssetId, handle);
+      var navButton = event.key === "ArrowLeft" ? previous : next;
+      if (navButton && !navButton.disabled) navButton.click();
     });
     dialog.addEventListener("close", function () {
       clearDrag(true);
@@ -1020,9 +1103,10 @@
         window.removeEventListener("blur", onWindowBlur);
       }
       if (historyOwned && !closingFromHistory && !navigatingToDetails && window.history.back) window.history.back();
-      if (mounted) mounted.dispose(); image.removeAttribute("src"); dialog.remove();
+      if (mounted) mounted.dispose(); image.removeAttribute("src"); if (strip) strip.replaceChildren(); dialog.remove();
       if (options.onClose) options.onClose(currentAssetId, handle);
-      if (options.returnFocus && options.returnFocus.isConnected) options.returnFocus.focus();
+      var returnTarget = typeof options.returnFocus === "function" ? options.returnFocus(currentAssetId) : options.returnFocus;
+      if (returnTarget && returnTarget.isConnected) returnTarget.focus();
     });
     dialog.addEventListener("click", function (event) { if (event.target === dialog) dismiss(); });
     dialog.addEventListener("keydown", function (event) { if (event.key === "Escape" && dialog.open) { event.preventDefault(); dismiss(); } });

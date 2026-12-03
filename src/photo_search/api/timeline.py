@@ -314,7 +314,7 @@ def _seek_position(time_basis: str, year: int | None, month: int | None) -> list
 
 def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis: str,
                    bucket: str, rules_match: bool, after: list[int] | None,
-                   inclusive: bool, size: int, photo_collection_id: int | None = None,
+                   inclusive: bool, size: int, before: bool = False, photo_collection_id: int | None = None,
                    photo_collection_member_count: int | None = None) -> list[dict[str, Any]]:
     """Seek each ordered bucket, then merge only the bounded capture-source candidates.
 
@@ -328,9 +328,11 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
         ranks = [2] if bucket in ("all", "pending") else []
     else:
         ranks = [0, 1, 2] if bucket == "all" else [{"capture": 0, "unknown": 1, "pending": 2}[bucket]]
+    if before:
+        ranks.reverse()
     result: list[dict[str, Any]] = []
     for rank in ranks:
-        if after is not None and rank < after[0]:
+        if after is not None and (rank > after[0] if before else rank < after[0]):
             continue
         capture = time_basis == "capture" and rules_match and rank == 0
         sort_key = "m.taken_at_sort" if capture else "a.created_at"
@@ -379,18 +381,19 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
                 conditions.append("m.time_source IN ('EXIF_ROOT','FILE_MTIME')" if rank == 1
                                   else "m.asset_id IS NULL")
             if after is not None and rank == after[0]:
-                operator = "<=" if inclusive else "<"
+                operator = (">=" if inclusive else ">") if before else ("<=" if inclusive else "<")
                 conditions.append(f"({sort_key},{id_key}) {operator} (?,?)")
                 values.extend(after[1:])
+            direction = "ASC" if before else "DESC"
             sql = (
                 f"SELECT a.asset_id,a.sha256,a.created_at,{fields},"
                 f"{rank} AS timeline_rank,{sort_key} AS timeline_sort FROM {source} "
                 f"WHERE {' AND '.join(f'({condition})' for condition in conditions)} "
-                f"ORDER BY {sort_key} DESC,{id_key} DESC LIMIT ?"
+                f"ORDER BY {sort_key} {direction},{id_key} {direction} LIMIT ?"
             )
             candidates.extend(dict(row) for row in connection.execute(sql, (*values, remaining)))
         if capture:
-            candidates.sort(key=lambda row: (row["timeline_sort"], row["asset_id"]), reverse=True)
+            candidates.sort(key=lambda row: (row["timeline_sort"], row["asset_id"]), reverse=not before)
         result.extend(candidates[:remaining])
         if len(result) == size:
             break
@@ -426,7 +429,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                   year: int | None = None, month: int | None = None,
                   seek_year: int | None = None, seek_month: int | None = None,
                   cursor: str | None = None, anchor: str | None = None,
-                  limit: int | None = None) -> dict[str, Any]:
+                  before_cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
     """Return one read-snapshot page with date projections and a scope-bound continuation."""
     _validate(time_basis, group_by, bucket, year, month)
     if time_basis == "capture" and bucket == "all" and year is not None:
@@ -446,11 +449,13 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                                      group_by=group_by, bucket=bucket, year=year, month=month,
                                       rules_version=rules)
         fingerprint = _fingerprint(binding_parameters)
-        if cursor is not None and anchor is not None:
-            raise _fail("cursor and anchor cannot both be supplied", field="cursor")
-        if (cursor is not None or anchor is not None) and seek_year is not None:
+        if before_cursor == "":
+            raise ApiError(INVALID_CURSOR, "时间轴游标无效或与当前筛选不匹配", status=409)
+        if sum(value is not None for value in (cursor, before_cursor, anchor)) > 1:
+            raise _fail("cursor, before_cursor and anchor are mutually exclusive", field="cursor")
+        if (cursor is not None or before_cursor is not None or anchor is not None) and (seek_year is not None or seek_month is not None):
             raise _fail("seek parameters only apply when opening a timeline", field="seek_year")
-        after = _decode_cursor(cursor or anchor, fingerprint, cursor_revision,
+        after = _decode_cursor(cursor or before_cursor or anchor, fingerprint, cursor_revision,
                                allow_stale=anchor is not None)
         if after is None:
             after = _seek_position(time_basis, seek_year, seek_month)
@@ -459,12 +464,14 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                                          capture_source_scoped=kind == "photo_collection")
         rows = _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
                               rules_match=rules_match, after=after, inclusive=anchor is not None,
-                              size=page_limit + 1,
+                              size=page_limit + 1, before=before_cursor is not None,
                               photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
                               photo_collection_member_count=(int(scope["photo_collection_member_count"])
                                   if kind == "photo_collection" else None))
         page = list(rows[:page_limit])
         has_more = len(rows) > page_limit
+        if before_cursor is not None:
+            page.reverse()
         assets: list[dict[str, Any]] = []
         for row in page:
             asset_id = int(row["asset_id"])
@@ -513,10 +520,11 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             })
         next_cursor = None
         if has_more and page:
-            last = page[-1]
+            last = page[0] if before_cursor is not None else page[-1]
             next_cursor = _encode_cursor(fingerprint, cursor_revision, [int(last["timeline_rank"]), int(last["timeline_sort"]), int(last["asset_id"])])
         return {
-            "assets": assets, "limit": page_limit, "next_cursor": next_cursor,
+            "assets": assets, "limit": page_limit, "next_cursor": next_cursor if before_cursor is None else None,
+            "previous_cursor": next_cursor if before_cursor is not None else None,
             "has_more": has_more, "scope": binding_parameters,
             "catalog_filter_revision": revision_value, "rules_version": rules,
             "rules_version_matches": rules_match, "read_version": fingerprint,

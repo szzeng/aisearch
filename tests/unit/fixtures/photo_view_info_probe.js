@@ -18,6 +18,7 @@ class Element {
   releasePointerCapture(id) { if(this.captured)this.captured.delete(id); }
   fire(event,extra={}) { (this.events[event]||[]).forEach(fn=>fn(Object.assign({target:this,key:""},extra))); }
   getBoundingClientRect() { return {left:0,top:0,width:this.clientWidth||800,height:this.clientHeight||600}; }
+  click() { if (!this.disabled) this.fire("click"); }
   focus() { this.focused=true; } select() { this.selected=true; }
   remove() { if(this.parentNode){const a=this.parentNode.children;a.splice(a.indexOf(this),1);this.parentNode=null;} }
   get isConnected() { let n=this; while(n.parentNode)n=n.parentNode; return n===document.body || n===document.head; }
@@ -33,7 +34,7 @@ const resizeObservers=[];
 class FakeResizeObserver { constructor(callback){this.callback=callback;this.disconnected=false;resizeObservers.push(this);} observe(){} disconnect(){this.disconnected=true;} }
 let preferredMap="baidu", libreMarkerRemoved=0;
 const window={location:{href:"/"},AISEARCH_MAP_ENGINE:{preferred:async()=>preferredMap,loadLibre:async()=>{}},AISEARCH_BAIDU:{load:async()=>BMap},addEventListener(){},removeEventListener(){}};
-const fetches=[]; const faceWrites=[]; const changeTokens=[]; let releaseDetail,releaseFavoriteState,releaseOcr,faceWriteStatus=200;
+const fetches=[]; const faceWrites=[]; const changeTokens=[]; let releaseDetail,releaseFavoriteState,releaseOcr,faceWriteStatus=200,holdFaceWrite=false,releaseFaceWrite,holdFaceRead=false,releaseFaceRead;
 window.localStorage={setItem:(key,value)=>changeTokens.push({key,value}),getItem:()=>null};
 const ok=body=>({ok:true,status:200,json:async()=>body});
 const detail=id=>({asset_id:id,sha256:"sha-"+id,byte_size:2048,width:1200,height:800,format:"jpeg",availability:"present",taken_time:{label:"file_time",taken_at:"2020-01-02T03:04:05.000",camera:"Camera X"},locations:[
@@ -53,7 +54,7 @@ const context={document,window,setTimeout:()=>0,BMap,BMAP_NORMAL_MAP:"normal",BM
   if(options && options.method && options.method!="GET") {
     if(url.endsWith("/favorite")) return ok({asset_id:Number(url.split("/").slice(-2,-1)[0]),is_favorite:options.method==="PUT",changed:true,favorites_revision:1});
     if(url.endsWith("/assignment")) assert.ok(["assign","unassign","restore_auto"].includes(JSON.parse(options.body).action),"the real assignment API rejects unknown action names");
-    faceWrites.push({url,options}); return faceWriteStatus===200 ? ok({changed:1,operation_type:"FACE_MAPPING"}) : {ok:false,status:faceWriteStatus,json:async()=>({code:"SYNTHETIC_WRITE_FAILURE"})};
+    faceWrites.push({url,options}); if (holdFaceWrite) await new Promise(resolve=>{releaseFaceWrite=resolve;}); return faceWriteStatus===200 ? ok({changed:1,operation_type:"FACE_MAPPING"}) : {ok:false,status:faceWriteStatus,json:async()=>({code:"SYNTHETIC_WRITE_FAILURE"})};
   }
   fetches.push(url);
   if(url==="/api/v1/assets/201") { await new Promise(r=>{releaseDetail=r;}); return ok(detail(201)); }
@@ -68,6 +69,10 @@ const context={document,window,setTimeout:()=>0,BMap,BMAP_NORMAL_MAP:"normal",BM
   if(url.includes("/sources/3")) return ok({root_path:"D:\\"});
   if(url.includes("/sources/4")) return ok({root_path:"D:\\library"});
   if(url.endsWith("/assets/302/faces")) return ok({has_more:true,faces:[]});
+  if(url.endsWith("/assets/501/faces") && holdFaceRead) {
+    await new Promise(resolve=>{releaseFaceRead=resolve;});
+    return ok({faces:[{face_id:"9".repeat(64),assigned_person_id:9,assigned_person_name:"过期人物"}]});
+  }
   if(url.endsWith("/assets/501/faces")) return ok({faces:[
     {face_id:"1".repeat(64),assigned_person_id:7,assigned_person_name:"爸爸",assigned_person_asset_count:2,control_revision:1,source_detail:true,thumbnail_url:"/face/assigned"},
     {face_id:"2".repeat(64),assigned_person_id:null,control_revision:2,source_detail:true,thumbnail_url:"/face/pending"},
@@ -92,6 +97,40 @@ window.AISEARCH_MAP_CONFIG={buildStyle:()=>({})};
 vm.createContext(context); vm.runInContext(fs.readFileSync("src/photo_search/web/photo-info.js","utf8"),context);
 const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function walk(n){if(fn(n))out.push(n);(n.children||[]).forEach(walk);}walk(root);return out;};
 (async()=>{
+  let currentNav = "20", navViewer, movements = 0;
+  const navRows = Array.from({length: 50}, (_, i) => ({asset_id: i + 1}));
+  const nav = {
+    getWindow: () => navRows,
+    select: id => { currentNav = String(id); navViewer.setAsset(id); movements++; },
+    previous: () => nav.select(String(Number(currentNav) - 1)),
+    next: () => nav.select(String(Number(currentNav) + 1)),
+  };
+  const returnTarget = new Element("button"); document.body.append(returnTarget);
+  navViewer = context.window.AIPhotoInfo.open(20, {history:false, navigation:nav, returnFocus:id => {
+    assert.equal(id,"26"); return returnTarget;
+  }});
+  navViewer.setNavigationEnabled(true, true);
+  const strip = all(navViewer.dialog, n=>n.className==="photo-viewer-strip")[0];
+  assert.equal(strip.children.length,31,"the thumbnail window has a hard DOM bound");
+  assert.equal(strip.children.filter(n=>n.attributes["aria-current"]==="true").length,1);
+  strip.children[24].click();
+  assert.equal(currentNav,"25","thumbnail selection uses the adapter");
+  await flush();
+  navViewer.setNavigationEnabled(true,true);
+  assert.equal(strip.children[24].attributes["aria-current"],"true");
+  const navStage = all(navViewer.dialog,n=>n.className==="photo-viewer-stage")[0];
+  navStage.clientWidth=800; navStage.clientHeight=600;
+  navViewer.image.naturalWidth=800; navViewer.image.naturalHeight=600; navViewer.image.onload();
+  let prevented=0;
+  navStage.fire("wheel",{target:navViewer.image,deltaY:1,ctrlKey:false,preventDefault(){prevented++;}});
+  navStage.fire("wheel",{target:navViewer.image,deltaY:1,ctrlKey:false,preventDefault(){prevented++;}});
+  assert.equal(currentNav,"26","wheel down chooses next and inertia is throttled");
+  assert.equal(movements,2); assert.equal(prevented,2);
+  navViewer.image.naturalWidth=800; navViewer.image.naturalHeight=600; navViewer.image.onload();
+  navStage.fire("wheel",{target:navViewer.image,deltaY:-1,ctrlKey:true,clientX:0,clientY:0,preventDefault(){}});
+  assert.equal(currentNav,"26","Ctrl wheel only zooms");
+  navViewer.close(); assert.equal(strip.children.length,0,"closing releases thumbnails");
+  assert.equal(returnTarget.focused,true,"focus is resolved for the last displayed photo"); returnTarget.remove();
   const host=new Element("aside"); document.body.append(host); let chosen=0;
   let first=context.window.AIPhotoInfo.render(host,101,{onPerson:id=>{chosen=id;}});
   await flush(); await flush();
@@ -132,7 +171,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.ok(all(host,n=>n.tagName==="textarea"&&n.selected&&n.attributes["aria-label"]==="选择并复制完整路径").length===1);
   all(host,n=>n.tagName==="button"&&n.className==="photo-info-person")[0].fire("click"); assert.equal(chosen,7);
   assert.equal(all(host,n=>n.className==="photo-info-person").length,1,"different person IDs merged to one canonical ID render once");
-  assert.equal((fetches.filter(url=>url.endsWith("/faces"))).length,1,"the face list is fetched once");
+  assert.equal((fetches.filter(url=>url==="/api/v1/assets/101/faces")).length,1,"the face list is fetched once");
   assert.equal(fetches.filter(url=>/\/persons\/\d+$/.test(url)).length,0,"canonical person names and avatars do not trigger per-person requests");
   first.dispose(); assert.equal(maps[0].removed,true);
   preferredMap="maplibre"; const libreHost=new Element("aside");document.body.append(libreHost);
@@ -187,6 +226,49 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
     const group=all(view.panel,n=>n.tagName==="details"&&n.className==="photo-face-group"&&n.textContent.includes("待整理 · 1"))[0];
     group.open=true; group.fire("toggle"); return group;
   }
+  let faceNavigationCount=0;
+  const guarded=context.window.AIPhotoInfo.open(501,{history:false,onFacesChanged:()=>{},navigation:{next:()=>{faceNavigationCount++;},previous:()=>{faceNavigationCount++;}}});
+  await flush(); await flush(); guarded.setNavigationEnabled(true,true);
+  holdFaceWrite=true;
+  all(pendingFace(guarded),n=>n.tagName==="button"&&n.textContent==="新建未命名人物")[0].fire("click");
+  await flush(); guarded.controls.children[7].fire("click"); guarded.close();
+  assert.equal(guarded.dialog.open,true,"a pending write cannot be bypassed by closing and reopening");
+  assert.equal(faceNavigationCount,0,"face write in flight blocks viewer navigation");
+  holdFaceWrite=false; releaseFaceWrite(); await flush(); await flush();
+  guarded.controls.children[7].fire("click"); await flush();
+  assert.equal(faceNavigationCount,1,"confirmed write permits navigation after completion");
+  faceWriteStatus=500;
+  all(pendingFace(guarded),n=>n.tagName==="button"&&n.textContent==="新建未命名人物")[0].fire("click");
+  await flush(); await flush(); guarded.controls.children[7].fire("click");
+  assert.equal(faceNavigationCount,1,"an unknown write outcome blocks navigation");
+  all(guarded.panel,n=>n.tagName==="button"&&n.textContent==="刷新当前照片人脸")[0].fire("click");
+  await flush(); await flush(); guarded.controls.children[7].fire("click"); await flush();
+  assert.equal(faceNavigationCount,2,"a fresh face read clears the uncertain-write guard");
+  guarded.close(); faceWriteStatus=200;
+  const race=context.window.AIPhotoInfo.open(501,{history:false,onFacesChanged:()=>{}});
+  await flush(); await flush();
+  holdFaceWrite=true; faceWriteStatus=500;
+  all(pendingFace(race),n=>n.tagName==="button"&&n.textContent==="新建未命名人物")[0].fire("click");
+  await flush(); holdFaceRead=true;
+  all(race.panel,n=>n.tagName==="button"&&n.textContent==="刷新当前照片人脸")[0].fire("click");
+  await flush(); holdFaceWrite=false; releaseFaceWrite(); await flush();
+  holdFaceRead=false; releaseFaceRead(); await flush(); await flush();
+  race.close(); assert.equal(race.dialog.open,true,"a read begun during a write cannot clear an unknown outcome");
+  pendingFace(race);
+  all(race.panel,n=>n.tagName==="button"&&n.textContent==="刷新当前照片人脸")[0].fire("click");
+  await flush(); await flush(); race.close(); assert.equal(race.dialog.open,false);
+  faceWriteStatus=200;
+  let observedFaces=[];
+  const staleRead=context.window.AIPhotoInfo.open(501,{history:false,onFacesChanged:()=>{},onFaces:(_id,body)=>observedFaces.push(body)});
+  await flush(); await flush(); const staleGroup=pendingFace(staleRead);
+  holdFaceRead=true;
+  all(staleRead.panel,n=>n.tagName==="button"&&n.textContent==="刷新当前照片人脸")[0].fire("click"); await flush();
+  holdFaceRead=false;
+  all(staleGroup,n=>n.tagName==="button"&&n.textContent==="新建未命名人物")[0].fire("click");
+  await flush(); await flush(); const countBeforeOldRead=observedFaces.length;
+  releaseFaceRead(); await flush(); await flush();
+  assert.equal(observedFaces.length,countBeforeOldRead,"a pre-write read cannot repaint a newer face state");
+  staleRead.close();
   for(const code of [409,500]) {
     faceWriteStatus=code;
     const failed=context.window.AIPhotoInfo.open(501,{onFacesChanged:()=>changedFaces.push("unexpected")});
@@ -195,6 +277,11 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
     await flush(); await flush();
     assert.equal(changedFaces.length,1,"rejected and unknown writes do not publish success notifications");
     failed.close();
+    if (code === 500) {
+      assert.equal(failed.dialog.open,true,"unknown outcomes cannot be bypassed by closing");
+      all(failed.panel,n=>n.tagName==="button"&&n.textContent==="刷新当前照片人脸")[0].fire("click");
+      await flush(); await flush(); failed.close();
+    }
   }
   faceWriteStatus=200;
   const ordinary=context.window.AIPhotoInfo.open(501);
@@ -205,8 +292,8 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(changeTokens[0].key,"aisearch.persons.changed");
   ordinary.close();
 
-  let rejectRefresh;
-  const refreshFailure=context.window.AIPhotoInfo.open(501,{onFacesChanged:()=>new Promise((resolve,reject)=>{rejectRefresh=reject;})});
+  let rejectRefresh, refreshAttempts=0;
+  const refreshFailure=context.window.AIPhotoInfo.open(501,{onFacesChanged:()=>++refreshAttempts===1 ? new Promise((resolve,reject)=>{rejectRefresh=reject;}) : Promise.resolve()});
   await flush(); await flush();
   all(pendingFace(refreshFailure),n=>n.tagName==="button"&&n.textContent==="新建未命名人物")[0].fire("click");
   await flush(); await flush();
@@ -215,7 +302,9 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.match(refreshFailure.panel.textContent,/人脸已保存；人物列表刷新失败/,"a delayed refresh failure remains visible after the manager is repainted");
   assert.doesNotMatch(refreshFailure.panel.textContent,/新建结果暂时无法确认/,"confirmed writes remain confirmed if a dependent read fails");
   assert.equal(faceWrites.length,successfulWrites,"a failed refresh does not resend the write");
-  refreshFailure.close();
+  refreshFailure.close(); assert.equal(refreshFailure.dialog.open,true,"unconfirmed album refresh blocks closing");
+  all(refreshFailure.panel,n=>n.tagName==="button"&&n.textContent==="重试刷新人物列表")[0].fire("click");
+  await flush(); await flush(); refreshFailure.close(); assert.equal(refreshFailure.dialog.open,false);
 
   const removeViewer=context.window.AIPhotoInfo.open(501); await flush(); await flush();
   all(removeViewer.panel,n=>n.className==="photo-face-manager-toggle")[0].fire("click");

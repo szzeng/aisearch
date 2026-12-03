@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("scenario", ["order", "failure", "search", "close", "stale_faces", "shared_write", "shared_write_keep", "shared_write_timeline", "shared_write_stale", "shared_write_avatar", "deep_link", "deep_link_empty", "deep_link_error", "deep_link_404", "deep_link_network", "deep_link_stale"])
+@pytest.mark.parametrize("scenario", ["order", "failure", "search", "close", "stale_faces", "shared_write", "shared_write_keep", "shared_write_timeline", "shared_write_context", "shared_write_reopen", "shared_write_scope", "shared_write_stale", "shared_write_avatar", "deep_link", "deep_link_empty", "deep_link_error", "deep_link_404", "deep_link_network", "deep_link_stale"])
 def test_person_preview_navigation(scenario: str) -> None:
     node = shutil.which("node")
     assert node is not None, "Node is required for the personal preview interaction check"
@@ -28,7 +28,7 @@ class Element {
   addEventListener(event, callback) { this.events[event] = callback; }
   showModal() { assert.equal(!!this.open,false); this.open = true; this.modalCalls++; }
   close() { this.open = false; if (this.events.close) this.fire("close"); }
-  fire(event) { return this.events[event]({preventDefault() {}}); }
+  fire(event) { return this.events[event]({currentTarget:this, preventDefault() {}}); }
 }
 // Model browser replacement/move semantics, including avatar reuse.
 if (!Element.prototype.replaceChild) Element.prototype.replaceChild=function(next,old){const i=this.children.indexOf(old);assert(i>=0);this.children[i]=next;next.parentNode=this;return old;};
@@ -39,7 +39,7 @@ let person = {person_id:7,name:"爸爸",revision:1,asset_count:4,thumbnail_url:n
 const requests = [];
 const changeTokens=[]; let sharedOptions, sharedHandle, removedFromAlbum=false;
 let failPage = false, holdPage = false, releasePage, holdFace = false, releaseFace, holdPerson=false, releasePerson, releaseDeepLink;
-let timelineOptions, timelineResets=0, timelineRefreshes=0;
+let timelineOptions, timelineResets=0, timelineRefreshes=0, timelineNavCalls=[];
 const faceId = id => id.toString(16).padStart(64,"0");
 const result = data => ({ok:true,json:async () => data});
 const context = {
@@ -93,7 +93,7 @@ const context = {
 };
 let code = fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");
 code = code.replace('  if (document.readyState === "loading")',
-  '  globalThis.ui = {state, boot, openAlbum, openPersonById, preview, loadPhotos};\n  if (document.readyState === "loading")');
+  '  globalThis.ui = {state, boot, openAlbum, openPersonById, preview, loadPhotos, showTimeline};\n  if (document.readyState === "loading")');
 const deepLink=process.argv[1].startsWith("deep_link");
 if (!context.window) context.window={location:{search:deepLink?"?person_id=8&from_photo=photo":"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(key,value){changeTokens.push({key,value});}}};
 if(process.argv[1].startsWith("shared_write")) context.window.AIPhotoInfo={open(id,options){
@@ -101,9 +101,10 @@ if(process.argv[1].startsWith("shared_write")) context.window.AIPhotoInfo={open(
   return sharedHandle;
 }};
 function emitTimeline(){timelineOptions.adapter.onPage({assets:(removedFromAlbum?[]:[30,10]).map(asset_id=>({asset_id})),next_cursor:null},null,{kind:"person",person_id:7});}
-if(["shared_write_timeline","shared_write_avatar"].includes(process.argv[1])) context.window.PhotoTimeline={mount(options){
+if(["shared_write_timeline","shared_write_avatar","shared_write_context"].includes(process.argv[1])) context.window.PhotoTimeline={mount(options){
   timelineOptions=options; Promise.resolve().then(emitTimeline);
-  return {reset(){timelineResets++;},refresh(){timelineRefreshes++;},setScope(){},append:async()=>null};
+  return {reset(){timelineResets++;},refresh(){timelineRefreshes++;return Promise.resolve({});},setScope(){},append:async()=>null,
+    viewerNavigation(item){timelineNavCalls.push(item);return {bind(){},refresh(){},dispose(){},valid(){return false;},current(){return item;},previous(){},next(){}};}};
 }};
 let deepTimelineOptions;
 if(deepLink) context.window.PhotoTimeline={mount(options){deepTimelineOptions=options;return {reset(){},refresh(){},setScope(){},append:async()=>null};}};
@@ -168,7 +169,39 @@ const pages = () => requests.filter(r => r.url.includes("/photos") && r.url.incl
   if(process.argv[1]==="shared_write_avatar") person={...person,avatar_face_id:faceId(30),thumbnail_url:"/api/v1/faces/"+faceId(30)+"/thumbnail"};
   ui.boot(); ui.openAlbum(person); await flush();
   const scenario = process.argv[1];
-  if (scenario === "shared_write") {
+  if (scenario === "shared_write_context") {
+    const item={asset_id:30,anchor:"scoped-anchor",date_state:"pending"};
+    const card=timelineOptions.adapter.renderAsset(item);
+    card.fire("click"); await flush();
+    assert.equal(timelineNavCalls.length,1,"a timeline card creates a scoped viewer adapter");
+    assert.equal(timelineNavCalls[0].anchor,"scoped-anchor");
+    sharedHandle.close();
+    ui.state.searching=true; await ui.loadPhotos(false); await flush();
+    get("pa-photos").children[0].fire("click"); await flush();
+    assert.equal(timelineNavCalls.length,1,"an ordinary photo card never reuses the hidden timeline adapter");
+  } else if (scenario === "shared_write_scope") {
+    let release; ui.state.person=null;ui.state.collection={collection_id:5,instance_token:"a",revision:2};ui.state.collectionMode="photos";
+    ui.state.timelineScopeKey="collection:5:a:1";
+    ui.state.timeline={setScope:()=>new Promise(resolve=>{release=resolve;})};
+    let settled=false;const pending=ui.showTimeline(false,undefined,{}).then(()=>{settled=true;});
+    await flush();assert.equal(settled,false,"revision change waits for scoped page");
+    release(null);await assert.rejects(pending,/刷新未完成/);
+    ui.state.timelineScopeKey="collection:5:a:1";
+    const retry=ui.showTimeline(false,undefined,{});release({});assert.equal(await retry,true);
+  } else if (scenario === "shared_write_reopen") {
+    await ui.preview(30); await flush();
+    const initialOptions=sharedOptions, initialListSeq=ui.state.photoListSeq;
+    sharedHandle.close();
+    const restored={...sharedHandle,dialog:{open:true},setNote(){}};
+    initialOptions.onNavigationReopen("30",restored);
+    assert.equal(ui.state.previewHandle,restored,"Forward restores the ordinary person viewer");
+    assert.equal(ui.state.previewAssetId,30);assert.equal(ui.state.previewListSeq,initialListSeq);
+    await initialOptions.navigation.next();assert.equal(restored.assetId,10);
+    restored.dialog.open=false;initialOptions.onClose();ui.state.photoListSeq++;
+    const stale={...restored,dialog:{open:true},setNote(value){this.note=value;}};
+    initialOptions.onNavigationReopen("30",stale);
+    assert.match(stale.note,/范围已变化/,"a changed list cannot resurrect old navigation");
+  } else if (scenario === "shared_write") {
     await ui.preview(30); await flush(); const originalHandle=ui.state.previewHandle;
     const initialReads=requests.filter(r=>r.url.includes("/photos?limit=60")).length;
     person={...person,revision:2,asset_count:0,avatar_face_id:null,thumbnail_url:null};
