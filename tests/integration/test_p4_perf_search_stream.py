@@ -76,6 +76,10 @@ def database(path: str | Path = ":memory:", count: int = 12, *, with_locations: 
         "INSERT INTO index_entries VALUES (?, 'g', 's', 'CONFIRMED')",
         [(i,) for i in range(1, count + 1)],
     )
+    connection.executescript("ALTER TABLE assets ADD COLUMN sha256 TEXT;"
+        "ALTER TABLE index_entries ADD COLUMN artifact_id TEXT;"
+        "CREATE TABLE artifacts(artifact_id TEXT, artifact_revision TEXT);"
+        "CREATE TABLE asset_video_metadata(asset_id INTEGER, input_revision TEXT, probe_status TEXT, processor_id TEXT);")
     return Catalog(connection)
 
 
@@ -220,11 +224,11 @@ def test_global_count_checks_shared_nonimage_missing_and_orphan_locations() -> N
     catalog.connection.executemany("INSERT INTO file_locations VALUES (?,?,?,?)", rows)
     try:
         expected = {
-            retrieval.SearchScope(): [1, 4, 7, 8],
-            retrieval.SearchScope(source_id=1): [1, 4, 7],
-            retrieval.SearchScope(source_id=2): [8],
+            retrieval.SearchScope(): [1, 2, 4, 7, 8],
+            retrieval.SearchScope(source_id=1): [1, 2, 4, 7],
+            retrieval.SearchScope(source_id=2): [4, 8],
             retrieval.SearchScope(availability="missing"): [],
-            retrieval.SearchScope(availability="present"): [1, 4, 7, 8],
+            retrieval.SearchScope(availability="present"): [1, 2, 4, 7, 8],
             retrieval.SearchScope(album_asset_ids=()): [],
             retrieval.SearchScope(additional_condition_sql="a.asset_id>=7"): [7, 8],
         }

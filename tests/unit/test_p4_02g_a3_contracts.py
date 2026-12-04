@@ -496,6 +496,11 @@ def test_real_oracle_computes_c_sql_and_c_strict_for_both_window_shapes() -> Non
             "(1, 'gen', 'space', 'CONFIRMED'), (2, 'gen', 'space', 'CONFIRMED');"
         )
 
+        connection.executescript("ALTER TABLE assets ADD COLUMN sha256 TEXT;"
+            "ALTER TABLE index_entries ADD COLUMN artifact_id TEXT;"
+            "CREATE TABLE artifacts(artifact_id TEXT, artifact_revision TEXT);"
+            "CREATE TABLE asset_video_metadata(asset_id INTEGER, input_revision TEXT, probe_status TEXT, processor_id TEXT);")
+
         class _MemoryCatalog:
             def __init__(self, connection: sqlite3.Connection) -> None:
                 self.connection = connection

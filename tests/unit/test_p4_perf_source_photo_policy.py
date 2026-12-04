@@ -77,9 +77,9 @@ def test_source_timeline_http_retains_missing_photos_and_excludes_other_source_i
         parameters = {"kind": "source", "source_id": 1, "time_basis": "library"}
         page = await client.get("/api/v1/timeline/assets", params=parameters)
         assert page.status_code == 200, page.text
-        assert [row["asset_id"] for row in page.json()["assets"]] == [3, 1]
+        assert [row["asset_id"] for row in page.json()["assets"]] == [3, 2, 1]
         summary = await client.get("/api/v1/timeline/periods", params=parameters)
         assert summary.status_code == 200, summary.text
-        assert summary.json()["counts"]["effective_total"] == 2
+        assert summary.json()["counts"]["effective_total"] == 3
 
     api_env.scenario(scenario)

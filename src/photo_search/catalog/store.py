@@ -782,7 +782,10 @@ def delete_source(
     # an asset still reachable through another source, so the reference is cleared instead of
     # the row: the fact keeps its asset identity (and any manual knowledge bound to it) and
     # only loses the position it was originally read from, which no longer exists.
-    for table in ("asset_geo_facts", "asset_ocr_text", "faces"):
+    tables = ("asset_geo_facts", "asset_ocr_text", "faces")
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='asset_video_metadata'").fetchone():
+        tables += ("asset_video_metadata",)
+    for table in tables:
         connection.execute(
             f"UPDATE {table} SET location_id = NULL WHERE location_id IN ("
             "SELECT location_id FROM file_locations WHERE source_id = ?)",

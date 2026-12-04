@@ -72,6 +72,7 @@ _REQUEST_OPTIONAL = (
     "person_match",
     "capture_from",
     "capture_to_exclusive",
+    "media_type", "video_codec", "duration_min_ms", "duration_max_ms", "resolution",
     "top_k",
     "page_size",
     "rerank",
@@ -262,6 +263,11 @@ class SearchRequest:
     #: carry, so two spellings of one interval can never split into two sessions.
     capture_from: str | None = None
     capture_to_exclusive: str | None = None
+    media_type: str = "all"
+    video_codec: str = "all"
+    duration_min_ms: int | None = None
+    duration_max_ms: int | None = None
+    resolution: str = "all"
     top_k: int = DEFAULT_TOP_K
     page_size: int = DEFAULT_PAGE_SIZE
     #: P2-06B: ask for the optional rerank of the returned candidates. It is additive and
@@ -364,6 +370,11 @@ class SearchRequest:
             person_match=person_match,
             capture_from=None if capture is None else capture.from_text,
             capture_to_exclusive=None if capture is None else capture.to_text,
+            media_type=_enum(body.get("media_type", "all"), ("all", "photo", "video"), where="media_type"),
+            video_codec=_enum(body.get("video_codec", "all"), ("all", "h264", "hevc"), where="video_codec"),
+            duration_min_ms=_optional_integer(body.get("duration_min_ms"), where="duration_min_ms", minimum=0),
+            duration_max_ms=_optional_integer(body.get("duration_max_ms"), where="duration_max_ms", minimum=0),
+            resolution=_enum(body.get("resolution", "all"), ("all", "sd", "hd", "fhd", "4k"), where="resolution"),
             top_k=_integer(body.get("top_k", DEFAULT_TOP_K), where="top_k", minimum=1, maximum=MAX_TOP_K),
             page_size=_integer(
                 body.get("page_size", DEFAULT_PAGE_SIZE),
@@ -379,6 +390,9 @@ class SearchRequest:
             contract_version=version,
         )
         request.validate_retrieval_mode()
+        if (request.duration_min_ms is not None and request.duration_max_ms is not None
+                and request.duration_min_ms > request.duration_max_ms):
+            raise fail("duration minimum exceeds maximum", field="duration_min_ms")
         return request
 
     def to_envelope(self) -> dict[str, Any]:
@@ -400,6 +414,9 @@ class SearchRequest:
             "person_match": self.person_match,
             "capture_from": self.capture_from,
             "capture_to_exclusive": self.capture_to_exclusive,
+            "media_type": self.media_type, "video_codec": self.video_codec,
+            "duration_min_ms": self.duration_min_ms, "duration_max_ms": self.duration_max_ms,
+            "resolution": self.resolution,
             "top_k": self.top_k,
             "page_size": self.page_size,
             "rerank": bool(self.rerank),
@@ -448,11 +465,15 @@ class SearchHit:
     hit_reason: str
     matched_text: tuple[str, ...] = ()
     semantic_ready: bool = False
+    match_time_ms: int | None = None
+    media_type: str | None = None
+    duration_ms: int | None = None
 
     @classmethod
     def from_envelope(cls, payload: Mapping[str, Any]) -> SearchHit:
         body = _object(payload, where="SearchHit")
-        _closed(body, where="SearchHit", required=_HIT_FIELDS)
+        _closed(body, where="SearchHit", required=_HIT_FIELDS,
+                optional=("match_time_ms", "media_type", "duration_ms"))
         matched_by = _object(body["matched_by"], where="matched_by")
         return cls(
             asset_id=_integer(body["asset_id"], where="asset_id", minimum=1),
@@ -467,10 +488,15 @@ class SearchHit:
             hit_reason=_text(body["hit_reason"], where="hit_reason"),
             matched_text=_text_list(body["matched_text"]),
             semantic_ready=_boolean(body["semantic_ready"], where="semantic_ready"),
+            match_time_ms=(None if body.get("match_time_ms") is None else
+                           _integer(body["match_time_ms"], where="match_time_ms", minimum=0)),
+            media_type=_optional_text(body.get("media_type"), where="media_type"),
+            duration_ms=(None if body.get("duration_ms") is None else
+                         _integer(body["duration_ms"], where="duration_ms", minimum=0)),
         )
 
     def to_envelope(self) -> dict[str, Any]:
-        return {
+        result = {
             "asset_id": int(self.asset_id),
             "rank": int(self.rank),
             "score": None if self.score is None else float(self.score),
@@ -479,6 +505,13 @@ class SearchHit:
             "matched_text": list(self.matched_text),
             "semantic_ready": bool(self.semantic_ready),
         }
+        if self.match_time_ms is not None:
+            result["match_time_ms"] = int(self.match_time_ms)
+        if self.media_type is not None:
+            result["media_type"] = self.media_type
+        if self.duration_ms is not None:
+            result["duration_ms"] = int(self.duration_ms)
+        return result
 
 
 def _text_list(value: Any) -> tuple[str, ...]:

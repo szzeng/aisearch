@@ -22,6 +22,7 @@ Two rules are structural rather than incidental:
 
 from __future__ import annotations
 
+import hashlib
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -272,6 +273,16 @@ def refresh_library(
         [int(value) for value in requested] if requested else [None]
     )
 
+    # Prepare bounded MP4 facts/posters before the semantic selector sees them.
+    video = _video_stage(
+        catalog, scopes=scopes, content_delta=content_delta, full=build or overflow,
+        cancel_check=cancel_check, pause_control=pause_control,
+    )
+    status.set_stage("video", video)
+    stopped = cancelled()
+    if stopped is not None:
+        return stopped
+
     # ------------------------------------------------- B. search projection catch-up
     status.set_state("INDEXING")
     status.set_activity(
@@ -399,6 +410,8 @@ def refresh_library(
         for name, payload in {**semantic_as_stage(semantic), **enrichment}.items()
         if str(payload.get("state")) == STAGE_FAILED
     ]
+    if video["failed_assets"]:
+        failures.append("video")
     if max(int(semantic.get("failed_assets", 0)), int(semantic.get("backlog_failed", 0))) > 0:
         # Content the encoder was handed and refused is reported as a partial failure: the
         # rest of the library is searchable, and the durable failure remains visible.
@@ -435,6 +448,169 @@ def refresh_library(
 def semantic_as_stage(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """One entry so a failed *core* stage is reported with the enrichment failures."""
     return {"semantic": payload}
+
+
+def _video_stage(
+    catalog: Any, *, scopes: Sequence[int | None], content_delta: set[int], full: bool,
+    cancel_check: Callable[[], bool] | None, pause_control: Any | None,
+) -> dict[str, Any]:
+    from photo_search.media.video import VideoProcessCancelled
+    from photo_search.media.video_processing import prepare_asset
+
+    counts = {"READY": 0, "REUSED": 0, "UNSUPPORTED": 0, "NO_POSTER": 0, "FAILED": 0,
+              "RUNTIME_MISSING": 0, "SKIPPED": 0}
+
+    def stopped() -> bool:
+        return bool((cancel_check and cancel_check()) or (pause_control and pause_control.requested()))
+
+    def process(asset_id: int, selected_scopes: Sequence[int | None]) -> bool:
+        while True:
+            if cancel_check and cancel_check():
+                return False
+            if pause_control is not None:
+                pause_control.checkpoint()
+            try:
+                result = prepare_asset(catalog, asset_id, source_ids=selected_scopes, cancelled=stopped)
+            except VideoProcessCancelled:
+                if cancel_check and cancel_check():
+                    return False
+                if pause_control is not None:
+                    pause_control.checkpoint()
+                    continue
+                return False
+            counts[result] += 1
+            return True
+
+    if not full:
+        for asset_id in sorted(content_delta):
+            if not process(asset_id, scopes):
+                return {"state": STAGE_FAILED, "reason": "CANCELLED", "failed_assets": 0, **counts}
+        # A prior failed probe/poster may have no content delta on the next fast
+        # scan. Retry a bounded page of unfinished media without re-decoding ready ones.
+        from photo_search.media.cache import MediaCache
+        from photo_search.media.video import POSTER_PROCESSOR_ID, recorded_capture_time_valid
+        from photo_search.media.video_processing import POSTER_SPEC
+
+        for scope in scopes:
+            source_filter = " AND l.source_id=?" if scope is not None else ""
+            index = "idx_file_locations_present_source_asset" if scope is not None else "idx_file_locations_present_asset"
+            key = f"video_retry_cursor:{scope if scope is not None else 'all'}"
+            saved = catalog.read_one("SELECT value FROM metadata WHERE key=?", (key,))
+            try:
+                cursor = max(0, int(saved["value"])) if saved is not None else 0
+            except (TypeError, ValueError):
+                cursor = 0
+
+            def retry_page(after: int) -> list[Any]:
+                parameters = (() if scope is None else (int(scope),)) + (after, POSTER_PROCESSOR_ID, max(1, BUILD_PAGE_SIZE // 2))
+                return catalog.read_all(
+                    f"SELECT DISTINCT l.asset_id FROM file_locations l INDEXED BY {index} "
+                    "JOIN assets a ON a.asset_id=l.asset_id WHERE l.availability='PRESENT' "
+                    f"{source_filter} AND l.asset_id>? AND LOWER(SUBSTR(l.relative_path,-4))='.mp4' "
+                    "AND NOT EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
+                    "AND v.input_revision=a.sha256 AND v.processor_id=? "
+                    "AND (v.probe_status='UNSUPPORTED' OR (v.probe_status='READY' AND v.poster_time_ms IS NOT NULL))) "
+                    "ORDER BY l.asset_id LIMIT ?", parameters,
+                )
+
+            rows = retry_page(cursor)
+            if not rows and cursor:
+                rows = retry_page(0)
+            last_processed = 0
+            cancelled = False
+            for row in rows:
+                asset_id = int(row["asset_id"])
+                if asset_id not in content_delta and not process(asset_id, [scope]):
+                    cancelled = True
+                    break
+                last_processed = asset_id
+            if last_processed:
+                with catalog.write() as connection:
+                    connection.execute(
+                        "INSERT INTO metadata(key,value) VALUES(?,?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (key, str(last_processed)),
+                    )
+            if cancelled:
+                return {"state": STAGE_FAILED, "reason": "CANCELLED", "failed_assets": 0, **counts}
+
+            # READY facts may outlive a deleted poster cache.
+            # Audit a rotating share of the same page budget, never decode on GET.
+            audit_limit = max(0, BUILD_PAGE_SIZE - len(rows))
+            audit_key = f"video_cache_audit_cursor:{scope if scope is not None else 'all'}"
+            saved = catalog.read_one("SELECT value FROM metadata WHERE key=?", (audit_key,))
+            try:
+                audit_cursor = max(0, int(saved["value"])) if saved is not None else 0
+            except (TypeError, ValueError):
+                audit_cursor = 0
+
+            def audit_page(after: int) -> list[Any]:
+                parameters = (() if scope is None else (int(scope),)) + (after, POSTER_PROCESSOR_ID, audit_limit)
+                return catalog.read_all(
+                    f"SELECT DISTINCT l.asset_id,a.sha256,v.time_source,v.capture_time_raw,"
+                    f"v.capture_time_sort,v.timezone_offset,v.probe_status FROM file_locations l INDEXED BY {index} "
+                    "JOIN assets a ON a.asset_id=l.asset_id "
+                    "JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+                    "WHERE l.availability='PRESENT' "
+                    f"{source_filter} AND l.asset_id>? AND LOWER(SUBSTR(l.relative_path,-4))='.mp4' "
+                    "AND v.processor_id=? AND (v.probe_status='UNSUPPORTED' OR "
+                    "(v.probe_status='READY' AND v.poster_time_ms IS NOT NULL)) "
+                    "ORDER BY l.asset_id LIMIT ?", parameters,
+                )
+
+            audit_rows = audit_page(audit_cursor) if audit_limit else []
+            if not audit_rows and audit_cursor and audit_limit:
+                audit_rows = audit_page(0)
+            cache = MediaCache.open(catalog.data_root) if audit_rows else None
+            last_checked = 0
+            for row in audit_rows:
+                if cancel_check and cancel_check():
+                    cancelled = True
+                    break
+                if pause_control is not None:
+                    pause_control.checkpoint()
+                asset_id = int(row["asset_id"])
+                poster = cache.artifact_path(spec=POSTER_SPEC, sha256=str(row["sha256"]))
+                invalid_time = (row["time_source"] == "VIDEO_CONTAINER" and not recorded_capture_time_valid(
+                    row["capture_time_raw"], row["capture_time_sort"], row["timezone_offset"]))
+                missing_poster = row["probe_status"] == "READY" and not cache.is_published(poster)
+                if (missing_poster or invalid_time) and asset_id not in content_delta:
+                    if not process(asset_id, [scope]):
+                        cancelled = True
+                        break
+                last_checked = asset_id
+            if last_checked:
+                with catalog.write() as connection:
+                    connection.execute(
+                        "INSERT INTO metadata(key,value) VALUES(?,?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (audit_key, str(last_checked)),
+                    )
+            if cancelled:
+                return {"state": STAGE_FAILED, "reason": "CANCELLED", "failed_assets": 0, **counts}
+    else:
+        for scope in scopes:
+            cursor = 0
+            while True:
+                source_filter = " AND l.source_id=?" if scope is not None else ""
+                index = "idx_file_locations_present_source_asset" if scope is not None else "idx_file_locations_present_asset"
+                parameters = (() if scope is None else (int(scope),)) + (cursor, BUILD_PAGE_SIZE)
+                rows = catalog.read_all(
+                    f"SELECT DISTINCT l.asset_id FROM file_locations l INDEXED BY {index} "
+                    "WHERE l.availability='PRESENT' AND l.asset_id IS NOT NULL "
+                    f"{source_filter} AND l.asset_id>? AND LOWER(SUBSTR(l.relative_path,-4))='.mp4' "
+                    "ORDER BY l.asset_id LIMIT ?", parameters,
+                )
+                if not rows:
+                    break
+                for row in rows:
+                    cursor = int(row["asset_id"])
+                    if not process(cursor, [scope]):
+                        return {"state": STAGE_FAILED, "reason": "CANCELLED", "failed_assets": 0, **counts}
+                if len(rows) < BUILD_PAGE_SIZE:
+                    break
+    failed = counts["FAILED"] + counts["RUNTIME_MISSING"] + counts["NO_POSTER"]
+    return {"state": STAGE_FAILED if failed else STAGE_OK, "failed_assets": failed, **counts}
 
 
 # ------------------------------------------------------------------------------- scanning
@@ -1427,7 +1603,11 @@ def _content_report(
             "NOT EXISTS (SELECT 1 FROM index_entries AS e "
             "JOIN artifacts AS ar ON ar.artifact_id = e.artifact_id "
             "WHERE e.asset_id = a.asset_id AND e.space_id = ? AND e.state = 'CONFIRMED' "
-            "AND ar.input_revision = a.sha256) AS missing, "
+            "AND ar.input_revision = a.sha256 AND (NOT EXISTS "
+            "(SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id AND v.input_revision=a.sha256) "
+            "OR EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
+            "AND v.input_revision=a.sha256 AND v.probe_status='READY' "
+            "AND ar.artifact_revision='embedding.v1:' || v.processor_id))) AS missing, "
             "EXISTS (SELECT 1 FROM jobs AS j WHERE j.subject_type = 'asset' "
             "AND j.subject_id = CAST(a.asset_id AS TEXT) AND j.processor_id = ? "
             "AND j.task_type = ? AND j.input_revision = a.sha256 "
@@ -1461,8 +1641,9 @@ def _eligible_content(
     labels: dict[str, int] = {}
     for asset_id in asset_ids:
         row = catalog.read_one(
-            "SELECT l.relative_path, s.root_path FROM file_locations AS l "
+            "SELECT l.relative_path, s.root_path, a.sha256 FROM file_locations AS l "
             "JOIN source_roots AS s ON s.source_id = l.source_id "
+            "JOIN assets AS a ON a.asset_id=l.asset_id "
             "WHERE l.asset_id = ? AND l.availability = 'PRESENT' "
             "ORDER BY l.location_id LIMIT 1",
             (int(asset_id),),
@@ -1471,7 +1652,11 @@ def _eligible_content(
             labels["NO_PRESENT_LOCATION"] = labels.get("NO_PRESENT_LOCATION", 0) + 1
             continue
         path = Path(str(row["root_path"])) / str(row["relative_path"])
-        is_image, label = semantic.image_eligibility(path)
+        if path.suffix.casefold() == ".mp4":
+            is_image = semantic._video_poster(catalog, int(asset_id), str(row["sha256"])) is not None
+            label = "VIDEO_POSTER"
+        else:
+            is_image, label = semantic.image_eligibility(path)
         if is_image:
             eligible.append(int(asset_id))
         else:
@@ -1569,7 +1754,11 @@ def _enrichment_stages(
         "taken_time": lambda: _taken_time_stage(catalog, content | location),
         "gps": lambda: _gps_stage(catalog, content),
         "cn_admin": lambda: _cn_admin_stage(catalog, service.data_root, mode, cancel_check),
-        "place_resolver": lambda: _resolver_stage(catalog, service.data_root, content),
+        "place_resolver": lambda: _resolver_stage(
+            catalog, service.data_root,
+            content | _video_resolver_backlog(catalog, scopes=scopes, limit=max(0, ENRICH_LIMIT - len(content))),
+            stop_check=pause_aware_cancel,
+        ),
         "face": lambda: _face_stage(
             catalog, service.data_root, content, source_detail=face_profile == "source_detail",
             engine_cache=face_cache, source_ids=scopes,
@@ -1996,11 +2185,31 @@ def _registered_cr2_format_failures(
     return result
 
 
+def _photo_enrichment_ids(catalog: Any, assets: set[int]) -> set[int]:
+    from photo_search.catalog.video import photo_asset_sql
+
+    found: set[int] = set()
+    ids = sorted(assets)
+    policy, parameters = photo_asset_sql(require_location=True)
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        marks = ",".join("?" for _ in batch)
+        rows = catalog.read_all(
+            f"SELECT a.asset_id FROM assets a WHERE a.asset_id IN ({marks}) AND {policy} "
+            "AND NOT EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
+            "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED'))",
+            (*batch, *parameters),
+        )
+        found.update(int(row["asset_id"]) for row in rows)
+    return found
+
+
 def _taken_time_stage(
     catalog: Any, assets: set[int], *, stop_check: Callable[[], bool] | None = None
 ) -> dict[str, Any]:
     from photo_search.taken_time import service as taken_time_service
 
+    assets = _photo_enrichment_ids(catalog, assets)
     if not assets:
         return {"state": STAGE_SKIPPED_NO_TARGETS, "targets": 0, "queued": 0, "new_jobs": 0}
     targets = taken_time_service.taken_time_targets(catalog, asset_ids=sorted(assets))
@@ -2027,6 +2236,7 @@ def _gps_stage(
     from photo_search.geo import extract as geo_extract
     from photo_search.taken_time.service import PYTHON_PROVIDER, python_runtime_capability
 
+    assets = _photo_enrichment_ids(catalog, assets)
     if not assets:
         return {"state": STAGE_SKIPPED_NO_TARGETS, "targets": 0, "new_jobs": 0, "steps": 0}
     spec = geo_extract.gps_processor_spec()
@@ -2072,6 +2282,72 @@ def _cn_admin_stage(catalog: Any, data_root: Any, mode: str, cancel_check: Any) 
     return {"state": STAGE_OK, **result}
 
 
+def _video_resolver_backlog(catalog: Any, *, scopes: Sequence[int | None], limit: int) -> set[int]:
+    """Bounded durable discovery of video GPS facts lacking an active-dataset result."""
+    if limit <= 0:
+        return set()
+    active_dataset = catalog.read_one("SELECT dataset_id FROM active_geo_dataset WHERE singleton=1")
+    if active_dataset is None or active_dataset["dataset_id"] is None:
+        return set()
+    found: set[int] = set()
+    ordered_scopes = sorted(set(scopes), key=lambda item: (-1 if item is None else int(item)))
+    if len(ordered_scopes) > 1:
+        scope_key = ",".join("all" if scope is None else str(int(scope)) for scope in ordered_scopes)
+        key = "video_place_source_offset:" + hashlib.sha256(scope_key.encode("ascii")).hexdigest()
+        saved = catalog.read_one("SELECT value FROM metadata WHERE key=?", (key,))
+        try:
+            start = int(saved["value"]) % len(ordered_scopes) if saved is not None else 0
+        except (TypeError, ValueError):
+            start = 0
+        ordered_scopes = ordered_scopes[start:] + ordered_scopes[:start]
+        with catalog.write() as connection:
+            connection.execute(
+                "INSERT INTO metadata(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, str((start + 1) % len(ordered_scopes))),
+            )
+    for scope_index, scope in enumerate(ordered_scopes):
+        if len(found) >= limit:
+            break
+        per_scope_limit = max(1, (limit - len(found)) // (len(ordered_scopes) - scope_index))
+        source_filter = " AND l.source_id=?" if scope is not None else ""
+        index = "idx_file_locations_present_source_asset" if scope is not None else "idx_file_locations_present_asset"
+        key = f"video_place_retry_cursor:{scope if scope is not None else 'all'}"
+        saved = catalog.read_one("SELECT value FROM metadata WHERE key=?", (key,))
+        try:
+            cursor = max(0, int(saved["value"])) if saved is not None else 0
+        except (TypeError, ValueError):
+            cursor = 0
+
+        def page(after: int) -> list[Any]:
+            parameters = (() if scope is None else (int(scope),)) + (after, per_scope_limit)
+            return catalog.read_all(
+                f"SELECT DISTINCT l.asset_id FROM file_locations l INDEXED BY {index} "
+                "JOIN assets a ON a.asset_id=l.asset_id "
+                "JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+                "WHERE l.availability='PRESENT' "
+                f"{source_filter} AND l.asset_id>? AND LOWER(SUBSTR(l.relative_path,-4))='.mp4' "
+                "AND v.probe_status IN ('READY','UNSUPPORTED') AND v.geo_status='VALID' "
+                "AND NOT EXISTS (SELECT 1 FROM place_resolutions pr WHERE pr.asset_id=v.asset_id "
+                "AND pr.geo_fact_id=v.geo_fact_id AND pr.input_revision=v.input_revision "
+                "AND pr.dataset_id=(SELECT dataset_id FROM active_geo_dataset WHERE singleton=1)) "
+                "ORDER BY l.asset_id LIMIT ?", parameters,
+            )
+
+        rows = page(cursor)
+        if not rows and cursor:
+            rows = page(0)
+        if rows:
+            found.update(int(row["asset_id"]) for row in rows)
+            with catalog.write() as connection:
+                connection.execute(
+                    "INSERT INTO metadata(key,value) VALUES(?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, str(int(rows[-1]["asset_id"]))),
+                )
+    return found
+
+
 def _resolver_stage(
     catalog: Any, data_root: Any, assets: set[int], *, stop_check: Callable[[], bool] | None = None
 ) -> dict[str, Any]:
@@ -2081,7 +2357,7 @@ def _resolver_stage(
     if not assets:
         return {"state": STAGE_SKIPPED_NO_TARGETS, "targets": 0, "new_jobs": 0, "steps": 0}
     try:
-        resolver_module.load_active_content(catalog.connection, data_root=data_root)
+        active_content = resolver_module.load_active_content(catalog.connection, data_root=data_root)
     except CatalogError as error:
         return {
             "state": STAGE_SKIPPED,
@@ -2092,11 +2368,34 @@ def _resolver_stage(
         }
     spec = resolver_module.resolver_processor_spec()
     now_ms = catalog.now_ms()
+    targets = _assets_with_hash(catalog, sorted(assets)[:ENRICH_LIMIT])
+    for target in targets:
+        fact = catalog.read_one(
+            "SELECT geo_fact_id FROM asset_media_geo_facts WHERE asset_id=? "
+            "AND input_revision=? AND source='VIDEO_CONTAINER_GPS'",
+            (int(target["asset_id"]), str(target["input_revision"])),
+        )
+        if fact is not None:
+            target["input_revision"] = f"{target['input_revision']}:{fact['geo_fact_id']}:{active_content.dataset_id}"
+    created = _enqueue_assets(catalog, targets, spec=spec, now_ms=catalog.now_ms())
+    # A video job may have failed because the active dataset changed before it ran.
+    # Reuse only that exact stale logical job if the same dataset becomes active again.
+    from photo_search.catalog.errors import STALE_INPUT_REVISION
+    with catalog.write() as connection:
+        for target in targets:
+            if ":" not in str(target["input_revision"]):
+                continue
+            connection.execute(
+                "UPDATE jobs SET state='QUEUED',attempts=0,progress=0,run_after=?,updated_at=?, "
+                "last_error_code=NULL,last_error_message=NULL,blocking_reason=NULL "
+                "WHERE subject_type='asset' AND subject_id=? AND input_revision=? "
+                "AND task_type=? AND processor_id=? AND state='FAILED' AND last_error_code=?",
+                (int(now_ms), int(now_ms), str(target["asset_id"]), str(target["input_revision"]),
+                 str(spec.task_type), str(spec.processor_id), STALE_INPUT_REVISION),
+            )
     scheduler = _python_scheduler(
         catalog, spec, now_ms=now_ms, capability=python_runtime_capability, provider=PYTHON_PROVIDER
     )
-    targets = _assets_with_hash(catalog, sorted(assets)[:ENRICH_LIMIT])
-    created = _enqueue_assets(catalog, targets, spec=spec, now_ms=catalog.now_ms())
     steps = _drain(
         scheduler,
         resolver_module.resolver_executor(catalog, data_root=data_root, clock=catalog.now_ms),
@@ -2119,6 +2418,7 @@ def _face_stage(
     from photo_search.face import weights as face_weights
 
     fresh_assets = sorted({int(asset_id) for asset_id in assets})[:ENRICH_LIMIT]
+    fresh_assets = sorted(_photo_enrichment_ids(catalog, set(fresh_assets)))
     assets = set(fresh_assets)
     task_type = (
         face_contract.FACE_DETAIL_AUTO_TASK_TYPE
@@ -2136,6 +2436,7 @@ def _face_stage(
                 limit=pending_limit,
             )
         )
+        assets = _photo_enrichment_ids(catalog, assets)
     if not assets:
         return {"state": STAGE_SKIPPED_NO_TARGETS, "targets": 0, "steps": 0}
     try:
@@ -2375,6 +2676,7 @@ def _ocr_stage(
     from photo_search.ocr import service as ocr_service
     from photo_search.ocr import weights as ocr_weights
 
+    assets = _photo_enrichment_ids(catalog, assets)
     if not assets:
         return {"state": STAGE_SKIPPED_NO_TARGETS, "targets": 0, "steps": 0}
     if cancel_check is not None and cancel_check():

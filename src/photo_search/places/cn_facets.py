@@ -80,7 +80,7 @@ def members_sql(kind: str, *, key: str | None = None) -> tuple[str, tuple[Any, .
           FROM cn_admin_resolutions r JOIN active_geo_dataset active
             ON active.singleton=1 AND active.dataset_id=r.dataset_id
           JOIN assets a ON a.asset_id=r.asset_id AND a.sha256=r.input_revision AND a.state='ACTIVE'
-          JOIN asset_geo_facts gf ON gf.asset_id=r.asset_id AND gf.geo_fact_id=r.geo_fact_id
+          JOIN asset_media_geo_facts gf ON gf.asset_id=r.asset_id AND gf.geo_fact_id=r.geo_fact_id
             AND gf.input_revision=r.input_revision AND gf.status='VALID'
             AND gf.datum_status IN ('WGS84','ASSUMED_WGS84')
          WHERE r.processor_id='{PROCESSOR}' {restrict}
@@ -286,7 +286,7 @@ def asset_projection(catalog: Any, asset_id: int) -> dict[str, Any]:
             matched = catalog.read_one(
                 "SELECT r.reason FROM cn_admin_resolutions r "
                 "JOIN active_geo_dataset active ON active.singleton=1 AND active.dataset_id=r.dataset_id "
-                "JOIN asset_geo_facts gf ON gf.asset_id=r.asset_id AND gf.geo_fact_id=r.geo_fact_id "
+                "JOIN asset_media_geo_facts gf ON gf.asset_id=r.asset_id AND gf.geo_fact_id=r.geo_fact_id "
                 "AND gf.input_revision=r.input_revision WHERE r.asset_id=? AND r.processor_id=?",
                 (asset_id, PROCESSOR),
             )
@@ -304,7 +304,7 @@ def asset_projection(catalog: Any, asset_id: int) -> dict[str, Any]:
             "SELECT r.reason FROM cn_admin_resolutions r "
             "JOIN active_geo_dataset active ON active.singleton=1 AND active.dataset_id=r.dataset_id "
             "JOIN assets a ON a.asset_id=r.asset_id AND a.sha256=r.input_revision AND a.state='ACTIVE' "
-            "JOIN asset_geo_facts gf ON gf.asset_id=r.asset_id AND gf.geo_fact_id=r.geo_fact_id "
+            "JOIN asset_media_geo_facts gf ON gf.asset_id=r.asset_id AND gf.geo_fact_id=r.geo_fact_id "
             "AND gf.input_revision=r.input_revision AND gf.status='VALID' "
             "AND gf.datum_status IN ('WGS84','ASSUMED_WGS84') "
             "WHERE r.asset_id=? AND r.processor_id=? "
@@ -361,7 +361,7 @@ def inputs(
         )
     rows = catalog.read_all(
         """SELECT gf.*,r.asset_id AS already_resolved
-        FROM asset_geo_facts gf JOIN assets a ON a.asset_id=gf.asset_id AND a.sha256=gf.input_revision
+        FROM asset_media_geo_facts gf JOIN assets a ON a.asset_id=gf.asset_id AND a.sha256=gf.input_revision
         LEFT JOIN cn_admin_resolutions r ON r.asset_id=gf.asset_id AND r.dataset_id=?
             AND r.geo_fact_id=gf.geo_fact_id AND r.input_revision=gf.input_revision AND r.processor_id=?
         WHERE gf.asset_id>? AND gf.asset_id<=? AND gf.status='VALID'
@@ -406,7 +406,7 @@ def publish(
         }
         for row, result in results:
             fact = connection.execute(
-                "SELECT gf.geo_fact_id,gf.input_revision FROM asset_geo_facts gf JOIN assets a ON a.asset_id=gf.asset_id AND a.sha256=gf.input_revision WHERE gf.asset_id=? AND gf.status='VALID' AND gf.datum_status IN ('WGS84','ASSUMED_WGS84')",
+                "SELECT gf.geo_fact_id,gf.input_revision FROM asset_media_geo_facts gf JOIN assets a ON a.asset_id=gf.asset_id AND a.sha256=gf.input_revision WHERE gf.asset_id=? AND gf.status='VALID' AND gf.datum_status IN ('WGS84','ASSUMED_WGS84')",
                 (row["asset_id"],),
             ).fetchone()
             if fact is None or tuple(fact) != (row["geo_fact_id"], row["input_revision"]):
@@ -480,7 +480,7 @@ def update_auto(catalog: Any, content: Any, *, limit: int, cancel_check: Any = N
             out = publish(catalog, content, run, rows, calculate(content, rows))
         else:
             rows = [dict(row) for row in catalog.read_all(
-                """SELECT gf.*, NULL AS already_resolved FROM asset_geo_facts gf NOT INDEXED
+                """SELECT gf.*, NULL AS already_resolved FROM asset_media_geo_facts gf
                 JOIN assets a ON a.asset_id=gf.asset_id AND a.sha256=gf.input_revision
                 WHERE gf.asset_id>? AND gf.status='VALID'
                   AND gf.datum_status IN ('WGS84','ASSUMED_WGS84')

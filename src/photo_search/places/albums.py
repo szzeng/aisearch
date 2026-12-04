@@ -13,7 +13,7 @@ from typing import Any
 from photo_search.api.errors import ApiError
 from photo_search.catalog import schema as schema_module
 from photo_search.catalog.errors import CATALOG_FILTER_REVISION_STALE, INVALID_CURSOR
-from photo_search.catalog.video import photo_asset_sql
+from photo_search.catalog.video import media_asset_sql
 from photo_search.geo import dataset as dataset_module
 from photo_search.places import cn_facets
 from photo_search.places import datasets as datasets_module
@@ -58,7 +58,7 @@ def _index(catalog: Any, data_root: Any) -> tuple[dict[str, Any], str | None, st
 def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True) -> tuple[list[dict[str, Any]], str | None]:
     province_index, package_revision, provider, package_available = _index(catalog, data_root)
     city_regions = province_index.get("city_to_admin1", {})
-    photo_sql, photo_parameters = photo_asset_sql()
+    photo_sql, photo_parameters = media_asset_sql()
     rows = catalog.read_all(
         f"""SELECT a.asset_id, a.sha256, a.byte_size, a.created_at,
                   CASE WHEN ap.mode = 'MANUAL_ASSIGNED' THEN ap.place_id
@@ -74,7 +74,7 @@ def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True) -> tu
              FROM assets a
              LEFT JOIN asset_place_assignments ap ON ap.asset_id = a.asset_id AND ap.record_state = 'ACTIVE'
              LEFT JOIN places p ON p.place_id = ap.place_id
-             LEFT JOIN asset_geo_facts gf ON gf.asset_id = a.asset_id
+             LEFT JOIN asset_media_geo_facts gf ON gf.asset_id = a.asset_id
              LEFT JOIN active_geo_dataset active ON active.singleton = 1
              LEFT JOIN place_resolutions pr ON pr.resolution_id = (
                  SELECT pr2.resolution_id FROM place_resolutions pr2

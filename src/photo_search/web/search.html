@@ -8,13 +8,13 @@
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/web/styles.css?v=p4-ui2-overall-ux-polish-7" />
     <link rel="stylesheet" href="/web/search.css?v=p4-ui2-search-header-2" />
-    <link rel="stylesheet" href="/web/photo-info.css?v=p4-viewer-nav-a-6" />
+    <link rel="stylesheet" href="/web/photo-info.css?v=p4-video-media-a-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
     <script src="/web/favorites-ui.js?v=p4-map-memory-guard-a-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-viewer-nav-a-6" defer></script>
+    <script src="/web/photo-info.js?v=p4-video-media-a-3" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
-    <script src="/web/search.js?v=p4-viewer-nav-a-6" defer></script>
+    <script src="/web/search.js?v=p4-video-media-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
   <body class="app-shell search-page">
@@ -96,6 +96,11 @@
           <details class="advanced-search-filter wide">
             <summary>高级筛选 · 来源、日期、人物、地点</summary>
             <div class="advanced-filter-grid">
+              <p><label for="query-media-type">媒体</label><select id="query-media-type"><option value="all">全部</option><option value="photo">照片</option><option value="video">视频</option></select></p>
+              <p><label for="query-video-codec">视频编码</label><select id="query-video-codec"><option value="all">不限</option><option value="h264">H.264</option><option value="hevc">H.265</option></select></p>
+              <p><label for="query-duration-min">最短时长（秒）</label><input id="query-duration-min" type="number" min="0" step="1" /></p>
+              <p><label for="query-duration-max">最长时长（秒）</label><input id="query-duration-max" type="number" min="0" step="1" /></p>
+              <p><label for="query-resolution">分辨率</label><select id="query-resolution"><option value="all">不限</option><option value="sd">低于高清</option><option value="hd">高清</option><option value="fhd">全高清</option><option value="4k">4K 及以上</option></select></p>
               <p>
                 <label for="query-source">来源</label>
                 <select id="query-source">

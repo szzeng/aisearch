@@ -108,7 +108,7 @@ def place_filter_summary(
 def geo_fact_view(connection: sqlite3.Connection, asset_id: int) -> dict[str, Any] | None:
     """The frozen ``GeoFact`` projection, exact coordinates included (detail endpoint)."""
     row = connection.execute(
-        "SELECT * FROM asset_geo_facts WHERE asset_id = ?", (int(asset_id),)
+        "SELECT * FROM asset_media_geo_facts WHERE asset_id = ?", (int(asset_id),)
     ).fetchone()
     if row is None:
         return None
@@ -145,7 +145,7 @@ def geo_fact_view(connection: sqlite3.Connection, asset_id: int) -> dict[str, An
 def gps_state(connection: sqlite3.Connection, asset_id: int) -> str:
     """Coarse, non-coordinate GPS state for a general-purpose asset response."""
     row = connection.execute(
-        "SELECT status FROM asset_geo_facts WHERE asset_id = ?", (int(asset_id),)
+        "SELECT status FROM asset_media_geo_facts WHERE asset_id = ?", (int(asset_id),)
     ).fetchone()
     return "NOT_EXTRACTED" if row is None else str(row["status"])
 
@@ -234,11 +234,11 @@ def coverage(connection: sqlite3.Connection) -> dict[str, Any]:
     return {
         "contract_version": CONTRACT_VERSION,
         "assets_total": assets_total,
-        "gps_extracted": scalar("SELECT COUNT(*) FROM asset_geo_facts"),
-        "gps_valid": scalar("SELECT COUNT(*) FROM asset_geo_facts WHERE status = 'VALID'"),
-        "gps_absent": scalar("SELECT COUNT(*) FROM asset_geo_facts WHERE status = 'ABSENT'"),
+        "gps_extracted": scalar("SELECT COUNT(*) FROM asset_media_geo_facts"),
+        "gps_valid": scalar("SELECT COUNT(*) FROM asset_media_geo_facts WHERE status = 'VALID'"),
+        "gps_absent": scalar("SELECT COUNT(*) FROM asset_media_geo_facts WHERE status = 'ABSENT'"),
         "gps_invalid": scalar(
-            "SELECT COUNT(*) FROM asset_geo_facts WHERE status IN ('INVALID', 'UNSUPPORTED_CRS')"
+            "SELECT COUNT(*) FROM asset_media_geo_facts WHERE status IN ('INVALID', 'UNSUPPORTED_CRS')"
         ),
         # A resolver exists in this build; it is only *available* when a validated package is
         # the active one, and that is exactly what these counters report.

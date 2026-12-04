@@ -11,7 +11,7 @@ from typing import Any
 from photo_search.api.errors import FAVORITES_REVISION_STALE, ApiError
 from photo_search.api.queries import locations_by_asset, summarize_asset
 from photo_search.catalog.errors import ASSET_NOT_FOUND, CATALOG_UNREADABLE, CatalogError
-from photo_search.catalog.video import photo_asset_sql
+from photo_search.catalog.video import media_asset_sql
 
 CURSOR_PREFIX = "fav1"
 DEFAULT_LIMIT = 50
@@ -62,7 +62,11 @@ def _decode_cursor(cursor: str | None) -> tuple[str, tuple[int, ...], int, int] 
     return order, position, revision, catalog_revision
 
 
-_TRUSTED_CAPTURE_SQL = "(m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') AND m.taken_at_sort IS NOT NULL)"
+_TRUSTED_CAPTURE_SQL = (
+    "((CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END) "
+    "IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') AND "
+    "(CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END) IS NOT NULL)"
+)
 
 
 def _capture_known_query(
@@ -73,7 +77,24 @@ def _capture_known_query(
     limit: int,
     after: tuple[int, int] | None,
 ) -> tuple[str, tuple[Any, ...]]:
+    if source == "VIDEO_CONTAINER":
+        conditions = ["v.time_source=?", "v.capture_time_sort IS NOT NULL", "v.input_revision=a.sha256",
+                      "v.probe_status IN ('READY','UNSUPPORTED')", "a.state='ACTIVE'", photo_sql]
+        params: list[Any] = [source, *photo_params]
+        if after is not None:
+            conditions.append("(v.capture_time_sort,v.asset_id) < (?,?)")
+            params.extend(after)
+        sql = ("SELECT f.asset_id,f.added_at_ms,a.sha256,a.byte_size,a.created_at,"
+               "v.capture_time_sort AS capture_sort "
+               "FROM asset_video_metadata AS v INDEXED BY idx_video_capture "
+               "CROSS JOIN asset_favorites AS f ON f.asset_id=v.asset_id "
+               "CROSS JOIN assets AS a ON a.asset_id=f.asset_id WHERE "
+               + " AND ".join(conditions)
+               + " ORDER BY v.capture_time_sort DESC,v.asset_id DESC LIMIT ?")
+        return sql, (*params, limit)
     conditions = [
+        "NOT EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
+        "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED'))",
         "m.time_source=?",
         "m.taken_at_sort IS NOT NULL",
         "a.state='ACTIVE'",
@@ -115,7 +136,9 @@ def _capture_unknown_query(
         "SELECT f.asset_id,f.added_at_ms,a.sha256,a.byte_size,a.created_at,"
         "NULL AS capture_sort FROM asset_favorites AS f NOT INDEXED "
         "CROSS JOIN assets AS a ON a.asset_id=f.asset_id "
-        "LEFT JOIN asset_metadata AS m ON m.asset_id=f.asset_id WHERE "
+        "LEFT JOIN asset_metadata AS m ON m.asset_id=f.asset_id "
+        "LEFT JOIN asset_video_metadata AS v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+        "AND v.probe_status IN ('READY','UNSUPPORTED') WHERE "
         + " AND ".join(conditions)
         + " ORDER BY f.asset_id DESC LIMIT ?"
     )
@@ -136,7 +159,7 @@ def _capture_favorite_rows(
     if known_cursor:
         after = None if position is None else (position[1], position[2])
         streams = []
-        for source in ("EXIF_ORIGINAL", "EXIF_DIGITIZED"):
+        for source in ("EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER"):
             sql, params = _capture_known_query(
                 source,
                 photo_sql=photo_sql,
@@ -180,7 +203,7 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
         if position is not None and (position[0] != order or position[2] != revision
                                      or (order == "capture_desc" and position[3] != catalog_revision)):
             raise ApiError(FAVORITES_REVISION_STALE, "收藏或排序依据已变化，请刷新后从第一页重新读取。", status=409)
-        photo_sql, photo_params = photo_asset_sql(asset_alias="a")
+        photo_sql, photo_params = media_asset_sql(asset_alias="a")
         conditions = ["a.state='ACTIVE'", photo_sql]
         params: list[Any] = list(photo_params)
         if order == "recent":
@@ -208,6 +231,14 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
         page = rows[:page_limit]
         ids = [int(row["asset_id"]) for row in page]
         locations = locations_by_asset(catalog, ids)
+        videos = {}
+        if ids:
+            marks = ",".join("?" for _ in ids)
+            videos = {int(row["asset_id"]): row for row in connection.execute(
+                "SELECT v.asset_id,v.duration_ms,v.poster_time_ms,v.processor_id FROM asset_video_metadata v "
+                "JOIN assets a ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
+                f"WHERE v.asset_id IN ({marks})", ids
+            )}
         assets = []
         for row in page:
             item = summarize_asset(
@@ -217,6 +248,7 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
                 byte_size=int(row["byte_size"]),
                 created_at=int(row["created_at"]),
                 locations=locations.get(int(row["asset_id"]), []),
+                video=videos.get(int(row["asset_id"])),
             )
             item["favorited_at_ms"] = int(row["added_at_ms"])
             assets.append(item)
@@ -254,14 +286,14 @@ def set_favorite(catalog: Any, asset_id: int, *, favorite: bool) -> dict[str, An
     asset_id = int(asset_id)
     if asset_id < 1:
         raise CatalogError(ASSET_NOT_FOUND, "asset not found")
-    photo_sql, photo_params = photo_asset_sql(asset_alias="a")
+    photo_sql, photo_params = media_asset_sql(asset_alias="a")
     with catalog.write() as connection:
         asset = connection.execute(
             f"SELECT a.asset_id FROM assets AS a WHERE a.asset_id=? AND a.state='ACTIVE' AND {photo_sql}",
             (asset_id, *photo_params),
         ).fetchone()
         if asset is None:
-            raise CatalogError(ASSET_NOT_FOUND, "active photo asset not found")
+            raise CatalogError(ASSET_NOT_FOUND, "active media asset not found")
         existing = connection.execute("SELECT 1 FROM asset_favorites WHERE asset_id=?", (asset_id,)).fetchone()
         changed = bool(favorite) != (existing is not None)
         if changed:
@@ -283,7 +315,7 @@ def set_favorites_batch(catalog: Any, asset_ids: list[int], *, favorite: bool) -
     ids = [int(value) for value in asset_ids]
     if not 1 <= len(ids) <= 500 or any(value <= 0 for value in ids) or len(set(ids)) != len(ids):
         raise ApiError("VALIDATION_ERROR", "asset_ids must contain 1 to 500 distinct positive integers", status=422)
-    photo_sql, photo_params = photo_asset_sql(asset_alias="a")
+    photo_sql, photo_params = media_asset_sql(asset_alias="a")
     placeholders = ",".join("?" for _ in ids)
     with catalog.write() as connection:
         rows = connection.execute(
@@ -293,7 +325,7 @@ def set_favorites_batch(catalog: Any, asset_ids: list[int], *, favorite: bool) -
         eligible = {int(row[0]) for row in rows}
         if eligible != set(ids):
             missing = [value for value in ids if value not in eligible]
-            raise ApiError("INVALID_BATCH_ASSET", "批量收藏包含不存在、非图片或非活动资产；没有执行任何更改。",
+            raise ApiError("INVALID_BATCH_ASSET", "批量收藏包含不存在、非媒体或非活动资产；没有执行任何更改。",
                            status=422, details={"asset_ids": missing})
         existing_rows = connection.execute(
             f"SELECT asset_id FROM asset_favorites WHERE asset_id IN ({placeholders})", ids

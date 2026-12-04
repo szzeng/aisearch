@@ -1683,6 +1683,13 @@ def test_retention_cleanup_waits_for_vectors_then_removes_machine_rows(api_env) 
             "INSERT INTO asset_metadata(asset_id,time_source,time_confidence) "
             "VALUES(905,'FILE_MTIME','LOW')"
         )
+        connection.execute(
+            "INSERT INTO asset_geo_baidu_coordinates(asset_id,geo_fact_id,input_revision,fact_revision,"
+            "latitude,longitude,datum,processor_version,updated_at) "
+            "VALUES(905,'synthetic-gps',?,1,30,120,'BAIDU_JSAPI_UNVERIFIED','test@1',1)",
+            (f"{905:064x}",),
+        )
+        baidu_revision = connection.execute("SELECT revision FROM baidu_coordinate_revision").fetchone()[0]
         location_id = int(connection.execute(
             "SELECT location_id FROM file_locations WHERE asset_id=905"
         ).fetchone()[0])
@@ -1739,6 +1746,8 @@ def test_retention_cleanup_waits_for_vectors_then_removes_machine_rows(api_env) 
         assert connection.execute("SELECT 1 FROM assets WHERE asset_id=905").fetchone() is None
         assert connection.execute("SELECT 1 FROM file_locations WHERE asset_id=905").fetchone() is None
         assert connection.execute("SELECT 1 FROM asset_metadata WHERE asset_id=905").fetchone() is None
+        assert connection.execute("SELECT 1 FROM asset_geo_baidu_coordinates WHERE asset_id=905").fetchone() is None
+        assert connection.execute("SELECT revision FROM baidu_coordinate_revision").fetchone()[0] == baidu_revision + 1
         assert connection.execute("SELECT 1 FROM faces WHERE asset_id=905").fetchone() is None
         assert connection.execute("SELECT 1 FROM face_person_links WHERE face_id=?", (face_id,)).fetchone() is None
         assert connection.execute("SELECT 1 FROM face_embeddings WHERE face_id=?", (face_id,)).fetchone() is None

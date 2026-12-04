@@ -134,6 +134,11 @@ def test_global_merge_matches_complete_oracle_with_ties(
         "INSERT INTO index_entries VALUES (?, 'synthetic', 'space', 'CONFIRMED')", [(i,) for i in ids]
     )
 
+    connection.executescript("ALTER TABLE assets ADD COLUMN sha256 TEXT;"
+        "ALTER TABLE index_entries ADD COLUMN artifact_id TEXT;"
+        "CREATE TABLE artifacts(artifact_id TEXT, artifact_revision TEXT);"
+        "CREATE TABLE asset_video_metadata(asset_id INTEGER, input_revision TEXT, probe_status TEXT, processor_id TEXT);")
+
     class Catalog:
         def __init__(self) -> None:
             self.connection = connection

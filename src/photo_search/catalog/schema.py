@@ -88,7 +88,8 @@ from photo_search.catalog.errors import SCHEMA_INCONSISTENT, CatalogError
 # a nullable smart-cache policy identity so pre-policy COMBINED snapshots can be refused;
 # 0044 preserves the explicitly authorized cleanup scope across restarts.
 # 0045 isolates unverified Baidu coordinate candidates from authoritative GPS.
-SUPPORTED_SCHEMA_VERSION = 45
+# 0046 adds independent video facts and read-only combined media views.
+SUPPORTED_SCHEMA_VERSION = 46
 SCHEMA_VERSION_KEY = "schema_version"
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

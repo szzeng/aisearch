@@ -494,6 +494,8 @@ def test_asset_paging_is_complete_ordered_and_bounded(api_env) -> None:
         "availability",
         "thumbnail_ready",
         "preview_ready",
+        "media_type",
+        "duration_ms",
         "current_location",
     }
     assert row["availability"] == "present"

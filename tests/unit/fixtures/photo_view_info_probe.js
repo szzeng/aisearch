@@ -20,6 +20,8 @@ class Element {
   getBoundingClientRect() { return {left:0,top:0,width:this.clientWidth||800,height:this.clientHeight||600}; }
   click() { if (!this.disabled) this.fire("click"); }
   focus() { this.focused=true; } select() { this.selected=true; }
+  pause() { this.pauseCount=(this.pauseCount||0)+1; } load() { this.loadCount=(this.loadCount||0)+1; }
+  canPlayType() { return "probably"; }
   remove() { if(this.parentNode){const a=this.parentNode.children;a.splice(a.indexOf(this),1);this.parentNode=null;} }
   get isConnected() { let n=this; while(n.parentNode)n=n.parentNode; return n===document.body || n===document.head; }
   showModal() { this.open=true; }
@@ -63,7 +65,11 @@ const context={document,window,setTimeout:()=>0,BMap,BMAP_NORMAL_MAP:"normal",BM
     if(id===901) return new Promise(resolve=>{releaseOcr=()=>resolve(ok({status:"available",text:"late OCR leak",truncated:false}));});
     return ok(id===101?{status:"available",text:"发票 1280 元\n<script>alert(1)</script>",truncated:false}:{status:"none",text:"",truncated:false});
   }
-  if(/^\/api\/v1\/assets\/\d+$/.test(url)) return ok(detail(Number(url.split("/").pop())));
+  if(/^\/api\/v1\/assets\/\d+$/.test(url)) {
+    const id=Number(url.split("/").pop()), result=detail(id);
+    if(id===9000){result.media_type="video";result.video={video_codec:"h264",duration_ms:4000,width:320,height:180,fps_num:10,fps_den:1};}
+    return ok(result);
+  }
   if(url.includes("/sources/1")) return ok({root_path:"D:\\相册\\旅行"});
   if(url.includes("/sources/2")) return ok({root_path:"\\\\server\\share\\archive"});
   if(url.includes("/sources/3")) return ok({root_path:"D:\\"});
@@ -97,6 +103,39 @@ window.AISEARCH_MAP_CONFIG={buildStyle:()=>({})};
 vm.createContext(context); vm.runInContext(fs.readFileSync("src/photo_search/web/photo-info.js","utf8"),context);
 const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function walk(n){if(fn(n))out.push(n);(n.children||[]).forEach(walk);}walk(root);return out;};
 (async()=>{
+  let videoNext=0, videoPrevious=0, videoViewer;
+  const videoNavigation={
+    next:()=>{videoNext++;videoViewer.setAsset(20);},
+    previous:()=>{videoPrevious++;videoViewer.setAsset(20);},
+    getWindow:()=>[{asset_id:9000},{asset_id:20}],
+  };
+  videoViewer=context.window.AIPhotoInfo.open(9000,{history:false,matchTimeFor:()=>2000,navigation:videoNavigation});
+  videoViewer.setNavigationEnabled(true,true);
+  await flush(); await flush();
+  const player=all(videoViewer.dialog,n=>n.tagName==="video")[0];
+  assert.equal(player.hidden,false); assert.equal(player.src,"/api/v1/assets/9000/original");
+  assert.equal(player.poster,"/api/v1/assets/9000/thumbnail");
+  player.onloadedmetadata(); assert.equal(player.currentTime,2);
+  assert.match(videoViewer.dialog.textContent,/代表帧位置/);
+  const videoStage=all(videoViewer.dialog,n=>n.className==="photo-viewer-stage")[0];
+  let videoPrevented=0;
+  videoStage.fire("wheel",{target:player,deltaY:1,ctrlKey:true,preventDefault(){videoPrevented++;}});
+  assert.equal(videoNext,0,"Ctrl-wheel on video does not navigate");
+  videoStage.fire("wheel",{target:player,deltaY:1,ctrlKey:false,preventDefault(){videoPrevented++;}});
+  videoStage.fire("wheel",{target:player,deltaY:1,ctrlKey:false,preventDefault(){videoPrevented++;}});
+  assert.equal(videoNext,1,"video wheel down navigates once and throttles inertia");
+  assert.equal(videoPrevented,2);
+  assert.equal(player.hidden,true); assert.equal(player.src,undefined); assert.equal(player.poster,undefined);
+  videoViewer.close(); assert.ok(player.pauseCount>=2);
+  videoViewer=context.window.AIPhotoInfo.open(9000,{history:false,navigation:videoNavigation});
+  videoViewer.setNavigationEnabled(true,true);
+  await flush(); await flush();
+  const previousStage=all(videoViewer.dialog,n=>n.className==="photo-viewer-stage")[0];
+  const previousPlayer=all(videoViewer.dialog,n=>n.tagName==="video")[0];
+  previousStage.fire("wheel",{target:previousPlayer,deltaY:-1,ctrlKey:false,preventDefault(){}});
+  assert.equal(videoPrevious,1,"video wheel up navigates to previous item");
+  assert.equal(previousPlayer.hidden,true); assert.equal(previousPlayer.src,undefined);
+  videoViewer.close();
   let currentNav = "20", navViewer, movements = 0;
   const navRows = Array.from({length: 50}, (_, i) => ({asset_id: i + 1}));
   const nav = {

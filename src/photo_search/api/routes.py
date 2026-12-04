@@ -289,10 +289,9 @@ from photo_search.taken_time import read as taken_time_read
 
 APP_VERSION = "0.7.0"
 
-# Local catalog ids can be reused after a rebuild. Revalidate the id-based URL;
-# the underlying content-addressed files still need no regeneration.
-ARTIFACT_CACHE_CONTROL = "private, no-cache, must-revalidate"
-ORIGINAL_CACHE_CONTROL = "private, max-age=0, must-revalidate"
+# Keep media out of HTTP caches; content-addressed application artifacts remain reusable.
+ARTIFACT_CACHE_CONTROL = "no-store"
+ORIGINAL_CACHE_CONTROL = "no-store"
 
 router = APIRouter(prefix="/api/v1", tags=["photo-search"])
 _OCR_ARTIFACT_READ_SLOTS = asyncio.Semaphore(2)
@@ -1922,6 +1921,11 @@ async def list_assets(
     text: str | None = Query(default=None),
     capture_from: str | None = Query(default=None, max_length=32),
     capture_to_exclusive: str | None = Query(default=None, max_length=32),
+    media_type: Literal["all", "photo", "video"] = "all",
+    video_codec: Literal["all", "h264", "hevc"] = "all",
+    duration_min_ms: int | None = Query(default=None, ge=0),
+    duration_max_ms: int | None = Query(default=None, ge=0),
+    resolution: Literal["all", "sd", "hd", "fhd", "4k"] = "all",
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict[str, Any]:
@@ -1940,6 +1944,8 @@ async def list_assets(
         text=text,
         capture_from=capture_from,
         capture_to_exclusive=capture_to_exclusive,
+        media_type=media_type, video_codec=video_codec, duration_min_ms=duration_min_ms,
+        duration_max_ms=duration_max_ms, resolution=resolution,
     )
     projection = None
     if text is not None:
@@ -2090,7 +2096,7 @@ async def get_asset(request: Request, asset_id: int) -> dict[str, Any]:
     detail = asset_detail(
         service.catalog, service.media_cache(), int(asset_id), redactor=context.redactor()
     )
-    if detail["width"] is None or detail["height"] is None:
+    if detail["media_type"] != "video" and (detail["width"] is None or detail["height"] is None):
         location = resolve_optional_location(service.catalog, int(asset_id))
         if location is not None:
             observed = {
@@ -2254,7 +2260,9 @@ async def asset_original(request: Request, asset_id: int) -> Response:
         start, length, status = byte_range.start, byte_range.length, 206
         headers["Content-Range"] = f"bytes {byte_range.start}-{byte_range.end}/{location.size}"
     headers["Content-Length"] = str(int(length))
-    headers["Content-Type"] = media_type_for(location.relative_path)
+    from photo_search.catalog.video import is_video_asset
+    headers["Content-Type"] = ("video/mp4" if is_video_asset(service.catalog.connection, int(asset_id))
+                               else media_type_for(location.relative_path))
     if request.method.upper() == "HEAD":
         return Response(status_code=status, headers=headers)
     return StreamingResponse(
@@ -2310,6 +2318,33 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
     """Serve (generating once when needed) one derived artifact for one asset."""
     service = service_of(request)
     cache = service.media_cache()
+    from photo_search.catalog.video import is_video_asset
+    from photo_search.media.video_processing import POSTER_SPEC
+
+    if is_video_asset(service.catalog.connection, asset_id):
+        row = service.catalog.read_one("SELECT sha256 FROM assets WHERE asset_id=?", (asset_id,))
+        if row is None:
+            raise ApiError("ASSET_NOT_FOUND", "asset does not exist", details={"asset_id": asset_id})
+        digest = str(row["sha256"])
+        poster = cache.artifact_path(spec=POSTER_SPEC, sha256=digest)
+        current = service.catalog.read_one(
+            "SELECT 1 FROM asset_video_metadata WHERE asset_id=? AND input_revision=? "
+            "AND processor_id=? AND poster_time_ms IS NOT NULL", (asset_id, digest, POSTER_SPEC.processor_id),
+        )
+        if current is None or not cache.is_published(poster):
+            svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" '
+                   'viewBox="0 0 320 180"><rect width="320" height="180" fill="#30343b"/>'
+                   '<path d="M135 55v70l60-35z" fill="#fff"/></svg>')
+            return Response(content="" if request.method.upper() == "HEAD" else svg,
+                            media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+        etag = artifact_etag(POSTER_SPEC.processor_id, digest)
+        headers = {"ETag": etag, "Cache-Control": ARTIFACT_CACHE_CONTROL}
+        if _not_modified(request, etag):
+            return Response(status_code=304, headers=headers)
+        payload = await asyncio.to_thread(poster.read_bytes)
+        headers["Content-Length"] = str(len(payload))
+        return Response(content=b"" if request.method.upper() == "HEAD" else payload,
+                        headers=headers, media_type="image/jpeg")
     state = media_state(service.catalog, cache, asset_id, kind)
     spec = spec_for(kind)
     row = service.catalog.read_one("SELECT sha256 FROM assets WHERE asset_id = ?", (asset_id,))
@@ -4794,6 +4829,24 @@ def _filter_capture_desc_rows(catalog: Any, where: str, parameters: tuple[Any, .
     return known + unknown
 
 
+def _attach_video_hit_facts(catalog: Any, hits: list[dict[str, Any]]) -> None:
+    if not hits:
+        return
+    ids = [int(hit["asset_id"]) for hit in hits]
+    marks = ",".join("?" for _ in ids)
+    rows = catalog.read_all(
+        "SELECT v.asset_id,v.duration_ms FROM asset_video_metadata v JOIN assets a "
+        "ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
+        f"WHERE v.asset_id IN ({marks})", tuple(ids),
+    )
+    videos = {int(row["asset_id"]): row for row in rows}
+    for hit in hits:
+        row = videos.get(int(hit["asset_id"]))
+        if row is not None:
+            hit["media_type"] = "video"
+            hit["duration_ms"] = row["duration_ms"]
+
+
 def _filter_only_search_page(service: Any, request: SearchRequest, *, collection_scope: dict[str, Any] | None = None, additional_condition_sql: str | None = None, additional_condition_parameters: tuple[Any, ...] = (), time_identity: tuple[Any, ...] = (), favorites_only: bool = False, include_statistics: bool = True, order: str = "asset_id", capture_position: list[int] | None = None) -> dict[str, Any]:
     """Unbounded keyset pages for pure filters, without materializing IDs or sessions."""
     from photo_search.search.service import _person_authority_base
@@ -4805,6 +4858,9 @@ def _filter_only_search_page(service: Any, request: SearchRequest, *, collection
         place_ids=request.place_ids, include_descendants=request.include_descendants,
         place_state=request.place_state, person_ids=base.canonical_person_ids,
         person_match=request.person_match, capture=request.capture_range,
+        media_type=request.media_type, video_codec=request.video_codec,
+        duration_min_ms=request.duration_min_ms, duration_max_ms=request.duration_max_ms,
+        resolution=request.resolution,
         collection_id=None if collection_scope is None else collection_scope["collection_id"],
         additional_condition_sql=additional_condition_sql,
         additional_condition_parameters=additional_condition_parameters,
@@ -4817,6 +4873,9 @@ def _filter_only_search_page(service: Any, request: SearchRequest, *, collection
         "place_state": scope.place_state, "person_ids": list(scope.person_ids),
         "person_match": scope.person_match, "capture_from": request.capture_from,
         "capture_to_exclusive": request.capture_to_exclusive, "page_size": request.page_size,
+        "media_type": request.media_type, "video_codec": request.video_codec,
+        "duration_min_ms": request.duration_min_ms, "duration_max_ms": request.duration_max_ms,
+        "resolution": request.resolution,
         "person_collection": collection_scope,
         "time_identity": list(time_identity),
         "favorites_only": bool(favorites_only),
@@ -4876,6 +4935,7 @@ def _filter_only_search_page(service: Any, request: SearchRequest, *, collection
              "score": None, "matched_by": {"filter": offset + index + 1},
              "hit_reason": "FILTER_ONLY", "matched_text": [], "semantic_ready": False}
             for index, asset_id in enumerate(ids)]
+    _attach_video_hit_facts(catalog, hits)
     result = {
         "contract_version": "p2-contracts.v1", "request_id": request.request_id,
         "retrieval_mode": request.retrieval_mode,
@@ -4937,6 +4997,9 @@ def _place_album_search_page(service: Any, request: SearchRequest, *, kind: str,
         person_ids=base.canonical_person_ids,
         person_match=request.person_match,
         capture=request.capture_range,
+        media_type=request.media_type, video_codec=request.video_codec,
+        duration_min_ms=request.duration_min_ms, duration_max_ms=request.duration_max_ms,
+        resolution=request.resolution,
         album_asset_ids=None,
         album_membership_sql=membership_sql,
         album_membership_parameters=membership_parameters,
@@ -4945,7 +5008,7 @@ def _place_album_search_page(service: Any, request: SearchRequest, *, kind: str,
         collection_id=None if person_collection is None else person_collection["collection_id"],
         favorites_only=favorites_only,
     )
-    filter_payload = json.dumps({"retrieval_mode": request.retrieval_mode, "source_id": request.source_id, "availability": request.availability, "place_ids": list(request.place_ids), "include_descendants": request.include_descendants, "place_state": request.place_state, "person_ids": list(scope.person_ids), "person_match": request.person_match, "capture_from": request.capture_from, "capture_to_exclusive": request.capture_to_exclusive, "page_size": request.page_size, "person_collection": person_collection, "time_identity": list(time_identity), "favorites_only": bool(favorites_only)}, sort_keys=True, separators=(",", ":"))
+    filter_payload = json.dumps({"retrieval_mode": request.retrieval_mode, "source_id": request.source_id, "availability": request.availability, "place_ids": list(request.place_ids), "include_descendants": request.include_descendants, "place_state": request.place_state, "person_ids": list(scope.person_ids), "person_match": request.person_match, "capture_from": request.capture_from, "capture_to_exclusive": request.capture_to_exclusive, "page_size": request.page_size, "person_collection": person_collection, "time_identity": list(time_identity), "favorites_only": bool(favorites_only), "media_type": request.media_type, "video_codec": request.video_codec, "duration_min_ms": request.duration_min_ms, "duration_max_ms": request.duration_max_ms, "resolution": request.resolution}, sort_keys=True, separators=(",", ":"))
     filter_fingerprint = hashlib.sha256(filter_payload.encode("utf-8")).hexdigest()
     revisions = (collection["catalog_filter_revision"], collection["suggestion_revision"], collection["package_revision"], kind, key, filter_fingerprint, None if person_collection is None else person_collection["instance_token"], None if person_collection is None else person_collection["revision"], favorites_revision)
     session_id = f"place-album:{kind}:{key}"
@@ -5005,6 +5068,7 @@ def _place_album_search_page(service: Any, request: SearchRequest, *, kind: str,
     token = place_albums._token(next_offset, revisions) if has_more and order == "asset_id" else None
     ids = [int(row["asset_id"]) for row in page]
     hits = [{"asset_id": asset_id, "rank": offset + index + 1, "score": None, "matched_by": {"filter": offset + index + 1}, "hit_reason": "FILTER_ONLY", "matched_text": [], "semantic_ready": False} for index, asset_id in enumerate(ids)]
+    _attach_video_hit_facts(catalog, hits)
     result = {
         "contract_version": "p2-contracts.v1", "request_id": request.request_id,
         "retrieval_mode": request.retrieval_mode,
@@ -5064,6 +5128,7 @@ _IMAGE_FORM_FIELDS = frozenset(
         "page_size",
         "search_session_id",
         "cursor",
+        "media_type", "video_codec", "duration_min_ms", "duration_max_ms", "resolution",
     }
 )
 _IMAGE_TEXT_FIELDS = (
@@ -5075,8 +5140,9 @@ _IMAGE_TEXT_FIELDS = (
     "place_state",
     "search_session_id",
     "cursor",
+    "media_type", "video_codec", "resolution",
 )
-_IMAGE_INT_FIELDS = ("dimension", "source_id", "top_k", "page_size")
+_IMAGE_INT_FIELDS = ("dimension", "source_id", "top_k", "page_size", "duration_min_ms", "duration_max_ms")
 
 
 @router.post(

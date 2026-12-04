@@ -25,9 +25,12 @@ class MiniCatalog:
         self.query_log: list[str] = []
         self.connection.executescript(
             """
+            CREATE TABLE asset_video_metadata(asset_id INTEGER PRIMARY KEY, input_revision TEXT, probe_status TEXT,
+              processor_id TEXT, duration_ms INTEGER, poster_time_ms INTEGER, capture_time_sort INTEGER, time_source TEXT);
             CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
             INSERT INTO metadata VALUES ('taken_time_rules_version', '1');
             CREATE TABLE asset_metadata(asset_id INTEGER PRIMARY KEY, taken_at_sort INTEGER, time_source TEXT);
+            CREATE VIEW asset_media_time_facts AS SELECT asset_id,taken_at_sort,time_source FROM asset_metadata;
             CREATE TABLE assets(asset_id INTEGER PRIMARY KEY, sha256 TEXT, byte_size INTEGER, created_at INTEGER);
             CREATE TABLE source_roots(source_id INTEGER PRIMARY KEY, display_name TEXT);
             CREATE TABLE file_locations(location_id INTEGER PRIMARY KEY, asset_id INTEGER, source_id INTEGER,
@@ -90,7 +93,7 @@ class EmptyMediaCache:
 def test_sampling_deduplicates_and_excludes_ineligible_assets_with_bounded_queries() -> None:
     catalog = MiniCatalog()
     result = sample_asset_ids(catalog, source_id=None, count=1000, rng=random.Random(1))
-    expected = set(range(1, 651)) | {654}
+    expected = set(range(1, 651)) | {652, 654}
     assert len(result["asset_ids"]) == len(expected)
     assert set(result["asset_ids"]) == expected
     assert result["candidate_count"] == len(expected)
@@ -98,7 +101,7 @@ def test_sampling_deduplicates_and_excludes_ineligible_assets_with_bounded_queri
     assert all("ORDER BY RANDOM" not in sql.upper() for sql in catalog.query_log)
 
     source_result = sample_asset_ids(catalog, source_id=1, count=1000, rng=random.Random(2))
-    assert set(source_result["asset_ids"]) == set(range(1, 651))
+    assert set(source_result["asset_ids"]) == set(range(1, 651)) | {652}
 
 
 def test_random_window_queries_use_primary_and_present_source_indexes() -> None:
@@ -165,8 +168,8 @@ def test_random_summary_rechecks_scope_presence_and_preserves_sample_order(monke
     monkeypatch.setattr(queries, "resolve_present_locations", lambda *_: [])
     catalog = MiniCatalog()
     cards = random_asset_summaries(catalog, EmptyMediaCache(), [654, 652, 1, 653], source_id=None)
-    assert [card["asset_id"] for card in cards] == [654, 1]
-    assert cards[1]["location_count"] == 3
+    assert [card["asset_id"] for card in cards] == [654, 652, 1]
+    assert cards[2]["location_count"] == 3
     scoped = random_asset_summaries(catalog, EmptyMediaCache(), [1, 654], source_id=1)
     assert [card["asset_id"] for card in scoped] == [1]
 
@@ -191,7 +194,7 @@ def test_random_summary_time_priority_and_bounded_reads(monkeypatch) -> None:
     assert [card["display_time"]["source"] for card in cards] == ["unknown", "capture", "creation"]
     assert cards[1]["display_time"]["value"] == "2020-01-02T03:04:05.000"
     assert calls == [3, 2]
-    assert sum("FROM asset_metadata" in sql for sql in catalog.query_log) == 1
+    assert sum("FROM asset_media_time_facts" in sql for sql in catalog.query_log) == 1
     assert all(set(card["display_time"]) == {"source", "value"} for card in cards)
     assert all("created_at" not in card for card in cards)
 

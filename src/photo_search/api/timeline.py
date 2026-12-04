@@ -12,12 +12,13 @@ import binascii
 import hashlib
 import json
 import ntpath
+import re
 from datetime import date, datetime
 from typing import Any
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.catalog.errors import CATALOG_FILTER_REVISION_STALE
-from photo_search.catalog.video import photo_asset_sql
+from photo_search.catalog.video import is_supported_video_path, media_asset_sql, photo_asset_sql
 from photo_search.persons.collection_sql import collection_condition
 from photo_search.persons.identity import resolve_canonical_person_id
 from photo_search.places import revision
@@ -29,7 +30,7 @@ from photo_search.taken_time import read as time_read
 CURSOR_PREFIX = "tl1"
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 60
-CAPTURE_SOURCES = ("EXIF_ORIGINAL", "EXIF_DIGITIZED")
+CAPTURE_SOURCES = ("EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER")
 UNKNOWN_SOURCES = ("EXIF_ROOT", "FILE_MTIME")
 # For tiny collections, walking their ordered members avoids probing the entire
 # catalog capture index. Above this measured crossover, start from capture time.
@@ -84,7 +85,8 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
     if kind != "place" and (place_kind is not None or place_key is not None):
         raise _fail("place_kind and place_key are only valid for place scope", field="place_key")
 
-    photo_sql, photo_params = photo_asset_sql(
+    policy = photo_asset_sql if kind in ("person", "collection") else media_asset_sql
+    photo_sql, photo_params = policy(
         source_id=int(source_id) if kind == "source" else None
     )
     clauses = ["a.state = 'ACTIVE'", photo_sql]
@@ -358,17 +360,47 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
                 # Unknown rows require metadata. Keep assets as the outer ordered
                 # scan, otherwise SQLite scans both metadata sources and sorts
                 # every unknown row before returning this small page.
-                join = "CROSS JOIN" if rules_match and rank == 1 else "LEFT JOIN"
+                join = "LEFT JOIN"
                 source += f" {join} asset_metadata AS m ON m.asset_id=a.asset_id"
+        effective_source = "CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END"
+        effective_id = "COALESCE(v.asset_id,m.asset_id)"
+        effective_sort = "CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END"
+        effective_confidence = "CASE WHEN v.asset_id IS NOT NULL THEN v.time_confidence ELSE m.time_confidence END"
+        effective_offset = "CASE WHEN v.asset_id IS NOT NULL THEN v.timezone_offset ELSE m.timezone_offset END"
+        if time_basis == "capture" and not capture:
+            source += (" LEFT JOIN asset_video_metadata AS v ON v.asset_id=a.asset_id "
+                       "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED')")
         fields = (
             "m.taken_at_sort AS sort_value,m.time_source,m.time_confidence,m.timezone_offset"
             if time_basis == "capture" else
             "a.created_at AS sort_value,NULL AS time_source,NULL AS time_confidence,NULL AS timezone_offset"
         )
+        if time_basis == "capture" and not capture:
+            fields = (f"{effective_sort} AS sort_value,{effective_source} AS time_source,"
+                      f"{effective_confidence} AS time_confidence,{effective_offset} AS timezone_offset")
         remaining = size - len(result)
         candidates: list[dict[str, Any]] = []
         for capture_source in CAPTURE_SOURCES if capture else (None,):
-            conditions, values = [where], list(params)
+            source_for_query = source
+            condition_where = where
+            conditions, values = [condition_where], list(params)
+            if capture and capture_source == "VIDEO_CONTAINER":
+                video_table = ("(SELECT asset_id,input_revision,capture_time_sort AS taken_at_sort,"
+                               "time_source,time_confidence,timezone_offset FROM asset_video_metadata "
+                               "WHERE probe_status IN ('READY','UNSUPPORTED')) AS m")
+                source_for_query = source.replace("asset_metadata AS m", video_table)
+                conditions.append("m.input_revision=a.sha256")
+            elif capture:
+                conditions.append("NOT EXISTS (SELECT 1 FROM asset_video_metadata v "
+                                  "WHERE v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+                                  "AND v.probe_status IN ('READY','UNSUPPORTED'))")
+            elif time_basis == "capture":
+                conditions[0] = re.sub(
+                    r"(?<![A-Za-z0-9_])m\.(time_source|asset_id|taken_at_sort)\b",
+                    lambda match: {"time_source": f"({effective_source})", "asset_id": effective_id,
+                                   "taken_at_sort": f"({effective_sort})"}[match.group(1)],
+                    condition_where,
+                )
             if photo_collection_id is not None:
                 conditions.extend(("pcm.collection_id=?", "a.asset_id=pcm.asset_id"))
                 if capture:
@@ -378,8 +410,8 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
                 conditions.append("m.time_source=? AND m.taken_at_sort IS NOT NULL")
                 values.append(capture_source)
             elif time_basis == "capture" and rules_match:
-                conditions.append("m.time_source IN ('EXIF_ROOT','FILE_MTIME')" if rank == 1
-                                  else "m.asset_id IS NULL")
+                conditions.append(f"({effective_source}) IN ('EXIF_ROOT','FILE_MTIME')" if rank == 1
+                                  else f"{effective_id} IS NULL")
             if after is not None and rank == after[0]:
                 operator = (">=" if inclusive else ">") if before else ("<=" if inclusive else "<")
                 conditions.append(f"({sort_key},{id_key}) {operator} (?,?)")
@@ -387,7 +419,7 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
             direction = "ASC" if before else "DESC"
             sql = (
                 f"SELECT a.asset_id,a.sha256,a.created_at,{fields},"
-                f"{rank} AS timeline_rank,{sort_key} AS timeline_sort FROM {source} "
+                f"{rank} AS timeline_rank,{sort_key} AS timeline_sort FROM {source_for_query} "
                 f"WHERE {' AND '.join(f'({condition})' for condition in conditions)} "
                 f"ORDER BY {sort_key} {direction},{id_key} {direction} LIMIT ?"
             )
@@ -413,9 +445,18 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
                 f"WHERE a.asset_id IN ({marks})", [row["asset_id"] for row in result]
             )
         }
+        videos = {int(row["asset_id"]): row for row in connection.execute(
+            "SELECT v.asset_id,v.duration_ms FROM asset_video_metadata v "
+            "JOIN assets a ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
+            f"WHERE v.asset_id IN ({marks})", [row["asset_id"] for row in result],
+        )}
         for row in result:
             location = locations[row["asset_id"]]
             row.update(relative_path=location["relative_path"], root_path=location["root_path"])
+            item = videos.get(int(row["asset_id"]))
+            is_video = item is not None or is_supported_video_path(str(location["relative_path"] or ""))
+            row.update(media_type="video" if is_video else "photo",
+                       duration_ms=item["duration_ms"] if item is not None else None)
     return result
 
 
@@ -505,6 +546,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             item_position = [int(row["timeline_rank"]), int(row["timeline_sort"]), asset_id]
             assets.append({
                 "asset_id": asset_id,
+                "media_type": row["media_type"],
+                "duration_ms": row["duration_ms"],
                 "thumbnail_url": f"/api/v1/assets/{asset_id}/thumbnail",
                 "filename": filename,
                 "directory_path": directory_path,
@@ -552,7 +595,7 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
         revision_value = revision.read_filter_revision(connection)
         rules = time_read.rules_version(connection)
         rules_match = rules == time_contract.RULES_VERSION
-        trusted_sql = "m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') AND m.taken_at_sort IS NOT NULL"
+        trusted_sql = "m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') AND m.taken_at_sort IS NOT NULL"
         rank_sql = (f"CASE WHEN {trusted_sql} THEN 0 WHEN m.time_source IN ('EXIF_ROOT','FILE_MTIME') "
                     "THEN 1 ELSE 2 END") if rules_match else "2"
         period_params: list[Any] = []
@@ -586,6 +629,12 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
             source = "assets AS a LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id"
             member_filter = ""
             member_params = []
+        source += (" LEFT JOIN asset_video_metadata AS v ON v.asset_id=a.asset_id "
+                   "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED')")
+        effective_source = "(CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END)"
+        effective_sort = "(CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END)"
+        rank_sql = rank_sql.replace("m.time_source", effective_source).replace("m.taken_at_sort", effective_sort)
+        period_sql = period_sql.replace("m.time_source", effective_source).replace("m.taken_at_sort", effective_sort)
         rows = connection.execute(
             f"SELECT {rank_sql} AS date_rank,{period_sql} AS period,COUNT(*) AS count "
             f"FROM {source} WHERE ({base}){member_filter} GROUP BY date_rank,period",

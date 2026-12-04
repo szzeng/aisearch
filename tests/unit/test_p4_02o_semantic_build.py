@@ -220,13 +220,74 @@ def test_a_non_image_asset_is_out_of_scope_not_a_failure(tmp_path: Path) -> None
         report = semantic.build_index(
             library.catalog, encoder=adapter, manifest_path=MANIFEST, limit=10, device="auto"
         )
-        # The current image-only scanner excludes the movie before semantic selection.
-        assert report["checked"] == len(PHOTOS)
+        # MP4 is registered, but cannot enter the encoder before a poster is ready.
+        assert report["checked"] == len(PHOTOS) + 1
         assert report["targets"] == len(PHOTOS)
-        assert report["out_of_scope"]["count"] == 0
-        assert report["out_of_scope"]["labels"] == {}
+        assert report["out_of_scope"]["count"] == 1
+        assert report["out_of_scope"]["labels"] == {"VIDEO_POSTER": 1}
         assert report["run"]["jobs"] == {"SUCCEEDED": len(PHOTOS)}
         assert "movie.mp4" not in " ".join(adapter.paths)
+    finally:
+        library.close()
+
+
+def test_video_poster_enters_existing_embedding_path_once(tmp_path: Path) -> None:
+    from photo_search.media.cache import MediaCache
+    from photo_search.media.video import parse_probe
+    from photo_search.media.video_processing import POSTER_SPEC
+    from photo_search.media.video_store import publish_video_facts
+
+    library = build_library(tmp_path, ("red.jpg",))
+    adapter = StubPinnedAdapter()
+    try:
+        movie = Path(library.root) / "movie.mp4"
+        movie.write_bytes(b"synthetic video input")
+        stamp(movie)
+        library.service.run_scan(int(library.source_id))
+        row = library.catalog.read_one(
+            "SELECT l.asset_id,l.location_id,l.size,l.mtime_ns,a.sha256 FROM file_locations l "
+            "JOIN assets a ON a.asset_id=l.asset_id WHERE l.relative_path='movie.mp4'"
+        )
+        cache = MediaCache.open(library.data_root)
+        poster = cache.artifact_path(spec=POSTER_SPEC, sha256=str(row["sha256"]))
+        cache.publish(poster, (Path(library.root) / "red.jpg").read_bytes())
+        with library.catalog.write() as db:
+            assert publish_video_facts(
+                db, asset_id=int(row["asset_id"]), location_id=int(row["location_id"]),
+                input_revision=str(row["sha256"]), observed_size=int(row["size"]),
+                observed_mtime_ns=int(row["mtime_ns"]),
+                facts=parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}]}),
+                poster_time_ms=1000, now_ms=library.clock(),
+            )
+        report = semantic.build_index(library.catalog, encoder=adapter, manifest_path=MANIFEST, limit=10, device="auto")
+        assert report["targets"] == 2
+        assert str(poster) in adapter.paths and str(movie) not in adapter.paths
+        artifact = library.catalog.read_one(
+            "SELECT ar.artifact_revision FROM index_entries e JOIN artifacts ar ON ar.artifact_id=e.artifact_id "
+            "WHERE e.asset_id=? AND e.state='CONFIRMED'", (row["asset_id"],),
+        )
+        assert artifact[0] == f"embedding.v1:{POSTER_SPEC.processor_id}"
+        from photo_search.search.contracts import SearchRequest
+        from photo_search.search.service import search_request
+        from photo_search.search.sessions import SearchSessionStore
+
+        spec = semantic.semantic_spec(MANIFEST, semantic.adapter_runtime_facts(adapter))
+        result = search_request(
+            library.catalog,
+            SearchRequest(request_id="video-vector", space_id=str(spec.envelope["space_id"]),
+                          image_generation_id=report["generation"]["generation_id"], dimension=DIMENSION,
+                          media_type="video"),
+            sessions=SearchSessionStore(), query_vector=adapter.encode_image(str(poster)),
+            query_identity="synthetic-video-query",
+        )
+        assert len(result["hits"]) == 1
+        assert result["hits"][0]["asset_id"] == row["asset_id"]
+        assert result["hits"][0]["match_time_ms"] == 1000
+        assert result["hits"][0]["media_type"] == "video"
+        adapter.paths.clear()
+        semantic.build_index(library.catalog, encoder=adapter, manifest_path=MANIFEST, limit=10, device="auto")
+        assert not adapter.paths
+        assert movie.read_bytes() == b"synthetic video input"
     finally:
         library.close()
 

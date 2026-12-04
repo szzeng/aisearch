@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from photo_search.catalog.errors import CatalogError
+from photo_search.catalog.image_policy import image_location_sql
 from photo_search.geo import resolver
 from photo_search.refresh import pipeline
 
@@ -15,10 +16,10 @@ def _gps_targets(catalog: Any, limit: int) -> list[int]:
     return [
         int(row["asset_id"])
         for row in catalog.read_all(
-            """SELECT a.asset_id FROM assets a
+            f"""SELECT a.asset_id FROM assets a
                 WHERE EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id = a.asset_id
-                               AND l.availability = 'PRESENT')
-                  AND NOT EXISTS (SELECT 1 FROM asset_geo_facts gf
+                               AND l.availability = 'PRESENT' AND {image_location_sql('l')})
+                  AND NOT EXISTS (SELECT 1 FROM asset_media_geo_facts gf
                                    WHERE gf.asset_id = a.asset_id
                                      AND gf.input_revision = a.sha256)
                 ORDER BY a.asset_id LIMIT ?""",
@@ -32,7 +33,7 @@ def _resolution_targets(catalog: Any, limit: int) -> list[int]:
         int(row["asset_id"])
         for row in catalog.read_all(
             """SELECT a.asset_id FROM assets a
-                JOIN asset_geo_facts gf ON gf.asset_id = a.asset_id
+                JOIN asset_media_geo_facts gf ON gf.asset_id = a.asset_id
                  AND gf.input_revision = a.sha256 AND gf.status = 'VALID'
                  AND gf.datum_status IN ('WGS84', 'ASSUMED_WGS84')
                 JOIN active_geo_dataset active ON active.singleton = 1 AND active.dataset_id IS NOT NULL
@@ -50,12 +51,12 @@ def _resolution_targets(catalog: Any, limit: int) -> list[int]:
 
 def _remaining(catalog: Any) -> tuple[int, int]:
     gps = catalog.read_one(
-        """SELECT COUNT(*) AS value FROM assets a
-            WHERE EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id = a.asset_id AND l.availability = 'PRESENT')
-              AND NOT EXISTS (SELECT 1 FROM asset_geo_facts gf WHERE gf.asset_id = a.asset_id AND gf.input_revision = a.sha256)"""
+        f"""SELECT COUNT(*) AS value FROM assets a
+            WHERE EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id = a.asset_id AND l.availability = 'PRESENT' AND {image_location_sql('l')})
+              AND NOT EXISTS (SELECT 1 FROM asset_media_geo_facts gf WHERE gf.asset_id = a.asset_id AND gf.input_revision = a.sha256)"""
     )
     resolutions = catalog.read_one(
-        """SELECT COUNT(*) AS value FROM assets a JOIN asset_geo_facts gf ON gf.asset_id = a.asset_id
+        """SELECT COUNT(*) AS value FROM assets a JOIN asset_media_geo_facts gf ON gf.asset_id = a.asset_id
              AND gf.input_revision = a.sha256 AND gf.status = 'VALID' AND gf.datum_status IN ('WGS84', 'ASSUMED_WGS84')
              JOIN active_geo_dataset active ON active.singleton = 1 AND active.dataset_id IS NOT NULL
             WHERE EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id = a.asset_id AND l.availability = 'PRESENT')

@@ -55,6 +55,9 @@
 .photo-viewer-stage { position: relative; display: block; min-width: 0; min-height: 0; width: 100%; height: 100%; overflow: hidden; touch-action: none; cursor: grab; }
 .photo-viewer-stage:active { cursor: grabbing; }
 .photo-viewer-stage img { position: absolute; left: 50%; top: 50%; display: block; flex: none; max-width: none; max-height: none; margin: 0; object-fit: contain; transform-origin: center; user-select: none; -webkit-user-drag: none; }
+.photo-viewer-stage video { width: 100%; height: 100%; object-fit: contain; }
+.video-badge { display: inline-block; width: fit-content; padding: .1rem .4rem; border-radius: .35rem; background: #30343b; color: #fff; font-size: .8rem; }
+.photo-viewer-stage img[hidden], .photo-viewer-stage video[hidden], .photo-viewer-controls [hidden] { display: none; }
 .photo-viewer-controls { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .4rem; padding: .45rem; }
 .photo-viewer-controls button { min-height: 2.4rem; }
 .photo-viewer-zoom-label, .photo-viewer-position { min-width: 4rem; color: var(--fg-muted); text-align: center; }

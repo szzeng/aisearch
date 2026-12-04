@@ -1,0 +1,20 @@
+{
+  "version": "N-129349-g67240ca40f",
+  "release": "autobuild-2026-11-28-13-45",
+  "archive": "ffmpeg-N-129349-g67240ca40f-win64-lgpl-shared.zip",
+  "archive_sha256": "6b0a6945c026280ec7e1f573e5a1c92cabdcc99122c2471603ff835eaa4d7eb7",
+  "license": "LGPL-3.0-or-later (verify supplied LICENSE.txt and build configuration)",
+  "source_url": "https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-11-28-13-45",
+  "files": {
+    "avcodec-63.dll": "67f2f5144832f9077fc9a8b852134a509dd457c93a7c4619ba8943edb1f3845c",
+    "avdevice-63.dll": "4125c1106c9a183d2b1356b6f9dd1f370c382a1b7f715726f1c09f874ff8b354",
+    "avfilter-12.dll": "bea722f224c48c42178d6a004c0586d0b652e2e462e871b4e20cdc954cac8e79",
+    "avformat-63.dll": "5fd994b32a7320a0ba82274543e6334e7cc0fa08ea270357e2c8baa8bb922520",
+    "avutil-61.dll": "4c88b00962526093d5586734d7621a2fe91f32f161054cb8f56f34221c679a12",
+    "ffmpeg.exe": "0f7023f6a0c163f4540f1b8fab280fd48b43e7882c5c0d133051eeebdecf859a",
+    "ffprobe.exe": "00375e82e254bd6e5e55626cf13cfc478825708fe6f8a2bdaaf30af250e48196",
+    "swresample-7.dll": "9ac8d3bb27a4fcd8939056b3e5a1729b6c60856b190a025af1d1ee718e3b008e",
+    "swscale-10.dll": "a3e2b4131d31581b9de777632f7670d3004dcacc4d33b2ec372f5e0be1d0a07d",
+    "LICENSE.txt": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"
+  }
+}

@@ -80,12 +80,12 @@ def capture_predicate(
         return "1", []
     if not filter_active(connection):
         return "0", []
-    places = ", ".join("?" for _ in contract.CAPTURE_SOURCES)
+    places = ", ".join("?" for _ in (*contract.CAPTURE_SOURCES, "VIDEO_CONTAINER"))
     pieces = [
-        "EXISTS (SELECT 1 FROM asset_metadata AS m WHERE m.asset_id = "
+        "EXISTS (SELECT 1 FROM asset_media_time_facts AS m WHERE m.asset_id = "
         f"{alias}.asset_id AND m.time_source IN ({places}) AND m.taken_at_sort IS NOT NULL"
     ]
-    parameters: list[Any] = [*contract.CAPTURE_SOURCES]
+    parameters: list[Any] = [*contract.CAPTURE_SOURCES, "VIDEO_CONTAINER"]
     if capture.from_key is not None:
         pieces.append(" AND m.taken_at_sort >= ?")
         parameters.append(int(capture.from_key))
@@ -102,12 +102,12 @@ def counts(connection: sqlite3.Connection) -> tuple[int, int, int]:
         connection.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
     )
     extracted = int(
-        connection.execute("SELECT COUNT(*) FROM asset_metadata").fetchone()[0]
+        connection.execute("SELECT COUNT(*) FROM asset_media_time_facts").fetchone()[0]
     )
     captured = int(
         connection.execute(
-            "SELECT COUNT(*) FROM asset_metadata WHERE time_source IN "
-            "('EXIF_ORIGINAL', 'EXIF_DIGITIZED')"
+            "SELECT COUNT(*) FROM asset_media_time_facts WHERE time_source IN "
+            "('EXIF_ORIGINAL', 'EXIF_DIGITIZED', 'VIDEO_CONTAINER')"
         ).fetchone()[0]
     )
     return assets_total, extracted, captured
@@ -129,7 +129,7 @@ def asset_view(connection: sqlite3.Connection, asset_id: int) -> dict[str, Any] 
     if not rules_version_matches(connection):
         return None
     row = connection.execute(
-        f"SELECT {', '.join(COLUMNS)} FROM asset_metadata WHERE asset_id = ?",
+        f"SELECT {', '.join(COLUMNS)} FROM asset_media_time_facts WHERE asset_id = ?",
         (int(asset_id),),
     ).fetchone()
     if row is None:

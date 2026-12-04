@@ -140,7 +140,7 @@ def test_schema16_package_recovers_into_empty_schema17_catalog(tmp_path):
         (18, 18, 45, True),
         (5, 15, 45, False),
         (46, 46, 45, False),
-        (18, 18, 46, False),
+        (18, 18, 46, True),
         (43, 43, 42, False),
         (5, 15, 42, False),
     ],

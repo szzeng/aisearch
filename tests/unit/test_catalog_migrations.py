@@ -34,6 +34,7 @@ CORE_TABLES = {
     # P4-00B: the derived taken-time fact of every already-processed asset (ADR-0011 §2), plus
     # the library-level ``taken_time_rules_version`` key inside ``metadata``.
     "asset_metadata",
+    "asset_video_metadata",
     "asset_favorites",
     "asset_retention_source_evidence",
     "asset_retention_state",
@@ -1027,7 +1028,7 @@ def test_photo_smart_policy_migration_preserves_legacy_rule_exclusions_and_cache
     _create_historical_catalog(db_path, 42)
     _seed_legacy_smart_cache(db_path)
     migrated = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert migrated.previous_version == 42 and migrated.applied == (43, 44, 45)
+    assert migrated.previous_version == 42 and migrated.applied == (43, 44, 45, 46)
     connection = open_readonly(db_path)
     try:
         cache = connection.execute(
@@ -1092,7 +1093,7 @@ def test_retention_scope_0044_upgrade_and_failure_rollback(tmp_path: Path, monke
         assert failure.value.code == MIGRATION_FAILED
         assert inspect_database(db_path) == 43
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 43 and upgraded.applied == (44, 45)
+    assert upgraded.previous_version == 43 and upgraded.applied == (44, 45, 46)
     connection = open_readonly(db_path)
     try:
         assert connection.execute("SELECT cleanup_scope FROM library_retention_runs WHERE run_id='old-run'").fetchone()[0] == "MISSING"
@@ -1196,11 +1197,41 @@ def test_baidu_0045_upgrade_and_failure_rollback(tmp_path: Path, monkeypatch: py
         finally:
             old.close()
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 44 and upgraded.applied == (45,)
+    assert upgraded.previous_version == 44 and upgraded.applied == (45, 46)
     connection = open_readonly(db_path)
     try:
         assert connection.execute("SELECT COUNT(*) FROM photo_smart_exclusions WHERE smart_id=1").fetchone()[0] == 1
         assert connection.execute("SELECT revision FROM baidu_coordinate_revision").fetchone()[0] == 1
+        assert list(connection.execute("PRAGMA foreign_key_check")) == []
+    finally:
+        connection.close()
+
+
+def test_video_0046_upgrade_and_failure_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = _db_path(tmp_path)
+    _create_historical_catalog(db_path, 45)
+    _seed_legacy_smart_cache(db_path)
+    broken = tmp_path / "migrations-0046-broken"
+    shutil.copytree(schema.MIGRATIONS_DIR, broken)
+    migration = broken / "0046_video_media.sql"
+    migration.write_text(migration.read_text(encoding="utf-8") + "\nSELECT video_fault;\n", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, "MIGRATIONS_DIR", broken)
+        with pytest.raises(CatalogError) as failure:
+            migrate_database(db_path, data_root=_data_root(tmp_path))
+        assert failure.value.code == MIGRATION_FAILED
+        assert inspect_database(db_path) == 45
+        old = open_readonly(db_path)
+        try:
+            assert "asset_video_metadata" not in schema.business_tables(old)
+            assert old.execute("SELECT COUNT(*) FROM photo_smart_exclusions WHERE smart_id=1").fetchone()[0] == 1
+        finally:
+            old.close()
+    upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
+    assert upgraded.previous_version == 45 and upgraded.applied == (46,)
+    connection = open_readonly(db_path)
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM photo_smart_exclusions WHERE smart_id=1").fetchone()[0] == 1
         assert list(connection.execute("PRAGMA foreign_key_check")) == []
     finally:
         connection.close()

@@ -45,6 +45,7 @@ READ_CHUNK_BYTES = 256 * 1024
 REPARSE_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 _MEDIA_TYPES = {
+    ".mp4": "video/mp4",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".jpe": "image/jpeg",

@@ -1,3 +1,6 @@
+## Current task: P4-VIDEO-MEDIA-A（2026-12-04）
+
+**IMPLEMENTED / ACCEPTANCE PENDING**：MP4 媒体路径、Schema 46、合成视频及真实 Qwen 服务级 smoke 已实现并验证；全量回归复跑后仍有 23 项基线失败，Windows 包启动及视频封面 smoke 通过；播放器等待时展示封面，视频滚轮切换定向 9/9，实际控件待验；媒体响应 no-store 42/42，视频收藏及混合分页 27/27，封面重试轮转及取消恢复 82/82 + 9/9；Terra High 全面复核及 Sol High 聚焦复核发现的问题已修复，最终定向 58/58；用户反馈基本 OK，地点包恢复和来源轮转补验 19/19、Sol 复看关闭；最终打包和包内 Range 待验。[任务卡](tasks/P4-VIDEO-MEDIA-A.md) · [报告](reports/P4-VIDEO-MEDIA-A.md)。
 ## 源码数据与模型准备（2026-12-04）
 
 源码已加入地名包和外部模型配置说明；Schema 45 验包及新数据根唯一包恢复通过。普通导入在缺历史前驱时失败，已有图库升级、公开分发许可和独立复核仍 PENDING。[任务卡](tasks/P4-SOURCE-RESOURCES-A.md) · [报告](reports/P4-SOURCE-RESOURCES-A.md)。

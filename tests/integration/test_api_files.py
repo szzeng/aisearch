@@ -25,7 +25,7 @@ from photo_search.media.cache import MediaCache
 from photo_search.media.contract import THUMBNAIL_SPEC
 
 OLD_MTIME_NS = (1_700_000_000_000 - 3_600_000) * 1_000_000
-ARTIFACT_CACHE = "private, no-cache, must-revalidate"
+ARTIFACT_CACHE = "no-store"
 
 
 def _stamp_old(path: Path, now_ms: int | None = None) -> Path:
@@ -652,7 +652,7 @@ def test_original_bytes_ranges_and_headers(api_env) -> None:
     assert full.headers["Content-Type"] == "image/jpeg"
     assert full.headers["Accept-Ranges"] == "bytes"
     assert full.headers["Content-Length"] == str(size)
-    assert full.headers["Cache-Control"] == "private, max-age=0, must-revalidate"
+    assert full.headers["Cache-Control"] == "no-store"
     assert "Last-Modified" in full.headers
     assert full.headers["ETag"].startswith(f'"{_asset_sha(api_env, asset_id)}:')
 

@@ -50,6 +50,7 @@ from photo_search.catalog.errors import (
 )
 from photo_search.catalog.image_policy import is_image_path
 from photo_search.catalog.paths import path_key
+from photo_search.catalog.video import is_supported_video_path
 from photo_search.jobs import queue as jobs
 
 HASH_CHUNK_BYTES = 1024 * 1024
@@ -343,9 +344,9 @@ def iter_observations(root: Path) -> Iterator[FileObservation]:
                     continue
                 if not entry.is_file(follow_symlinks=False):
                     continue
-                # Non-image paths are excluded before file stat/hash observation. The
+                # Other paths are excluded before file stat/hash observation. The
                 # extension policy is independent of media decoder support.
-                if not is_image_path(relative):
+                if not (is_image_path(relative) or is_supported_video_path(relative)):
                     continue
                 yield observe_file(relative, Path(entry.path))
             except CatalogError:

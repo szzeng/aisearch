@@ -23,7 +23,12 @@ from photo_search.catalog.errors import (
     JOB_NOT_FOUND,
     PLACE_SUGGESTION_REVISION_STALE,
 )
-from photo_search.catalog.video import photo_asset_sql
+from photo_search.catalog.video import (
+    is_supported_video_path,
+    media_asset_sql,
+    media_filter_sql,
+    photo_asset_sql,
+)
 from photo_search.media.cache import MediaCache
 from photo_search.media.contract import PREVIEW_SPEC, THUMBNAIL_SPEC
 from photo_search.media.status import asset_media_states
@@ -197,10 +202,19 @@ def summarize_asset(
     byte_size: int,
     created_at: int,
     locations: list[dict[str, Any]],
+    video: Any = None,
 ) -> dict[str, Any]:
     """One list row: identity, position counts, availability and artifact readiness."""
     present = [item for item in locations if item["availability"] == "PRESENT"]
     current = present[0] if present else None
+    from photo_search.catalog.image_policy import is_image_path
+    from photo_search.media.video_processing import POSTER_SPEC
+
+    is_video = video is not None or (any(is_supported_video_path(x["relative_path"]) for x in locations)
+                                     and not any(is_image_path(x["relative_path"]) for x in locations))
+    poster_ready = bool(video is not None and video["poster_time_ms"] is not None
+                        and video["processor_id"] == POSTER_SPEC.processor_id
+                        and _published(cache, POSTER_SPEC, sha256))
     return {
         "asset_id": int(asset_id),
         "sha256": str(sha256),
@@ -208,8 +222,10 @@ def summarize_asset(
         "created_at": int(created_at),
         "location_count": len(locations),
         "availability": "present" if present else "missing",
-        "thumbnail_ready": _published(cache, THUMBNAIL_SPEC, sha256),
-        "preview_ready": _published(cache, PREVIEW_SPEC, sha256),
+        "thumbnail_ready": poster_ready if is_video else _published(cache, THUMBNAIL_SPEC, sha256),
+        "preview_ready": poster_ready if is_video else _published(cache, PREVIEW_SPEC, sha256),
+        "media_type": "video" if is_video else "photo",
+        "duration_ms": video["duration_ms"] if video is not None else None,
         "current_location": (
             None
             if current is None
@@ -224,7 +240,7 @@ def eligible_random_ids(catalog: Any, asset_ids: list[int], *, source_id: int | 
         return []
     if len(asset_ids) > 1000:
         raise ValueError("random browse candidate chunk exceeds its bounded size")
-    photo_sql, photo_parameters = photo_asset_sql(source_id=source_id)
+    photo_sql, photo_parameters = media_asset_sql(source_id=source_id)
     placeholders = ",".join("?" for _ in asset_ids)
     if source_id is None:
         present_sql = (
@@ -267,11 +283,16 @@ def random_asset_summaries(
         ) if ordered_ids else []
         found = {int(row["asset_id"]): row for row in rows}
         locations = locations_by_asset(catalog, ordered_ids)
+        videos = {int(row["asset_id"]): row for row in catalog.read_all(
+            "SELECT v.asset_id,v.duration_ms,v.poster_time_ms,v.processor_id FROM asset_video_metadata v "
+            "JOIN assets a ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
+            f"WHERE v.asset_id IN ({placeholders})", tuple(ordered_ids),
+        )} if ordered_ids else {}
         capture_times: dict[int, str] = {}
         if ordered_ids and time_read.rules_version_matches(catalog.connection):
             rows = catalog.read_all(
-                f"SELECT asset_id,taken_at_sort FROM asset_metadata WHERE asset_id IN ({placeholders}) "
-                "AND time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') AND taken_at_sort IS NOT NULL",
+                f"SELECT asset_id,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN ({placeholders}) "
+                "AND time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') AND taken_at_sort IS NOT NULL",
                 tuple(ordered_ids),
             )
             capture_times = {int(row["asset_id"]): time_contract.normalize_bound(int(row["taken_at_sort"]))
@@ -283,6 +304,7 @@ def random_asset_summaries(
                 byte_size=int(found[asset_id]["byte_size"]),
                 created_at=int(found[asset_id]["created_at"]),
                 locations=locations.get(asset_id, []),
+                video=videos.get(asset_id),
             )
             value = capture_times.get(asset_id)
             source = "capture" if value is not None else "unknown"
@@ -361,6 +383,8 @@ def _asset_page(
     text: str | None = None,
     capture_from: str | None = None,
     capture_to_exclusive: str | None = None,
+    media_type: str = "all", video_codec: str = "all", duration_min_ms: int | None = None,
+    duration_max_ms: int | None = None, resolution: str = "all",
     person_ids: tuple[int, ...] = (),
     collection_id: int | None = None,
     _prepare_only: bool = False,
@@ -394,6 +418,13 @@ def _asset_page(
         raise ApiError(
             VALIDATION_ERROR, "availability must be present, missing or any", status=422
         )
+    try:
+        media_sql, media_parameters = media_filter_sql(
+            media_type=media_type, codec=video_codec, duration_min_ms=duration_min_ms,
+            duration_max_ms=duration_max_ms, resolution=resolution,
+        )
+    except ValueError as error:
+        raise ApiError(VALIDATION_ERROR, str(error), status=422) from error
     if has_thumbnail not in ("true", "false", "any"):
         raise ApiError(
             VALIDATION_ERROR, "has_thumbnail must be true, false or any", status=422
@@ -504,11 +535,18 @@ def _asset_page(
             capture_sql=None if capture_sql == "1" else capture_sql,
             capture_parameters=capture_parameters,
             prefer_member_scan=bool(person_ids) or collection_id is not None,
+            media_sql=None if media_sql == "1" else media_sql, media_parameters=media_parameters,
         )
         if not rows:
             exhausted = True
             break
         grouped = locations_by_asset(catalog, [int(row["asset_id"]) for row in rows])
+        marks = ",".join("?" for _ in rows)
+        videos = {int(item["asset_id"]): item for item in catalog.read_all(
+            "SELECT v.asset_id,v.duration_ms,v.poster_time_ms,v.processor_id "
+            "FROM asset_video_metadata v JOIN assets a ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
+            f"WHERE v.asset_id IN ({marks})", tuple(int(row["asset_id"]) for row in rows),
+        )}
         for row in rows:
             examined_last = _cursor_position(row, order, revision=filter_revision)
             summary = summarize_asset(
@@ -518,6 +556,7 @@ def _asset_page(
                 byte_size=int(row["byte_size"]),
                 created_at=int(row["created_at"]),
                 locations=grouped.get(int(row["asset_id"]), []),
+                video=videos.get(int(row["asset_id"])),
             )
             if has_thumbnail == "true" and not summary["thumbnail_ready"]:
                 continue
@@ -599,6 +638,8 @@ def _asset_chunk(
     capture_sql: str | None = None,
     capture_parameters: list[Any] | None = None,
     prefer_member_scan: bool = False,
+    media_sql: str | None = None,
+    media_parameters: list[Any] | None = None,
 ) -> list[Any]:
     conditions: list[str] = []
     parameters: list[Any] = []
@@ -638,9 +679,13 @@ def _asset_chunk(
         conditions.append("a.asset_id > ?")
         parameters.append(0 if after is None else int(after))
         ordering = "a.asset_id"
-    photo_sql, photo_parameters = photo_asset_sql(source_id=source_id)
+    policy = photo_asset_sql if prefer_member_scan else media_asset_sql
+    photo_sql, photo_parameters = policy(source_id=source_id)
     conditions.append(photo_sql)
     parameters.extend(photo_parameters)
+    if media_sql:
+        conditions.append(media_sql)
+        parameters.extend(media_parameters or [])
     if availability == "present":
         conditions.append(
             "EXISTS (SELECT 1 FROM file_locations AS l WHERE l.asset_id = a.asset_id "
@@ -683,15 +728,22 @@ def _capture_chunk(catalog: Any, conditions: list[str], parameters: list[Any], *
     selection = "a.asset_id,a.sha256,a.byte_size,a.created_at,m.taken_at_sort AS capture_sort"
     candidates: list[Any] = []
     if after is None or int(after[0]) == 1:
-        for source in ("EXIF_ORIGINAL", "EXIF_DIGITIZED", "EXIF_ROOT"):
+        for source in ("EXIF_ORIGINAL", "EXIF_DIGITIZED", "EXIF_ROOT", "VIDEO_CONTAINER"):
             pieces = [*conditions, "m.time_source=?", "m.taken_at_sort IS NOT NULL"]
             values = [*parameters, source]
             if after is not None:
                 pieces.append("(m.taken_at_sort,m.asset_id) < (?,?)")
                 values.extend((int(after[1]), int(after[2])))
+            table = "asset_metadata AS m INDEXED BY idx_asset_metadata_capture"
+            if source == "VIDEO_CONTAINER":
+                table = ("(SELECT asset_id,input_revision,capture_time_sort AS taken_at_sort,time_source "
+                         "FROM asset_video_metadata WHERE probe_status IN ('READY','UNSUPPORTED')) AS m")
+                pieces.append("m.input_revision=a.sha256")
+            else:
+                pieces.append("NOT EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
+                              "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED'))")
             candidates.extend(catalog.read_all(
-                f"SELECT {selection} FROM asset_metadata AS m "
-                "INDEXED BY idx_asset_metadata_capture "
+                f"SELECT {selection} FROM {table} "
                 "CROSS JOIN assets AS a ON a.asset_id=m.asset_id "
                 f"WHERE {' AND '.join(f'({p})' for p in pieces)} "
                 "ORDER BY m.taken_at_sort DESC,m.asset_id DESC LIMIT ?",
@@ -701,14 +753,17 @@ def _capture_chunk(catalog: Any, conditions: list[str], parameters: list[Any], *
         candidates = candidates[:size]
     remaining = size - len(candidates)
     if remaining:
-        pieces = [*conditions, "m.taken_at_sort IS NULL"]
+        sort_value = "CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END"
+        pieces = [*conditions, f"({sort_value}) IS NULL"]
         values = list(parameters)
         if after is not None and int(after[0]) == 0:
             pieces.append("a.asset_id < ?")
             values.append(int(after[2]))
         candidates.extend(catalog.read_all(
-            f"SELECT {selection} FROM assets AS a "
+            f"SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,({sort_value}) AS capture_sort FROM assets AS a "
             "LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id "
+            "LEFT JOIN asset_video_metadata AS v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+            "AND v.probe_status IN ('READY','UNSUPPORTED') "
             f"WHERE {' AND '.join(f'({p})' for p in pieces)} "
             "ORDER BY a.asset_id DESC LIMIT ?", (*values, remaining),
         ))
@@ -754,12 +809,23 @@ def asset_detail(
         )
     locations = locations_by_asset(catalog, [int(asset_id)]).get(int(asset_id), [])
     states = asset_media_states(catalog, cache, asset_id=int(asset_id), sha256=str(row["sha256"]))
+    video = catalog.read_one(
+        "SELECT video_codec,duration_ms,width,height,fps_num,fps_den,poster_time_ms,probe_status "
+        "FROM asset_video_metadata WHERE asset_id=? AND input_revision=?",
+        (int(asset_id), str(row["sha256"])),
+    )
+    from photo_search.catalog.image_policy import is_image_path
+    from photo_search.catalog.video import is_supported_video_path
+    is_video = video is not None or (
+        any(is_supported_video_path(item["relative_path"]) for item in locations)
+        and not any(is_image_path(item["relative_path"]) for item in locations)
+    )
     return {
         "asset_id": int(row["asset_id"]),
         "sha256": str(row["sha256"]),
         "byte_size": int(row["byte_size"]),
-        "width": row["width"],
-        "height": row["height"],
+        "width": video["width"] if video is not None else row["width"],
+        "height": video["height"] if video is not None else row["height"],
         "format": row["format"],
         "created_at": int(row["created_at"]),
         "state": str(row["state"]),
@@ -770,6 +836,8 @@ def asset_detail(
         ),
         "location_count": len(locations),
         "locations": locations,
+        "media_type": "video" if is_video else "photo",
+        "video": dict(video) if video is not None else None,
         # P4-00B (ADR-0011 §8.1 item 3): the closed per-asset taken-time object, or ``null``
         # when this build has no trustworthy row for the asset. ``taken_at_raw`` never leaves
         # the catalog.

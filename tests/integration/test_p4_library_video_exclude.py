@@ -17,7 +17,7 @@ from photo_search.ingestion.scanner import (
 from photo_search.search.retrieval import SearchScope, scope_condition
 
 
-def test_video_extensions_are_skipped_by_fast_scan_and_old_video_reconciles(tmp_path: Path) -> None:
+def test_non_mp4_video_is_skipped_and_mp4_remains_present(tmp_path: Path) -> None:
     library = build_library(tmp_path, ("photo.jpg",))
     try:
         video = write_jpeg(library.root / "new.MOV", index=4)
@@ -57,12 +57,12 @@ def test_video_extensions_are_skipped_by_fast_scan_and_old_video_reconciles(tmp_
             "SELECT availability FROM file_locations WHERE relative_path='old.mp4'"
         )
         assert first.state == "SUCCEEDED"
-        assert location["availability"] == "MISSING"
+        assert location["availability"] == "PRESENT"
         second = execute_scan(library.service, library.source_id, mode=SCAN_MODE_FAST)
         assert second.state == "SUCCEEDED"
         assert library.catalog.read_one(
             "SELECT availability FROM file_locations WHERE relative_path='old.mp4'"
-        )["availability"] == "MISSING"
+        )["availability"] == "PRESENT"
         assert (video.read_bytes(), video.stat().st_size, video.stat().st_mtime_ns) == before
         diagnostic = runpy.run_path(
             str(Path(__file__).resolve().parents[2] / "tools/diagnostics/video_asset_probe.py")
@@ -70,10 +70,10 @@ def test_video_extensions_are_skipped_by_fast_scan_and_old_video_reconciles(tmp_
         report = diagnostic["probe"](library.catalog.db_path)
         source = report["sources"][0]
         assert source["locations"] == 1
-        assert source["missing"] == 1
+        assert source["missing"] == 0
         assert source["video_only_assets"] == 1
         assert source["non_image_locations"] == 1
-        assert source["non_image_missing"] == 1
+        assert source["non_image_missing"] == 0
         assert source["non_image_only_assets"] == 1
         assert source["non_image_extensions_top"] == [{"extension": ".mp4", "locations": 1}]
     finally:
@@ -151,7 +151,7 @@ def test_historical_non_image_reconciles_but_missing_image_stays_searchable(tmp_
         library.close()
 
 
-def test_photo_qualification_preserves_missing_photos_and_hides_video_before_paging(tmp_path: Path) -> None:
+def test_media_qualification_preserves_missing_photos_and_mp4_before_paging(tmp_path: Path) -> None:
     library = build_library(tmp_path, ("photo.jpg", "other.jpg"))
     try:
         photo_id = library.assets["photo.jpg"]
@@ -170,16 +170,16 @@ def test_photo_qualification_preserves_missing_photos_and_hides_video_before_pag
         found = [int(row["asset_id"]) for row in library.catalog.read_all(
             f"SELECT a.asset_id FROM assets a WHERE {where} ORDER BY a.asset_id", params
         )]
-        assert found == [other_id]
+        assert found == sorted([other_id, photo_id])
         missing_scope = SearchScope.build(availability="missing")
         missing_where, missing_params = scope_condition(library.catalog.connection, missing_scope)
         assert [int(row["asset_id"]) for row in library.catalog.read_all(
-            f"SELECT a.asset_id FROM assets a WHERE {missing_where}", missing_params
-        )] == [other_id]
+            f"SELECT a.asset_id FROM assets a WHERE {missing_where} ORDER BY a.asset_id", missing_params
+        )] == sorted([other_id, photo_id])
         page = _asset_chunk(
             library.catalog, after=None, size=10, source_id=None, availability="any"
         )
-        assert [int(row["asset_id"]) for row in page] == [other_id]
+        assert [int(row["asset_id"]) for row in page] == sorted([other_id, photo_id])
 
         # Same content has a photo path in the main source and a video path in another source.
         source2_root = tmp_path / "empty"
@@ -203,9 +203,9 @@ def test_photo_qualification_preserves_missing_photos_and_hides_video_before_pag
         assert photo_id in mixed
         video_only_scope = SearchScope.build(source_id=int(source2["source_id"]))
         video_where, video_params = scope_condition(library.catalog.connection, video_only_scope)
-        assert library.catalog.read_all(
+        assert [int(row["asset_id"]) for row in library.catalog.read_all(
             f"SELECT a.asset_id FROM assets a WHERE {video_where}", video_params
-        ) == []
+        )] == [photo_id]
         first_page = _asset_chunk(
             library.catalog, after=None, size=1, source_id=library.source_id, availability="any"
         )

@@ -11,7 +11,7 @@ import json
 from typing import Any
 
 from photo_search.api.errors import ApiError
-from photo_search.catalog.video import photo_asset_sql
+from photo_search.catalog.video import media_asset_sql
 from photo_search.places import albums, cn_facets, revision
 
 
@@ -57,7 +57,7 @@ def selected_members_sql(
         raise ApiError("VALIDATION_ERROR", "invalid place timeline identity", status=422)
     filter_revision = revision.read_filter_revision(catalog.connection)
     suggestion_revision = revision.read_suggestion_revision(catalog.connection)
-    photo_sql, photo_params = photo_asset_sql()
+    photo_sql, photo_params = media_asset_sql()
 
     if str(key).startswith("cn:") or kind == "district":
         if kind not in ("province", "city", "district"):
@@ -131,7 +131,7 @@ def selected_members_sql(
           FROM assets a
           LEFT JOIN asset_place_assignments ap ON ap.asset_id=a.asset_id AND ap.record_state='ACTIVE'
           LEFT JOIN places p ON p.place_id=ap.place_id
-          LEFT JOIN asset_geo_facts gf ON gf.asset_id=a.asset_id
+          LEFT JOIN asset_media_geo_facts gf ON gf.asset_id=a.asset_id
           LEFT JOIN active_geo_dataset active ON active.singleton=1
           LEFT JOIN place_resolutions pr ON pr.resolution_id=(
             SELECT pr2.resolution_id FROM place_resolutions pr2

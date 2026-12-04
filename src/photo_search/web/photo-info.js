@@ -527,6 +527,12 @@
       var list = node("dl", undefined, "photo-info-facts");
       addField(list, "分辨率", detail.width && detail.height ? detail.width + " × " + detail.height + " 像素" : null);
       addField(list, "格式", detail.format ? String(detail.format).toUpperCase() : null);
+      if (detail.media_type === "video" && detail.video) {
+        var vf = detail.video;
+        addField(list, "编码", vf.video_codec ? String(vf.video_codec).toUpperCase() : null);
+        addField(list, "时长", vf.duration_ms != null ? (Number(vf.duration_ms) / 1000).toFixed(1) + " 秒" : null);
+        addField(list, "帧率", vf.fps_num && vf.fps_den ? (vf.fps_num / vf.fps_den).toFixed(2) + " fps" : null);
+      }
       addField(list, "大小", bytes(detail.byte_size));
       var taken = detail.taken_time || null;
       addField(list, "时间", taken && taken.taken_at ? (taken.label === "capture" ? "拍摄时间 " : "文件时间 ") + taken.taken_at.replace("T", " ") : null);
@@ -541,7 +547,7 @@
         row.append(node("strong", (location.source_display_name || ("来源 #" + location.source_id)) + " · " + (location.availability === "PRESENT" ? "在库" : "不可用")));
         var relative = node("p", location.relative_path || "（无相对路径）", "photo-info-relative"); row.append(relative);
         if (location.availability === "PRESENT") {
-          var openOriginal = node("button", "系统打开原图", "photo-info-local-action"); openOriginal.type = "button";
+          var openOriginal = node("button", detail.media_type === "video" ? "使用 Windows 默认播放器打开原视频" : "系统打开原图", "photo-info-local-action"); openOriginal.type = "button";
           openOriginal.addEventListener("click", function () {
             localAction(assetId, location.location_id, "open", openOriginal, status, current);
           });
@@ -549,7 +555,10 @@
           revealFile.addEventListener("click", function () {
             localAction(assetId, location.location_id, "reveal", revealFile, status, current);
           });
-          row.append(openOriginal, revealFile);
+          var localWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent || "") &&
+            /^(127\.0\.0\.1|localhost|\[::1\])$/.test(window.location.hostname);
+          if (detail.media_type !== "video" || localWindows) row.append(openOriginal);
+          row.append(revealFile);
         }
         sourceRoot(location.source_id).then(function (root) {
           if (!current()) return;
@@ -610,7 +619,7 @@
           if (!ocrSection.isConnected) content.append(ocrSection);
         });
       }
-      {
+      if (detail.media_type !== "video") {
         var people = node("section", undefined, "photo-info-people"); people.append(node("h3", "照片中的人物"));
         var peopleRows = node("div", undefined, "photo-info-people-list"); people.append(peopleRows); content.append(people);
         if (!(options && options.people === false)) {
@@ -652,7 +661,7 @@
           showMap(content, { latitude: lat, longitude: lon }, assetId, state);
         });
       }).catch(function () { if (current()) content.append(node("p", "GPS 信息暂时无法读取。", "hint")); });
-      loadOcrText();
+      if (detail.media_type !== "video") loadOcrText();
     }).catch(function (error) { if (current()) content.replaceChildren(node("p", "照片信息暂时无法读取。" + (error.status === 401 ? "请重新打开本机应用。" : ""), "error")); });
     var mount = { isNavigationBlocked: function () { return state.faceWrites > 0 || state.faceUncertain || state.scopeUncertain; }, dispose: function () {
       state.active = false; state.seq++; disposeMap(state);
@@ -703,8 +712,9 @@
     var figure = node("figure", undefined, "photo-viewer-figure");
     var stage = node("div", undefined, "photo-viewer-stage");
     var image = node("img"); image.alt = options.alt || "照片大图";
+    var video = node("video", undefined, "photo-viewer-video"); video.controls = true; video.preload = "metadata"; video.hidden = true;
     var imageNote = node("figcaption", "", "photo-viewer-image-note"); imageNote.setAttribute("role", "status");
-    stage.append(image); figure.append(stage, imageNote);
+    stage.append(image, video); figure.append(stage, imageNote);
     var controls = node("div", undefined, "photo-viewer-controls");
     var zoomOut = node("button", "−"); zoomOut.type = "button"; zoomOut.setAttribute("aria-label", "缩小预览"); zoomOut.disabled = true;
     var fit = node("button", "适合窗口"); fit.type = "button"; fit.disabled = true;
@@ -803,7 +813,7 @@
       if (!event.ctrlKey && options.navigation && event.deltaY && !event.altKey && !event.metaKey && !event.shiftKey) {
         event.preventDefault();
         var now = Date.now(), button = event.deltaY < 0 ? previous : next;
-        if (now - lastWheelNavigation < 250 || !button || button.disabled || !preview.naturalWidth || dragging ||
+        if (now - lastWheelNavigation < 250 || !button || button.disabled || (!preview.naturalWidth && video.hidden) || dragging ||
             (document.querySelector && document.querySelector("dialog[open]") !== dialog)) return;
         lastWheelNavigation = now; button.click();
         return;
@@ -855,6 +865,8 @@
     }
     function setAsset(nextId, nextOptions) {
       clearDrag(true);
+      if (typeof video.pause === "function") video.pause(); video.removeAttribute("src"); video.removeAttribute("poster");
+      if (typeof video.load === "function") video.load(); video.hidden = true; image.hidden = false;
       generation++; var thisGeneration = generation;
       currentAssetId = String(nextId); preview.naturalWidth = 0; preview.naturalHeight = 0; preview.scale = 1; preview.mode = "fit"; preview.x = 0; preview.y = 0;
       var isFavorite = false;
@@ -871,8 +883,24 @@
       var renderOptions = Object.assign({}, options, nextOptions || {}), callerOnDetail = renderOptions.onDetail;
       renderOptions.canFaceWrite = function () { return !navBusy; };
       renderOptions.onDetail = function (detail) {
+        if (thisGeneration !== generation) return;
         var locations = (detail.locations || []).slice().sort(function (a, b) { return (a.availability === "PRESENT" ? 0 : 1) - (b.availability === "PRESENT" ? 0 : 1); });
         title.textContent = fileName(locations[0], currentAssetId);
+        if (detail.media_type === "video") {
+          image.onload = null; image.onerror = null; image.removeAttribute("src"); image.hidden = true; video.hidden = false;
+          [zoomOut, fit, actual, zoomIn, zoomLabel].forEach(function (item) { item.hidden = true; });
+          similarSearch.disabled = true;
+          var match = typeof options.matchTimeFor === "function" ? options.matchTimeFor(currentAssetId) : null;
+          imageNote.textContent = match != null ? "代表帧位置：" + (Number(match) / 1000).toFixed(1) + " 秒（非场景级精准匹配）" : "";
+          if (detail.video && detail.video.probe_status === "UNSUPPORTED") imageNote.textContent = "该视频编码暂不受支持，无法建立画面搜索；可尝试使用 Windows 默认播放器打开。";
+          video.onloadedmetadata = function () { if (thisGeneration === generation && match != null) video.currentTime = Math.max(0, Number(match) / 1000); };
+          video.onerror = function () { if (thisGeneration === generation) imageNote.textContent = "当前浏览器无法播放此视频，可使用 Windows 默认播放器打开原视频。"; };
+          if (video.canPlayType && !video.canPlayType("video/mp4")) imageNote.textContent = "当前浏览器可能不支持此视频，可使用 Windows 默认播放器打开原视频。";
+          video.poster = API + "/assets/" + encodeURIComponent(currentAssetId) + "/thumbnail";
+          video.src = API + "/assets/" + encodeURIComponent(currentAssetId) + "/original";
+        } else {
+          [zoomOut, fit, actual, zoomIn, zoomLabel].forEach(function (item) { item.hidden = false; });
+        }
         if (callerOnDetail) callerOnDetail(detail);
       };
       mounted = render(panel, currentAssetId, renderOptions);
@@ -1103,7 +1131,8 @@
         window.removeEventListener("blur", onWindowBlur);
       }
       if (historyOwned && !closingFromHistory && !navigatingToDetails && window.history.back) window.history.back();
-      if (mounted) mounted.dispose(); image.removeAttribute("src"); if (strip) strip.replaceChildren(); dialog.remove();
+      if (mounted) mounted.dispose(); if (typeof video.pause === "function") video.pause(); video.removeAttribute("src");
+      if (typeof video.load === "function") video.load(); image.removeAttribute("src"); if (strip) strip.replaceChildren(); dialog.remove();
       if (options.onClose) options.onClose(currentAssetId, handle);
       var returnTarget = typeof options.returnFocus === "function" ? options.returnFocus(currentAssetId) : options.returnFocus;
       if (returnTarget && returnTarget.isConnected) returnTarget.focus();

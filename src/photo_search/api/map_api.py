@@ -283,6 +283,8 @@ def _valid_bbox(
 
 
 def _where(bbox: tuple[float, float, float, float] | None) -> tuple[str, list[Any]]:
+    from photo_search.catalog.video import media_asset_sql
+
     parts = [
         "g.status='VALID'",
         "g.datum_status IN ('WGS84','ASSUMED_WGS84')",
@@ -292,6 +294,8 @@ def _where(bbox: tuple[float, float, float, float] | None) -> tuple[str, list[An
         "a.state='ACTIVE'",
         "EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id AND l.availability='PRESENT')",
     ]
+    media, _ = media_asset_sql(require_location=True)
+    parts.append(media)
     args: list[Any] = []
     if bbox:
         w, s, e, n = bbox
@@ -325,7 +329,7 @@ def _coordinate_scope(db: Any, conn: Any, bbox: tuple[float, float, float, float
     if missing is None:
         valid, valid_args = _where(None)
         missing = int(conn.execute(
-            "SELECT COUNT(*) FROM assets a JOIN asset_geo_facts g USING(asset_id) "
+            "SELECT COUNT(*) FROM assets a JOIN asset_media_geo_facts g USING(asset_id) "
             "LEFT JOIN asset_geo_baidu_coordinates b USING(asset_id) "
             f"WHERE {valid} AND NOT COALESCE((b.geo_fact_id=g.geo_fact_id "
             "AND b.input_revision=g.input_revision AND b.fact_revision=g.fact_revision "
@@ -342,7 +346,7 @@ def _coordinate_scope(db: Any, conn: Any, bbox: tuple[float, float, float, float
               " AND b.longitude>=? AND b.longitude<=?")
     w, south, east, north = bbox
     args.extend([PROCESSOR_VERSION, south, north, w, east])
-    source = "assets a JOIN asset_geo_facts g USING(asset_id) JOIN asset_geo_baidu_coordinates b USING(asset_id)"
+    source = "assets a JOIN asset_media_geo_facts g USING(asset_id) JOIN asset_geo_baidu_coordinates b USING(asset_id)"
     return where, args, source, derived
 
 
@@ -432,9 +436,7 @@ def _read(request: Request):
 
 
 def _from_sql(bbox: tuple[float, float, float, float] | None) -> str:
-    if bbox is None:
-        return "assets a JOIN asset_geo_facts AS g INDEXED BY idx_asset_geo_facts_status USING(asset_id)"
-    return "assets a JOIN asset_geo_facts AS g USING(asset_id)"
+    return "assets a JOIN asset_media_geo_facts AS g USING(asset_id)"
 
 
 def _exact_total(db: Any, connection: Any, *, version: Any, source: str,
@@ -465,7 +467,7 @@ def _asset_id_page(conn: Any, *, source: str, where: str, args: list[Any],
     if total == 0:
         return []
     columns = "a.asset_id,a.created_at,g.latitude,g.longitude"
-    if probe_dense and total > MAX_PHOTO_POINTS:
+    if probe_dense and total > MAX_PHOTO_POINTS and "b." not in where:
         floor = conn.execute(
             "SELECT MIN(asset_id) FROM (SELECT asset_id FROM assets "
             "WHERE asset_id<? ORDER BY asset_id DESC LIMIT ?)",
@@ -473,11 +475,22 @@ def _asset_id_page(conn: Any, *, source: str, where: str, args: list[Any],
         ).fetchone()[0]
         if floor is None:
             return []
-        rows = conn.execute(
-            f"SELECT {columns} FROM assets a CROSS JOIN asset_geo_facts g USING(asset_id) "
-            f"WHERE {where} AND a.asset_id<? AND a.asset_id>=? "
-            "ORDER BY a.asset_id DESC LIMIT ?", [*args, before, floor, size],
-        ).fetchall()
+        photo = "assets a CROSS JOIN asset_geo_facts g USING(asset_id)"
+        video = ("assets a CROSS JOIN (SELECT asset_id,input_revision,geo_status AS status,"
+                 "datum_status,latitude,longitude FROM asset_video_metadata "
+                 "WHERE probe_status IN ('READY','UNSUPPORTED')) g USING(asset_id)")
+        photo_guard = (" AND NOT EXISTS (SELECT 1 FROM asset_video_metadata v "
+                       "WHERE v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+                       "AND v.probe_status IN ('READY','UNSUPPORTED'))")
+        rows = []
+        for branch, extra in ((photo, photo_guard), (video, "")):
+            rows.extend(conn.execute(
+                f"SELECT {columns} FROM {branch} WHERE {where}{extra} "
+                "AND a.asset_id<? AND a.asset_id>=? ORDER BY a.asset_id DESC LIMIT ?",
+                [*args, before, floor, size],
+            ).fetchall())
+        rows.sort(key=lambda row: int(row[0]), reverse=True)
+        rows = rows[:size]
         if len(rows) == size:
             return rows
     return conn.execute(
@@ -692,14 +705,14 @@ def _map_assets(
         total = _exact_total(db, conn, version=(version, derived_revision), source=source, where=where, args=args)
         if order == "capture_time_desc":
             trusted_time = time_read.rules_version_matches(conn)
-            source_with_time = source + " LEFT JOIN asset_metadata AS m USING(asset_id)"
+            source_with_time = source + " LEFT JOIN asset_media_time_facts AS m USING(asset_id)"
             bucket_sql = (
-                "CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
+                "CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') "
                 "AND m.taken_at_sort IS NOT NULL THEN 0 ELSE 1 END"
                 if trusted_time else "1"
             )
             sort_key_sql = (
-                "CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
+                "CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') "
                 "AND m.taken_at_sort IS NOT NULL THEN m.taken_at_sort ELSE NULL END"
                 if trusted_time else "NULL"
             )
@@ -727,10 +740,21 @@ def _map_assets(
             )
         has_more = len(rows) > size
         rows = rows[:size]
+        page_ids = [int(r[0]) for r in rows]
+        videos = {}
+        if page_ids:
+            marks = ",".join("?" for _ in page_ids)
+            videos = {int(row[0]): row[1] for row in conn.execute(
+                "SELECT v.asset_id,v.duration_ms FROM asset_video_metadata v JOIN assets a "
+                "ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
+                f"WHERE v.asset_id IN ({marks})", page_ids,
+            )}
         assets = [
             {
                 "asset_id": int(r[0]),
                 "thumbnail": f"/api/v1/assets/{int(r[0])}/thumbnail",
+                "media_type": "video" if int(r[0]) in videos else "photo",
+                "duration_ms": videos.get(int(r[0])),
                 "detail": f"/#/asset/{int(r[0])}",
                 "latitude": float(r[2]),
                 "longitude": float(r[3]),
@@ -807,10 +831,10 @@ def _map_points(
         total = _exact_total(db, conn, version=(version, derived_revision), source=source, where=where, args=args)
         if total <= MAX_PHOTO_POINTS and not grid:
             trusted = include_capture and time_read.rules_version_matches(conn)
-            fields = (", CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
+            fields = (", CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') "
                       "AND m.taken_at_sort IS NOT NULL THEN m.taken_at_sort ELSE NULL END"
                       if trusted else ", NULL")
-            joined = source + (" LEFT JOIN asset_metadata AS m USING(asset_id)" if trusted else "")
+            joined = source + (" LEFT JOIN asset_media_time_facts AS m USING(asset_id)" if trusted else "")
             if baidu_candidates and coordinate_mode != "baidu":
                 joined += (" LEFT JOIN asset_geo_baidu_coordinates b ON b.asset_id=a.asset_id"
                            " AND b.geo_fact_id=g.geo_fact_id AND b.input_revision=g.input_revision"

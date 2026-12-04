@@ -633,6 +633,8 @@ def test_face_backlog_cap_does_not_drop_current_scan_delta(
     pending_calls: list[int] = []
     monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", slot)
     monkeypatch.setattr(pipeline, "ENRICH_LIMIT", 2)
+    # This scheduling-only probe uses synthetic IDs with no catalog rows.
+    monkeypatch.setattr(pipeline, "_photo_enrichment_ids", lambda _catalog, assets: assets)
     monkeypatch.setattr("photo_search.face.weights.resolve_and_verify", lambda _root: None)
 
     def pending_assets(*_args: Any, limit: int, **_kwargs: Any) -> set[int]:

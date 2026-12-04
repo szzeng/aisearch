@@ -44,8 +44,7 @@ def _seed(catalog):
                     "INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) VALUES (?,?,?,?)",
                     (asset_id, capture, time_source, "MEDIUM" if category < 2 else "LOW"),
                 )
-            if asset_id != 144:
-                expected.append((asset_id, created, category, capture))
+            expected.append((asset_id, created, category, capture))
     return expected
 
 

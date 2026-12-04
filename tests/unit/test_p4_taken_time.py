@@ -344,10 +344,10 @@ def test_the_capture_predicate_is_the_single_authoritative_fragment() -> None:
         assert time_read.capture_predicate(connection, None) == ("1", [])
         bare = contract.parse_capture_range("2022-01-01", None)
         sql, parameters = time_read.capture_predicate(connection, bare, alias="a")
-        assert "asset_metadata AS m" in sql
-        assert "time_source IN (?, ?)" in sql
+        assert "asset_media_time_facts AS m" in sql
+        assert "time_source IN (?, ?, ?)" in sql
         assert "m.taken_at_sort >= ?" in sql and "m.taken_at_sort < ?" not in sql
-        assert parameters == list(contract.CAPTURE_SOURCES) + [
+        assert parameters == [*contract.CAPTURE_SOURCES, "VIDEO_CONTAINER"] + [
             contract.parse_bound("2022-01-01")
         ]
         full = contract.parse_capture_range("2022-01-01", "2023-01-01")
@@ -414,17 +414,17 @@ def test_the_capture_condition_joins_the_same_and_set_as_every_other_condition()
         sql, parameters = scope_condition(connection, scope)
         assert "l.source_id = ?" in sql
         assert "l.availability = 'PRESENT'" in sql
-        assert "EXISTS (SELECT 1 FROM asset_metadata AS m" in sql
+        assert "EXISTS (SELECT 1 FROM asset_media_time_facts AS m" in sql
         assert "ap.mode = 'MANUAL_ASSIGNED'" in sql
         assert MEMBER_PREDICATE in sql
         # Source is bound independently for photo eligibility and availability;
         # both must stay in the same AND scope as person, capture and place.
         assert "photo_location.source_id = ?" in sql
-        assert parameters == [4, 4, 7, *contract.CAPTURE_SOURCES,
+        assert parameters == [4, 4, 7, *contract.CAPTURE_SOURCES, "VIDEO_CONTAINER",
                               contract.parse_bound("2022-01-01"),
                               contract.parse_bound("2023-01-01")]
         # The same fragment is what the asset listing applies - one predicate, two surfaces.
         predicate, predicate_parameters = capture_condition(connection, scope)
-        assert predicate in sql and predicate_parameters == parameters[3:7]
+        assert predicate in sql and predicate_parameters == parameters[3:8]
     finally:
         connection.close()

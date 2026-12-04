@@ -57,7 +57,7 @@ def _exists(connection: sqlite3.Connection, table: str, where: str, args: tuple[
 def _unknown_asset_reference_schema(connection: sqlite3.Connection, tables: set[str]) -> bool:
     """Fail closed if a new table introduces asset/face links we do not understand."""
     recognized = {
-        "assets", "file_locations", "asset_metadata", "asset_favorites", "photo_collection_members",
+        "assets", "file_locations", "asset_metadata", "asset_video_metadata", "asset_geo_baidu_coordinates", "asset_favorites", "photo_collection_members",
         "asset_retention_source_evidence", "asset_retention_state", "retention_source_anomalies",
         "asset_retention_barriers",
         "library_retention_settings", "library_retention_runs", "library_retention_run_items",
@@ -89,7 +89,7 @@ def _unknown_asset_reference_schema(connection: sqlite3.Connection, tables: set[
         "face_index_outbox", "face_embeddings", "face_assignment_controls", "face_exclusions",
         "face_person_links", "face_association_queue", "face_detail_association_queue",
         "asset_geo_facts", "asset_ocr_text", "asset_ocr_regions", "cn_admin_resolutions",
-        "place_resolutions", "place_resolution_candidates", "asset_metadata", "search_projection_queue",
+        "place_resolutions", "place_resolution_candidates", "asset_metadata", "asset_video_metadata", "asset_geo_baidu_coordinates", "search_projection_queue",
         "asset_retention_source_evidence", "asset_retention_state", "asset_tags",
         "asset_place_assignments", "photo_smart_cache_entries", "search_documents", "index_outbox", "index_entries",
     }
@@ -1055,10 +1055,11 @@ def finalize_asset_retention_cleanup(
         # unsupported asset references were rejected by _cleanup_preflight above.
         for table in (
             "asset_geo_facts", "asset_ocr_text", "asset_ocr_regions", "cn_admin_resolutions",
-            "place_resolutions", "asset_metadata", "search_projection_queue",
+            "place_resolutions", "asset_metadata", "asset_video_metadata", "search_projection_queue",
             "asset_retention_source_evidence", "asset_retention_state",
         ):
-            connection.execute(f"DELETE FROM {table} WHERE asset_id=?", (int(asset_id),))
+            if table != "asset_video_metadata" or table in _tables(connection):
+                connection.execute(f"DELETE FROM {table} WHERE asset_id=?", (int(asset_id),))
         if "asset_tags" in _tables(connection):
             columns = _columns(connection, "asset_tags")
             predicate = "asset_id=?" if "source" not in columns else "asset_id=? AND upper(source)<>'USER'"

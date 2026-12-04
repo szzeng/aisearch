@@ -290,6 +290,8 @@ class AssetSummary(BaseModel):
     thumbnail_ready: bool
     preview_ready: bool
     current_location: LocationRef | None = None
+    media_type: Literal["photo", "video"] = "photo"
+    duration_ms: int | None = None
 
 
 class TakenTimeBlock(BaseModel):
@@ -323,7 +325,7 @@ class AssetTakenTime(BaseModel):
 
     taken_at: str | None = None
     taken_at_sort: int | None = None
-    time_source: Literal["EXIF_ORIGINAL", "EXIF_DIGITIZED", "EXIF_ROOT", "FILE_MTIME"] | None = (
+    time_source: Literal["EXIF_ORIGINAL", "EXIF_DIGITIZED", "EXIF_ROOT", "FILE_MTIME", "VIDEO_CONTAINER"] | None = (
         None
     )
     time_confidence: Literal["HIGH", "MEDIUM", "LOW"] | None = None
@@ -349,6 +351,8 @@ class AssetDetail(BaseModel):
     #: extracted, or the library's rule version does not match this build). The object itself
     #: is closed and never carries the raw EXIF evidence.
     taken_time: AssetTakenTime | None = None
+    media_type: Literal["photo", "video"] = "photo"
+    video: dict[str, Any] | None = None
 
 
 class SearchProjectionSummary(BaseModel):
@@ -1594,6 +1598,11 @@ class SearchRequestModel(BaseModel):
     #: single timezone and accepting one would pretend the server converted it.
     capture_from: str | None = Field(default=None, max_length=32)
     capture_to_exclusive: str | None = Field(default=None, max_length=32)
+    media_type: Literal["all", "photo", "video"] = "all"
+    video_codec: Literal["all", "h264", "hevc"] = "all"
+    duration_min_ms: int | None = Field(default=None, ge=0)
+    duration_max_ms: int | None = Field(default=None, ge=0)
+    resolution: Literal["all", "sd", "hd", "fhd", "4k"] = "all"
     top_k: int = Field(default=DEFAULT_TOP_K, ge=1, le=MAX_TOP_K)
     page_size: int = Field(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE)
     #: P2-06B: ask for the optional candidate rerank. Additive and off by default.
@@ -1627,6 +1636,9 @@ class SearchHitModel(BaseModel):
     hit_reason: str
     matched_text: list[str] = Field(default_factory=list)
     semantic_ready: bool = False
+    match_time_ms: int | None = None
+    media_type: Literal["photo", "video"] | None = None
+    duration_ms: int | None = None
 
 
 class SearchResultModel(BaseModel):

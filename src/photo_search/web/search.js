@@ -1133,6 +1133,11 @@
       personMatch: personMatch,
       captureFrom: els.queryCaptureFrom.value.trim(),
       captureTo: els.queryCaptureTo.value.trim(),
+      mediaType: (document.getElementById("query-media-type") || {}).value || "all",
+      videoCodec: (document.getElementById("query-video-codec") || {}).value || "all",
+      durationMin: (document.getElementById("query-duration-min") || {}).value || "",
+      durationMax: (document.getElementById("query-duration-max") || {}).value || "",
+      resolution: (document.getElementById("query-resolution") || {}).value || "all",
       pageSize: pageSize,
     };
   }
@@ -1402,6 +1407,8 @@
       personMatch: filters.personIds.length ? filters.personMatch : "any",
       captureFrom: filters.captureFrom,
       captureTo: filters.captureTo,
+      mediaType: filters.mediaType, videoCodec: filters.videoCodec, durationMin: filters.durationMin,
+      durationMax: filters.durationMax, resolution: filters.resolution,
       pageSize: filters.pageSize,
     });
   }
@@ -2066,7 +2073,10 @@
       include_descendants: filters.includeDescendants,
       page_size: filters.pageSize,
       original_query: placeAware ? placeAware.original_query : queryText,
+      media_type: filters.mediaType, video_codec: filters.videoCodec, resolution: filters.resolution,
     };
+    if (filters.durationMin !== "") body.duration_min_ms = Math.round(Number(filters.durationMin) * 1000);
+    if (filters.durationMax !== "") body.duration_max_ms = Math.round(Number(filters.durationMax) * 1000);
     if (literalText) body.retrieval_mode = "text";
     if (placeAware) {
       body.content_query = placeAware.content_query;
@@ -2569,6 +2579,10 @@
     form.append("place_state", filters.placeState);
     form.append("include_descendants", filters.includeDescendants ? "true" : "false");
     form.append("page_size", String(filters.pageSize));
+    form.append("media_type", filters.mediaType); form.append("video_codec", filters.videoCodec);
+    form.append("resolution", filters.resolution);
+    if (filters.durationMin !== "") form.append("duration_min_ms", String(Math.round(Number(filters.durationMin) * 1000)));
+    if (filters.durationMax !== "") form.append("duration_max_ms", String(Math.round(Number(filters.durationMax) * 1000)));
     if (filters.sourceId !== null) {
       form.append("source_id", String(filters.sourceId));
     }
@@ -3025,6 +3039,9 @@
       descendants: els.queryDescendants.value,
       captureFrom: els.queryCaptureFrom.value,
       captureTo: els.queryCaptureTo.value,
+      mediaFilters: ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].map(function (name) {
+        return (document.getElementById("query-" + name) || {}).value || "";
+      }),
       pageSize: els.queryPageSize.value,
       personIds: selectedPersonIds(),
       personMatch: els.queryPersonMatch.value,
@@ -3199,6 +3216,9 @@
     els.queryDescendants.value = form.descendants || "true";
     els.queryCaptureFrom.value = form.captureFrom || "";
     els.queryCaptureTo.value = form.captureTo || "";
+    ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name, index) {
+      var control = document.getElementById("query-" + name); if (control && form.mediaFilters) control.value = form.mediaFilters[index] || (name === "duration-min" || name === "duration-max" ? "" : "all");
+    });
     els.queryPageSize.value = form.pageSize || String(DEFAULT_PAGE_SIZE);
     els.queryPersonMatch.value = form.personMatch === "all" ? "all" : "any";
     state.person.selected = {};
@@ -3394,6 +3414,7 @@
     if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(hit.asset_id));
 
     var caption = element("div", "tile-caption");
+    if (hit.media_type === "video") caption.appendChild(element("span", "video-badge", "▶ " + (hit.duration_ms != null ? (Number(hit.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
     var head = element("p", "hit-head");
     head.appendChild(element("span", "rank", "第 " + number(hit.rank) + " 名"));
     head.appendChild(element("span", "chip", "资产 #" + hit.asset_id));
@@ -3404,6 +3425,9 @@
     if (hit.capture_time && hit.capture_time.taken_at) {
       caption.appendChild(element("span", "hit-evidence",
         "拍摄时间：" + String(hit.capture_time.taken_at).replace("T", " ")));
+    }
+    if (hit.match_time_ms != null) {
+      caption.appendChild(element("span", "hit-evidence", "代表帧位置：" + (Number(hit.match_time_ms) / 1000).toFixed(1) + " 秒"));
     }
     if (hit.matched_text && hit.matched_text.length) {
       caption.appendChild(
@@ -3467,6 +3491,10 @@
     var currentHistoryState = window.history && window.history.state;
     preview.handle = window.AIPhotoInfo.open(assetId, {
       title: "搜索结果照片", alt: "搜索结果照片", extension: extension, people: false,
+      matchTimeFor: function (id) {
+        var hit = state.search.hits.find(function (item) { return String(item.asset_id) === String(id); });
+        return hit && hit.match_time_ms != null ? Number(hit.match_time_ms) : null;
+      },
       returnFocus: function (id) { return findSearchPreviewTrigger(id) || returnFocus; },
       historyEntryKey: currentHistoryState && currentHistoryState.photoViewerKey,
       onFindSimilar: function (id) {
@@ -4147,6 +4175,8 @@
     els.queryDescendants.value = "true";
     els.queryCaptureFrom.value = "";
     els.queryCaptureTo.value = "";
+    ["media-type", "video-codec", "resolution"].forEach(function (name) { var el = document.getElementById("query-" + name); if (el) el.value = "all"; });
+    ["duration-min", "duration-max"].forEach(function (name) { var el = document.getElementById("query-" + name); if (el) el.value = ""; });
     els.queryPageSize.value = String(DEFAULT_PAGE_SIZE);
     clearPersonSelection();
     setStatus(els.captureState, "");

@@ -21,6 +21,17 @@ MANUAL_LOCK_SQL = (
     "SELECT 1 FROM asset_place_assignments WHERE asset_id = ? AND mode = 'MANUAL_ASSIGNED'"
 )
 
+def _current_video_resolution_sql(alias: str) -> str:
+    """Match current video GPS identity; preserve historical photo resolution rules."""
+    return (
+        f"(NOT EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id={alias}.asset_id) OR EXISTS "
+        "(SELECT 1 FROM asset_video_metadata v JOIN assets a ON a.asset_id=v.asset_id "
+        "AND a.sha256=v.input_revision "
+        f"WHERE v.asset_id={alias}.asset_id AND v.geo_fact_id={alias}.geo_fact_id "
+        f"AND v.input_revision={alias}.input_revision AND v.probe_status IN ('READY','UNSUPPORTED')))"
+    )
+
+
 #: ``place_state=suggested``: no effective manual assignment, a CANDIDATES resolution from
 #: the active dataset, and at least one candidate that is not excluded for this asset.
 SUGGESTED_PREDICATE = (
@@ -31,6 +42,7 @@ SUGGESTED_PREDICATE = (
     "AND pr.resolution_id = (SELECT pr2.resolution_id FROM place_resolutions AS pr2 "
     "WHERE pr2.asset_id = {alias}.asset_id "
     "AND pr2.dataset_id = (SELECT dataset_id FROM active_geo_dataset WHERE singleton = 1) "
+    f"AND {_current_video_resolution_sql('pr2')} "
     "ORDER BY pr2.created_at DESC, pr2.resolution_id DESC LIMIT 1) "
     "AND EXISTS (SELECT 1 FROM place_resolution_candidates AS c "
     "WHERE c.resolution_id = pr.resolution_id AND (c.local_place_id IS NULL OR NOT EXISTS ("
@@ -54,9 +66,10 @@ def latest_resolution_row(
 ) -> sqlite3.Row | None:
     """The newest resolution of one asset that was computed against the active dataset."""
     return connection.execute(
-        f"SELECT {RESOLUTION_FIELDS} FROM place_resolutions WHERE asset_id = ? "
-        "AND dataset_id = (SELECT dataset_id FROM active_geo_dataset WHERE singleton = 1) "
-        "ORDER BY created_at DESC, resolution_id DESC LIMIT 1",
+        f"SELECT {RESOLUTION_FIELDS} FROM place_resolutions AS pr WHERE pr.asset_id = ? "
+        "AND pr.dataset_id = (SELECT dataset_id FROM active_geo_dataset WHERE singleton = 1) "
+        f"AND {_current_video_resolution_sql('pr')} "
+        "ORDER BY pr.created_at DESC, pr.resolution_id DESC LIMIT 1",
         (int(asset_id),),
     ).fetchone()
 
@@ -156,7 +169,7 @@ def suggestion_view(connection: sqlite3.Connection, asset_id: int) -> dict[str, 
     """The suggestion half of ``GET /assets/{id}/place`` (ADR-0005 §4/§9)."""
     active = dataset_module_registry.active_row(connection)
     datum_row = connection.execute(
-        "SELECT status, datum_status FROM asset_geo_facts WHERE asset_id = ?", (int(asset_id),)
+        "SELECT status, datum_status FROM asset_media_geo_facts WHERE asset_id = ?", (int(asset_id),)
     ).fetchone()
     if active is None:
         return {
@@ -218,8 +231,9 @@ def suggestion_view(connection: sqlite3.Connection, asset_id: int) -> dict[str, 
 def suggestion_counts(connection: sqlite3.Connection) -> dict[str, int]:
     """Honest counters for ``/places/coverage``."""
     resolved = connection.execute(
-        "SELECT COUNT(DISTINCT asset_id) AS value FROM place_resolutions "
-        "WHERE dataset_id = (SELECT dataset_id FROM active_geo_dataset WHERE singleton = 1)"
+        "SELECT COUNT(DISTINCT pr.asset_id) AS value FROM place_resolutions AS pr "
+        "WHERE pr.dataset_id = (SELECT dataset_id FROM active_geo_dataset WHERE singleton = 1) "
+        f"AND {_current_video_resolution_sql('pr')}"
     ).fetchone()
     suggested = connection.execute(
         f"SELECT COUNT(*) AS value FROM assets AS a WHERE {SUGGESTED_PREDICATE.format(alias='a')}"

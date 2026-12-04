@@ -25,7 +25,7 @@ def progress(catalog: Any) -> dict[str, Any]:
     with catalog.read_snapshot() as conn:
         row = conn.execute(
             f"""SELECT COUNT(*), COALESCE(SUM(CASE WHEN {_CURRENT} THEN 1 ELSE 0 END),0)
-                FROM assets a JOIN asset_geo_facts g USING(asset_id)
+                FROM assets a JOIN asset_media_geo_facts g USING(asset_id)
                 LEFT JOIN asset_geo_baidu_coordinates b USING(asset_id)
                 WHERE {_VALID}""", (PROCESSOR_VERSION,),
         ).fetchone()
@@ -62,7 +62,7 @@ def pending_batch(catalog: Any, *, after_asset_id: int = 0) -> list[dict[str, An
         rows = conn.execute(
             f"""SELECT a.asset_id, g.geo_fact_id, g.input_revision, g.fact_revision,
                        g.longitude, g.latitude
-                FROM assets a JOIN asset_geo_facts g USING(asset_id)
+                FROM assets a JOIN asset_media_geo_facts g USING(asset_id)
                 LEFT JOIN asset_geo_baidu_coordinates b USING(asset_id)
                 WHERE {_VALID} AND a.asset_id > ? AND NOT COALESCE(({_CURRENT}), 0)
                 ORDER BY a.asset_id LIMIT ?""",
@@ -111,7 +111,7 @@ def save_batch(catalog: Any, candidates: list[dict[str, Any]]) -> int:
                      datum, processor_version, updated_at)
                     SELECT a.asset_id, g.geo_fact_id, g.input_revision, g.fact_revision, ?, ?,
                            'BAIDU_JSAPI_UNVERIFIED', ?, ?
-                    FROM assets a JOIN asset_geo_facts g USING(asset_id)
+                    FROM assets a JOIN asset_media_geo_facts g USING(asset_id)
                     WHERE {_VALID} AND a.asset_id=? AND g.geo_fact_id=? AND g.input_revision=?
                       AND g.fact_revision=? AND g.longitude=? AND g.latitude=?
                     ON CONFLICT(asset_id) DO UPDATE SET geo_fact_id=excluded.geo_fact_id,

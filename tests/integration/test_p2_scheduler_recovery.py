@@ -113,6 +113,9 @@ V6_TABLES = (
     "face_redetection_mappings",
     # P4-00B: the derived taken-time fact of every already-processed asset (ADR-0011 §2).
     "asset_metadata",
+    "asset_video_metadata",
+    "asset_geo_baidu_coordinates",
+    "baidu_coordinate_revision",
     # Subsequent additive browse, face-detail, curation, and retention migrations.
     "cn_admin_ids",
     "cn_admin_place_refs",

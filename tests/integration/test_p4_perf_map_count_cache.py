@@ -54,7 +54,7 @@ def count_queries(monkeypatch):
         conn = original(*args, **kwargs)
 
         def trace(sql):
-            if sql.startswith("SELECT COUNT(*) FROM assets a JOIN asset_geo_facts"):
+            if sql.startswith("SELECT COUNT(*) FROM assets a JOIN asset_media_geo_facts"):
                 with lock:
                     statements.append(sql)
 

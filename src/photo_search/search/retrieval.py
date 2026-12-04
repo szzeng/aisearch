@@ -33,8 +33,9 @@ from photo_search.catalog.errors import (
     CatalogError,
 )
 from photo_search.catalog.image_policy import image_location_sql
-from photo_search.catalog.video import photo_asset_sql
+from photo_search.catalog.video import media_asset_sql, media_filter_sql, photo_asset_sql
 from photo_search.indexing.store import LanceVectorIndex
+from photo_search.media.video import POSTER_PROCESSOR_ID
 from photo_search.persons.collection_sql import collection_condition
 from photo_search.persons.members import MEMBER_PREDICATE
 from photo_search.places.filter import place_condition, place_filter_summary
@@ -84,15 +85,23 @@ MAX_PERSON_IDS = 100
 #: ADR-0009 §2.1: the two spellings of ``person_match``.
 PERSON_MATCH_VALUES = ("all", "any")
 
+_VIDEO_VECTOR_CURRENT = (
+    "(NOT EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
+    "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED')) OR "
+    "EXISTS (SELECT 1 FROM asset_video_metadata v JOIN artifacts va ON va.artifact_id=e.artifact_id "
+    "WHERE v.asset_id=a.asset_id AND v.input_revision=a.sha256 AND v.probe_status='READY' "
+    f"AND v.processor_id='{POSTER_PROCESSOR_ID}' AND va.artifact_revision='embedding.v1:{POSTER_PROCESSOR_ID}'))"
+)
 _CONFIRMED_CANDIDATES_SQL = (
     "SELECT e.asset_id FROM index_entries AS e JOIN assets AS a ON a.asset_id = e.asset_id "
     "WHERE e.generation_id = ? AND e.space_id = ? AND e.state = 'CONFIRMED' "
-    "AND ({scope}) AND e.asset_id > 0 ORDER BY e.asset_id"
+    f"AND {_VIDEO_VECTOR_CURRENT} AND ({{scope}}) AND e.asset_id > 0 ORDER BY e.asset_id"
 )
 _READY_ENTRY_SQL = (
     "EXISTS (SELECT 1 FROM index_entries AS e JOIN index_generations AS g "
     "ON g.generation_id = e.generation_id WHERE e.space_id = ? AND e.asset_id = a.asset_id "
-    "AND e.generation_id = ? AND e.state = 'CONFIRMED' AND g.state = 'READY')"
+    "AND e.generation_id = ? AND e.state = 'CONFIRMED' AND g.state = 'READY' "
+    f"AND {_VIDEO_VECTOR_CURRENT})"
 )
 
 
@@ -126,6 +135,11 @@ class SearchScope:
     additional_condition_sql: str | None = None
     additional_condition_parameters: tuple[Any, ...] = ()
     favorites_only: bool = False
+    media_type: str = "all"
+    video_codec: str = "all"
+    duration_min_ms: int | None = None
+    duration_max_ms: int | None = None
+    resolution: str = "all"
 
     @classmethod
     def build(
@@ -146,6 +160,8 @@ class SearchScope:
         additional_condition_sql: str | None = None,
         additional_condition_parameters: Sequence[Any] = (),
         favorites_only: bool = False,
+        media_type: str = "all", video_codec: str = "all", duration_min_ms: int | None = None,
+        duration_max_ms: int | None = None, resolution: str = "all",
     ) -> SearchScope:
         value = str(availability or "any")
         if value not in AVAILABILITY_VALUES:
@@ -197,6 +213,8 @@ class SearchScope:
             additional_condition_sql=None if additional_condition_sql is None else str(additional_condition_sql),
             additional_condition_parameters=tuple(additional_condition_parameters),
             favorites_only=bool(favorites_only),
+            media_type=media_type, video_codec=video_codec, duration_min_ms=duration_min_ms,
+            duration_max_ms=duration_max_ms, resolution=resolution,
         )
 
 
@@ -351,12 +369,24 @@ def scope_condition(
         parameters.append(int(scope.source_id))
     # A removed source leaves valid catalog history but can no longer contribute
     # a search hit. Registered missing positions retain their availability filters.
-    photo_sql, photo_parameters = photo_asset_sql(
+    policy = photo_asset_sql if scope.person_ids or scope.collection_id is not None else media_asset_sql
+    photo_sql, photo_parameters = policy(
         source_id=scope.source_id, asset_alias=alias,
         require_location=True,
     )
     conditions.append(photo_sql)
     parameters.extend(photo_parameters)
+    try:
+        media_sql, media_parameters = media_filter_sql(
+            asset_alias=alias, media_type=scope.media_type, codec=scope.video_codec,
+            duration_min_ms=scope.duration_min_ms, duration_max_ms=scope.duration_max_ms,
+            resolution=scope.resolution,
+        )
+    except ValueError as error:
+        raise CatalogError(VALIDATION_ERROR, str(error)) from error
+    if media_sql != "1":
+        conditions.append(media_sql)
+        parameters.extend(media_parameters)
     if scope.availability == "present":
         conditions.append(
             "EXISTS (SELECT 1 FROM file_locations AS l WHERE l.asset_id = "
@@ -495,7 +525,7 @@ def authoritative_page(
     if scope == SearchScope():
         # Group qualifying positions once for the unfiltered count. A registered
         # duplicate of the same asset must contribute exactly one hit.
-        image_sql = image_location_sql("count_location")
+        image_sql = f"({image_location_sql('count_location')} OR LOWER(SUBSTR(count_location.relative_path,-4))='.mp4')"
         count_sql = (
             "SELECT COUNT(DISTINCT count_location.asset_id) AS value "
             f"FROM file_locations AS count_location WHERE {image_sql}"

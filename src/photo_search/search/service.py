@@ -242,6 +242,8 @@ def search_assets(
     person_ids: Sequence[int] | None = None,
     person_match: str = "any",
     capture: time_contract.CaptureRange | None = None,
+    media_type: str = "all", video_codec: str = "all", duration_min_ms: int | None = None,
+    duration_max_ms: int | None = None, resolution: str = "all",
     vector_index: LanceVectorIndex | None = None,
     query_vector: Sequence[float] | None = None,
     album_asset_ids: Sequence[int] | None = None,
@@ -285,6 +287,8 @@ def search_assets(
         # ADR-0011 §6.5: the capture range joins the very same AND set, and only
         # ``label = capture`` rows may satisfy it.
         capture=capture,
+        media_type=media_type, video_codec=video_codec, duration_min_ms=duration_min_ms,
+        duration_max_ms=duration_max_ms, resolution=resolution,
         album_asset_ids=album_asset_ids,
         collection_id=collection_id,
         album_membership_sql=album_membership_sql,
@@ -858,6 +862,17 @@ def _render_page(
     start = max(0, int(offset))
     window = session.entries[start : start + int(page_size)]
     verified = _verified_ids(catalog, scope, [entry.asset_id for entry in window])
+    page_ids = [int(entry.asset_id) for entry in window]
+    video_facts: dict[int, Any] = {}
+    if page_ids:
+        marks = ",".join("?" for _ in page_ids)
+        rows = catalog.read_all(
+            "SELECT v.asset_id,v.poster_time_ms,v.duration_ms FROM asset_video_metadata v "
+            "JOIN assets a ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
+            f"WHERE v.asset_id IN ({marks}) AND v.probe_status IN ('READY','UNSUPPORTED')",
+            tuple(page_ids),
+        )
+        video_facts = {int(row["asset_id"]): row for row in rows}
     hits = tuple(
         SearchHit(
             asset_id=entry.asset_id,
@@ -867,6 +882,11 @@ def _render_page(
             hit_reason=entry.hit_reason,
             matched_text=entry.matched_text,
             semantic_ready=entry.semantic_ready,
+            match_time_ms=(video_facts[int(entry.asset_id)]["poster_time_ms"]
+                           if int(entry.asset_id) in video_facts and VECTOR_CHANNEL in entry.matched_by else None),
+            media_type="video" if int(entry.asset_id) in video_facts else None,
+            duration_ms=(video_facts[int(entry.asset_id)]["duration_ms"]
+                         if int(entry.asset_id) in video_facts else None),
         )
         for position, entry in enumerate(window)
         if entry.asset_id in verified
@@ -1126,6 +1146,9 @@ def search_request(
             person_ids=people,
             person_match=request.person_match,
             capture=capture,
+            media_type=request.media_type, video_codec=request.video_codec,
+            duration_min_ms=request.duration_min_ms, duration_max_ms=request.duration_max_ms,
+            resolution=request.resolution,
             album_asset_ids=album_asset_ids,
             collection_id=collection_id,
             album_membership_sql=album_membership_sql,
@@ -1191,6 +1214,9 @@ def search_request(
             person_match=current.person_match,
             capture_from=request.capture_from,
             capture_to_exclusive=request.capture_to_exclusive,
+            media_type=request.media_type, video_codec=request.video_codec,
+            duration_min_ms=request.duration_min_ms, duration_max_ms=request.duration_max_ms,
+            resolution=request.resolution,
             top_k=int(request.top_k),
             page_size=int(request.page_size),
             # Kept outside the frozen P2 request envelope; binds the additive personal
@@ -1271,6 +1297,9 @@ def search_request(
             # with no profile, no encoder and no GPU (ADR-0009 §3.3/§5.5).
             person_ids=scope.person_ids,
             person_match=scope.person_match,
+            media_type=scope.media_type, video_codec=scope.video_codec,
+            duration_min_ms=scope.duration_min_ms, duration_max_ms=scope.duration_max_ms,
+            resolution=scope.resolution,
             # ADR-0011 §6.5: the same capture condition, applied by every channel and by the
             # authoritative page; only ``label = capture`` rows can satisfy it.
             capture=scope.capture,

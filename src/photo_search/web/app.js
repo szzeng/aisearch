@@ -2411,6 +2411,9 @@
       order: state.browse.order,
       captureFrom: state.browse.captureFrom,
       captureTo: state.browse.captureTo,
+      mediaFilters: ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].map(function (name) {
+        var control = document.getElementById("browse-" + name); return control ? control.value : "";
+      }),
     });
   }
 
@@ -2734,6 +2737,7 @@
     var directory = item.directory_path || "";
     var name = element("span", "photo-timeline__filename", filename);
     card.append(image, name);
+    if (item.media_type === "video") card.append(element("small", "video-badge", "▶ " + (item.duration_ms != null ? (Number(item.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
     card.dataset.assetId = String(item.asset_id);
     if (directory) card.append(element("small", "photo-timeline__directory", directory));
     if (directory && item.filename) card.title = directory + filename;
@@ -2907,6 +2911,14 @@
     setStatus(els.browseStatus, reset ? "正在加载图片…" : "正在加载下一页…");
     var params = new URLSearchParams();
     params.set("order", state.browse.order);
+    ["media-type", "video-codec", "resolution"].forEach(function (name) {
+      var control = document.getElementById("browse-" + name);
+      if (control && control.value && control.value !== "all") params.set(name.replace(/-/g, "_"), control.value);
+    });
+    ["min", "max"].forEach(function (name) {
+      var control = document.getElementById("browse-duration-" + name);
+      if (control && control.value !== "") params.set("duration_" + name + "_ms", String(Math.round(Number(control.value) * 1000)));
+    });
     params.set("limit", String(PAGE_SIZE));
     if (state.browse.sourceId) {
       params.set("source_id", state.browse.sourceId);
@@ -3213,6 +3225,7 @@
     if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(asset.asset_id));
 
     var caption = element("div", "tile-caption");
+    if (asset.media_type === "video") caption.appendChild(element("span", "video-badge", "▶ " + (asset.duration_ms != null ? (Number(asset.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
     var currentSource = asset.current_location
       ? state.sources.find(function (source) {
           return String(source.source_id) === String(asset.current_location.source_id);
@@ -3265,6 +3278,9 @@
       order: state.browse.order,
       captureFrom: state.browse.captureFrom,
       captureTo: state.browse.captureTo,
+      mediaFilters: ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].map(function (name) {
+        var control = document.getElementById("browse-" + name); return control ? control.value : "";
+      }),
       scrollY: state.browse.returnScrollY,
       returnAssetId: state.browse.returnAssetId,
       returnAssetTop: state.browse.returnAssetTop,
@@ -3305,6 +3321,9 @@
     els.browseOrder.value = state.browse.order;
     els.browseCaptureFrom.value = state.browse.captureFrom;
     els.browseCaptureTo.value = state.browse.captureTo;
+    ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name, index) {
+      var control = document.getElementById("browse-" + name); if (control && snapshot.mediaFilters) control.value = snapshot.mediaFilters[index] || (name === "duration-min" || name === "duration-max" ? "" : "all");
+    });
     try { window.sessionStorage.removeItem(BROWSE_RETURN_KEY); } catch (_error) {}
     return true;
   }
@@ -6059,6 +6078,10 @@
     els.browseOrder.addEventListener("change", function () {
       state.browse.order = els.browseOrder.value;
       loadBrowse(true);
+    });
+    ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name) {
+      var control = document.getElementById("browse-" + name);
+      if (control) control.addEventListener("change", function () { loadBrowse(true); });
     });
     els.browseCaptureFrom.addEventListener("change", function () {
       state.browse.captureFrom = els.browseCaptureFrom.value.trim();

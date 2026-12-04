@@ -161,6 +161,20 @@ def scoped_asset_count(catalog: Any, *, source_id: int | None) -> int:
     return int(catalog.read_one(f"SELECT COUNT(*) AS n FROM ({clause})", parameters)["n"])
 
 
+def _photo_scope(source_id: int | None) -> tuple[str, tuple[Any, ...]]:
+    from photo_search.catalog.image_policy import photo_asset_sql
+
+    clause, parameters = _scope_clause(source_id)
+    condition, photo_parameters = photo_asset_sql(source_id=source_id, require_location=True)
+    return (
+        f"SELECT s.asset_id FROM ({clause}) s JOIN assets a ON a.asset_id=s.asset_id "
+        f"WHERE {condition} "
+        "AND NOT EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
+        "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED'))",
+        (*parameters, *photo_parameters),
+    )
+
+
 def scan_progress(catalog: Any, *, source_id: int) -> dict[str, Any]:
     """How many positions this source has, and how many of them are readable today."""
     row = catalog.read_one(
@@ -288,6 +302,7 @@ def enrichment_counts(
     processor_id: str | Sequence[str],
     source_id: int | None = None,
     fact_table: str | None = None,
+    photo_only: bool = False,
 ) -> dict[str, int]:
     """``handled``/``pending``/``attempted`` of one enrichment processor for one scope.
 
@@ -308,19 +323,33 @@ def enrichment_counts(
     if not processor_ids:
         raise ValueError("processor_id must contain at least one processor")
     processor_placeholders = _placeholders(processor_ids)
-    clause, parameters = _scope_clause(source_id)
+    clause, parameters = _photo_scope(source_id) if photo_only else _scope_clause(source_id)
     # One asset may have several task types, processors or historical revisions.
     # Each subset therefore keeps its own DISTINCT; attempted deliberately also
     # includes older revisions. Job-derived counts share one statement snapshot.
+    current_revision = "j.input_revision = a.sha256"
+    if "place_resolve" in task_types:
+        current_revision = (
+            "((j.input_revision = a.sha256 AND (j.task_type <> 'place_resolve' OR NOT EXISTS ("
+            "SELECT 1 FROM asset_video_metadata v WHERE v.asset_id = a.asset_id "
+            "AND v.input_revision = a.sha256))) OR (j.task_type = 'place_resolve' AND EXISTS ("
+            "SELECT 1 FROM asset_video_metadata v WHERE v.asset_id = a.asset_id "
+            "AND v.input_revision = a.sha256 "
+            "AND (j.input_revision = a.sha256 || ':' || v.geo_fact_id || ':' || "
+            "(SELECT dataset_id FROM active_geo_dataset WHERE singleton=1) OR "
+            "(j.input_revision = a.sha256 || ':' || v.geo_fact_id AND EXISTS ("
+            "SELECT 1 FROM place_resolutions pr WHERE pr.asset_id=v.asset_id AND pr.geo_fact_id=v.geo_fact_id "
+            "AND pr.input_revision=v.input_revision AND pr.dataset_id=(SELECT dataset_id FROM active_geo_dataset WHERE singleton=1)))))))"
+        )
     handled_sql = (
-        "COUNT(DISTINCT CASE WHEN j.input_revision = a.sha256 "
+        f"COUNT(DISTINCT CASE WHEN {current_revision} "
         f"AND j.state IN ({_placeholders(_TERMINAL_JOB_STATES)}) "
         "THEN a.asset_id END) AS handled, "
         if fact_table is None else ""
     )
     row = catalog.read_one(
         "SELECT " + handled_sql
-        + "COUNT(DISTINCT CASE WHEN j.input_revision = a.sha256 "
+        + f"COUNT(DISTINCT CASE WHEN {current_revision} "
         f"AND j.state IN ({_placeholders(_LIVE_JOB_STATES)}) "
         "THEN a.asset_id END) AS pending, COUNT(DISTINCT a.asset_id) AS attempted "
         "FROM jobs AS j JOIN assets AS a ON a.asset_id = CAST(j.subject_id AS INTEGER) "
@@ -350,7 +379,7 @@ def ocr_enrichment_counts(catalog: Any, *, source_id: int | None) -> dict[str, i
     BLOCKED, FAILED, then unresolved work. Legacy jobs are excluded, while a current
     document written by a legacy processor remains successful historical data.
     """
-    scope, scope_parameters = _scope_clause(source_id)
+    scope, scope_parameters = _photo_scope(source_id)
     processors = tuple(ocr_contract.OCR_ACTIVE_PROCESSOR_IDS)
     processor_slots = _placeholders(processors)
     task = str(ocr_contract.OCR_TASK_TYPE)
@@ -491,6 +520,8 @@ def source_progress(
     # card that the sweep really happened (P4-02Y-I review F2).
     classified_once = source_built(catalog, source_id=int(source_id))
     total_assets = scoped_asset_count(catalog, source_id=int(source_id))
+    photo_clause, photo_params = _photo_scope(int(source_id))
+    total_photos = int(catalog.read_one(f"SELECT COUNT(*) AS n FROM ({photo_clause})", photo_params)["n"])
     stages: dict[str, Any] = {}
     if binding is None:
         semantic: dict[str, Any] = {
@@ -522,17 +553,18 @@ def source_progress(
         }
     stages["semantic"] = semantic
     for name, task_type, processor_id, fact_table in ENRICHMENT_STAGES:
+        stage_total = total_photos if name in ("face", "ocr") else total_assets
         if name != "ocr" and not bool(available.get(name, name not in _NEEDS_WEIGHTS)):
             stages[name] = {
                 "state": STAGE_UNAVAILABLE,
                 "handled": 0,
                 "pending": 0,
                 "attempted": 0,
-                "total": total_assets,
+                "total": stage_total,
             }
             continue
         if name == "ocr":
-            if total_assets:
+            if stage_total:
                 counts = ocr_enrichment_counts(catalog, source_id=int(source_id))
             else:
                 counts = dict.fromkeys(
@@ -546,20 +578,31 @@ def source_progress(
                 stage_state = STAGE_UNAVAILABLE
         else:
             counts = {"handled": 0, "pending": 0, "attempted": 0}
-            if total_assets:
+            if stage_total:
                 counts = enrichment_counts(
                     catalog,
                     source_id=int(source_id),
                     task_type=task_type,
                     processor_id=processor_id,
                     fact_table=fact_table,
+                    photo_only=name in ("face", "taken_time", "gps"),
                 )
+                if name in ("taken_time", "gps"):
+                    scope, scope_params = _scope_clause(int(source_id))
+                    current_video = int(catalog.read_one(
+                        "SELECT COUNT(*) AS n FROM asset_video_metadata v "
+                        "JOIN assets a ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
+                        f"WHERE v.asset_id IN ({scope}) AND v.probe_status IN ('READY','UNSUPPORTED')",
+                        scope_params,
+                    )["n"])
+                    counts["handled"] += current_video
+                    counts["attempted"] += current_video
             runtime_available = True
-            stage_state = _enrichment_state(counts, total_assets)
+            stage_state = _enrichment_state(counts, stage_total)
         stages[name] = {
             "state": stage_state,
             **counts,
-            "total": total_assets,
+            "total": stage_total,
             **({"runtime_available": runtime_available} if name == "ocr" else {}),
         }
     return {

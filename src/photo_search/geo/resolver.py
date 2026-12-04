@@ -236,7 +236,7 @@ def evaluate(
             details={"asset_ids": [int(asset_id)]},
         )
     content = load_active_content(catalog.connection, data_root=data_root, cache=cache)
-    fact = catalog.read_one("SELECT * FROM asset_geo_facts WHERE asset_id = ?", (int(asset_id),))
+    fact = catalog.read_one("SELECT * FROM asset_media_geo_facts WHERE asset_id = ?", (int(asset_id),))
     if fact is None:
         raise CatalogError(
             GEO_FACT_MISSING,
@@ -272,11 +272,11 @@ def evaluate(
     }
 
 
-def artifact_ref(payload: Mapping[str, Any]) -> dict[str, Any]:
+def artifact_ref(payload: Mapping[str, Any], *, job_revision: str | None = None) -> dict[str, Any]:
     """The ``ArtifactRef`` that carries one resolution payload into the transaction."""
     data = canonical_json(dict(payload)).encode("utf-8")
     return {
-        "artifact_id": artifact_id_for(str(payload["input_revision"])),
+        "artifact_id": artifact_id_for(str(job_revision or payload["input_revision"])),
         "artifact_type": "structured",
         "artifact_revision": RESOLVER_ARTIFACT_REVISION,
         "media_type": RESOLVER_MEDIA_TYPE,
@@ -319,14 +319,20 @@ def resolver_executor(
             "completed_at": int(now()),
         }
         try:
+            job_revision = str(request["input_revision"])
+            content_revision, separator, fact_tail = job_revision.partition(":")
+            fact_id, dataset_separator, expected_dataset = fact_tail.partition(":")
             payload = evaluate(
                 catalog,
                 asset_id=int(request["subject_id"]),
-                input_revision=str(request["input_revision"]),
+                input_revision=content_revision,
                 data_root=data_root,
                 config=config,
                 cache=cache,
             )
+            if separator and (not fact_id.startswith("video-geofact-") or payload["geo_fact_id"] != fact_id
+                              or (dataset_separator and payload["dataset_id"] != expected_dataset)):
+                raise CatalogError(STALE_INPUT_REVISION, "the video GPS fact or place dataset changed before resolution")
         except CatalogError as error:
             blocked = str(error.code) in BLOCKING_CODES
             result.update(
@@ -341,7 +347,7 @@ def resolver_executor(
                 },
             )
             return result
-        result["artifacts"] = [artifact_ref(payload)]
+        result["artifacts"] = [artifact_ref(payload, job_revision=job_revision)]
         return result
 
     return run
@@ -510,10 +516,33 @@ def persist_resolution(
             "the resolution subject asset does not exist",
             details={"asset_ids": [asset_id]},
         )
-    if str(row["sha256"]) != str(result.input_revision):
+    content_revision, separator, fact_tail = str(result.input_revision).partition(":")
+    fact_id, dataset_separator, expected_dataset = fact_tail.partition(":")
+    if (str(row["sha256"]) != content_revision or str(payload["input_revision"]) != content_revision
+            or (separator and (not fact_id.startswith("video-geofact-") or payload["geo_fact_id"] != fact_id))
+            or (dataset_separator and str(payload["dataset_id"]) != expected_dataset)):
         raise CatalogError(
             STALE_INPUT_REVISION,
             "the asset content changed before the resolution could be committed",
+            details={"asset_ids": [asset_id]},
+        )
+    if separator and connection.execute(
+        "SELECT 1 FROM asset_video_metadata WHERE asset_id=? AND input_revision=? "
+        "AND geo_fact_id=? AND probe_status IN ('READY','UNSUPPORTED')",
+        (asset_id, content_revision, fact_id),
+    ).fetchone() is None:
+        raise CatalogError(
+            STALE_INPUT_REVISION,
+            "the video GPS fact changed before the resolution could be committed",
+            details={"asset_ids": [asset_id]},
+        )
+    if separator and connection.execute(
+        "SELECT 1 FROM active_geo_dataset WHERE singleton=1 AND dataset_id=?",
+        (str(payload["dataset_id"]),),
+    ).fetchone() is None:
+        raise CatalogError(
+            STALE_INPUT_REVISION,
+            "the active place dataset changed before the video resolution could be committed",
             details={"asset_ids": [asset_id]},
         )
     resolution_id = resolution_id_for(

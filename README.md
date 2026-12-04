@@ -37,6 +37,14 @@ Qwen 和 Face 权重需要另行准备。
 uv --cache-dir .uv-cache run photo-search --data-root "D:\path\to\PhotoSearchData"
 ```
 
+MP4 视频处理需要项目固定版本的 FFmpeg / FFprobe。先从 [对应的 BtbN 发布页](https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-11-28-13-45) 下载 `ffmpeg-N-129349-g67240ca40f-win64-lgpl-shared.zip`，然后在项目根目录运行：
+
+```powershell
+.\.venv\Scripts\python.exe tools/packaging/prepare_ffmpeg.py <下载的压缩包路径>
+```
+
+脚本会核对固定的压缩包和运行文件 SHA-256，准备到项目本地 `runtime/ffmpeg`；原压缩包和运行时无需提交 Git。Windows onedir 构建要求该运行时完整且校验通过。该 FFmpeg 共享构建使用 LGPL 3，许可证随运行文件提供，版本和校验值见 `tools/packaging/ffmpeg-runtime.json`。
+
 默认服务地址是 `127.0.0.1:8000`。在浏览器打开启动器本次打印的**一次性会话链接**，
 不要只打开裸地址或重复使用旧链接。首次使用时，在“图库管理”的“新增来源”中填写照片文件夹，
 点击“注册来源”，再点该来源的“开始建库”。后续用“同步全部变化”处理新增或改动的文件。

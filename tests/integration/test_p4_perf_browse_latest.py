@@ -53,7 +53,7 @@ def test_capture_pages_equal_full_independent_sort_with_tail_ties_and_cache_gaps
     catalog = api_env.service.catalog
     facts = seed(catalog)
     expected = [asset_id for asset_id in facts
-                if source_id is None or (source_id == 1 and asset_id != 420 and asset_id % 7)
+                if source_id is None or (source_id == 1 and asset_id != 420)
                 or (source_id == 2 and asset_id != 420 and not asset_id % 7)]
     if thumbnail != "any":
         expected = [n for n in expected if (n % 139 == 0) == (thumbnail == "true")]

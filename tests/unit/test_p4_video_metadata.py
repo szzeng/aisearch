@@ -1,0 +1,232 @@
+import io
+import sqlite3
+import sys
+
+import pytest
+from PIL import Image
+
+from photo_search.catalog.db import Catalog
+from photo_search.catalog.image_policy import is_image_path
+from photo_search.catalog.video import is_supported_video_path, media_asset_sql, photo_asset_sql
+from photo_search.media import video
+from photo_search.media.video import VideoProcessCancelled, VideoProcessError, parse_probe
+from photo_search.media.video_store import publish_video_facts
+from photo_search.taken_time.contract import civil_key
+
+
+def test_only_mp4_is_supported_video_and_never_an_image():
+    assert is_supported_video_path(r"folder\clip.MP4")
+    assert not is_supported_video_path("folder.mp4/clip.mov")
+    assert not is_supported_video_path("clip.m4v")
+    assert not is_image_path("clip.MP4")
+
+
+def test_media_membership_is_source_scoped_before_pagination():
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.executescript("CREATE TABLE assets(asset_id INTEGER PRIMARY KEY);"
+                                 "CREATE TABLE file_locations(asset_id INTEGER,source_id INTEGER,"
+                                 "relative_path TEXT);"
+                                 "CREATE INDEX idx_file_locations_asset ON file_locations(asset_id);")
+        connection.executemany("INSERT INTO assets VALUES (?)", [(1,), (2,), (3,), (4,), (5,)])
+        connection.executemany("INSERT INTO file_locations VALUES (?,?,?)", [
+            (1, 1, "one.MP4"), (2, 1, "two.mov"), (3, 1, "three.jpg"),
+            (1, 2, "one.mov"), (4, 2, "four.mp4"),
+        ])
+        predicate, params = media_asset_sql(source_id=1)
+        assert connection.execute(f"SELECT asset_id FROM assets a WHERE {predicate} "
+                                  "ORDER BY asset_id LIMIT 2", params).fetchall() == [(1,), (3,)]
+        photo, params = photo_asset_sql(source_id=1)
+        assert connection.execute(f"SELECT asset_id FROM assets a WHERE {photo}", params).fetchall() == [(3,)]
+        global_predicate, params = media_asset_sql()
+        assert connection.execute(f"SELECT asset_id FROM assets a WHERE {global_predicate} "
+                                  "ORDER BY asset_id", params).fetchall() == [(1,), (3,), (4,), (5,)]
+    finally:
+        connection.close()
+
+
+def test_container_metadata_and_zero_gps():
+    facts = parse_probe({
+        "streams": [{"codec_type": "video", "codec_name": "hevc", "width": 1920,
+                     "height": 1080, "avg_frame_rate": "30000/1001",
+                     "side_data_list": [{"rotation": -90}]}],
+        "format": {"duration": "1.234", "tags": {
+            "com.apple.quicktime.creationdate": "2025-01-02T03:04:05+08:00",
+            "com.apple.quicktime.location.ISO6709": "+00.0000+000.0000/",
+            "com.apple.quicktime.model": "Camera",
+        }},
+    })
+    assert facts.supported_codec
+    assert (facts.duration_ms, facts.width, facts.height) == (1234, 1920, 1080)
+    assert (facts.fps_num, facts.fps_den, facts.rotation) == (30000, 1001, 270)
+    assert facts.capture_time_sort == civil_key(2025, 1, 2, 3, 4, 5)
+    assert facts.timezone_offset == 480
+    assert (facts.latitude, facts.longitude, facts.camera) == (0.0, 0.0, "Camera")
+
+
+def test_unknown_timezone_invalid_gps_and_unsupported_codec():
+    facts = parse_probe({"streams": [{"codec_type": "video", "codec_name": "vp9",
+                                       "avg_frame_rate": "0/0"}],
+                         "format": {"duration": "NaN", "tags": {
+                             "creation_time": "2025-01-02T03:04:05",
+                             "location": "+91.0+001.0/"}}})
+    assert not facts.supported_codec
+    assert facts.capture_time_sort is None
+    assert facts.gps_raw == "+91.0+001.0/"
+    assert facts.latitude is facts.longitude is None
+    assert facts.duration_ms is facts.fps_num is facts.fps_den is None
+
+
+def test_container_time_falls_back_to_valid_explicit_zone():
+    facts = parse_probe({"format": {"tags": {
+        "com.apple.quicktime.creationdate": "2025-01-02T03:04:05",
+        "creation_time": "2025-01-02T03:04:05Z"}}})
+    assert facts.timezone_offset == 0
+    assert facts.capture_time_raw == "2025-01-02T03:04:05Z"
+
+
+def test_subprocess_timeout_cancel_and_output_bound(tmp_path):
+    args = [sys.executable, "-c", "import time; time.sleep(10)"]
+    with pytest.raises(VideoProcessError, match="timed out"):
+        video._run_bounded(args, scratch_dir=tmp_path, timeout_seconds=0.1,
+                           max_output_bytes=1024, cancelled=lambda: False)
+    with pytest.raises(VideoProcessCancelled):
+        video._run_bounded(args, scratch_dir=tmp_path, timeout_seconds=5,
+                           max_output_bytes=1024, cancelled=lambda: True)
+    with pytest.raises(VideoProcessError, match="output exceeds"):
+        video._run_bounded([sys.executable, "-c", "print('x'*10000)"], scratch_dir=tmp_path,
+                           timeout_seconds=5, max_output_bytes=100, cancelled=lambda: False)
+
+
+def test_remote_unc_is_never_submitted_to_ffmpeg():
+    from pathlib import Path
+
+    from photo_search.media.video_processing import _is_local_path
+
+    assert not _is_local_path(Path(r"\\server\share\movie.mp4"))
+
+
+def test_probe_refuses_a_non_mp4_container(tmp_path, monkeypatch):
+    monkeypatch.setattr(video, "_run_bounded", lambda *args, **kwargs: b'{"format":{"format_name":"avi"}}')
+    with pytest.raises(VideoProcessError, match="not an MP4"):
+        video.probe_video(tmp_path / "fake.mp4", ffprobe=tmp_path / "ffprobe.exe", scratch_dir=tmp_path)
+
+
+def test_poster_retries_black_frame_and_records_position(tmp_path, monkeypatch):
+    def jpeg(color):
+        output = io.BytesIO()
+        Image.new("RGB", (16, 16), color).save(output, format="JPEG")
+        return output.getvalue()
+
+    calls = []
+    def run(arguments, **kwargs):
+        calls.append(arguments)
+        return jpeg("black" if len(calls) == 1 else "white")
+    monkeypatch.setattr(video, "_run_bounded", run)
+    _, position = video.extract_poster(tmp_path / "file.mp4", ffmpeg=tmp_path / "ffmpeg.exe",
+                                       scratch_dir=tmp_path)
+    assert position == 2000
+    assert len(calls) == 2
+    assert all("file,pipe" in call and "-nostdin" in call for call in calls)
+
+
+def test_poster_cancellation_is_not_retried(tmp_path, monkeypatch):
+    def run(*args, **kwargs):
+        raise VideoProcessCancelled("cancelled")
+    monkeypatch.setattr(video, "_run_bounded", run)
+    with pytest.raises(VideoProcessCancelled):
+        video.extract_poster(tmp_path / "file.mp4", ffmpeg=tmp_path / "ffmpeg.exe",
+                             scratch_dir=tmp_path)
+
+
+def test_facts_are_revision_bound_idempotent_and_invalidate_cursors(tmp_path):
+    facts = parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}],
+                         "format": {"tags": {"creation_time": "2025-01-02T03:04:05Z",
+                                              "location": "+00.0+000.0/"}}})
+    with Catalog.open(data_root=tmp_path / "data") as catalog:
+        with catalog.write() as db:
+            db.execute("INSERT INTO source_roots(source_id,display_name,root_path,status) "
+                       "VALUES(1,'synthetic','synthetic://1','ONLINE')")
+            db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) "
+                       "VALUES(1,?,4,1,'ACTIVE')", ("a" * 64,))
+            db.execute("INSERT INTO file_locations(location_id,asset_id,source_id,relative_path,"
+                       "path_key,size,mtime_ns,availability) VALUES(1,1,1,'a.mp4','a.mp4',4,5,'PRESENT')")
+        def save(*, mtime=5, video_facts=facts):
+            with catalog.write() as db:
+                return publish_video_facts(db, asset_id=1, location_id=1, input_revision="a" * 64,
+                                           observed_size=4, observed_mtime_ns=mtime, facts=video_facts,
+                                           poster_time_ms=1000, now_ms=123)
+        assert not save(mtime=6)
+        assert catalog.read_one("SELECT COUNT(*) FROM asset_video_metadata")[0] == 0
+        before = catalog.read_one("SELECT revision FROM catalog_filter_revision")[0]
+        assert save()
+        after = catalog.read_one("SELECT revision FROM catalog_filter_revision")[0]
+        assert after == before + 1
+        geo = catalog.read_one("SELECT geo_fact_id,fact_revision,latitude,longitude,source "
+                               "FROM asset_media_geo_facts WHERE asset_id=1")
+        assert tuple(geo)[1:] == (1, 0.0, 0.0, "VIDEO_CONTAINER_GPS")
+        assert catalog.read_one("SELECT time_source FROM asset_media_time_facts WHERE asset_id=1")[0] == "VIDEO_CONTAINER"
+        map_before = catalog.read_one("SELECT revision FROM map_member_revision")[0]
+        assert save()
+        assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == after
+        assert catalog.read_one("SELECT revision FROM map_member_revision")[0] == map_before
+        changed = parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}],
+                               "format": {"tags": {"creation_time": "2025-01-02T03:04:05Z",
+                                                    "location": "+01.0+001.0/"}}})
+        assert save(video_facts=changed)
+        geo2 = catalog.read_one("SELECT geo_fact_id,fact_revision FROM asset_media_geo_facts WHERE asset_id=1")
+        assert geo2[0] != geo[0] and geo2[1] == 2
+        assert catalog.read_one("SELECT revision FROM map_member_revision")[0] == map_before + 1
+        assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == after
+
+
+def test_poster_cache_gc_recognizes_only_stale_or_retired_content(tmp_path):
+    from photo_search.storage import _is_media_candidate, _retention_media_candidates
+
+    digest = "a" * 64
+    current = tmp_path / "thumbnails" / "video-poster@1" / "aa" / "aa" / (digest + ".jpg")
+    old = tmp_path / "thumbnails" / "video-poster@2" / "aa" / "aa" / (digest + ".jpg")
+    for path in (current, old):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"cached")
+    assert _is_media_candidate(current, tmp_path, 2**62) is None
+    assert _is_media_candidate(old, tmp_path, 2**62) is not None
+    candidates, uncertain = _retention_media_candidates(tmp_path, sha256=digest, face_crop_keys=[])
+    assert not uncertain
+    assert {candidate.path for candidate in candidates} == {current, old}
+
+
+@pytest.mark.parametrize("zone", ["+00:99", "+08:00:00.5", "+14:01", "-12:01", "-00:00", "-0000"])
+def test_invalid_or_unknown_timezone_offsets_are_not_trusted(zone):
+    facts = parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}],
+                         "format": {"tags": {"creation_time": "2025-01-02T03:04:05" + zone}}})
+    assert facts.capture_time_sort is None and facts.timezone_offset is None
+
+
+@pytest.mark.parametrize("zone, minutes", [("Z", 0), ("+00:00", 0), ("+0800", 480), ("+08:00", 480),
+                                           ("-12:00", -720), ("+14:00", 840)])
+def test_valid_timezone_offsets_are_preserved(zone, minutes):
+    facts = parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}],
+                         "format": {"tags": {"creation_time": "2025-01-02T03:04:05" + zone}}})
+    assert facts.capture_time_sort == civil_key(2025, 1, 2, 3, 4, 5)
+    assert facts.timezone_offset == minutes
+
+
+def test_invalid_high_priority_time_falls_back_to_valid_tag():
+    facts = parse_probe({"format": {"tags": {
+        "com.apple.quicktime.creationdate": "2025-01-02T03:04:05+00:99",
+        "creation_time": "2025-01-02T03:04:05Z"}}})
+    assert facts.timezone_offset == 0 and facts.capture_time_raw.endswith("Z")
+
+
+def test_poster_recovery_attempts_only_recorded_time(tmp_path, monkeypatch):
+    output = io.BytesIO()
+    Image.new("RGB", (16, 16), "white").save(output, format="JPEG")
+    calls = []
+    def run(arguments, **_kwargs):
+        calls.append(arguments[arguments.index("-ss") + 1])
+        return output.getvalue()
+    monkeypatch.setattr(video, "_run_bounded", run)
+    _, at = video.extract_poster(tmp_path / "file.mp4", ffmpeg=tmp_path / "ffmpeg.exe",
+                                 scratch_dir=tmp_path, preferred_time_ms=2000)
+    assert calls == ["2"] and at == 2000

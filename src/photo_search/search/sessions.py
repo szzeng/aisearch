@@ -62,6 +62,8 @@ def query_hash(
     album_scope_revision: Sequence[Any] | None = None,
     favorites_only: bool = False,
     retrieval_mode: str = "combined",
+    media_type: str = "all", video_codec: str = "all", duration_min_ms: int | None = None,
+    duration_max_ms: int | None = None, resolution: str = "all",
 ) -> str:
     """A stable digest of the conditions that must stay identical across the pages.
 
@@ -97,6 +99,11 @@ def query_hash(
         if capture_to_exclusive is None
         else str(capture_to_exclusive),
     }
+    # Preserve the established digest for searches without video restrictions.
+    if media_type != "all" or video_codec != "all" or duration_min_ms is not None or duration_max_ms is not None or resolution != "all":
+        payload.update(media_type=media_type, video_codec=video_codec,
+                       duration_min_ms=duration_min_ms, duration_max_ms=duration_max_ms,
+                       resolution=resolution)
     if album_asset_ids is not None:
         payload["album_asset_ids"] = [int(value) for value in album_asset_ids]
     if album_scope_revision is not None:

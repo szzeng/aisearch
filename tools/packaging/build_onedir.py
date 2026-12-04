@@ -90,6 +90,8 @@ def main() -> int:
         help="PyInstaller output root (use a task-local path to preserve an existing bundle)",
     )
     parser.add_argument("--workpath", type=Path, default=Path("build"))
+    parser.add_argument("--ffmpeg-dir", type=Path, default=Path("runtime/ffmpeg"),
+                        help="prepared pinned LGPL FFmpeg runtime directory")
     parser.add_argument(
         "--place-dataset",
         type=Path,
@@ -97,6 +99,12 @@ def main() -> int:
     )
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
+    ffmpeg_dir = args.ffmpeg_dir.resolve()
+    ffmpeg_manifest = json.loads((root / "tools/packaging/ffmpeg-runtime.json").read_text(encoding="utf-8"))
+    for name, digest in ffmpeg_manifest["files"].items():
+        path = ffmpeg_dir / name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise SystemExit(f"missing or modified pinned FFmpeg runtime file: {name}")
     place_pin = root / "tools" / "places" / "bundled-dataset-release.json"
     if args.place_dataset is not None:
         sys.path.insert(0, str(root / "src"))
@@ -162,6 +170,7 @@ def main() -> int:
         # different web files than the source tree used for the build.
         "--add-data", f"{root / 'src' / 'photo_search' / 'catalog' / 'migrations'};photo_search/catalog/migrations",
         "--add-data", f"{root / 'src' / 'photo_search' / 'web'};photo_search/web",
+        "--add-data", f"{ffmpeg_dir};ffmpeg",
     ]
     for dll in dlls:
         command += ["--add-binary", f"{dll};{DLL_TARGET_DIRECTORY}"]

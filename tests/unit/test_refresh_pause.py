@@ -59,6 +59,8 @@ def test_close_wakes_paused_worker_and_lease_failure_exits():
 
 
 def test_face_stage_exits_slot_and_releases_sessions_before_pause(monkeypatch):
+    from photo_search.refresh import pipeline as filter_pipeline
+    monkeypatch.setattr(filter_pipeline, "_photo_enrichment_ids", lambda _catalog, assets: assets)
     from types import SimpleNamespace
 
     from photo_search.face import service as face_service
@@ -108,6 +110,8 @@ def test_face_stage_exits_slot_and_releases_sessions_before_pause(monkeypatch):
 
 
 def test_ocr_stage_releases_sessions_before_pause_and_continues(monkeypatch):
+    from photo_search.refresh import pipeline as filter_pipeline
+    monkeypatch.setattr(filter_pipeline, "_photo_enrichment_ids", lambda _catalog, assets: assets)
     from types import SimpleNamespace
 
     from photo_search.face.service import BACKGROUND_MODEL_SLOT
@@ -398,6 +402,8 @@ def test_ocr_cpu_queue_stops_after_current_image(monkeypatch):
 
 
 def test_face_fast_resume_after_claim_stop_continues_remaining_page(monkeypatch):
+    from photo_search.refresh import pipeline as filter_pipeline
+    monkeypatch.setattr(filter_pipeline, "_photo_enrichment_ids", lambda _catalog, assets: assets)
     from types import SimpleNamespace
 
     from photo_search.face import service
@@ -426,6 +432,8 @@ def test_face_fast_resume_after_claim_stop_continues_remaining_page(monkeypatch)
 
 
 def test_ocr_fast_resume_after_stop_does_not_report_cancelled(monkeypatch):
+    from photo_search.refresh import pipeline as filter_pipeline
+    monkeypatch.setattr(filter_pipeline, "_photo_enrichment_ids", lambda _catalog, assets: assets)
     from types import SimpleNamespace
 
     from photo_search.ocr import service, weights
@@ -650,6 +658,8 @@ def test_face_reconcile_pause_leaves_next_asset_for_resume(monkeypatch):
 
 
 def test_face_close_before_pause_observed_stops_claims(monkeypatch):
+    from photo_search.refresh import pipeline as filter_pipeline
+    monkeypatch.setattr(filter_pipeline, "_photo_enrichment_ids", lambda _catalog, assets: assets)
     from types import SimpleNamespace
 
     from photo_search.face import service

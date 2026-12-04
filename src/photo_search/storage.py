@@ -19,6 +19,7 @@ from typing import Any, Callable
 from photo_search.catalog.sqlite_io import connect_rw, open_readonly
 from photo_search.config import catalog_db_path, resolve_data_root
 from photo_search.media.contract import PREVIEW_PROCESSOR_ID, THUMBNAIL_PROCESSOR_ID
+from photo_search.media.video import POSTER_PROCESSOR_ID
 
 ARTIFACT_ORPHAN_AGE_MS = 7 * 24 * 60 * 60 * 1000
 TEMPORARY_AGE_MS = 24 * 60 * 60 * 1000
@@ -27,7 +28,7 @@ MAX_SCAN_DIRECTORIES = 20_000
 DELETE_BATCH_SIZE = 1_000
 _MANAGED_ARTIFACT = re.compile(r"^[0-9a-f]{64}-([0-9a-f]{16})\.(?:json|bin)$")
 _MANAGED_TEMP = re.compile(r"^([0-9a-f]{64}-[0-9a-f]{16}\.(?:json|bin))-\d+-[0-9a-f]{12}\.tmp$")
-_MEDIA_VERSION = re.compile(r"^(?:catalog-thumbnail|catalog-preview)@\d+$")
+_MEDIA_VERSION = re.compile(r"^(?:catalog-thumbnail|catalog-preview|video-poster)@\d+$")
 _CROP_VERSION = re.compile(r"^face-crop@\d+$")
 _MEDIA_FILE = re.compile(r"^[0-9a-f]{64}\.jpg$")
 _MEDIA_TEMP = re.compile(r"^[0-9a-f]{64}-\d+-[0-9a-f]{12}\.tmp$")
@@ -238,7 +239,7 @@ def _is_media_candidate(path: Path, root: Path, now_ms: int) -> Candidate | None
     if path.name.endswith(".tmp"):
         if age < TEMPORARY_AGE_MS:
             return None
-        media_root_matches = len(rel) == 5 and ((rel[0] == "thumbnails" and rel[1].startswith("catalog-thumbnail@")) or (rel[0] == "previews" and rel[1].startswith("catalog-preview@")))
+        media_root_matches = len(rel) == 5 and ((rel[0] == "thumbnails" and rel[1].startswith(("catalog-thumbnail@", "video-poster@"))) or (rel[0] == "previews" and rel[1].startswith("catalog-preview@")))
         if media_root_matches and _MEDIA_VERSION.fullmatch(rel[1]) and _MEDIA_TEMP.fullmatch(rel[4]) and rel[2] == rel[4][:2] and rel[3] == rel[4][2:4]:
             return Candidate(path, "media-cache", FileIdentity.from_stat(safe))
         return None
@@ -247,6 +248,9 @@ def _is_media_candidate(path: Path, root: Path, now_ms: int) -> Candidate | None
         return Candidate(path, "face-crops", FileIdentity.from_stat(safe))
     if (len(rel) == 5 and rel[0] == "thumbnails" and rel[1].startswith("catalog-thumbnail@") and _MEDIA_VERSION.fullmatch(rel[1])
         and rel[1] != THUMBNAIL_PROCESSOR_ID and _MEDIA_FILE.fullmatch(rel[4]) and rel[2] == rel[4][:2] and rel[3] == rel[4][2:4]):
+        return Candidate(path, "media-cache", FileIdentity.from_stat(safe))
+    if (len(rel) == 5 and rel[0] == "thumbnails" and rel[1].startswith("video-poster@") and _MEDIA_VERSION.fullmatch(rel[1])
+        and rel[1] != POSTER_PROCESSOR_ID and _MEDIA_FILE.fullmatch(rel[4]) and rel[2] == rel[4][:2] and rel[3] == rel[4][2:4]):
         return Candidate(path, "media-cache", FileIdentity.from_stat(safe))
     if (len(rel) == 5 and rel[0] == "previews" and rel[1].startswith("catalog-preview@") and _MEDIA_VERSION.fullmatch(rel[1])
         and rel[1] != PREVIEW_PROCESSOR_ID and _MEDIA_FILE.fullmatch(rel[4]) and rel[2] == rel[4][:2] and rel[3] == rel[4][2:4]):
@@ -270,7 +274,7 @@ def _retention_media_candidates(
     for digest, kind in digests:
         bases: list[Path] = []
         if kind == "media":
-            for directory, prefix in ((root / "thumbnails", "catalog-thumbnail@"), (root / "previews", "catalog-preview@")):
+            for directory, prefix in ((root / "thumbnails", "catalog-thumbnail@"), (root / "thumbnails", "video-poster@"), (root / "previews", "catalog-preview@")):
                 if not directory.exists():
                     continue
                 if not _safe_directory(directory, root):

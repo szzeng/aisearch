@@ -229,3 +229,56 @@ def test_0034_migration_failure_rolls_back(tmp_path: Path, monkeypatch) -> None:
         assert connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='asset_favorites'").fetchone() is None
     finally:
         connection.close()
+
+
+def test_video_favorites_are_writable_and_listed_with_capture_pagination(api_env):
+    root = api_env.tmp_path / "mixed-favorites"
+    root.mkdir()
+    source_id = int(api_env.register_source("mixed", root)["source_id"])
+    catalog = api_env.service.catalog
+    for asset_id, path in ((1, "photo.jpg"), (2, "known.mp4"), (3, "unknown.mp4"), (4, "note.txt")):
+        _seed(catalog, source_id, asset_id, path=path)
+    with catalog.write() as db:
+        db.execute("INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) "
+                   "VALUES(1,1000,'EXIF_ORIGINAL','HIGH')")
+        location = db.execute("SELECT location_id FROM file_locations WHERE asset_id=2").fetchone()[0]
+        db.execute("INSERT INTO asset_video_metadata(asset_id,input_revision,location_id,probe_status,"
+                   "video_codec,duration_ms,capture_time_sort,time_source,time_confidence,timezone_offset,"
+                   "geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,"
+                   "processor_id,updated_at) VALUES(?,?,?,'READY','h264',1234,2000,'VIDEO_CONTAINER',"
+                   "'HIGH',0,'ABSENT','ABSENT',?,'video-geofact-test',1,'video-poster@1',1)",
+                   (2, f"{2:064x}", location, "a" * 64))
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        one = await client.put("/api/v1/assets/2/favorite", headers=headers)
+        assert one.status_code == 200 and one.json()["is_favorite"]
+        invalid = await client.post("/api/v1/favorites/batch", json={"asset_ids": [1, 4], "is_favorite": True}, headers=headers)
+        assert invalid.status_code == 422
+        states = await client.get("/api/v1/favorites/states", params=[("asset_ids", "1"), ("asset_ids", "2")])
+        assert states.json()["favorite_asset_ids"] == [2]
+        batch = await client.post("/api/v1/favorites/batch", json={"asset_ids": [1, 2, 3], "is_favorite": True}, headers=headers)
+        assert batch.status_code == 200 and batch.json()["changed"] == 2
+        recent = await client.get("/api/v1/favorites", params={"order": "recent"})
+        by_id = {x["asset_id"]: x for x in recent.json()["assets"]}
+        assert set(by_id) == {1, 2, 3}
+        assert by_id[2]["media_type"] == "video" and by_id[2]["duration_ms"] == 1234
+        assert by_id[3]["media_type"] == "video"
+        found, cursor = [], None
+        while True:
+            params = {"order": "capture_desc", "limit": 1}
+            if cursor:
+                params["cursor"] = cursor
+            page = await client.get("/api/v1/favorites", params=params)
+            assert page.status_code == 200, page.text
+            found.extend(x["asset_id"] for x in page.json()["assets"])
+            cursor = page.json()["next_cursor"]
+            if not cursor:
+                break
+        assert found == [2, 1, 3]
+        removed = await client.delete("/api/v1/assets/2/favorite", headers=headers)
+        assert removed.status_code == 200 and not removed.json()["is_favorite"]
+        state = await client.get("/api/v1/favorites/states", params=[("asset_ids", "2")])
+        assert state.json()["favorite_asset_ids"] == []
+    api_env.scenario(scenario)

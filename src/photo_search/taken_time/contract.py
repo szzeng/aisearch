@@ -87,17 +87,17 @@ _OFFSET_SUFFIX = re.compile(r"[+-][0-9]{2}:?[0-9]{2}$")
 
 def label_for(time_source: str) -> str:
     """ADR-0011 §4.4: ``capture`` iff the source really is an EXIF capture field."""
-    return CAPTURE_LABEL if str(time_source) in CAPTURE_SOURCES else FILE_TIME_LABEL
+    return CAPTURE_LABEL if str(time_source) in (*CAPTURE_SOURCES, "VIDEO_CONTAINER") else FILE_TIME_LABEL
 
 
 def participates_in_capture_filter(time_source: str) -> bool:
     """Only ``label = capture`` rows may ever satisfy a time range condition."""
-    return str(time_source) in CAPTURE_SOURCES
+    return str(time_source) in (*CAPTURE_SOURCES, "VIDEO_CONTAINER")
 
 
 def sort_bucket(time_source: str) -> str:
     """ADR-0011 §5.1: the ``capture_desc`` bucket of one source."""
-    return "ordered" if str(time_source) in ORDERED_SOURCES else "tail"
+    return "ordered" if str(time_source) in (*ORDERED_SOURCES, "VIDEO_CONTAINER") else "tail"
 
 
 # ----------------------------------------------------------------------- the civil key

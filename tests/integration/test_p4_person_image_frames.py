@@ -135,7 +135,7 @@ def test_draft_frame_crop_is_centred_without_rewriting_faces(api_env, rotated):
     response = api_env.scenario(scenario)
     assert response.status_code == 200, response.text
     assert response.headers["ETag"].startswith('"face-crop@2:')
-    assert response.headers["Cache-Control"] == "private, no-cache, must-revalidate"
+    assert response.headers["Cache-Control"] == "no-store"
     # Reproduce the old denominator on the exact same published preview.
     wrong = render_crop(
         cache.artifact_path(spec=PREVIEW_SPEC, sha256=sha),

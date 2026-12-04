@@ -54,6 +54,8 @@ from photo_search.jobs import queue as jobs
 from photo_search.media import decode as media_decode
 from photo_search.media import heif as media_heif
 from photo_search.media import raw_arw, raw_cr2
+from photo_search.media.cache import MediaCache
+from photo_search.media.video_processing import POSTER_SPEC
 from photo_search.runtime.device import CPU_PROVIDER, CUDA_PROVIDER
 from photo_search.scheduler import engine as scheduler_engine
 from photo_search.scheduler.contracts import RuntimeCapabilities, canonical_json
@@ -90,7 +92,12 @@ _PRESENT_SOURCE_SQL = (
 _CURRENT_VECTOR = (
     "SELECT 1 FROM index_entries AS e JOIN artifacts AS ar ON ar.artifact_id = e.artifact_id "
     "WHERE e.asset_id = a.asset_id AND e.space_id = ? AND e.generation_id = ? "
-    "AND e.state = 'CONFIRMED' AND ar.input_revision = a.sha256"
+    "AND e.state = 'CONFIRMED' AND ar.input_revision = a.sha256 "
+    "AND (NOT EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
+    "AND v.input_revision=a.sha256 AND v.probe_status='READY') OR "
+    f"ar.artifact_revision = 'embedding.v1:{POSTER_SPEC.processor_id}' AND "
+    "(SELECT v.processor_id FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
+    f"AND v.input_revision=a.sha256 AND v.probe_status='READY') = '{POSTER_SPEC.processor_id}')"
 )
 
 _RECOVERABLE_FAILURE = (
@@ -140,6 +147,7 @@ def embedding_artifact(
     *,
     space_id: str,
     dimension: int,
+    artifact_revision: str = ARTIFACT_REVISION,
 ) -> dict[str, Any]:
     """One embedding artifact in the frozen ``ArtifactRef`` shape (payload = the vector)."""
     payload = {"vector": [float(value) for value in vector]}
@@ -147,7 +155,7 @@ def embedding_artifact(
     return {
         "artifact_id": str(artifact_id),
         "artifact_type": "embedding",
-        "artifact_revision": ARTIFACT_REVISION,
+        "artifact_revision": artifact_revision,
         "media_type": MEDIA_TYPE,
         "checksum_sha256": hashlib.sha256(data).hexdigest(),
         "byte_size": len(data),
@@ -203,6 +211,18 @@ def _location_matches_catalog(location: sqlite3.Row) -> bool:
     return stat.S_ISREG(actual.st_mode) and (
         actual.st_size, actual.st_mtime_ns
     ) == (location["size"], location["mtime_ns"])
+
+
+def _video_poster(catalog: Catalog, asset_id: int, revision: str) -> Path | None:
+    row = catalog.read_one(
+        "SELECT processor_id,poster_time_ms FROM asset_video_metadata WHERE asset_id=? "
+        "AND input_revision=? AND probe_status='READY'", (asset_id, revision),
+    )
+    if row is None or row["processor_id"] != POSTER_SPEC.processor_id or row["poster_time_ms"] is None:
+        return None
+    cache = MediaCache.open(catalog.data_root)
+    path = cache.artifact_path(spec=POSTER_SPEC, sha256=revision)
+    return path if cache.is_published(path) else None
 
 
 def semantic_selection(
@@ -271,7 +291,11 @@ def semantic_selection(
             checked += 1
             cursor = int(row["asset_id"])
             path = Path(str(row["root_path"])) / str(row["relative_path"])
-            eligible, label = image_eligibility(path)
+            if path.suffix.casefold() == ".mp4":
+                poster = _video_poster(catalog, cursor, str(row["sha256"]))
+                eligible, label = poster is not None, "VIDEO_POSTER"
+            else:
+                eligible, label = image_eligibility(path)
             if label == "UNREADABLE" and row["job_state"] in REWINDABLE_STATES:
                 # A restored duplicate may be usable even while the first registered
                 # path is gone. An already-refused asset with no readable copy stays put.
@@ -405,6 +429,10 @@ def enqueue_targets(
                 processor_id=str(processor_id),
                 now_ms=int(now_ms),
                 retry_failed=retry_failed,
+                video_stale=connection.execute(
+                    "SELECT 1 FROM asset_video_metadata WHERE asset_id=? AND input_revision=? "
+                    "AND probe_status='READY' AND processor_id=?", (asset_id, revision, POSTER_SPEC.processor_id),
+                ).fetchone() is not None,
             ):
                 rewound += 1
             else:
@@ -432,10 +460,13 @@ def _rewind(
     processor_id: str,
     now_ms: int,
     retry_failed: bool,
+    video_stale: bool = False,
 ) -> bool:
     """Reuse the same logical job for a retry (never a second row)."""
     placeholders = ", ".join("?" for _ in REWINDABLE_STATES)
     predicate = f"j.state IN ({placeholders})" if retry_failed else _RECOVERABLE_FAILURE
+    if video_stale:
+        predicate = f"({predicate} OR j.state='SUCCEEDED')"
     cursor = connection.execute(
         "UPDATE jobs AS j SET state = ?, attempts = 0, progress = 0.0, lease_token = NULL, "
         "lease_expires_at = NULL, worker_id = NULL, run_after = ?, last_error_code = NULL, "
@@ -647,9 +678,12 @@ def semantic_executor(
                     "the source file changed; rescan before encoding" if changed
                     else "the asset has no available location for this revision",
                 )
+            poster = _video_poster(catalog, asset_id, str(request["input_revision"]))
+            if path.suffix.casefold() == ".mp4" and poster is None:
+                raise CatalogError(INPUT_UNSTABLE, "the video poster is unavailable or outdated")
             vector = _validated_image_vector(
                 encoder,
-                path=path,
+                path=poster if poster is not None else path,
                 dimension=int(dimension),
                 temp_root=catalog.data_root,
             )
@@ -665,12 +699,19 @@ def semantic_executor(
                  source["relative_path"], before.st_size, before.st_mtime_ns),
             ) is None:
                 raise CatalogError(INPUT_UNSTABLE, "the source location changed during encoding")
+            if poster is not None and _video_poster(catalog, asset_id, str(request["input_revision"])) != poster:
+                raise CatalogError(INPUT_UNSTABLE, "the video poster changed during encoding")
+            video_revision = f"{ARTIFACT_REVISION}:{POSTER_SPEC.processor_id}" if poster is not None else ARTIFACT_REVISION
+            artifact_id = artifact_id_for(str(processor_id), str(request["input_revision"]))
+            if poster is not None:
+                artifact_id += f":{POSTER_SPEC.processor_id}"
             result["artifacts"] = [
                 embedding_artifact(
-                    artifact_id_for(str(processor_id), str(request["input_revision"])),
+                    artifact_id,
                     vector,
                     space_id=str(space_id),
                     dimension=int(dimension),
+                    artifact_revision=video_revision,
                 )
             ]
         except CatalogError as error:
