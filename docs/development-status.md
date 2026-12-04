@@ -1,3 +1,7 @@
+## 源码数据与模型准备（2026-12-04）
+
+源码已加入地名包和外部模型配置说明；Schema 45 验包及新数据根唯一包恢复通过。普通导入在缺历史前驱时失败，已有图库升级、公开分发许可和独立复核仍 PENDING。[任务卡](tasks/P4-SOURCE-RESOURCES-A.md) · [报告](reports/P4-SOURCE-RESOURCES-A.md)。
+
 ## 0.7.0 个人源码预发布（2026-12-04）
 
 版本、README 和更新日志已更新；版本/API/打包定向测试 38/38、锁文件检查通过。独立有界审查 PENDING；完整回归、安装包和真实图库未验，不作正式发行 PASS。[任务卡](tasks/P4-RELEASE-070.md) · [报告](reports/P4-RELEASE-070.md)。

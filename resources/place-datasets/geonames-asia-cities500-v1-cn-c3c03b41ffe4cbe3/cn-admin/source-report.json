@@ -1,0 +1,2670 @@
+{
+  "schema": "photo-search-cn-admin-sidecar.v1",
+  "provider": "osm-admin",
+  "coordinate_reference_system": "WGS84",
+  "source_url": "https://download.geofabrik.de/asia/china-261003.osm.pbf",
+  "source_snapshot": "china-261003.osm.pbf",
+  "source_sha256": "c3c03b41b6a72d38f70558b9ab64bbc8a0baf92e6e99d1b5f12f95e208ec71d4",
+  "source_byte_size": 1603439115,
+  "upstream_md5_verified": true,
+  "upstream_md5": "be04853d80940e700d2fda790c415d97",
+  "pinned_sha256": "c3c03b41b6a72d38f70558b9ab64bbc8a0baf92e6e99d1b5f12f95e208ec71d4",
+  "expected_byte_size": 1603439115,
+  "license_id": "ODbL-1.0",
+  "license_url": "https://www.openstreetmap.org/copyright",
+  "attribution": "© OpenStreetMap contributors",
+  "builder": {
+    "osmium": "4.3.1",
+    "shapely": "2.1.2"
+  },
+  "levels": {
+    "province": 28,
+    "city": 315,
+    "district": 2670
+  },
+  "record_count": 3013,
+  "rejected": [
+    {
+      "id": "relation/145194",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/145730",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/147166",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/147167",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/151223",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/151225",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/153292",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/178020",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/178025",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/192547",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/215699",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/215718",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/269874",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/269886",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/270050",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/270051",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/270052",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/270054",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/270055",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/356379",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/356392",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/356539",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/356540",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/357995",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/363496",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/364046",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/364186",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/374809",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/374815",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/374820",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/553303",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1251542",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1644100",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1644127",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1644129",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1644131",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1644137",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1644955",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1645042",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1645919",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1645985",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1646004",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1647169",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1651729",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1651737",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1651738",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1651739",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1674535",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1701712",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1701713",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1701714",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1701715",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1701716",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1711487",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1712124",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1714060",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1714061",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1714062",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1748664",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1748668",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1749238",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1749240",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1749246",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1749247",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1790815",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1791324",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1844412",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1846001",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1846002",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1846004",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1846005",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1846006",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1846008",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1902947",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1903322",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1903340",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1903400",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/1903418",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2027346",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2027347",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2027358",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2027436",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2027456",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2027457",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2127079",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2128285",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2666969",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2744623",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2744888",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/2833102",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3242114",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3242122",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3242930",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3243087",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3263965",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3263969",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3263974",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3263977",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3276847",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3276849",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3277232",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3277236",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3279614",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3281933",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3339695",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3382266",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3383468",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3395772",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3395775",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3712215",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3777249",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3781418",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3841144",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3841145",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3899602",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3899606",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3899607",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3899608",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3899610",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3899614",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3899616",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3899618",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/3899621",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4430444",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4430445",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4430448",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4583249",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4583252",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4583254",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4586290",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4586291",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4586359",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4586365",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4586370",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4588145",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4588150",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4588152",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4589411",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4589469",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4589473",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/4589478",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5406211",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5452597",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5452749",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5452898",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5452899",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5470473",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5475043",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5475058",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5475705",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5475707",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5475715",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5515045",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5517853",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5517903",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5517907",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5517935",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5517948",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5517959",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5518039",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5518138",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5522596",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5831659",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5831661",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5831662",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5831679",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5831680",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5831689",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5831717",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5831728",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5831771",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5996476",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5996485",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5996495",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5996522",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5996538",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5996545",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/6125006",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/6332276",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/6648083",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/6968705",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7297548",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7297549",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7297550",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7297551",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7297553",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7297558",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7297559",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304584",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304588",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304589",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304590",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304608",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304611",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304614",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304615",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304687",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304689",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304693",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304696",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304743",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304760",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304782",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304784",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304791",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304795",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304798",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304937",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7304951",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7305001",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7305005",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7305008",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7305010",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/7305013",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/8308538",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/8310884",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/8420622",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/8426162",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/8426163",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/8426165",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/8426166",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/8429865",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/8429866",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/8429867",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/8429873",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9399861",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9515358",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9515443",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9516095",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9972675",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9972881",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9972883",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9972884",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9972885",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/9984563",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9987086",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9990705",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9991063",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/9991064",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10060107",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10060110",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10060114",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10060395",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10060784",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10060785",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10062446",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10062447",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10062448",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10062449",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/10062533",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10062534",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10063715",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/10063716",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10063760",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10063761",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10063762",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/10063840",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10063874",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10063913",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10063914",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10063915",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10063918",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10088929",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10088930",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10089491",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10089492",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10391800",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10391802",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10488187",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10489132",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10489317",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10489605",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/10493723",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12088300",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12088472",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12089052",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12089053",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12089054",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12165464",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12165470",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12165765",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12165766",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12171649",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12171893",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12171899",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/12183112",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/13698515",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/14006889",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/14007121",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/14035206",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/14039305",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/14039309",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/14243025",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/14243026",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/14312169",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/14575603",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/15570761",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/15570762",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/15579154",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/15587161",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/15587294",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/15808174",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/15809318",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/16338250",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/16338252",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/16742698",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/16742699",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/16742700",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/17020740",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/17020742",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/17020743",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/17351661",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/17351861",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/18169002",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/18933351",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19021056",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19273755",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19273756",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19273757",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19273761",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19273763",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19273764",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19273765",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19301879",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19301880",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19326738",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19326739",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19326740",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19326741",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19331598",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19331599",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19331600",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19334750",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19334751",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19334752",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19335197",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19335198",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19340144",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19340145",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19340146",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19340535",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19340536",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19340537",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19340538",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19340539",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19341243",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19341819",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19344391",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19344392",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19345700",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19345701",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19371715",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19390430",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19390615",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19390616",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19407095",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19407096",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19407110",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19407112",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19411135",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19416468",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19416469",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19416470",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19416471",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19417461",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19417462",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19417463",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19417464",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19417465",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19417466",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19417467",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19421858",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19421859",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19421863",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19421864",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19421865",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19421866",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19425468",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19425470",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19425471",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19425493",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19428203",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19430405",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19430406",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19430462",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19430463",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19430464",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19431273",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19431928",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19431929",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19435357",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19435358",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19435359",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19435360",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19537811",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19571503",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19571514",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19571524",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19571527",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19571536",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19571545",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19571552",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19571578",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19571586",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/19571589",
+      "reason": "NO_CHINESE_NAME"
+    },
+    {
+      "id": "relation/19610792",
+      "reason": "INCOMPLETE_RELATION"
+    },
+    {
+      "id": "relation/5401262",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784607",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784616",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784620",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784617",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5401301",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784614",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2128284",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5758867",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784622",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784619",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784612",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784608",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/10264792",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/7305002",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/15982692",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/7304616",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/7304585",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/7304607",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5758866",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5758869",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3242116",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3242117",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3242115",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3242118",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3144719",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3144720",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3144718",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3144722",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3144721",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3144723",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181096",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3144724",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3144717",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181473",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181478",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181470",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181476",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181472",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181469",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181468",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181479",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181475",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181474",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3181477",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3206295",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3206297",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3206300",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3206292",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3206296",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3206299",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3277231",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3277234",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3277230",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3277229",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3277233",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3277228",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3263973",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3263972",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3263967",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2666980",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/12107628",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/4430446",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743975",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744879",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/1997908",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744876",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744886",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744882",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744884",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743969",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734499",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745212",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745217",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745213",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745216",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745215",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745219",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745218",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744619",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744622",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745055",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744620",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/1997910",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745053",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734503",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745214",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745050",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745052",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745049",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2747064",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745051",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734910",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734915",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734498",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734909",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734912",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745048",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745054",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745361",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744881",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/6753150",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3206294",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3206301",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3206298",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/1997911",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745046",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2800277",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/8480823",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/8191142",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/8480494",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2800201",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2670978",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2558880",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2558883",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2558879",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2558881",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744887",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/1997907",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744877",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3206293",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3206291",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5401297",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5401287",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/9506168",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734911",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/12107627",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/12107629",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734913",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/398353",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/6753119",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/17632959",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3243083",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3243086",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3243082",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/8420621",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3263976",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3276844",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2666967",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3276846",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3263964",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784621",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784611",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784613",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5402054",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5402022",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5401872",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5401982",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734865",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734914",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734864",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784606",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784618",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784609",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784615",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2784610",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/8189562",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2800276",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734502",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743971",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3263968",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3263975",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3263971",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3243085",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3263966",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743970",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/4430447",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/19407111",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3276843",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3276845",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3239346",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743976",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/8368100",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3263970",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3241357",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5475717",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743968",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/7304950",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743972",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744621",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734500",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734501",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734916",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734866",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743978",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743967",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/398374",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5758865",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/5758868",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/7304690",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743973",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743977",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743974",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2743966",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/9506156",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3242121",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3242120",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3242119",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3242112",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3243084",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3242111",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/4078786",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3225833",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/7351646",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2800200",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/10268797",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/1997912",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3242113",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2666979",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744878",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/1997913",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744885",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/10268964",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/9159733",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3218572",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/3218566",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744883",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744880",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/8477820",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/9159737",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734504",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2734427",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/1997909",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/1997914",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/1846007",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744889",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/4430443",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2744938",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2747065",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    },
+    {
+      "id": "relation/2745047",
+      "reason": "NO_UNIQUE_CN_PROVINCE"
+    }
+  ],
+  "samples": [
+    {
+      "sample": "杭州西湖区",
+      "latitude": 30.273,
+      "longitude": 120.09,
+      "passed": true,
+      "matches": [
+        {
+          "id": "relation/3221112",
+          "name": "杭州市",
+          "parent_province": "浙江省",
+          "parent_city": null
+        },
+        {
+          "id": "relation/553302",
+          "name": "浙江省",
+          "parent_province": null,
+          "parent_city": null
+        },
+        {
+          "id": "relation/4591410",
+          "name": "西湖区",
+          "parent_province": "浙江省",
+          "parent_city": "杭州市"
+        }
+      ]
+    },
+    {
+      "sample": "上海黄浦区",
+      "latitude": 31.218,
+      "longitude": 121.48,
+      "passed": true,
+      "matches": [
+        {
+          "id": "relation/371650",
+          "name": "黄浦区",
+          "parent_province": "上海市",
+          "parent_city": null
+        },
+        {
+          "id": "relation/913067",
+          "name": "上海市",
+          "parent_province": null,
+          "parent_city": null
+        }
+      ]
+    },
+    {
+      "sample": "深圳南山区",
+      "latitude": 22.533,
+      "longitude": 113.929,
+      "passed": true,
+      "matches": [
+        {
+          "id": "relation/5664195",
+          "name": "南山区",
+          "parent_province": "广东省",
+          "parent_city": "深圳市"
+        },
+        {
+          "id": "relation/911844",
+          "name": "广东省",
+          "parent_province": null,
+          "parent_city": null
+        },
+        {
+          "id": "relation/3464353",
+          "name": "深圳市",
+          "parent_province": "广东省",
+          "parent_city": null
+        }
+      ]
+    },
+    {
+      "sample": "重庆渝中区",
+      "latitude": 29.558,
+      "longitude": 106.565,
+      "passed": true,
+      "matches": [
+        {
+          "id": "relation/4738525",
+          "name": "渝中区",
+          "parent_province": "重庆市",
+          "parent_city": null
+        },
+        {
+          "id": "relation/913069",
+          "name": "重庆市",
+          "parent_province": null,
+          "parent_city": null
+        }
+      ]
+    }
+  ],
+  "data_file": "cn-admin.jsonl.gz",
+  "data_sha256": "ffe4cbe3ca37ffcb9f7b17b935ffce7009ca0dbd6a7834f67808b8d59f96e69d",
+  "data_byte_size": 64555134,
+  "verification_note": "Published MD5 supplied locally and verified after extraction against the frozen source SHA256."
+}

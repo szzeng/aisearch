@@ -1,0 +1,145 @@
+{
+  "contract_version": "p2-place-contracts.v1",
+  "manifest_schema": "photo-search-place-dataset-manifest.v1",
+  "package_id": "photo-search-geonames-asia-cities500-package-cn-admin",
+  "package_version": "1+cn-admin-v1-c3c03b41ffe4cbe3",
+  "dataset_id": "geonames-asia-cities500-v1-cn-c3c03b41ffe4cbe3",
+  "source": {
+    "source_url": "https://download.geonames.org/export/dump/",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "provider": "GeoNames",
+    "attribution": "Contains data from GeoNames (https://www.geonames.org/), licensed CC BY 4.0. All GeoNames data is available under the Creative Commons Attribution 4.0 License.",
+    "snapshot": "2026-09-15",
+    "license_id": "CC-BY-4.0"
+  },
+  "build": {
+    "builder_id": "photo-search-geonames-converter",
+    "builder_version": "1",
+    "generated_at": 1790690885087,
+    "parameters_sha256": "854eba72235be312947ed4aab202ad3d94e1e9c52829cd48214f61d7d3caa983",
+    "parameters": {
+      "source_files": [
+        "cities500.txt sha256=4ecdabc0855674f5a29db1d6766318d63be6a19ed3c43ea87de368c6ec64972f bytes=40979864",
+        "alternateNamesV2.txt sha256=2e2d1f9e53b4fa1b7c0f38dc51431f0398e0a6ca43b980ece681463d749d6a03 bytes=784366173",
+        "countryInfo.txt sha256=93bafc525813f22e4711ff9ed6d626343094ce48c26388dc7c49189b3d7d5512 bytes=31678"
+      ],
+      "minimum_population": 0,
+      "languages": [
+        "zh"
+      ],
+      "include_aliases": true,
+      "sort_order": "country,population-desc,geonameid"
+    }
+  },
+  "content_sha256": "4a5ed1d4a45ca95be15bce38415f0db95266b665a096c06eef9191b37c2b78c4",
+  "coordinate_reference_system": "WGS84",
+  "coverage": {
+    "country_codes": [
+      "BD",
+      "BN",
+      "BT",
+      "CN",
+      "HK",
+      "ID",
+      "IN",
+      "JP",
+      "KH",
+      "KR",
+      "LA",
+      "LK",
+      "MM",
+      "MN",
+      "MO",
+      "MV",
+      "MY",
+      "NP",
+      "PH",
+      "PK",
+      "SG",
+      "TH",
+      "TW",
+      "VN"
+    ],
+    "bounds_wgs84": {
+      "south": -10.934,
+      "west": 61.58661,
+      "north": 53.31946,
+      "east": 145.575
+    },
+    "languages": [
+      "zh"
+    ],
+    "alias_languages": [
+      "zh",
+      "en"
+    ],
+    "record_count": 45217
+  },
+  "compatible_catalog_schema": {
+    "minimum": 18,
+    "maximum": 18
+  },
+  "files": [
+    {
+      "relative_path": "LICENSE.txt",
+      "role": "LICENSE",
+      "media_type": "text/plain",
+      "sha256": "42fec442dcf6608640686e798ea3c5ee39dbb1874e14665588cda18dfd5b494a",
+      "byte_size": 477
+    },
+    {
+      "relative_path": "aliases.jsonl",
+      "role": "ALIASES",
+      "media_type": "application/x-ndjson",
+      "sha256": "e59b43f5279d3edd27329a9ee3c531854ff60d5d147b199e712842b31395700a",
+      "byte_size": 1866676
+    },
+    {
+      "relative_path": "hierarchy.jsonl",
+      "role": "HIERARCHY",
+      "media_type": "application/x-ndjson",
+      "sha256": "6d02d8cf710e0fc8eaaf9a52abc4a25610dcf070953b17775cb3f15c3a337ee4",
+      "byte_size": 2942285
+    },
+    {
+      "relative_path": "places.jsonl",
+      "role": "PLACES",
+      "media_type": "application/x-ndjson",
+      "sha256": "cb0920d262401fc4d528525e333d3d8d94b5823ff39e7472115e4e7a1302190d",
+      "byte_size": 7380156
+    },
+    {
+      "relative_path": "cn-admin/cn-admin.jsonl.gz",
+      "role": "INDEX",
+      "media_type": "application/gzip",
+      "sha256": "ffe4cbe3ca37ffcb9f7b17b935ffce7009ca0dbd6a7834f67808b8d59f96e69d",
+      "byte_size": 64555134
+    },
+    {
+      "relative_path": "cn-admin/manifest.v1.json",
+      "role": "INDEX",
+      "media_type": "application/json",
+      "sha256": "91148bf84db53bb5cb3801b49b71eb97ff1b40c080d1f9499a37aa1229959e46",
+      "byte_size": 236
+    },
+    {
+      "relative_path": "cn-admin/ODbL.txt",
+      "role": "LICENSE",
+      "media_type": "text/plain",
+      "sha256": "9f0c19c08915e830311802100fd06828980164b4d26e85b777ad7ced2e83d5af",
+      "byte_size": 135
+    },
+    {
+      "relative_path": "cn-admin/source-report.json",
+      "role": "INDEX",
+      "media_type": "application/json",
+      "sha256": "c3812e12c3637e1705fbb1f72fb4da0b3dbdf8125d5754771c9f56525ec131ca",
+      "byte_size": 59363
+    }
+  ],
+  "state": "STAGED",
+  "previous_dataset_id": "geonames-asia-cities500-v1",
+  "validated_at": null,
+  "activated_at": null,
+  "retained_at": null
+}

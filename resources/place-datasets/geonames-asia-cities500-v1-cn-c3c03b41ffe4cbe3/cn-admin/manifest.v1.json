@@ -1,0 +1,8 @@
+{
+  "schema": "photo-search-cn-admin-addon.v1",
+  "contract_version": "cn-admin-facets.v1",
+  "crs": "WGS84",
+  "data": "cn-admin/cn-admin.jsonl.gz",
+  "report": "cn-admin/source-report.json",
+  "license": "cn-admin/ODbL.txt"
+}

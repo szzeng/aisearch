@@ -24,7 +24,8 @@ $env:UV_PYTHON_INSTALL_DIR = "$PWD\.tmp\uv-python"
 uv sync --locked --python 3.12.10
 ```
 
-当前依赖包含 CUDA 版 PyTorch 和 ONNX Runtime，首次安装体积较大；安装依赖不会下载模型权重。
+当前依赖包含 CUDA 版 PyTorch 和 ONNX Runtime，首次安装体积较大；依赖包含 OCR 资源，
+Qwen 和 Face 权重需要另行准备。
 将下面的路径替换为实际使用的数据目录，再启动服务。正式使用时，数据目录应位于安装目录之外；
 已有图库应继续使用原数据目录，新目录不会自动继承原来的模型或索引。
 
@@ -36,6 +37,12 @@ uv --cache-dir .uv-cache run photo-search --data-root "D:\path\to\PhotoSearchDat
 不要只打开裸地址或重复使用旧链接。首次使用时，在“图库管理”的“新增来源”中填写照片文件夹，
 点击“注册来源”，再点该来源的“开始建库”。后续用“同步全部变化”处理新增或改动的文件。
 画面搜索需要提前准备模型，详见下方模型说明；文字识别完成后，图片里的文字才可被搜索到。
+
+## 额外数据和服务
+
+源码运行所需的模型、项目地名包、地图服务配置与安装步骤见
+[数据与模型准备](docs/data-and-model-setup.md)。项目内包含加工后的亚洲地名和中国行政区数据；
+源码运行时需按说明显式导入，不会自动激活。模型权重、地图 Key 和个人图库不存放在仓库中。
 
 ## 如何选择搜索方式
 
@@ -98,7 +105,8 @@ representation space, index generation and search profile, and a
 | `qwen3-vl-embedding-2b-exif-v2` | Same Qwen weights; also normalizes HEIF EXIF-only orientation | `qwen3_vl` | Same CUDA/FP16 policy as legacy Qwen |
 
 Installed models live under `<data_root>/models/...` and their manifests under
-`<data_root>/models/manifests/`. Nothing is downloaded at run time: a missing file, a changed
+`<data_root>/models/manifests/`. Model weights are not downloaded implicitly during search or indexing. The explicit first-use
+preparation command can download Qwen and Face after confirmation; a missing file, a changed
 checksum or an unknown provider is a structured refusal (`EMBEDDING_WEIGHTS_MISSING`,
 `EMBEDDING_WEIGHTS_HASH_MISMATCH`, `EMBEDDING_PROVIDER_UNKNOWN`).
 

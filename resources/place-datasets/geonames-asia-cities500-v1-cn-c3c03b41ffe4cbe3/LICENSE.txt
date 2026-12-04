@@ -1,0 +1,8 @@
+GeoNames place data
+
+Contains data from GeoNames (https://www.geonames.org/), licensed CC BY 4.0. All GeoNames data is available under the Creative Commons Attribution 4.0 License.
+
+Snapshot files: cities500, alternateNamesV2 and countryInfo, downloaded from
+https://download.geonames.org/export/dump/ and converted locally for offline use. This package contains a filtered
+subset (selected Asian countries/territories) and must not be redistributed as a
+full GeoNames export.

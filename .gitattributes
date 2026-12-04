@@ -1,0 +1,2 @@
+# Preserve the exact bytes of the pinned dataset.
+/resources/place-datasets/geonames-asia-cities500-v1-cn-c3c03b41ffe4cbe3/** -text -diff
