@@ -1671,7 +1671,7 @@
       } while (cursor);
       const additions = faces.filter((id) => !selected.has(id));
       if (selected.size + additions.length > 500) { message("加入本组会超过 500 张脸，未更改已有选择。"); return; }
-      if (!faces.length || !window.confirm("明确选择本组当前的 " + faces.length + " 张脸？提交时只发送这些 face_id，不会确认人物身份。")) return;
+      if (!faces.length) return;
       additions.forEach((id) => { selected.add(id); if (!hiddenFace) { inboxFaceSnapshots.set(id, faceSnapshots.get(id)); rememberInboxGroup(id, candidateGroup(groupKey, candidateName)); } });
       if (hiddenFace) state.hiddenBatchMode = true; else state.inboxBatchMode = true;
       renderFaceManagement();

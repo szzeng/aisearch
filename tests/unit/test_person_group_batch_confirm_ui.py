@@ -14,7 +14,7 @@ def test_candidate_batch_confirmation():
     scenario = r"""
 (async()=>{
  ui.boot();await flush();ui.state.libraryView='faces';ui.state.organize=true;
- groupFaces.get(11)[1].control_revision=7; await ui.selectInboxCandidateGroup('candidate:11','all',false,'Alice');
+ context.window.confirm=()=>{throw Error('selection must not confirm');}; groupFaces.get(11)[1].control_revision=7; await ui.selectInboxCandidateGroup('candidate:11','all',false,'Alice');
  assert.equal(ui.state.selectedInboxFaces.size,5);assert(get('inbox-confirm-candidate').textContent.endsWith('Alice\uFF085\uFF09'));
  const id=[...ui.state.selectedInboxFaces][0];ui.state.selectedInboxFaces.delete(id);ui.inboxSelectedFaceGroups.delete(id);ui.inboxFaceSnapshots.delete(id);ui.renderFaceManagement();
  assert(get('inbox-confirm-candidate').textContent.endsWith('Alice\uFF084\uFF09'));
