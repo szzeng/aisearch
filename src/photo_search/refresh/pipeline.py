@@ -49,7 +49,6 @@ from photo_search.refresh.state import (
     STAGE_SKIPPED_NO_TARGETS,
     RefreshStatus,
 )
-from photo_search.runtime.background_slot import foreground_model_waiting
 
 #: The semantic selector's own bounded batch (the P4-02O default) and how many of them one
 #: refresh may run before it reports the remaining work instead of holding the run forever.
@@ -96,11 +95,10 @@ def _background_model_slot(
     *, pause_control: Any | None = None, before_pause: Callable[[], None] | None = None,
 ) -> Iterable[None]:
     """Serialize refresh model load/encoding with face work and exclusive candidate builds."""
-    from photo_search.face.service import BACKGROUND_MODEL_SLOT
+    from photo_search.runtime.background_slot import BackgroundSlotBusy, background_model_slot
 
     deadline = time.monotonic() + MODEL_STAGE_SLOT_WAIT_SECONDS
-    acquired = False
-    while not acquired:
+    while True:
         if pause_control is not None and pause_control.requested():
             paused_at = time.monotonic()
             if before_pause is not None:
@@ -111,16 +109,87 @@ def _background_model_slot(
             raise _BackgroundModelSlotCancelled
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            break
-        acquired = BACKGROUND_MODEL_SLOT.acquire(timeout=min(0.1, remaining))
-    if not acquired:
-        raise _BackgroundModelSlotBusy(
-            f"shared background model resources stayed busy for {MODEL_STAGE_SLOT_WAIT_SECONDS:.0f} seconds"
-        )
-    try:
+            raise _BackgroundModelSlotBusy(
+                f"shared background model resources stayed busy for {MODEL_STAGE_SLOT_WAIT_SECONDS:.0f} seconds"
+            )
+        resources = ExitStack()
+        try:
+            resources.enter_context(background_model_slot(timeout=min(0.1, remaining)))
+        except BackgroundSlotBusy:
+            continue
+        with resources:
+            yield
+        return
+
+
+def _release_encoder_under_slot(
+    release: Callable[[], None], cancel_check: Callable[[], bool] | None = None,
+) -> None:
+    if cancel_check is not None and cancel_check():
+        # A foreground user may still own the slot. Keep the worker resident for
+        # the next safe release rather than delaying cancellation or closing it in use.
+        from photo_search.runtime.background_slot import BackgroundSlotBusy, background_model_slot
+        with ExitStack() as resources:
+            try:
+                resources.enter_context(background_model_slot(timeout=0))
+            except BackgroundSlotBusy:
+                return
+            release()
+        return
+    with _background_model_slot():
+        release()
+
+
+@contextmanager
+def _semantic_task_slot(
+    cancel_check: Callable[[], bool] | None,
+    pause_control: Any | None,
+    encoder_release: Callable[[], None] | None,
+    on_wait: Callable[[], None],
+) -> Iterable[None]:
+    """Flush committed outbox work before waiting, then acquire before claim."""
+    from photo_search.runtime.background_slot import (
+        BackgroundSlotBusy,
+        BackgroundSlotCancelled,
+        background_model_slot,
+    )
+
+    with ExitStack() as resources:
+        waiting = pause_control is not None and pause_control.requested()
+        if not waiting:
+            try:
+                resources.enter_context(background_model_slot(cancel_check=cancel_check, timeout=0))
+            except BackgroundSlotBusy:
+                waiting = True
+            except BackgroundSlotCancelled as error:
+                raise _BackgroundModelSlotCancelled() from error
+        if waiting:
+            on_wait()
+            release = (lambda: _release_encoder_under_slot(encoder_release)) if encoder_release else None
+            resources.enter_context(_background_model_slot(
+                cancel_check, pause_control=pause_control, before_pause=release,
+            ))
         yield
-    finally:
-        BACKGROUND_MODEL_SLOT.release()
+
+
+
+def _validate_profile_worker(encoder: Any, facts: Mapping[str, Any], last: dict[str, Any] | None,
+                             spec: Any) -> None:
+    """Refuse a changed runtime before writing an immutable search profile."""
+    from photo_search.catalog.errors import PROCESSOR_MISMATCH, RUNTIME_RESOLUTION_MISMATCH
+
+    current = encoder.spec()
+    if (str(current.processor_id) != str(spec.processor_id)
+            or str(current.envelope.get("space_id")) != str(spec.envelope["space_id"])
+            or int(current.envelope.get("dimension") or 0) != int(spec.envelope["dimension"])):
+        raise CatalogError(PROCESSOR_MISMATCH, "semantic worker identity changed before profile publication")
+    expected = None if last is None else last.get("_validated_runtime_facts")
+    if expected is None:
+        raise CatalogError(RUNTIME_RESOLUTION_MISMATCH, "no validated semantic runtime for profile publication")
+    keys = ("runtime_package_id", "runtime_backend", "supported_devices", "supported_precisions",
+            "resolved_device", "resolved_provider", "resolved_precision")
+    if any(facts.get(key) != expected.get(key) for key in keys):
+        raise CatalogError(RUNTIME_RESOLUTION_MISMATCH, "semantic runtime changed before profile publication")
 
 
 def _model_slot_busy_stage(
@@ -345,7 +414,10 @@ def refresh_library(
     model_family_release_failed = False
     if enrich and encoder_release is not None:
         try:
-            encoder_release()
+            # Foreground may have recreated the shared worker after the semantic
+            # stage; never close it while another thread is using the model slot.
+            with _background_model_slot(cancel_check, pause_control=pause_control):
+                encoder_release()
         except Exception as error:  # noqa: BLE001 - refuse the next family, do not leak ownership
             previous_semantic_reason = (
                 semantic.get("reason") or semantic.get("code") or semantic.get("state")
@@ -399,6 +471,7 @@ def refresh_library(
             device_policy=device_policy,
             cancel_check=cancel_check,
             pause_control=pause_control,
+            encoder_release=encoder_release,
         )
 
     stopped = cancelled()
@@ -805,35 +878,25 @@ def _semantic_stage(
     )
     targets = len(selection["targets"])
     if targets == 0 and bool(selection["coverage_complete"]):
-        if not semantic.generation_published(
+        published = semantic.generation_published(
             catalog, space_id=space_id, processor_id=str(spec.processor_id)
-        ):
+        )
+        if not published:
             backlog = _backlog_report(catalog, space_id, str(spec.processor_id), [None])
             if backlog["backlog_total"]:
                 return {
-                    "state": STAGE_SKIPPED,
-                    "reason": "GENERATION_NOT_PUBLISHED",
-                    "space_id": space_id,
-                    "generation_id": generation_id,
-                    "targets": 0,
-                    "encoded": 0,
-                    "batches": 0,
-                    **report,
-                    **backlog,
+                    "state": STAGE_SKIPPED, "reason": "GENERATION_NOT_PUBLISHED",
+                    "space_id": space_id, "generation_id": generation_id,
+                    "targets": 0, "encoded": 0, "batches": 0, **report, **backlog,
                 }
-        # Nothing pending in the served generation: either the changed content is already
-        # confirmed, or every changed file is one this index is not about (a document, a
-        # video, an archive).
-        return {
-            "state": STAGE_SKIPPED_NO_TARGETS,
-            "space_id": space_id,
-            "generation_id": generation_id,
-            "targets": 0,
-            "encoded": 0,
-            "batches": 0,
-            "required": required,
-            **report,
-        }
+        # A published generation without an active profile needs a zero-target
+        # build to record current runtime evidence and retry profile activation.
+        if not published or profile_module.active_profile_id(catalog.connection) is not None:
+            return {
+                "state": STAGE_SKIPPED_NO_TARGETS,
+                "space_id": space_id, "generation_id": generation_id,
+                "targets": 0, "encoded": 0, "batches": 0, "required": required, **report,
+            }
     if encoder_factory is None:
         return {
             "state": STAGE_SKIPPED,
@@ -859,7 +922,6 @@ def _semantic_stage(
             mark_progress=False,
         )
         with ExitStack() as resources:
-            resources.enter_context(_background_model_slot(cancel_check))
             status.set_activity(
                 phase="semantic",
                 detail="loading_model",
@@ -869,7 +931,10 @@ def _semantic_stage(
                 mark_progress=False,
             )
             try:
-                encoder = encoder_factory()
+                with _background_model_slot(cancel_check):
+                    encoder = encoder_factory()
+            except (_BackgroundModelSlotBusy, _BackgroundModelSlotCancelled):
+                raise
             except Exception as error:  # noqa: BLE001 - an unusable model is a reported skip
                 status.note_error(
                     stage="semantic",
@@ -887,7 +952,7 @@ def _semantic_stage(
                     **_content_report(catalog, space_id, content_delta, spec),
                 }
             if encoder_release is not None:
-                resources.callback(encoder_release)
+                resources.callback(_release_encoder_under_slot, encoder_release, cancel_check)
             batches = 0
             encoded = 0
             cursor = 0
@@ -901,8 +966,6 @@ def _semantic_stage(
             )
             try:
                 while batches < SEMANTIC_BATCH_CAP:
-                    if foreground_model_waiting():
-                        break
                     payload = semantic.build_index(
                         catalog,
                         encoder=encoder,
@@ -914,7 +977,8 @@ def _semantic_stage(
                         device_policy=device_policy,
                         worker_id="library-refresh",
                         after_asset_id=cursor,
-                        yield_to_foreground=foreground_model_waiting,
+                        task_access=lambda flush: _semantic_task_slot(cancel_check, None, encoder_release, flush),
+                        task_encoder_factory=encoder_factory,
                     )
                     cursor = int(payload["after_asset_id"])
                     batches += 1
@@ -932,8 +996,6 @@ def _semantic_stage(
                     last = payload
                     if bool(payload["coverage_complete"]) or int(payload["targets"]) == 0:
                         break
-                    if foreground_model_waiting():
-                        break
                     if cancel_check is not None and cancel_check():
                         break
                 # A run that confirmed nothing into a space which has never been published leaves no
@@ -944,10 +1006,14 @@ def _semantic_stage(
                     catalog, space_id=space_id, processor_id=str(spec.processor_id)
                 )
                 if published:
+                    with _background_model_slot(cancel_check):
+                        encoder = encoder_factory()
+                        if encoder is None:
+                            raise CatalogError(RUNTIME_CAPABILITY_UNAVAILABLE, "semantic encoder is unavailable")
+                        live_facts = semantic.adapter_runtime_facts(encoder)
+                        _validate_profile_worker(encoder, live_facts, last, spec)
                     live_spec = semantic.semantic_spec(
-                        manifest_path,
-                        semantic.adapter_runtime_facts(encoder),
-                        device_policy=device_policy,
+                        manifest_path, live_facts, device_policy=device_policy,
                     )
                     profile = semantic.ensure_search_profile(
                         catalog,
@@ -1054,6 +1120,34 @@ def _semantic_build_stage(
     encoder_release: Callable[[], None] | None = None,
     pause_control: Any | None = None,
 ) -> dict[str, Any]:
+    # Keep a successfully preloaded worker owned until execution takes over,
+    # including cancellation or failure during classification.
+    with ExitStack() as preflight_resources:
+        return _semantic_build_stage_impl(
+            catalog, status, scopes=scopes, content_delta=content_delta,
+            delta_overflow=delta_overflow, encoder_factory=encoder_factory,
+            manifest_path=manifest_path, device=device, device_policy=device_policy,
+            cancel_check=cancel_check, encoder_release=encoder_release,
+            pause_control=pause_control, preflight_resources=preflight_resources,
+        )
+
+
+def _semantic_build_stage_impl(
+    catalog: Any,
+    status: RefreshStatus,
+    *,
+    scopes: Sequence[int | None],
+    content_delta: set[int],
+    delta_overflow: bool,
+    encoder_factory: Callable[[], Any] | None,
+    manifest_path: str | Path | None,
+    device: str,
+    device_policy: str,
+    cancel_check: Callable[[], bool] | None,
+    encoder_release: Callable[[], None] | None = None,
+    pause_control: Any | None = None,
+    preflight_resources: ExitStack,
+) -> dict[str, Any]:
     """First build of a source: classify the scope, then encode it in bounded batches.
 
     Two bounded phases, both driven by durable state rather than by this run's delta:
@@ -1148,6 +1242,52 @@ def _semantic_build_stage(
         "pages": 0,
         "coverage_complete": False,
     }
+    # A missing model must not create classification jobs or the built marker.
+    # The orphan-table refusal above deliberately stays ahead of model loading.
+    if encoder_factory is None:
+        message = (
+            f"the required semantic model {processor_id} is unavailable; verify its weights and CUDA/runtime requirements"
+        )
+        status.note_error(stage="semantic", code="EMBEDDING_MODEL_UNAVAILABLE", message=message)
+        return {
+            "state": STAGE_FAILED, "reason": "EMBEDDING_MODEL_UNAVAILABLE", "message": message,
+            "targets": 0, "encoded": 0, "batches": 0, **report,
+            **_backlog_report(catalog, space_id, processor_id, scopes),
+            **_content_report(catalog, space_id, content_delta, spec),
+        }
+    try:
+        with _background_model_slot(cancel_check, pause_control=pause_control):
+            preloaded_encoder = encoder_factory()
+    except (_BackgroundModelSlotBusy, _BackgroundModelSlotCancelled) as error:
+        detail = {**report, "targets": 0, "encoded": 0, "batches": 0,
+                  **_backlog_report(catalog, space_id, processor_id, scopes),
+                  **_content_report(catalog, space_id, content_delta, spec)}
+        if isinstance(error, _BackgroundModelSlotBusy):
+            return _model_slot_busy_stage(status, detail=detail)
+        return {"state": STAGE_SKIPPED, "reason": "CANCELLED", **detail}
+    except Exception as error:  # noqa: BLE001 - model failures remain reported and non-destructive
+        code = str(error.code) if isinstance(error, CatalogError) else RUNTIME_CAPABILITY_UNAVAILABLE
+        message = (
+            str(error.message) if isinstance(error, CatalogError)
+            else f"the required semantic model {processor_id} could not be loaded ({type(error).__name__})"
+        )
+        status.note_error(stage="semantic", code=code, message=message)
+        return {"state": STAGE_FAILED, "reason": "MODEL_LOAD_FAILED", "code": code, "message": message,
+                "targets": 0, "encoded": 0, "batches": 0, **report,
+                **_backlog_report(catalog, space_id, processor_id, scopes),
+                **_content_report(catalog, space_id, content_delta, spec)}
+    if preloaded_encoder is None:
+        message = (
+            f"the required semantic model {processor_id} did not load; verify its weights and CUDA/runtime requirements"
+        )
+        status.note_error(stage="semantic", code=RUNTIME_CAPABILITY_UNAVAILABLE, message=message)
+        return {"state": STAGE_FAILED, "reason": "MODEL_LOAD_FAILED", "code": RUNTIME_CAPABILITY_UNAVAILABLE,
+                "message": message, "targets": 0, "encoded": 0, "batches": 0, **report,
+                **_backlog_report(catalog, space_id, processor_id, scopes),
+                **_content_report(catalog, space_id, content_delta, spec)}
+    if encoder_release is not None:
+        preflight_resources.callback(_release_encoder_under_slot, encoder_release, cancel_check)
+
     classified = 0
     pages = 0
     cancelled = False
@@ -1161,7 +1301,8 @@ def _semantic_build_stage(
     for scope in scopes:
         cursor = 0
         while pages < BUILD_ROUND_CAP:
-            if pause_control is not None:
+            if pause_control is not None and pause_control.requested():
+                preflight_resources.close()
                 pause_control.checkpoint()
             if cancel_check is not None and cancel_check():
                 break
@@ -1214,22 +1355,6 @@ def _semantic_build_stage(
     semantic_completed = min(
         semantic_total, int(initial_backlog["backlog_confirmed"])
     )
-    if encoder_factory is None:
-        message = (
-            f"the required semantic model {processor_id} is unavailable; verify its weights and CUDA/runtime requirements"
-        )
-        status.note_error(stage="semantic", code="EMBEDDING_MODEL_UNAVAILABLE", message=message)
-        return {
-            "state": STAGE_FAILED,
-            "reason": "EMBEDDING_MODEL_UNAVAILABLE",
-            "message": message,
-            "targets": 0,
-            "encoded": 0,
-            "batches": 0,
-            **report,
-            **_backlog_report(catalog, space_id, processor_id, scopes),
-            **_content_report(catalog, space_id, content_delta, spec),
-        }
     try:
         status.set_activity(
             phase="semantic",
@@ -1241,7 +1366,6 @@ def _semantic_build_stage(
             mark_progress=False,
         )
         with ExitStack() as resources:
-            resources.enter_context(_background_model_slot(cancel_check, pause_control=pause_control))
             status.set_activity(
                 phase="semantic",
                 detail="loading_model",
@@ -1251,7 +1375,12 @@ def _semantic_build_stage(
                 mark_progress=False,
             )
             try:
-                encoder = encoder_factory()
+                with _background_model_slot(
+                    cancel_check, pause_control=pause_control, before_pause=preflight_resources.close,
+                ):
+                    encoder = encoder_factory()
+            except (_BackgroundModelSlotBusy, _BackgroundModelSlotCancelled):
+                raise
             except Exception as error:  # noqa: BLE001 - an unusable model is a reported skip
                 code = str(error.code) if isinstance(error, CatalogError) else RUNTIME_CAPABILITY_UNAVAILABLE
                 message = (
@@ -1295,7 +1424,8 @@ def _semantic_build_stage(
                     **_content_report(catalog, space_id, content_delta, spec),
                 }
             if encoder_release is not None:
-                resources.callback(encoder_release)
+                resources.callback(_release_encoder_under_slot, encoder_release, cancel_check)
+                preflight_resources.pop_all()
             encoded = 0
             batches = 0
             last: dict[str, Any] | None = None
@@ -1317,14 +1447,12 @@ def _semantic_build_stage(
                             pause_control.checkpoint()
                             if cancel_check is not None and cancel_check():
                                 return {"state": STAGE_FAILED, "reason": "CANCELLED", **report}
-                            resources.enter_context(_background_model_slot(cancel_check, pause_control=pause_control))
-                            encoder = encoder_factory()
+                            with _background_model_slot(cancel_check, pause_control=pause_control):
+                                encoder = encoder_factory()
                             if encoder is None:
                                 raise RuntimeError("semantic encoder did not reload after pause")
                             if encoder_release is not None:
-                                resources.callback(encoder_release)
-                        if foreground_model_waiting():
-                            break
+                                resources.callback(_release_encoder_under_slot, encoder_release, cancel_check)
                         payload = semantic.build_index(
                             catalog,
                             encoder=encoder,
@@ -1337,7 +1465,8 @@ def _semantic_build_stage(
                             device_policy=device_policy,
                             worker_id="library-refresh",
                             after_asset_id=cursor,
-                            yield_to_foreground=foreground_model_waiting,
+                            task_access=lambda flush: _semantic_task_slot(cancel_check, pause_control, encoder_release, flush),
+                            task_encoder_factory=encoder_factory,
                         )
                         cursor = int(payload["after_asset_id"])
                         batches += 1
@@ -1359,25 +1488,36 @@ def _semantic_build_stage(
                             pause_control.checkpoint()
                             if cancel_check is not None and cancel_check():
                                 return {"state": STAGE_FAILED, "reason": "CANCELLED", **report}
-                            resources.enter_context(_background_model_slot(cancel_check, pause_control=pause_control))
-                            encoder = encoder_factory()
+                            with _background_model_slot(cancel_check, pause_control=pause_control):
+                                encoder = encoder_factory()
                             if encoder is None:
                                 raise RuntimeError("semantic encoder did not reload after pause")
                             if encoder_release is not None:
-                                resources.callback(encoder_release)
+                                resources.callback(_release_encoder_under_slot, encoder_release, cancel_check)
                         if bool(payload["coverage_complete"]):
-                            break
-                        if foreground_model_waiting():
                             break
                         if cancel_check is not None and cancel_check():
                             break
                 if semantic.generation_published(
                     catalog, space_id=space_id, processor_id=processor_id
                 ):
+                    closed_for_pause = False
+                    def close_before_pause() -> None:
+                        nonlocal closed_for_pause
+                        resources.close()
+                        closed_for_pause = True
+                    with _background_model_slot(
+                        cancel_check, pause_control=pause_control, before_pause=close_before_pause,
+                    ):
+                        encoder = encoder_factory()
+                        if closed_for_pause and encoder_release is not None and encoder is not None:
+                            resources.callback(_release_encoder_under_slot, encoder_release, cancel_check)
+                        if encoder is None:
+                            raise CatalogError(RUNTIME_CAPABILITY_UNAVAILABLE, "semantic encoder is unavailable")
+                        live_facts = semantic.adapter_runtime_facts(encoder)
+                        _validate_profile_worker(encoder, live_facts, last, spec)
                     live_spec = semantic.semantic_spec(
-                        manifest_path,
-                        semantic.adapter_runtime_facts(encoder),
-                        device_policy=device_policy,
+                        manifest_path, live_facts, device_policy=device_policy,
                     )
                     profile = semantic.ensure_search_profile(
                         catalog,
@@ -1726,6 +1866,7 @@ def _enrichment_stages(
     device_policy: str,
     cancel_check: Callable[[], bool] | None,
     pause_control: Any | None = None,
+    encoder_release: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Run the available enrichment processors, none of them a hard gate.
 
@@ -1766,6 +1907,7 @@ def _enrichment_stages(
             cancel_check=cancel_check,
             resume_pending=mode != REFRESH_MODE_BUILD,
             status=status,
+            **({"release_semantic_worker": encoder_release} if encoder_release is not None else {}),
         ),
         "ocr": lambda: _ocr_stage(
             catalog, service.data_root, content, source_ids=scopes,
@@ -1819,6 +1961,7 @@ def _enrichment_stages(
                     cancel_check=cancel_check,
                     status=status,
                     pause_control=pause_control,
+                    **({"release_semantic_worker": encoder_release} if encoder_release is not None else {}),
                 ),
                 cancel_check=cancel_check,
                 **({"pause_control": pause_control,
@@ -2412,6 +2555,7 @@ def _face_stage(
     resume_pending: bool = False,
     status: RefreshStatus | None = None,
     pause_control: Any | None = None,
+    release_semantic_worker: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     from photo_search.face import contract as face_contract
     from photo_search.face import service as face_service
@@ -2469,9 +2613,8 @@ def _face_stage(
     )
     recovery: dict[str, int] = {}
     try:
-        # The RLock is intentionally reentrant: detect() calls the decorated run_queue()
-        # synchronously on this same thread. Acquiring here bounds refresh wait before detect
-        # writes queue rows; run_queue retains its independent guard for every other caller.
+        # Preflight retains the existing bounded deferral and cancellation behavior.
+        # Actual face work takes a fresh permit before each scheduler claim.
         _set_activity(
             status,
             phase="face",
@@ -2498,60 +2641,67 @@ def _face_stage(
 
         while True:
             pause_observed = False
+            # Preserve the existing bounded/cancellable preflight and its durable
+            # deferral behavior; never keep this permit across preparation or detect.
             with _background_model_slot(
                 cancel_check, pause_control=pause_control,
                 before_pause=None if engine_cache is None else engine_cache.release_sessions,
             ):
-                _set_activity(
+                pass
+            _set_activity(
+                status,
+                phase="face",
+                detail="processing_faces",
+                completed=total_steps,
+                total=face_total,
+                cycle=face_cycle,
+            )
+            if recover_cr2 and not recovery:
+                from photo_search.refresh.cr2_recovery import recover_cr2_format_failures
+
+                recovery = recover_cr2_format_failures(
+                    catalog,
+                    data_root=data_root,
+                    asset_ids=sorted(assets)[:ENRICH_LIMIT],
+                    source_ids=source_ids,
+                    task_type=task_type,
+                    processor_id=face_contract.FACE_PROCESSOR_ID,
+                    artifact_revision=artifact_revision,
+                )
+            result = face_service.detect(
+                catalog, data_root=data_root, asset_ids=sorted(assets)[:ENRICH_LIMIT],
+                source_detail=bool(source_detail),
+                engine_cache=engine_cache,
+                include_decisions=False,
+                **({"claim_check": face_claim_allowed} if pause_control is not None or cancel_check is not None else {}),
+                **({"release_semantic_worker": release_semantic_worker} if release_semantic_worker is not None else {}),
+                progress_callback=lambda update: _set_activity(
                     status,
                     phase="face",
-                    detail="processing_faces",
-                    completed=total_steps,
+                    detail=str(update.get("detail") or "processing_faces"),
+                    completed=total_steps + int(update.get("steps") or 0),
                     total=face_total,
                     cycle=face_cycle,
-                )
-                if recover_cr2 and not recovery:
-                    from photo_search.refresh.cr2_recovery import recover_cr2_format_failures
-
-                    recovery = recover_cr2_format_failures(
-                        catalog,
-                        data_root=data_root,
-                        asset_ids=sorted(assets)[:ENRICH_LIMIT],
-                        source_ids=source_ids,
-                        task_type=task_type,
-                        processor_id=face_contract.FACE_PROCESSOR_ID,
-                        artifact_revision=artifact_revision,
-                    )
-                result = face_service.detect(
-                    catalog, data_root=data_root, asset_ids=sorted(assets)[:ENRICH_LIMIT],
-                    source_detail=bool(source_detail),
-                    engine_cache=engine_cache,
-                    include_decisions=False,
-                    **({"claim_check": face_claim_allowed} if pause_control is not None else {}),
-                    progress_callback=lambda update: _set_activity(
-                        status,
-                        phase="face",
-                        detail=str(update.get("detail") or "processing_faces"),
-                        completed=total_steps + int(update.get("steps") or 0),
-                        total=face_total,
-                        cycle=face_cycle,
-                    ),
-                )
+                ),
+            )
             total_steps += int(result["run"]["steps"])
+            run_reason = result["run"].get("reason")
+            if run_reason in ("CANCELLED", "BACKGROUND_MODEL_SLOT_BUSY") and not pause_observed:
+                if run_reason == "BACKGROUND_MODEL_SLOT_BUSY":
+                    raise _BackgroundModelSlotBusy()
+                raise _BackgroundModelSlotCancelled()
             total_queued = int(result["enqueue"]["queued"])
             if isinstance(result.get("association"), dict):
                 total_association += int(result["association"].get("reconciled", 0))
             if cancel_check is not None and cancel_check():
-                return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": face_total,
-                        "queued": total_queued, "steps": total_steps}
+                raise _BackgroundModelSlotCancelled()
             if pause_control is None or not (pause_observed or pause_control.requested()):
                 break
             if engine_cache is not None:
                 engine_cache.release_sessions()
             pause_control.checkpoint()
             if cancel_check is not None and cancel_check():
-                return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": face_total,
-                        "queued": total_queued, "steps": total_steps}
+                raise _BackgroundModelSlotCancelled()
 
     except (_BackgroundModelSlotBusy, _BackgroundModelSlotCancelled) as error:
         queued = _persist_deferred_face_jobs(
@@ -2574,7 +2724,7 @@ def _face_stage(
             "message": message,
             "targets": len(assets),
             "queued": int(queued.get("queued", 0)),
-            "steps": 0,
+            "steps": total_steps,
             "deferred": len(assets),
         }
     return {

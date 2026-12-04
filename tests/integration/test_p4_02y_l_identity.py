@@ -2010,14 +2010,24 @@ def test_gpu_ocr_waits_for_existing_background_model_work(
             return executor(request)
         return execute
     monkeypatch.setattr(ocr_service, "ocr_executor", observed_factory)
-    @face_service._serialize_face_work
-    def face_operation(_catalog):
-        owner_entered.set()
-        assert release_owner.wait(5)
-        return {"steps": 0}
+    if owner == "face":
+        from types import SimpleNamespace
+        class FaceScheduler:
+            job_ids = None
+            capability_revision = None
+            def run_once(self, executor, **kwargs):
+                owner_entered.set()
+                assert release_owner.wait(5)
+                return True
+        monkeypatch.setattr(face_service, "face_processor_spec", lambda **kwargs: SimpleNamespace(task_type="face"))
+        monkeypatch.setattr(face_service, "build_scheduler", lambda *args: FaceScheduler())
+        monkeypatch.setattr(face_service, "record_runtime_evidence", lambda *args, **kwargs: {"capability_revision": "r"})
+        monkeypatch.setattr(face_service, "face_executor", lambda *args, **kwargs: lambda request: {})
+        monkeypatch.setattr(face_service, "job_counts", lambda *args, **kwargs: {})
+        monkeypatch.setattr(face_service, "pending_job_count", lambda *args, **kwargs: 0)
     def hold_owner():
         if owner == "face":
-            face_operation(None)
+            face_service.run_queue(SimpleNamespace(now_ms=lambda: 1, data_root=None), limit=1)
         else:
             with pipeline._background_model_slot():
                 owner_entered.set()

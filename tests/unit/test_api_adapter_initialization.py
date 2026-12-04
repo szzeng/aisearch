@@ -296,3 +296,161 @@ def test_context_retains_candidate_manager_until_release_can_be_retried(tmp_path
     assert context._embedding_candidate_manager is None
     assert candidate.calls == 2
     assert context._shutdown_complete.is_set() is True
+
+
+def test_background_encoder_shares_worker_and_obeys_foreground_intent(tmp_path, monkeypatch):
+    from photo_search.face import service as face_service
+    from photo_search.runtime.background_slot import foreground_model_intent
+
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", threading.RLock())
+    invoked = threading.Event()
+    created = []
+
+    class Adapter:
+        def encode_image(self, image):
+            invoked.set()
+            return image
+
+        def close(self):
+            pass
+
+    def factory():
+        adapter = Adapter()
+        created.append(adapter)
+        return adapter
+
+    context = ApiContext(ApiSettings(data_root=tmp_path), encoder_factory=factory)
+    foreground = context.query_encoder()
+    background = context.background_query_encoder()
+    assert foreground is not background
+    assert foreground._encoder is background._encoder is created[0]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with foreground_model_intent():
+            task = pool.submit(background.encode_image, "photo")
+            assert not invoked.wait(0.15)
+        assert task.result(timeout=3) == "photo"
+    assert invoked.is_set()
+    with context.model_resource_gate.exclusive(timeout=1):
+        context.release_query_encoder_for_candidate()
+    from photo_search.catalog.errors import CatalogError
+    with pytest.raises(CatalogError):
+        background.encode_image("stale")
+    replacement = context.background_query_encoder()
+    assert replacement._encoder is created[1]
+    assert context.query_encoder()._encoder is created[1]
+    context.close()
+
+
+def test_background_encoder_cold_start_waits_for_foreground_intent(tmp_path, monkeypatch):
+    from photo_search.face import service as face_service
+    from photo_search.runtime.background_slot import foreground_model_intent
+
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", threading.RLock())
+    constructed = threading.Event()
+
+    class Adapter:
+        def close(self):
+            pass
+
+    def factory():
+        constructed.set()
+        return Adapter()
+
+    context = ApiContext(ApiSettings(data_root=tmp_path), encoder_factory=factory)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with foreground_model_intent():
+            task = pool.submit(context.background_query_encoder)
+            assert not constructed.wait(0.15)
+        assert task.result(timeout=3) is not None
+    assert constructed.is_set()
+    context.close()
+
+
+def test_foreground_resolution_survives_worker_closed_by_current_background_owner(tmp_path, monkeypatch):
+    from photo_search.face import service as face_service
+    from photo_search.runtime.background_slot import background_model_slot
+
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", threading.RLock())
+    created = []
+    background_entered = threading.Event()
+    foreground_registered = threading.Event()
+    outcomes = []
+
+    class Adapter:
+        requires_gpu_slot = True
+        def __init__(self):
+            self.closed = False
+        def close(self):
+            self.closed = True
+        def encode_queries(self, texts, cancellation=None):
+            assert not self.closed
+            return texts
+
+    def factory():
+        adapter = Adapter()
+        created.append(adapter)
+        return adapter
+    factory.requires_gpu_slot = True
+    context = ApiContext(ApiSettings(data_root=tmp_path), encoder_factory=factory)
+    assert context.query_encoder() is not None
+
+    def background():
+        with background_model_slot():
+            background_entered.set()
+            assert foreground_registered.wait(3)
+            # Let the search resolve its adapter while this operation owns the slot.
+            time.sleep(0.15)
+            context.release_query_encoder_for_background()
+
+    def search():
+        try:
+            assert background_entered.wait(3)
+            with context.search_model_intent():
+                foreground_registered.set()
+                proxy = context.query_encoder()
+                outcomes.append(proxy.encode_queries(["query"]))
+        except BaseException as error:
+            outcomes.append(error)
+
+    import time
+    first = threading.Thread(target=background, daemon=True)
+    second = threading.Thread(target=search, daemon=True)
+    first.start()
+    second.start()
+    try:
+        first.join(5)
+        second.join(5)
+        assert not first.is_alive() and not second.is_alive()
+        assert outcomes == [["query"]]
+        assert len(created) == 2 and created[0].closed
+    finally:
+        context.close()
+
+
+def test_cached_encoder_lookup_without_search_intent_does_not_wait_for_gpu(tmp_path, monkeypatch):
+    from photo_search.face import service as face_service
+    from photo_search.runtime.background_slot import background_model_slot
+
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", threading.RLock())
+    entered = threading.Event()
+    release = threading.Event()
+    class Adapter:
+        requires_gpu_slot = True
+        def close(self):
+            pass
+    context = ApiContext(ApiSettings(data_root=tmp_path), encoder_factory=Adapter)
+    existing = context.query_encoder()
+    def background():
+        with background_model_slot():
+            entered.set()
+            assert release.wait(5)
+    worker = threading.Thread(target=background, daemon=True)
+    worker.start()
+    try:
+        assert entered.wait(3)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(context.query_encoder).result(timeout=1) is existing
+    finally:
+        release.set()
+        worker.join(5)
+        context.close()

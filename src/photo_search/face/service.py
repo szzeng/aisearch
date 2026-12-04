@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,6 @@ from photo_search.runtime.background_slot import (
     BackgroundSlotBusy,
     BackgroundSlotCancelled,
     background_model_slot,
-    foreground_model_waiting,
 )
 from photo_search.runtime.device import CPU_PROVIDER, CUDA_PROVIDER
 from photo_search.runtime.machine_model_slot import MachineModelSlot
@@ -49,17 +49,12 @@ from photo_search.scheduler.contracts import RuntimeCapabilities
 BACKGROUND_MODEL_SLOT = MachineModelSlot()
 
 
-def _serialize_face_work(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
-    """Share one inference slot across refreshes, per-photo requests, and batches."""
+def _report_face_slot_errors(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """Translate failures while admitting the initial face-model probe."""
     @wraps(function)
     def guarded(catalog: Catalog, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        cancel = kwargs.get("cancel")
-        claim_check = kwargs.get("claim_check")
-        def stopped() -> bool:
-            return bool((cancel is not None and cancel()) or (claim_check is not None and not claim_check()))
         try:
-            with background_model_slot(cancel_check=stopped):
-                return function(catalog, *args, **kwargs)
+            return function(catalog, *args, **kwargs)
         except (BackgroundSlotBusy, BackgroundSlotCancelled) as error:
             task_type = (
                 contract.FACE_DETAIL_AUTO_TASK_TYPE if kwargs.get("automatic_detail")
@@ -427,7 +422,7 @@ def record_runtime_evidence(
     }
 
 
-@_serialize_face_work
+@_report_face_slot_errors
 def run_queue(
     catalog: Catalog,
     *,
@@ -456,19 +451,26 @@ def run_queue(
         return {"steps": 0, "jobs": job_counts(catalog, task_type=spec.task_type),
                 "pending_jobs": pending_job_count(catalog), "reason": "NO_CLAIM_ALLOWED"}
     cache = engine_cache or FaceEngineCache()
-    if release_semantic_worker is not None and str(device) != "cpu":
-        # The decorator already owns the shared execution slot, so a foreground only
-        # needs to finish its current encode before the semantic child is stopped.
-        release_semantic_worker()
-    evidence = record_runtime_evidence(
-        scheduler,
-        spec,
-        cache,
-        data_root=data_root if data_root is not None else catalog.data_root,
-        device=str(device),
-        now_ms=catalog.now_ms(),
-        observation_clock=catalog.now_ms,
-    )
+
+    def stopped() -> bool:
+        return bool((cancel is not None and cancel()) or (claim_check is not None and not claim_check()))
+
+    def resource() -> Any:
+        return nullcontext() if str(device).lower() == "cpu" else background_model_slot(cancel_check=stopped)
+
+    # A probe may initialize GPU models, so switch model families while holding the slot.
+    with resource():
+        if release_semantic_worker is not None and str(device).lower() != "cpu":
+            release_semantic_worker()
+        evidence = record_runtime_evidence(
+            scheduler,
+            spec,
+            cache,
+            data_root=data_root if data_root is not None else catalog.data_root,
+            device=str(device),
+            now_ms=catalog.now_ms(),
+            observation_clock=catalog.now_ms,
+        )
     scheduler.capability_revision = str(evidence["capability_revision"])
     executor = face_executor(
         catalog,
@@ -496,11 +498,22 @@ def run_queue(
             break
         if cancel is not None and cancel():
             break
-        # A foreground search may finish the current face image, but this worker does
-        # not claim another image while that request is waiting for the shared slot.
-        if foreground_model_waiting():
-            break
-        if not scheduler.run_once(executor, worker_id=worker_id, now_ms=catalog.now_ms()):
+        try:
+            # Taking the slot before run_once also precedes the job claim and lease.
+            with resource():
+                if stopped():
+                    break
+                if release_semantic_worker is not None and str(device).lower() != "cpu":
+                    release_semantic_worker()
+                ran = scheduler.run_once(executor, worker_id=worker_id, now_ms=catalog.now_ms())
+        except (BackgroundSlotBusy, BackgroundSlotCancelled) as error:
+            return {
+                "steps": steps, "jobs": job_counts(catalog, task_type=spec.task_type),
+                "pending_jobs": pending_job_count(catalog),
+                "reason": "CANCELLED" if isinstance(error, BackgroundSlotCancelled)
+                else "BACKGROUND_MODEL_SLOT_BUSY", **evidence,
+            }
+        if not ran:
             break
         steps += 1
         report_progress()
@@ -657,6 +670,7 @@ def detect(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     claim_check: Callable[[], bool] | None = None,
     include_decisions: bool = True,
+    release_semantic_worker: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """The whole closed loop: queue, detect, publish candidates, group conservatively."""
     targets = face_targets(catalog, asset_ids=asset_ids, limit=limit)
@@ -695,6 +709,7 @@ def detect(
         job_ids=selected_jobs,
         progress_callback=progress_callback,
         claim_check=claim_check,
+        **({"release_semantic_worker": release_semantic_worker} if release_semantic_worker is not None else {}),
     ) if selected_jobs else {"steps": 0, "jobs": job_counts(catalog, task_type=task_type)}
     if claim_check is not None and not claim_check():
         # Keep durable detection results and outbox entries for the resumed call.

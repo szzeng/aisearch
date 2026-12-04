@@ -106,16 +106,26 @@ class GatedEncoder:
     def __init__(
         self, encoder: Any, gate: ModelResourceGate,
         is_current: Callable[[], bool] | None = None,
+        *, background: bool = False,
     ) -> None:
+        self._background = background
         self._encoder = encoder
         self._gate = gate
         self._is_current = is_current
 
     @contextmanager
     def _access(self) -> Iterator[None]:
-        from photo_search.runtime.background_slot import foreground_model_slot
+        from photo_search.runtime.background_slot import (
+            background_model_slot,
+            foreground_model_slot,
+        )
 
-        resource = foreground_model_slot(consume_intent=True) if getattr(self._encoder, "requires_gpu_slot", True) else nullcontext()
+        if not getattr(self._encoder, "requires_gpu_slot", True):
+            resource = nullcontext()
+        elif self._background:
+            resource = background_model_slot()
+        else:
+            resource = foreground_model_slot(consume_intent=True)
         with resource, self._gate.query():
             if self._is_current is not None and not self._is_current():
                 raise CatalogError(

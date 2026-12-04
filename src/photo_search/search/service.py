@@ -24,7 +24,7 @@ from __future__ import annotations
 import base64
 import binascii
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -254,6 +254,7 @@ def search_assets(
     additional_condition_parameters: Sequence[Any] = (),
     favorites_only: bool = False,
     perf_metrics: dict[str, Any] | None = None,
+    on_query_vector: Callable[[list[float]], None] | None = None,
 ) -> dict[str, Any]:
     """One fused retrieval over the authoritative candidate scope.
 
@@ -333,6 +334,8 @@ def search_assets(
             # trusts a vector it did not see validated, whatever produced it.
             else checked_query_vector(query_vector, dimension=int(dimension))
         )
+        if query_vector is None and on_query_vector is not None:
+            on_query_vector(list(vector))
         if perf_metrics is not None and query_vector is None:
             perf_metrics["query_encode_ms"] = (time.perf_counter() - encode_started) * 1000
 
@@ -1272,6 +1275,12 @@ def search_request(
     # query text (P2-06A) or an already validated query vector (P2-07 image query).
     uses_vector_channel = binding is not None and (match is not None or query_vector is not None)
 
+    cached_text_vector: list[float] | None = None
+
+    def remember_query_vector(vector: list[float]) -> None:
+        nonlocal cached_text_vector
+        cached_text_vector = vector
+
     def run_retrieval() -> dict[str, Any]:
         """One retrieval over the scope the attempt currently holds."""
         retrieval_started = time.perf_counter() if perf_metrics is not None else 0.0
@@ -1279,7 +1288,7 @@ def search_request(
             return search_assets(
             catalog,
             text=request.text,
-            encoder=encoder if match is not None and uses_vector_channel else None,
+            encoder=encoder if match is not None and uses_vector_channel and cached_text_vector is None else None,
             # The vector channel engages only when there is both a text query and a resolved
             # binding: a filter-only request is served from the authoritative list alone,
             # even when the session is pinned to a profile (P2-05's "纯筛选查询" path).
@@ -1307,8 +1316,10 @@ def search_request(
             # Exactly one of "text to encode" and "an already validated vector" reaches the
             # retrieval, and only when the session is actually bound to a space.
             query_vector=(
-                list(query_vector) if query_vector is not None and uses_vector_channel else None
+                list(query_vector) if query_vector is not None and uses_vector_channel
+                else cached_text_vector if uses_vector_channel else None
             ),
+            on_query_vector=remember_query_vector,
             album_asset_ids=scope.album_asset_ids,
             collection_id=scope.collection_id,
             album_membership_sql=scope.album_membership_sql,

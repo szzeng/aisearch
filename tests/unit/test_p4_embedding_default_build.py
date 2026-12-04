@@ -142,3 +142,35 @@ def test_first_build_orphan_precheck_runs_before_semantic_state_writes(tmp_path:
         assert marker_before is None and marker_after is None
     finally:
         library.close()
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_first_build_wait_before_classification_keeps_state_unchanged(tmp_path, monkeypatch, cancelled):
+    import threading
+
+    from photo_search.face import service as face_service
+    from photo_search.refresh import pipeline
+
+    library = build_library(tmp_path, ("photo.jpg",))
+    slot = threading.Lock()
+    slot.acquire()
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", slot)
+    monkeypatch.setattr(pipeline, "MODEL_STAGE_SLOT_WAIT_SECONDS", 0.02)
+    try:
+        jobs_before = int(library.catalog.read_one("SELECT COUNT(*) AS n FROM jobs")["n"])
+        result = _semantic_build_stage(
+            library.catalog, _status(library.source_id), scopes=[library.source_id],
+            content_delta=set(), delta_overflow=False,
+            encoder_factory=lambda: pytest.fail("model loaded without its permit"),
+            manifest_path=QWEN_MANIFEST, device="auto", device_policy="gpu_required",
+            cancel_check=lambda: cancelled,
+        )
+        assert result["reason"] == ("CANCELLED" if cancelled else "BACKGROUND_MODEL_SLOT_BUSY")
+        assert "backlog_total" in result
+        assert int(library.catalog.read_one("SELECT COUNT(*) AS n FROM jobs")["n"]) == jobs_before
+        assert library.catalog.read_one(
+            "SELECT value FROM metadata WHERE key=?", (f"source_build:{library.source_id}",)
+        ) is None
+    finally:
+        slot.release()
+        library.close()

@@ -77,6 +77,7 @@ class ApiContext:
         self._encoder_factory = encoder_factory
         self._encoder: QueryEncoder | None = None
         self._gated_encoder: QueryEncoder | None = None
+        self._background_gated_encoder: QueryEncoder | None = None
         self._encoder_closing = False
         self._encoder_failure_code: str | None = None
         self._encoder_resolved = False
@@ -169,6 +170,7 @@ class ApiContext:
                 if self._encoder is encoder:
                     self._encoder = None
                     self._gated_encoder = None
+                    self._background_gated_encoder = None
                     self._encoder_failure_code = None
                     self._encoder_resolved = False
                 self._encoder_closing = False
@@ -432,7 +434,7 @@ class ApiContext:
 
             self._refresher = LibraryRefresher(
                 self._service_factory,
-                encoder_provider=self.query_encoder,
+                encoder_provider=self.background_query_encoder,
                 manifest_path=self._refresh_manifest_path,
                 device=self._refresh_device,
                 device_policy=self._refresh_device_policy,
@@ -506,6 +508,13 @@ class ApiContext:
         return foreground_model_intent() if needs_slot else nullcontext()
 
     def query_encoder(self) -> QueryEncoder | None:
+        return self._query_encoder(background=False)
+
+    def background_query_encoder(self) -> QueryEncoder | None:
+        """Resolve the shared worker through the background priority lane."""
+        return self._query_encoder(background=True)
+
+    def _query_encoder(self, *, background: bool) -> QueryEncoder | None:
         """The query half of the embedding adapter, or ``None`` when none is wired.
 
         ADR-0003 §7 keeps the heavy frameworks out of the service layer, so the encoder is
@@ -524,14 +533,25 @@ class ApiContext:
                 "semantic model resources are reserved for candidate index work",
                 details={"reason": "MODEL_RESOURCE_BUSY", "retryable": True},
             )
-        from photo_search.runtime.background_slot import foreground_model_slot
+        from photo_search.runtime.background_slot import (
+            background_model_slot,
+            foreground_intent_active,
+            foreground_model_slot,
+        )
 
-        # Fast reads may return an existing proxy, but initialization always releases
-        # the adapter lock before acquiring a model permit and then rechecks state.
+        # A real search retains its intent until its first encode. Resolve its GPU
+        # proxy under the permit so a model-family switch cannot invalidate handoff;
+        # read-only capability calls keep the existing nonblocking cached fast path.
+        # Never wait for a model permit while holding the adapter lock.
         with self._adapter_lock:
             if self._closed:
                 return None
-            if self._encoder_closing:
+            needs_slot = bool(getattr(
+                self._encoder if self._encoder is not None else self._encoder_factory,
+                "requires_gpu_slot", True,
+            ))
+            handoff = not background and needs_slot and foreground_intent_active()
+            if self._encoder_closing and not handoff:
                 from photo_search.catalog.errors import RUNTIME_CAPABILITY_UNAVAILABLE, CatalogError
 
                 raise CatalogError(
@@ -539,13 +559,14 @@ class ApiContext:
                     "the semantic model worker is still being released",
                     details={"reason": "MODEL_RESOURCE_BUSY", "retryable": True},
                 )
-            if self._encoder_resolved:
-                return self._gated_encoder
-            if self._encoder_factory is None:
+            if self._encoder_resolved and self._encoder is None:
+                return None
+            if self._encoder_resolved and not handoff:
+                return self._background_gated_encoder if background else self._gated_encoder
+            if not self._encoder_resolved and self._encoder_factory is None:
                 self._encoder_resolved = True
                 return None
-            needs_slot = bool(getattr(self._encoder_factory, "requires_gpu_slot", True))
-        resource = foreground_model_slot() if needs_slot else nullcontext()
+        resource = (background_model_slot() if background else foreground_model_slot()) if needs_slot else nullcontext()
         with resource, self._adapter_lock:
             if self.model_resource_gate.reserved:
                 from photo_search.catalog.errors import RUNTIME_CAPABILITY_UNAVAILABLE, CatalogError
@@ -565,7 +586,7 @@ class ApiContext:
                     details={"reason": "MODEL_RESOURCE_BUSY", "retryable": True},
                 )
             if self._encoder_resolved:
-                return self._gated_encoder
+                return self._background_gated_encoder if background else self._gated_encoder
             if self._encoder_factory is None:
                 self._encoder_resolved = True
                 return None
@@ -575,6 +596,7 @@ class ApiContext:
                 logger.debug("building the query encoder failed", exc_info=True)
                 self._encoder = None
                 self._gated_encoder = None
+                self._background_gated_encoder = None
                 self._encoder_failure_code = type(error).__name__
             self._encoder_resolved = True
             if self._encoder is not None:
@@ -583,7 +605,10 @@ class ApiContext:
                     with self._adapter_lock:
                         return not self._closed and self._encoder is encoder
                 self._gated_encoder = GatedEncoder(encoder, self.model_resource_gate, is_current)
-            return self._gated_encoder
+                self._background_gated_encoder = GatedEncoder(
+                    encoder, self.model_resource_gate, is_current, background=True,
+                )
+            return self._background_gated_encoder if background else self._gated_encoder
 
     def reranker(self) -> Any:
         """The reranker half of the ADR-0003 §7 boundary, or ``None`` when none is wired.

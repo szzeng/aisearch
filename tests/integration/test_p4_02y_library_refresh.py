@@ -419,7 +419,7 @@ def test_refresh_scanning_releases_model_slot_but_semantic_encoding_holds_it(
     encode_entered = threading.Event()
     allow_encode = threading.Event()
     real_scan = pipeline.execute_scan
-    real_build_index = semantic.build_index
+    real_encode = env.adapter.encode_image
 
     def slow_scan(*args: Any, **kwargs: Any) -> Any:
         scan_entered.set()
@@ -429,10 +429,10 @@ def test_refresh_scanning_releases_model_slot_but_semantic_encoding_holds_it(
     def slow_encode(*args: Any, **kwargs: Any) -> Any:
         encode_entered.set()
         assert allow_encode.wait(timeout=30), "test did not release semantic encoding"
-        return real_build_index(*args, **kwargs)
+        return real_encode(*args, **kwargs)
 
     monkeypatch.setattr(pipeline, "execute_scan", slow_scan)
-    monkeypatch.setattr(semantic, "build_index", slow_encode)
+    monkeypatch.setattr(env.adapter, "encode_image", slow_encode)
     try:
         env.start_refresh()
         assert scan_entered.wait(timeout=30), "refresh did not enter SCANNING"
@@ -1075,8 +1075,11 @@ def test_no_op_refresh_releases_a_resident_semantic_worker_before_enrichment(
         def __init__(self) -> None:
             super().__init__()
             self.closed = 0
+            self.closed_under_slot: list[bool] = []
 
         def close(self) -> None:
+            from photo_search.runtime.background_slot import background_slot_owned_by_current_thread
+            self.closed_under_slot.append(background_slot_owned_by_current_thread())
             self.closed += 1
 
     adapter = ClosingAdapter()
@@ -1096,6 +1099,7 @@ def test_no_op_refresh_releases_a_resident_semantic_worker_before_enrichment(
         outcome = env.refresh()
         assert outcome["stages"]["semantic"]["state"] == "SKIPPED_NO_TARGETS"
         assert adapter.closed == before + 1
+        assert adapter.closed_under_slot[-1]
         assert observed == [None]
     finally:
         env.close()
@@ -2240,3 +2244,510 @@ def test_ocr_cancel_during_target_read_prevents_recovery(
     )
     assert result["state"] == pipeline.STAGE_FAILED and result["reason"] == "CANCELLED"
     assert result["queued"] == 0
+
+
+def test_semantic_batch_yields_publishes_and_rebinds_without_skipping(env, monkeypatch):
+    from photo_search.runtime.background_slot import (
+        background_slot_owned_by_current_thread,
+        foreground_model_intent,
+        foreground_model_slot,
+    )
+
+    first_started = threading.Event()
+    foreground_waiting = threading.Event()
+    foreground_entered = threading.Event()
+    outbox_flushed = threading.Event()
+    foreground_release = threading.Event()
+    second_started = threading.Event()
+    errors = []
+    original_encode = env.adapter.encode_image
+    original_drain = semantic.drain_semantic_outbox
+    calls = []
+
+    def encode(path):
+        assert background_slot_owned_by_current_thread()
+        calls.append(path)
+        if len(calls) == 1:
+            first_started.set()
+            assert foreground_waiting.wait(10)
+        else:
+            second_started.set()
+        return original_encode(path)
+
+    def drain(*args, **kwargs):
+        assert not background_slot_owned_by_current_thread()
+        result = original_drain(*args, **kwargs)
+        if result.get("confirmed_delta", 0):
+            outbox_flushed.set()
+        return result
+
+    def foreground():
+        try:
+            assert first_started.wait(20)
+            with foreground_model_intent():
+                foreground_waiting.set()
+                with foreground_model_slot(consume_intent=True):
+                    env.context.release_query_encoder_for_background()
+                    foreground_entered.set()
+                    assert foreground_release.wait(20)
+        except BaseException as error:
+            errors.append(error)
+            foreground_entered.set()
+
+    monkeypatch.setattr(env.adapter, "encode_image", encode)
+    monkeypatch.setattr(semantic, "drain_semantic_outbox", drain)
+    thread = threading.Thread(target=foreground, daemon=True)
+    thread.start()
+    try:
+        env.start_refresh()
+        assert foreground_entered.wait(30)
+        assert not errors
+        assert outbox_flushed.wait(20), "committed image was not published outside the GPU slot"
+        assert not second_started.is_set()
+        # Waiting for the permit must not consume a scheduler lease.
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding' AND state='RUNNING'"
+        )["n"] == 0
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding' AND state='QUEUED'"
+        )["n"] == 2
+        foreground_release.set()
+        assert env.context.refresher().wait_idle(timeout=60)
+        assert len(calls) == 3 and len(set(calls)) == 3
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM index_entries WHERE state='CONFIRMED'"
+        )["n"] == 3
+        assert env.context.refresher().status()["stages"]["semantic"]["state"] == "OK"
+        assert not errors
+    finally:
+        foreground_release.set()
+        thread.join(timeout=10)
+
+
+def test_semantic_wait_cancel_preserves_committed_and_resumes_without_duplicate(env, monkeypatch):
+    from photo_search.runtime.background_slot import foreground_model_intent, foreground_model_slot
+
+    first_started = threading.Event()
+    foreground_waiting = threading.Event()
+    foreground_entered = threading.Event()
+    foreground_release = threading.Event()
+    errors = []
+    original_encode = env.adapter.encode_image
+    calls = []
+
+    def encode(path):
+        calls.append(path)
+        if len(calls) == 1:
+            first_started.set()
+            assert foreground_waiting.wait(10)
+        return original_encode(path)
+
+    def foreground():
+        try:
+            assert first_started.wait(20)
+            with foreground_model_intent():
+                foreground_waiting.set()
+                with foreground_model_slot(consume_intent=True):
+                    foreground_entered.set()
+                    assert foreground_release.wait(20)
+        except BaseException as error:
+            errors.append(error)
+            foreground_entered.set()
+
+    monkeypatch.setattr(env.adapter, "encode_image", encode)
+    thread = threading.Thread(target=foreground, daemon=True)
+    thread.start()
+    try:
+        env.start_refresh()
+        assert foreground_entered.wait(30) and not errors
+        refresher = env.context.refresher()
+        refresher._cancel.set()
+        assert refresher.wait_idle(timeout=4), "cancel waited for the foreground model slot"
+        assert len(calls) == 1
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM index_entries WHERE state='CONFIRMED'"
+        )["n"] == 1
+        foreground_release.set()
+        thread.join(timeout=10)
+        assert not thread.is_alive() and not errors
+        refresher._cancel.clear()
+        status = env.refresh(timeout=60)
+        assert status["stages"]["semantic"]["state"] == "OK"
+        assert len(calls) == 3 and len(set(calls)) == 3
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM index_entries WHERE state='CONFIRMED'"
+        )["n"] == 3
+    finally:
+        foreground_release.set()
+        thread.join(timeout=10)
+
+
+def test_semantic_build_pauses_between_jobs_and_resumes_same_batch(env, monkeypatch):
+    from photo_search.runtime.background_slot import background_model_slot
+
+    first_started = threading.Event()
+    finish_first = threading.Event()
+    original_encode = env.adapter.encode_image
+    calls = []
+
+    def encode(path):
+        calls.append(path)
+        if len(calls) == 1:
+            first_started.set()
+            assert finish_first.wait(15)
+        return original_encode(path)
+
+    monkeypatch.setattr(env.adapter, "encode_image", encode)
+    refresher = env.context.refresher()
+    try:
+        refresher.start([1], mode="build")
+        assert first_started.wait(30)
+        refresher.set_paused(1, paused=True)
+        finish_first.set()
+        import time
+        deadline = time.monotonic() + 20
+        while refresher._pause.state() != "PAUSED" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert refresher._pause.state() == "PAUSED"
+        assert len(calls) == 1
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM index_entries WHERE state='CONFIRMED'"
+        )["n"] == 1
+        with background_model_slot(timeout=0):
+            pass
+        refresher.set_paused(1, paused=False)
+        assert refresher.wait_idle(timeout=60)
+        assert len(calls) == 3 and len(set(calls)) == 3
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM index_entries WHERE state='CONFIRMED'"
+        )["n"] == 3
+        assert refresher.status()["stages"]["semantic"]["state"] == "OK"
+    finally:
+        finish_first.set()
+        refresher._pause.close()
+
+
+def test_semantic_worker_replacement_with_other_identity_refuses_before_next_claim(env, monkeypatch):
+    from types import SimpleNamespace
+
+    from photo_search.runtime.background_slot import foreground_model_intent, foreground_model_slot
+
+    first_started = threading.Event()
+    foreground_waiting = threading.Event()
+    errors = []
+    original_encode = env.adapter.encode_image
+    calls = []
+
+    def encode(path):
+        calls.append(path)
+        first_started.set()
+        assert foreground_waiting.wait(10)
+        return original_encode(path)
+
+    class DifferentAdapter(StubPinnedAdapter):
+        def spec(self):
+            return SimpleNamespace(processor_id="different-processor", envelope={})
+        def encode_image(self, path):
+            pytest.fail("a replacement with another identity must not receive a claimed job")
+
+    def replace_worker():
+        try:
+            assert first_started.wait(20)
+            with foreground_model_intent():
+                foreground_waiting.set()
+                with foreground_model_slot(consume_intent=True):
+                    env.context.release_query_encoder_for_background()
+                    env.context._encoder_factory = DifferentAdapter
+        except BaseException as error:
+            errors.append(error)
+
+    monkeypatch.setattr(env.adapter, "encode_image", encode)
+    thread = threading.Thread(target=replace_worker, daemon=True)
+    thread.start()
+    try:
+        env.start_refresh()
+        assert env.context.refresher().wait_idle(timeout=60)
+        thread.join(timeout=10)
+        assert not errors and not thread.is_alive()
+        stage = env.context.refresher().status()["stages"]["semantic"]
+        assert stage["state"] == "FAILED" and stage["code"] == "PROCESSOR_MISMATCH"
+        assert len(calls) == 1
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM index_entries WHERE state='CONFIRMED'"
+        )["n"] == 1
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding' AND state='RUNNING'"
+        )["n"] == 0
+    finally:
+        thread.join(timeout=10)
+
+
+def test_semantic_explicit_cpu_task_retains_slot_for_shared_worker_lifecycle(env, monkeypatch):
+    from photo_search.runtime.background_slot import background_slot_owned_by_current_thread
+
+    env.adapter.requires_gpu_slot = False
+    env.context.refresher()._device = "cpu"
+    original_encode = env.adapter.encode_image
+    observed = []
+
+    def encode(path):
+        # The shared worker can be closed by a model-family switch; until its
+        # lifecycle can be independently pinned, hold the slot through the task.
+        observed.append(background_slot_owned_by_current_thread())
+        return original_encode(path)
+
+    monkeypatch.setattr(env.adapter, "encode_image", encode)
+    status = env.refresh(timeout=60)
+    assert status["stages"]["semantic"]["state"] == "OK"
+    assert observed == [True, True, True]
+
+
+def test_semantic_preloaded_worker_released_before_classification_pause(env, monkeypatch):
+    import time
+
+    selection_started = threading.Event()
+    finish_selection = threading.Event()
+    worker_released = threading.Event()
+    original_selection = semantic.semantic_selection
+    selection_calls = []
+
+    def selection(*args, **kwargs):
+        result = original_selection(*args, **kwargs)
+        selection_calls.append(True)
+        if len(selection_calls) == 1:
+            selection_started.set()
+            assert finish_selection.wait(15)
+        return result
+
+    def close():
+        from photo_search.runtime.background_slot import background_slot_owned_by_current_thread
+        assert background_slot_owned_by_current_thread()
+        worker_released.set()
+
+    monkeypatch.setattr(semantic, "semantic_selection", selection)
+    monkeypatch.setattr(env.adapter, "close", close, raising=False)
+    refresher = env.context.refresher()
+    try:
+        refresher.start([1], mode="build")
+        assert selection_started.wait(30)
+        refresher.set_paused(1, paused=True)
+        finish_selection.set()
+        deadline = time.monotonic() + 20
+        while refresher._pause.state() != "PAUSED" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert refresher._pause.state() == "PAUSED"
+        assert worker_released.is_set()
+        assert env.context._encoder is None
+        refresher.set_paused(1, paused=False)
+        assert refresher.wait_idle(timeout=60)
+        assert refresher.status()["stages"]["semantic"]["state"] == "OK"
+        assert len(env.adapter.image_calls) == 3
+    finally:
+        finish_selection.set()
+        refresher._pause.close()
+
+
+def test_semantic_initial_worker_identity_is_checked_before_claim(env):
+    from types import SimpleNamespace
+
+    class DifferentAdapter(StubPinnedAdapter):
+        def spec(self):
+            return SimpleNamespace(processor_id="different-processor", envelope={})
+        def encode_image(self, path):
+            pytest.fail("an encoder for a different processor must not run")
+
+    env.context._encoder_factory = DifferentAdapter
+    status = env.refresh(timeout=60)
+    stage = status["stages"]["semantic"]
+    assert stage["state"] == "FAILED" and stage["code"] == "PROCESSOR_MISMATCH"
+    assert env.service().catalog.read_one(
+        "SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding'"
+    )["n"] == 0
+    assert env.service().catalog.read_one(
+        "SELECT COUNT(*) AS n FROM index_entries WHERE state='CONFIRMED'"
+    )["n"] == 0
+
+
+def test_semantic_classification_pause_race_releases_preloaded_worker(env):
+    from photo_search.refresh import pipeline
+    from photo_search.refresh.pause import RefreshPause
+    from photo_search.refresh.state import RefreshStatus
+    from photo_search.runtime.background_slot import background_slot_owned_by_current_thread
+
+    pause = RefreshPause()
+    closed = threading.Event()
+    outcome = []
+    errors = []
+
+    class RacingPause:
+        checks = 0
+        def requested(self):
+            result = pause.requested()
+            self.checks += 1
+            # The first check belongs to preflight acquisition, the second to
+            # classification. Pause arrives after that check has returned False.
+            if self.checks == 2:
+                pause.pause()
+                return False
+            return result
+        def checkpoint(self):
+            pause.checkpoint()
+
+    def release():
+        assert background_slot_owned_by_current_thread()
+        env.context.release_query_encoder_for_background()
+        closed.set()
+
+    def run():
+        service = env.factory()
+        try:
+            status = RefreshStatus(refresh_id="pause-race", source_ids=[1], batch_size=128,
+                                   started_at_ms=1, mode="build")
+            outcome.append(pipeline._semantic_build_stage(
+                service.catalog, status, scopes=[1], content_delta=set(), delta_overflow=False,
+                encoder_factory=env.context.background_query_encoder, manifest_path=MANIFEST,
+                device="auto", device_policy="cpu_allowed", cancel_check=lambda: False,
+                encoder_release=release, pause_control=RacingPause(),
+            ))
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            service.close()
+
+    import time
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 20
+        while pause.state() != "PAUSED" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert pause.state() == "PAUSED"
+        assert closed.is_set() and env.context._encoder is None
+        pause.resume()
+        thread.join(60)
+        assert not thread.is_alive() and not errors
+        assert outcome[0]["state"] == "OK"
+    finally:
+        pause.close()
+        thread.join(10)
+
+
+def test_semantic_final_pause_health_failure_still_releases_reloaded_worker(env, monkeypatch):
+    import time
+
+    from photo_search.catalog.errors import RUNTIME_CAPABILITY_UNAVAILABLE, CatalogError
+    from photo_search.runtime.background_slot import background_slot_owned_by_current_thread
+
+    pause_requested = threading.Event()
+    closed = []
+    original_generation = semantic.generation_published
+    original_facts = semantic.adapter_runtime_facts
+    refresher = env.context.refresher()
+
+    def generation(*args, **kwargs):
+        result = original_generation(*args, **kwargs)
+        if result and not pause_requested.is_set():
+            refresher.set_paused(1, paused=True)
+            pause_requested.set()
+        return result
+
+    def facts(encoder):
+        if pause_requested.is_set() and refresher._pause.state() == "RUNNING":
+            raise CatalogError(RUNTIME_CAPABILITY_UNAVAILABLE, "synthetic health failure after resume")
+        return original_facts(encoder)
+
+    def close():
+        assert background_slot_owned_by_current_thread()
+        closed.append(True)
+
+    monkeypatch.setattr(semantic, "generation_published", generation)
+    monkeypatch.setattr(semantic, "adapter_runtime_facts", facts)
+    monkeypatch.setattr(env.adapter, "close", close, raising=False)
+    try:
+        refresher.start([1], mode="build")
+        assert pause_requested.wait(30)
+        deadline = time.monotonic() + 20
+        while refresher._pause.state() != "PAUSED" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert refresher._pause.state() == "PAUSED" and len(closed) == 1
+        refresher.set_paused(1, paused=False)
+        assert refresher.wait_idle(timeout=30)
+        assert refresher.status()["stages"]["semantic"]["state"] == "FAILED"
+        assert len(closed) == 2 and env.context._encoder is None
+    finally:
+        refresher._pause.close()
+
+
+def test_semantic_search_retry_reuses_vector_after_worker_closed(env, monkeypatch):
+    from photo_search.runtime.background_slot import background_model_slot
+    from photo_search.search import service as search_service
+
+    env.refresh()
+    env.adapter.vectors["canary"] = query_vector_for(env.library / "photo-000.jpg")
+    original = search_service._authority_drift
+    calls = []
+
+    def drift(catalog, request, base):
+        calls.append(True)
+        if len(calls) == 1:
+            with background_model_slot():
+                env.context.release_query_encoder_for_background()
+            return "filter"
+        return original(catalog, request, base)
+
+    monkeypatch.setattr(search_service, "_authority_drift", drift)
+    result = env.search("canary")
+    assert len(calls) == 2
+    assert env.adapter.query_calls == ["canary"]
+    assert result["hits"]
+
+
+@pytest.mark.parametrize("mode", ["refresh", "build"])
+def test_profile_runtime_change_refused_before_profile_write(env, monkeypatch, mode):
+    original_generation = semantic.generation_published
+    switched = []
+
+    def generation(catalog, **kwargs):
+        result = original_generation(catalog, **kwargs)
+        if result and not switched:
+            switched.append(True)
+            env.context.release_query_encoder_for_background()
+            class NewRuntime(StubPinnedAdapter):
+                def health(self):
+                    result = super().health()
+                    result["runtime"]["runtime_version"] = "99.0"
+                    return result
+            env.context._encoder_factory = NewRuntime
+        return result
+
+    # generation_published runs outside the permit; acquire it around the model switch.
+    from photo_search.runtime.background_slot import background_model_slot
+    def synchronized_generation(*args, **kwargs):
+        with background_model_slot():
+            return generation(*args, **kwargs)
+
+    monkeypatch.setattr(semantic, "generation_published", synchronized_generation)
+    if mode == "build":
+        refresher = env.context.refresher()
+        refresher.start([1], mode="build")
+        assert refresher.wait_idle(timeout=60)
+        result = refresher.status()
+    else:
+        result = env.refresh()
+    assert switched
+    stage = result["stages"]["semantic"]
+    assert stage["state"] == "FAILED" and stage["code"] == "RUNTIME_RESOLUTION_MISMATCH"
+    assert env.service().catalog.read_one("SELECT COUNT(*) AS n FROM search_profiles")["n"] == 0
+    assert env.service().catalog.read_one("SELECT COUNT(*) AS n FROM index_entries WHERE state='CONFIRMED'")["n"] == 3
+    monkeypatch.setattr(semantic, "generation_published", original_generation)
+    env.context._encoder_factory = lambda: env.adapter
+    calls_before = len(env.adapter.image_calls)
+    if mode == "build":
+        refresher.start([1], mode="build")
+        assert refresher.wait_idle(timeout=60)
+        recovered = refresher.status()
+    else:
+        recovered = env.refresh()
+    assert recovered["stages"]["semantic"]["state"] == "OK"
+    assert env.service().catalog.read_one("SELECT COUNT(*) AS n FROM active_search_profile WHERE profile_id IS NOT NULL")["n"] == 1
+    assert len(env.adapter.image_calls) == calls_before

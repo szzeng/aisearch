@@ -93,7 +93,9 @@ def test_face_stage_exits_slot_and_releases_sessions_before_pause(monkeypatch):
     calls = []
 
     def detect(*args, **kwargs):
-        assert BACKGROUND_MODEL_SLOT.owned_by_current_thread()
+        # detect now performs preparation and publication outside the model slot;
+        # run_queue separately protects each inference task before claiming it.
+        assert not BACKGROUND_MODEL_SLOT.owned_by_current_thread()
         calls.append(True)
         if len(calls) == 1:
             pause.pending = True
@@ -681,10 +683,16 @@ def test_face_close_before_pause_observed_stops_claims(monkeypatch):
         assert not kwargs['claim_check']()
         return {'enqueue': {'targets': 2, 'queued': 1}, 'run': {'steps': 1},
                 'association': {'reconciled': 0}}
+    deferred = []
+    def persist(*args, **kwargs):
+        deferred.append(kwargs['assets'])
+        return {'queued': 1}
+    monkeypatch.setattr(pipeline, '_persist_deferred_face_jobs', persist)
     monkeypatch.setattr(service, 'detect', detect)
     result = pipeline._face_stage(SimpleNamespace(), None, {1, 2}, engine_cache=Cache(),
                                   pause_control=pause, cancel_check=cancelled.is_set)
     assert result['reason'] == 'CANCELLED' and result['steps'] == 1 and len(calls) == 1
+    assert deferred == [{1, 2}]
 
 
 def test_close_does_not_start_another_lease_check_after_wakeup():
@@ -703,3 +711,28 @@ def test_close_does_not_start_another_lease_check_after_wakeup():
     finally:
         pause.close()
         worker.join(2)
+
+
+def test_cancelled_encoder_release_does_not_swallow_close_failure(monkeypatch):
+    import pytest
+
+    from photo_search.face import service as face_service
+    from photo_search.refresh import pipeline
+    from photo_search.runtime.background_slot import BackgroundSlotBusy
+
+    slot = threading.RLock()
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", slot)
+    def release():
+        raise BackgroundSlotBusy("synthetic close failure")
+    with pytest.raises(BackgroundSlotBusy, match="synthetic close failure"):
+        pipeline._release_encoder_under_slot(release, lambda: True)
+    acquired = []
+    def other_thread():
+        held = slot.acquire(blocking=False)
+        acquired.append(held)
+        if held:
+            slot.release()
+    thread = threading.Thread(target=other_thread)
+    thread.start()
+    thread.join(timeout=2)
+    assert not thread.is_alive() and acquired == [True]

@@ -832,18 +832,42 @@ def build_index(
     after_asset_id: int | None = None,
     scan_limit: int | None = None,
     yield_to_foreground: Callable[[], bool] | None = None,
+    task_access: Callable[[Callable[[], None]], Any] | None = None,
+    task_encoder_factory: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     """Build (or extend) the semantic index of one catalog with the pinned model.
 
     One call does one bounded piece of work and returns: the live runtime facts and the
     evidence it recorded, the targets it selected, the jobs it enqueued, the scheduler steps it
     ran, the outbox confirmation it drained, and the resulting generation/entry counts.
+
+    Refresh callers may provide task_access and task_encoder_factory together. The former
+    takes a callback that drains committed outbox work before a model-slot wait; the latter
+    re-resolves the shared worker under that slot before the scheduler claims each job.
+    Omitting both preserves the candidate/CLI build path.
     """
-    facts = adapter_runtime_facts(encoder)
+    if (task_access is None) != (task_encoder_factory is None):
+        raise ValueError("task access and encoder factory must be supplied together")
+    if task_access is not None:
+        with task_access(lambda: None):
+            encoder = task_encoder_factory()
+            if encoder is None:
+                raise CatalogError(RUNTIME_CAPABILITY_UNAVAILABLE, "semantic encoder is unavailable")
+            facts = adapter_runtime_facts(encoder)
+            adapter_spec = encoder.spec()
+    else:
+        facts = adapter_runtime_facts(encoder)
+        adapter_spec = None
     facts_observed_at = int(facts.get("observed_at") or 0)
     spec = semantic_spec(manifest_path, facts, device_policy=device_policy)
     space_id = str(spec.envelope["space_id"])
     dimension = int(spec.envelope["dimension"])
+    if task_access is not None:
+        if str(adapter_spec.processor_id) != str(spec.processor_id):
+            raise CatalogError(PROCESSOR_MISMATCH, "loaded semantic worker does not match the build processor")
+        if (str(adapter_spec.envelope.get("space_id")) != space_id
+                or int(adapter_spec.envelope.get("dimension") or 0) != dimension):
+            raise CatalogError(SPACE_MISMATCH, "loaded semantic worker does not match the build space")
     # P4-Embedding-Arch: the caller that follows an active profile names the space it intends to
     # extend. A worker that loaded a different (even same-dimensional) model is refused here, so a
     # build can never write vectors into a space nobody serves.
@@ -914,25 +938,73 @@ def build_index(
 
     steps = 0
     yielded = False
-    for start in range(0, len(job_ids), DISPATCH_PAGE_SIZE):
-        group = job_ids[start : start + DISPATCH_PAGE_SIZE]
-        scheduler.job_ids = tuple(group)
-        for _ in group:
-            if yield_to_foreground is not None and yield_to_foreground():
-                yielded = True
+    drained: dict[str, Any] = {
+        "applied": 0, "confirmed_delta": 0, "batches": 0, "duration_ms": 0.0,
+        "write_rejections": {"count": 0}, "awaiting_reexecution": {"count": 0},
+    }
+    pending_drain = False
+
+    def flush() -> None:
+        nonlocal pending_drain
+        if not pending_drain:
+            return
+        result = drain_semantic_outbox(catalog, limit=max(0, len(targets)) + 16, batch_size=batch_size)
+        for key in ("applied", "confirmed_delta", "batches", "duration_ms"):
+            drained[key] += result.get(key, 0)
+        drained["write_rejections"]["count"] += int((result.get("write_rejections") or {}).get("count", 0))
+        drained["awaiting_reexecution"] = result.get("awaiting_reexecution") or {"count": 0}
+        pending_drain = False
+
+    try:
+        for start in range(0, len(job_ids), DISPATCH_PAGE_SIZE):
+            group = job_ids[start : start + DISPATCH_PAGE_SIZE]
+            scheduler.job_ids = tuple(group)
+            for _ in group:
+                if task_access is None:
+                    if yield_to_foreground is not None and yield_to_foreground():
+                        yielded = True
+                        break
+                    ran = scheduler.run_once(executor, worker_id=str(worker_id), now_ms=catalog.now_ms())
+                else:
+                    # The wait callback flushes outside the permit. No job has been
+                    # claimed until the permit and a current, verified encoder exist.
+                    with task_access(flush):
+                        current = task_encoder_factory()
+                        if current is None:
+                            raise CatalogError(RUNTIME_CAPABILITY_UNAVAILABLE, "semantic encoder is unavailable")
+                        if current is not encoder:
+                            current_spec = current.spec()
+                            if (str(current_spec.processor_id) != str(adapter_spec.processor_id)
+                                    or dict(current_spec.envelope) != dict(adapter_spec.envelope)):
+                                raise CatalogError(PROCESSOR_MISMATCH, "semantic worker model changed during indexing")
+                            current_facts = adapter_runtime_facts(current)
+                            comparable = ("runtime_package_id", "runtime_backend", "supported_devices",
+                                          "supported_precisions", "resolved_device", "resolved_provider",
+                                          "resolved_precision")
+                            if any(current_facts[key] != facts[key] for key in comparable):
+                                raise CatalogError(RUNTIME_RESOLUTION_MISMATCH, "semantic worker identity changed during indexing")
+                            encoder = current
+                            encode = semantic_executor(
+                                catalog, encoder=current, space_id=space_id, dimension=dimension,
+                                processor_id=str(spec.processor_id), source_id=source_id,
+                            )
+                        ran = scheduler.run_once(executor, worker_id=str(worker_id), now_ms=catalog.now_ms())
+                if not ran:
+                    break
+                steps += 1
+                pending_drain = True
+                if retry_wait:
+                    break
+            if retry_wait or yielded:
                 break
-            if not scheduler.run_once(executor, worker_id=str(worker_id), now_ms=catalog.now_ms()):
-                break
-            steps += 1
-            if retry_wait:
-                break
-        if retry_wait or yielded:
-            break
-    drained = drain_semantic_outbox(
-        catalog,
-        limit=max(0, len(targets)) + 16,
-        batch_size=batch_size,
-    )
+    finally:
+        if task_access is not None:
+            pending_drain = True
+            flush()
+    if task_access is None:
+        # Preserve the default path, including draining previously pending events.
+        pending_drain = True
+        flush()
     return {
         "status": "ok",
         "model": {
@@ -943,6 +1015,7 @@ def build_index(
             "supported_devices": list(spec.envelope["supported_devices"]),
         },
         "evidence": evidence,
+        **({"_validated_runtime_facts": dict(facts)} if task_access is not None else {}),
         "checked": int(selection["checked"]),
         "coverage_complete": bool(selection["coverage_complete"]),
         "after_asset_id": int(selection["after_asset_id"]),

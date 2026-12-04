@@ -1,3 +1,7 @@
+## 前台搜索 GPU 优先（2026-12-04）
+
+**SCOPED IMPLEMENTATION / SOL HIGH REVIEW COMPLETE**：前台优先与后台逐任务持槽已实现；搜索内部重试复用已验证向量，Profile 身份变化会拒绝并可恢复。最终受影响组合 154/154，Sol High 复看通过；历史死锁专项 102 passed / 6 skipped，真实 GPU 未验。[任务卡](tasks/P4-GPU-FOREGROUND-SEARCH-PRIORITY-A.md) · [报告](reports/P4-GPU-FOREGROUND-SEARCH-PRIORITY-A.md)。
+
 ## Current task: P4-VIDEO-MEDIA-A（2026-12-04）
 
 **IMPLEMENTED / ACCEPTANCE PENDING**：MP4 媒体路径、Schema 46、合成视频及真实 Qwen 服务级 smoke 已实现并验证；全量回归复跑后仍有 23 项基线失败，Windows 包启动及视频封面 smoke 通过；播放器等待时展示封面，视频滚轮切换定向 9/9，实际控件待验；媒体响应 no-store 42/42，视频收藏及混合分页 27/27，封面重试轮转及取消恢复 82/82 + 9/9；Terra High 全面复核及 Sol High 聚焦复核发现的问题已修复，最终定向 58/58；用户反馈基本 OK，地点包恢复和来源轮转补验 19/19、Sol 复看关闭；最终打包和包内 Range 待验。[任务卡](tasks/P4-VIDEO-MEDIA-A.md) · [报告](reports/P4-VIDEO-MEDIA-A.md)。

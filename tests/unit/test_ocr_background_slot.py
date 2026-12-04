@@ -857,3 +857,227 @@ def test_ocr_cuda_alias_shares_gpu_cache_and_serializes_creation(monkeypatch):
         first.join(3)
         if second.ident is not None:
             second.join(3)
+
+
+def test_foreground_intent_blocks_new_background_and_nested_owner_can_finish(monkeypatch):
+    from photo_search.runtime.background_slot import foreground_model_intent, foreground_model_slot
+
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", threading.RLock())
+    current_started = threading.Event()
+    allow_finish = threading.Event()
+    foreground_registered = threading.Event()
+    foreground_finished = threading.Event()
+    background_finished = threading.Event()
+    order = []
+
+    def current():
+        with background_model_slot(timeout=3):
+            current_started.set()
+            assert allow_finish.wait(3)
+            with background_model_slot(timeout=0):
+                order.append("current")
+
+    def search():
+        assert current_started.wait(3)
+        with foreground_model_intent():
+            foreground_registered.set()
+            with foreground_model_slot(consume_intent=True):
+                order.append("foreground")
+        foreground_finished.set()
+
+    def later():
+        assert foreground_registered.wait(3)
+        with background_model_slot(timeout=3):
+            order.append("background")
+        background_finished.set()
+
+    threads = [threading.Thread(target=fn, daemon=True) for fn in (current, search, later)]
+    for thread in threads:
+        thread.start()
+    try:
+        assert foreground_registered.wait(3)
+        with pytest.raises(BackgroundSlotBusy):
+            with background_model_slot(timeout=0):
+                pass
+        allow_finish.set()
+        assert foreground_finished.wait(3)
+        assert background_finished.wait(3)
+        assert order == ["current", "foreground", "background"]
+    finally:
+        allow_finish.set()
+        for thread in threads:
+            thread.join(3)
+
+
+def test_cross_process_intent_excludes_background_until_released(monkeypatch):
+    import os
+    import subprocess
+    import sys
+    import uuid
+
+    from photo_search.runtime.machine_model_slot import MachineModelSlot
+
+    if os.name != "nt":
+        pytest.skip("Windows named mutex is required")
+    name = "Global\\PhotoSearch.Test." + uuid.uuid4().hex
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", MachineModelSlot(name))
+    script = (
+        "from photo_search.face import service; "
+        "from photo_search.runtime.machine_model_slot import MachineModelSlot; "
+        "from photo_search.runtime.background_slot import foreground_model_intent; "
+        "import sys; service.BACKGROUND_MODEL_SLOT=MachineModelSlot(sys.argv[1]); "
+        "context=foreground_model_intent(); context.__enter__(); "
+        "print('READY',flush=True); sys.stdin.readline(); context.__exit__(None,None,None)"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-u", "-c", script, name],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        ready = threading.Event()
+        lines = []
+        def read_ready():
+            lines.append(child.stdout.readline().strip())
+            ready.set()
+        thread = threading.Thread(target=read_ready, daemon=True)
+        thread.start()
+        assert ready.wait(5) and lines == ["READY"]
+        with pytest.raises(BackgroundSlotBusy):
+            with background_model_slot(timeout=0):
+                pass
+        child.stdin.write("release\n")
+        child.stdin.flush()
+        assert child.wait(timeout=5) == 0
+        with background_model_slot(timeout=1):
+            pass
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+        child.stdin.close()
+        child.stdout.close()
+        child.stderr.close()
+
+
+def test_face_queue_yields_after_each_committed_job_before_next_claim(monkeypatch):
+    from types import SimpleNamespace
+
+    from photo_search.runtime.background_slot import (
+        background_slot_owned_by_current_thread,
+        foreground_model_intent,
+        foreground_model_slot,
+    )
+
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", threading.RLock())
+    first_claimed = threading.Event()
+    foreground_waiting = threading.Event()
+    foreground_entered = threading.Event()
+    foreground_release = threading.Event()
+    second_claimed = threading.Event()
+    order = []
+    releases = []
+
+    class Scheduler:
+        job_ids = None
+        capability_revision = None
+        def run_once(self, executor, **kwargs):
+            assert background_slot_owned_by_current_thread()
+            if not first_claimed.is_set():
+                order.append("first")
+                first_claimed.set()
+                assert foreground_waiting.wait(3)
+                return True
+            order.append("second")
+            second_claimed.set()
+            return True
+
+    monkeypatch.setattr(face_service, "face_processor_spec", lambda **kwargs: SimpleNamespace(task_type="face"))
+    monkeypatch.setattr(face_service, "build_scheduler", lambda *args: Scheduler())
+    monkeypatch.setattr(face_service, "record_runtime_evidence", lambda *args, **kwargs: {"capability_revision": "r"})
+    monkeypatch.setattr(face_service, "face_executor", lambda *args, **kwargs: lambda request: {})
+    monkeypatch.setattr(face_service, "job_counts", lambda *args, **kwargs: {})
+    monkeypatch.setattr(face_service, "pending_job_count", lambda *args, **kwargs: 0)
+    catalog = SimpleNamespace(now_ms=lambda: 1, data_root=None)
+    def release_semantic():
+        assert background_slot_owned_by_current_thread()
+        releases.append(True)
+    def search():
+        assert first_claimed.wait(3)
+        with foreground_model_intent():
+            foreground_waiting.set()
+            with foreground_model_slot(consume_intent=True):
+                order.append("foreground")
+                foreground_entered.set()
+                assert foreground_release.wait(3)
+    worker_result = []
+    worker = threading.Thread(target=lambda: worker_result.append(face_service.run_queue(
+        catalog, limit=2, release_semantic_worker=release_semantic,
+    )), daemon=True)
+    foreground = threading.Thread(target=search, daemon=True)
+    worker.start()
+    foreground.start()
+    try:
+        assert foreground_entered.wait(3)
+        assert not second_claimed.wait(0.15)
+        foreground_release.set()
+        worker.join(3)
+        foreground.join(3)
+        assert not worker.is_alive() and not foreground.is_alive()
+        assert order == ["first", "foreground", "second"]
+        assert worker_result[0]["steps"] == 2
+        assert len(releases) == 3  # probe and both jobs
+    finally:
+        foreground_release.set()
+        worker.join(3)
+        foreground.join(3)
+
+
+def test_face_queue_explicit_cpu_does_not_acquire_gpu_slot(monkeypatch):
+    from types import SimpleNamespace
+
+    class Scheduler:
+        job_ids = None
+        capability_revision = None
+        def run_once(self, executor, **kwargs):
+            return True
+
+    def unexpected_slot(**kwargs):
+        pytest.fail("explicit CPU queue must not acquire the GPU slot")
+
+    monkeypatch.setattr(face_service, "background_model_slot", unexpected_slot)
+    monkeypatch.setattr(face_service, "face_processor_spec", lambda **kwargs: SimpleNamespace(task_type="face"))
+    monkeypatch.setattr(face_service, "build_scheduler", lambda *args: Scheduler())
+    monkeypatch.setattr(face_service, "record_runtime_evidence", lambda *args, **kwargs: {"capability_revision": "r"})
+    monkeypatch.setattr(face_service, "face_executor", lambda *args, **kwargs: lambda request: {})
+    monkeypatch.setattr(face_service, "job_counts", lambda *args, **kwargs: {})
+    monkeypatch.setattr(face_service, "pending_job_count", lambda *args, **kwargs: 0)
+    result = face_service.run_queue(SimpleNamespace(now_ms=lambda: 1, data_root=None), device="cpu", limit=1)
+    assert result["steps"] == 1
+
+
+def test_face_detection_publishes_and_associates_outside_model_slot(monkeypatch):
+    from types import SimpleNamespace
+
+    from photo_search.runtime.background_slot import background_slot_owned_by_current_thread
+
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", threading.RLock())
+    monkeypatch.setattr(face_service, "face_targets", lambda *args, **kwargs: [{"asset_id": 1, "input_revision": "r"}])
+    monkeypatch.setattr(face_service, "enqueue_targets", lambda *args, **kwargs: {"targets": 1, "queued": 1})
+    monkeypatch.setattr(face_service, "_job_ids_for_targets", lambda *args, **kwargs: [1])
+    monkeypatch.setattr(face_service, "run_queue", lambda *args, **kwargs: {"steps": 1})
+    monkeypatch.setattr(face_service, "FaceIndexCoordinator", lambda *args, **kwargs: object())
+    monkeypatch.setattr(face_service, "job_counts", lambda *args, **kwargs: {})
+    observed = []
+    def publish(*args, **kwargs):
+        assert not background_slot_owned_by_current_thread()
+        observed.append("publish")
+        return {}
+    def associate(*args, **kwargs):
+        assert not background_slot_owned_by_current_thread()
+        observed.append("associate")
+        return {}
+    monkeypatch.setattr(face_service, "catch_up_index", publish)
+    monkeypatch.setattr(face_service, "reconcile", associate)
+    result = face_service.detect(SimpleNamespace(now_ms=lambda: 1), asset_ids=[1])
+    assert result["run"]["steps"] == 1
+    assert observed == ["publish", "associate", "publish"]

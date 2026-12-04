@@ -24,17 +24,39 @@ def background_model_slot(
     from photo_search.face.service import BACKGROUND_MODEL_SLOT
 
     deadline = time.monotonic() + max(0.0, float(timeout))
+    # Existing owners must be able to nest even when a search is waiting.
+    nested = background_slot_owned_by_current_thread()
+    marker_factory = getattr(BACKGROUND_MODEL_SLOT, "priority_marker", None)
+    marker = marker_factory() if marker_factory is not None and not nested else None
     acquired = False
     while not acquired:
         if cancel_check is not None and cancel_check():
             raise BackgroundSlotCancelled("background model wait was cancelled")
+        marker_acquired = False
+        try:
+            if marker is not None:
+                marker_acquired = marker.acquire(blocking=False)
+            # Holding the condition makes the local foreground registration and the
+            # nonblocking slot attempt atomic. Never wait for the model with marker held.
+            with _foreground_condition:
+                eligible = nested or (_foreground_waiters == 0 and (marker is None or marker_acquired))
+                if eligible:
+                    acquired = BACKGROUND_MODEL_SLOT.acquire(blocking=False)
+        finally:
+            if marker_acquired:
+                try:
+                    marker.release()
+                except BaseException:
+                    if acquired:
+                        BACKGROUND_MODEL_SLOT.release()
+                    raise
+        if acquired:
+            break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            acquired = BACKGROUND_MODEL_SLOT.acquire(blocking=False)
-            if not acquired:
-                raise BackgroundSlotBusy("background model slot is busy")
-            break
-        acquired = BACKGROUND_MODEL_SLOT.acquire(timeout=min(0.1, remaining))
+            raise BackgroundSlotBusy("background model slot is busy")
+        with _foreground_condition:
+            _foreground_condition.wait(timeout=min(0.1, remaining))
     try:
         if cancel_check is not None and cancel_check():
             raise BackgroundSlotCancelled("background model wait was cancelled")
@@ -56,6 +78,12 @@ def background_slot_owned_by_current_thread() -> bool:
 _foreground_condition = threading.Condition()
 _foreground_waiters = 0
 _foreground_intent_local = threading.local()
+
+
+def foreground_intent_active() -> bool:
+    """Whether this thread still reserves priority for its first model call."""
+    intent = getattr(_foreground_intent_local, "active", None)
+    return bool(intent is not None and intent.active)
 
 
 def foreground_model_waiting() -> bool:
