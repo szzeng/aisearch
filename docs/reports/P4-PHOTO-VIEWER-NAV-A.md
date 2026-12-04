@@ -52,3 +52,11 @@
 这些测试是 Node/隔离合成数据，不是原生浏览器、真实地图 SDK 或真实图库验证。人物真实 Forward/焦点、真实地图中心/缩放/bbox、已回收后真实滚动位置及长期内存仍未验证。当前为 CLI 范围内验证，独立复核待返回，不宣称完整浏览器验收。
 
 本轮四个测试文件独立只读复核：未发现删除或削弱原断言，补充浏览器计时器 stub 及资源版本期望与当前代码一致；审查者核对最终 XML 为 60 项、0 failures/errors/skips。进程退出 0 由本次 pytest 命令记录；Node 模拟、固定数据与真实浏览器/SDK 的边界不变。
+
+## 2026-12-04 时间轴查看器提前续页
+
+查看器距已缓存列表任一边缘 10 张时预读相邻一页；请求中允许切换已缓存项目，边界未到达时不积压请求。同一查看器最多一个续页请求，沿用每页 50 项、轻量记录裁剪及缩略图窗口，不预读大图。关闭与范围失效沿用原保护。本次不改变后端或地图。
+
+定向：`.venv/Scripts/python.exe -m pytest -q tests/unit/test_p4_ui_photos.py tests/unit/test_person_preview_navigation_ui.py tests/unit/test_photo_view_info_ui.py tests/unit/test_p4_ui_people_d.py tests/unit/test_p4_ui2_copy_daily_ux.py tests/integration/test_p4_ui_timeline_integration.py --junitxml=test-results/viewer-prefetch-r2.xml --basetemp=.pytest-tmp/viewer-prefetch-r2`：48 passed、0 skipped、退出 0；Node 检查提前请求、请求中切换和不重复发请求。首轮 `viewer-prefetch-final.xml` 46 passed / 2 failed、退出 1，两个断言引用其他已提交改动前的资源版本，已按现有 HTML 更新并重跑。Node syntax、Ruff、diff-check 通过。
+
+隔离服务启动成功，但当前聊天内置浏览器不可用，无法观察实际页面体验；视觉/交互验收 PENDING。没有测真实图库、网速或大图库性能。

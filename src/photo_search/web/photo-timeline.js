@@ -628,9 +628,10 @@
       function valid() { return validScope() && handle && handle.dialog.open; }
       function update() {
         if (!handle) return;
-        var enabled = valid() && !busy && (!canMove || canMove());
+        var enabled = valid() && (!canMove || canMove());
         handle.setPosition("照片浏览");
-        handle.setNavigationEnabled(enabled && (index > 0 || previousMore), enabled && (index + 1 < entries.length || nextMore));
+        handle.setNavigationEnabled(enabled && (index > 0 || (!busy && previousMore)),
+          enabled && (index + 1 < entries.length || (!busy && nextMore)));
       }
       function trim() {
         if (entries.length <= 151) return;
@@ -640,10 +641,16 @@
         entries = entries.slice(start, end); index -= start;
       }
       function setIndex(target) {
-        if (!valid() || busy || (canMove && !canMove()) || target < 0 || target >= entries.length || target === index) return;
+        if (!valid() || (canMove && !canMove()) || target < 0 || target >= entries.length || target === index) return;
         index = target; trim();
         var handled = onChange && onChange(entries[index]);
         if (!handled) handle.setAsset(entries[index].asset_id); update();
+        prefetch();
+      }
+      function prefetch() {
+        if (!valid() || busy || (canMove && !canMove())) return;
+        if (entries.length - 1 - index <= 10 && nextMore) load(1);
+        else if (index <= 10 && previousMore) load(-1);
       }
       async function load(step) {
         if (!valid() || busy) return;
@@ -669,15 +676,18 @@
         } finally { if (requestLifecycle === lifecycle) { busy = false; controller = null; update(); } }
       }
       async function move(step) {
-        if (!valid() || busy || (canMove && !canMove())) return;
+        if (!valid() || (canMove && !canMove())) return;
         var moveLifecycle = lifecycle;
-        if ((step < 0 && index === 0 && previousMore) || (step > 0 && index === entries.length - 1 && nextMore)) await load(step);
+        if ((step < 0 && index === 0 && previousMore) || (step > 0 && index === entries.length - 1 && nextMore)) {
+          if (busy) return;
+          await load(step);
+        }
         if (moveLifecycle === lifecycle && valid()) setIndex(index + step);
       }
       return {
         previous: function () { return move(-1); }, next: function () { return move(1); },
         getWindow: function () { return valid() ? entries.slice(Math.max(0, index - 10), index + 11) : []; },
-        select: function (id) { if (!valid() || busy) return; setIndex(entries.findIndex(function (entry) { return String(entry.asset_id) === String(id); })); },
+        select: function (id) { if (!valid()) return; setIndex(entries.findIndex(function (entry) { return String(entry.asset_id) === String(id); })); },
         bind: function (viewer) { handle = viewer; update();
           // Fill each side serially, never issuing more than one page request.
           var bindLifecycle = lifecycle;

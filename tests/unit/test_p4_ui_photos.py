@@ -135,9 +135,9 @@ const find=(selector)=>host.querySelector(selector);
   await settle();
   // Exercise bounded viewer paging with strict scope invalidation independently of the grid.
   const viewerHost=new Element("div"), rows=Array.from({length:160},(_,i)=>pageItem(i+1,String(i+1),"2022-02-28"));
-  const calls=[]; let holdRecovery=false, releaseRecovery;
+  const calls=[]; let holdRecovery=false, releaseRecovery, holdPrefetch=false, releasePrefetch;
   const viewerMount=context.window.PhotoTimeline.mount({host:viewerHost,scope:{kind:"all"},adapter:{
-    fetchPage:async params=>{calls.push(params);if(params.anchor && holdRecovery) await new Promise(resolve=>{releaseRecovery=resolve;});let assets=rows.slice(0,50), previous_cursor=null,next_cursor="50";
+    fetchPage:async params=>{calls.push(params);if(params.anchor && holdRecovery) await new Promise(resolve=>{releaseRecovery=resolve;});if(params.cursor && holdPrefetch) await new Promise(resolve=>{releasePrefetch=resolve;});let assets=rows.slice(0,50), previous_cursor=null,next_cursor="50";
       if(params.before_cursor){const at=Number(params.before_cursor)-1;assets=rows.slice(Math.max(0,at-50),at);previous_cursor=at>50?assets[0].anchor:null;next_cursor=null;}
       else if(params.cursor){const at=Number(params.cursor);assets=rows.slice(at,at+50);next_cursor=at+50<rows.length?assets.at(-1).anchor:null;}
       return {assets,next_cursor,previous_cursor,catalog_filter_revision:1};},
@@ -149,6 +149,17 @@ const find=(selector)=>host.querySelector(selector);
   const nav=viewerMount.viewerNavigation(rows[79]); nav.bind(viewer); await settle();
   assert.equal(calls.filter(p=>p.before_cursor).length,1);assert.equal(calls.filter(p=>p.cursor).length,1);
   assert.equal(nav.getWindow().length,21);assert.deepEqual(enabled,[true,true]);
+  holdPrefetch=true;
+  nav.select("120"); await settle();
+  assert.equal(calls.filter(p=>p.cursor).length,2,"approaching the end starts the next page before reaching the boundary");
+  assert.equal(shown,120);
+  await nav.next(); assert.equal(shown,121,"cached photos remain navigable while prefetch is in flight");
+  await nav.next(); assert.equal(shown,122);
+  assert.equal(calls.filter(p=>p.cursor).length,2,"prefetch does not queue duplicate page requests");
+  holdPrefetch=false;releasePrefetch();await settle();
+  nav.select("112");assert.equal(shown,112);
+  nav.select("102");assert.equal(shown,102);
+  nav.select("92");assert.equal(shown,92);
   nav.select("89"); assert.equal(shown,89,"thumbnail selection preserves timeline order and identity");
   nav.previous(); assert.equal(shown,88,"previous follows the same adapter");
   const savedQuery=viewerHost.querySelector, liveCard={scrollIntoView(){this.scrolled=true;}};
