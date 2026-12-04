@@ -114,6 +114,7 @@ V6_TABLES = (
     # P4-00B: the derived taken-time fact of every already-processed asset (ADR-0011 §2).
     "asset_metadata",
     "asset_video_metadata",
+    "asset_live_photo_pairs",
     "asset_geo_baidu_coordinates",
     "baidu_coordinate_revision",
     # Subsequent additive browse, face-detail, curation, and retention migrations.

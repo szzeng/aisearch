@@ -89,7 +89,8 @@ from photo_search.catalog.errors import SCHEMA_INCONSISTENT, CatalogError
 # 0044 preserves the explicitly authorized cleanup scope across restarts.
 # 0045 isolates unverified Baidu coordinate candidates from authoritative GPS.
 # 0046 adds independent video facts and read-only combined media views.
-SUPPORTED_SCHEMA_VERSION = 46
+# 0047 adds location-scoped derived Live Photo facts.
+SUPPORTED_SCHEMA_VERSION = 47
 SCHEMA_VERSION_KEY = "schema_version"
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

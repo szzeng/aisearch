@@ -17,8 +17,8 @@ def test_daily_copy_uses_current_entries_and_truthful_photo_recycling() -> None:
     assert "照片节点已回收" not in timeline
     assert "较早的照片已从当前页面暂时移除，原照片没有删除" in timeline
     assert "原照片没有删除" in search
-    assert 'photo-timeline.js?v=p4-video-media-a-1' in (WEB / "index.html").read_text(encoding="utf-8")
-    assert 'photo-timeline.js?v=p4-video-media-a-1' in (WEB / "persons.html").read_text(encoding="utf-8")
+    assert 'photo-timeline.js?v=p4-live-photo-a-1' in (WEB / "index.html").read_text(encoding="utf-8")
+    assert 'photo-timeline.js?v=p4-live-photo-a-1' in (WEB / "persons.html").read_text(encoding="utf-8")
 
 
 def test_search_copy_preserves_person_and_capture_filter_meaning() -> None:
@@ -34,7 +34,7 @@ def test_search_copy_preserves_person_and_capture_filter_meaning() -> None:
     assert "文字搜索索引仍在更新：还有 " in search
     assert "候选照片 " in search
     assert "包含开始日期，不包含结束日期。" in html
-    assert "search.js?v=p4-video-media-a-1" in (WEB / "search.html").read_text(encoding="utf-8")
+    assert "search.js?v=p4-live-photo-a-1" in (WEB / "search.html").read_text(encoding="utf-8")
     assert "person_ids=[]" not in search
     assert "capture_to_exclusive=" not in search
 
@@ -49,9 +49,9 @@ def test_map_and_collection_copy_explain_what_the_count_means() -> None:
     assert "地图底图暂不可用，仍可通过照片列表浏览。" in fallback
     assert "fallbackGrid(id, null)" in fallback
     assert "fallback(++sequence)" in map_source
-    assert "app.js?v=p4-video-media-a-1" in (WEB / "index.html").read_text(encoding="utf-8")
+    assert "app.js?v=p4-live-photo-a-1" in (WEB / "index.html").read_text(encoding="utf-8")
     assert "places.js?v=p4-ui2-copy-daily-ux-3" in (WEB / "places.html").read_text(encoding="utf-8")
-    assert "map.js?v=p4-video-media-a-1" in (WEB / "map.html").read_text(encoding="utf-8")
+    assert "map.js?v=p4-live-photo-a-1" in (WEB / "map.html").read_text(encoding="utf-8")
 
 
 def test_place_management_copy_uses_natural_actions_and_keeps_safety_boundaries() -> None:

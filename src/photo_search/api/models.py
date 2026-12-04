@@ -353,6 +353,7 @@ class AssetDetail(BaseModel):
     taken_time: AssetTakenTime | None = None
     media_type: Literal["photo", "video"] = "photo"
     video: dict[str, Any] | None = None
+    live_photo: dict[str, Any] | None = None
 
 
 class SearchProjectionSummary(BaseModel):

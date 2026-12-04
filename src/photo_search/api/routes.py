@@ -46,9 +46,11 @@ from photo_search.api.files import (
     media_type_for,
     original_etag,
     parse_range,
+    resolve_observed_location_row,
     resolve_optional_location,
     resolve_present_location,
     resolve_registered_location,
+    resolve_source_relative_location,
     safe_display_filename,
     stream_file,
 )
@@ -295,6 +297,7 @@ ORIGINAL_CACHE_CONTROL = "no-store"
 
 router = APIRouter(prefix="/api/v1", tags=["photo-search"])
 _OCR_ARTIFACT_READ_SLOTS = asyncio.Semaphore(2)
+_LIVE_IDENTITY_READ_SLOTS = asyncio.Semaphore(2)
 _embedding_provider_check_tasks: dict[tuple[int, str, str], asyncio.Task[dict[str, Any]]] = {}
 
 
@@ -2089,6 +2092,69 @@ async def get_asset_admin_place(request: Request, asset_id: int) -> dict[str, An
     return cn_facets.asset_projection(context_of(request).service().catalog, asset_id)
 
 
+@router.get("/assets/live-photo-states", summary="Live Photo availability for one bounded page")
+async def live_photo_states(request: Request, asset_ids: str = Query(...)) -> dict[str, list[int]]:
+    from photo_search.refresh.live_photo import PARSER_VERSION
+
+    try:
+        parts = asset_ids.split(",")
+        if not 1 <= len(parts) <= 100 or any(not part.isascii() or not part.isdecimal() for part in parts):
+            raise ValueError
+        ids = list(dict.fromkeys(int(part) for part in parts))
+        if any(value <= 0 or value > 9223372036854775807 for value in ids):
+            raise ValueError
+    except ValueError as error:
+        raise ApiError("VALIDATION_ERROR", "Provide up to 100 valid asset IDs", status=422) from error
+    marks = ",".join("?" for _ in ids)
+    rows = service_of(request).catalog.read_all(
+        "SELECT l.location_id,l.asset_id,l.source_id,l.relative_path,l.size,l.mtime_ns,s.root_path,"
+        "s.status AS source_status,a.sha256,p.still_asset_id,p.still_revision,p.still_size,p.still_mtime_ns,"
+        "p.status AS pair_status,p.parser_version,p.pair_format,p.motion_source_id,p.motion_relative_path,"
+        "p.motion_size,p.motion_mtime_ns "
+        "FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id "
+        "JOIN source_roots s ON s.source_id=l.source_id "
+        "LEFT JOIN asset_live_photo_pairs p ON p.still_location_id=l.location_id "
+        f"WHERE l.asset_id IN ({marks}) AND l.availability='PRESENT' ORDER BY l.asset_id,l.location_id",
+        tuple(ids),
+    )
+    return {"asset_ids": await asyncio.to_thread(_validated_live_badges, rows, PARSER_VERSION)}
+
+
+def _validated_live_badges(rows: list[Any], parser_version: int) -> list[int]:
+    """Match the viewer's first actually readable location for each requested asset."""
+    result = []
+    selected: set[int] = set()
+    for row in rows:
+        asset_id = int(row["asset_id"])
+        if asset_id in selected:
+            continue
+        observed = {"location_id": row["location_id"], "source_id": row["source_id"],
+                    "relative_path": row["relative_path"], "root_path": row["root_path"],
+                    "size": row["size"], "mtime_ns": row["mtime_ns"]}
+        try:
+            resolve_observed_location_row(observed)
+        except (ApiError, CatalogError, OSError):
+            continue
+        selected.add(asset_id)
+        if (row["source_status"] != "ONLINE" or row["pair_status"] != "READY"
+                or row["still_asset_id"] != asset_id or row["still_revision"] != row["sha256"]
+                or row["still_size"] != row["size"] or row["still_mtime_ns"] != row["mtime_ns"]
+                or row["parser_version"] != parser_version or row["motion_source_id"] != row["source_id"]):
+            continue
+        try:
+            if row["pair_format"] == "APPLE":
+                observed.update(relative_path=row["motion_relative_path"], size=row["motion_size"], mtime_ns=row["motion_mtime_ns"])
+                resolve_observed_location_row(observed)
+            elif (row["pair_format"] not in ("GOOGLE_1", "GOOGLE_V1")
+                  or row["motion_relative_path"] != row["relative_path"]
+                  or row["motion_size"] != row["size"] or row["motion_mtime_ns"] != row["mtime_ns"]):
+                continue
+            result.append(asset_id)
+        except (ApiError, CatalogError, OSError):
+            continue
+    return result
+
+
 @router.get("/assets/{asset_id}", response_model=AssetDetail, summary="Asset detail")
 async def get_asset(request: Request, asset_id: int) -> dict[str, Any]:
     context = context_of(request)
@@ -2112,6 +2178,13 @@ async def get_asset(request: Request, asset_id: int) -> dict[str, Any]:
                 dimensions = None
             if dimensions is not None:
                 detail["width"], detail["height"] = dimensions
+    if detail["media_type"] != "video":
+        try:
+            location = resolve_present_location(service.catalog, int(asset_id))
+            pair, _ = _current_live_pair(service.catalog, int(asset_id), location.location_id)
+            detail["live_photo"] = {"location_id": location.location_id, "mime": str(pair["motion_mime"])}
+        except (ApiError, CatalogError):
+            detail["live_photo"] = None
     return detail
 
 
@@ -2219,6 +2292,96 @@ async def asset_preview(request: Request, asset_id: int) -> Response:
 @router.head("/assets/{asset_id}/preview", include_in_schema=False)
 async def asset_preview_head(request: Request, asset_id: int) -> Response:
     return await _media_response(request, int(asset_id), PREVIEW)
+
+
+def _current_live_pair(catalog: Any, asset_id: int, location_id: int) -> tuple[Any, Any]:
+    from photo_search.refresh.live_photo import PARSER_VERSION
+
+    pair = catalog.read_one(
+        "SELECT p.* FROM asset_live_photo_pairs p JOIN file_locations l ON l.location_id=p.still_location_id "
+        "JOIN assets a ON a.asset_id=l.asset_id JOIN source_roots s ON s.source_id=l.source_id "
+        "WHERE p.still_asset_id=? AND p.still_location_id=? AND l.asset_id=? AND p.status='READY' "
+        "AND p.parser_version=? AND p.still_revision=a.sha256 AND p.still_size=l.size "
+        "AND p.still_mtime_ns=l.mtime_ns AND l.availability='PRESENT' AND s.status='ONLINE' "
+        "AND p.motion_source_id=l.source_id",
+        (asset_id, location_id, asset_id, PARSER_VERSION),
+    )
+    if pair is None:
+        raise ApiError("LIVE_PHOTO_UNAVAILABLE", "No current motion video for this location", status=404)
+    still = resolve_registered_location(catalog, asset_id, location_id)
+    if pair["pair_format"] == "APPLE":
+        location = resolve_source_relative_location(catalog, int(pair["motion_source_id"]), str(pair["motion_relative_path"]),
+                                                    location_id=location_id, size=int(pair["motion_size"]),
+                                                    mtime_ns=int(pair["motion_mtime_ns"]))
+    elif pair["pair_format"] in ("GOOGLE_1", "GOOGLE_V1"):
+        if (pair["motion_relative_path"] != still.relative_path or pair["motion_size"] != still.size
+                or pair["motion_mtime_ns"] != still.mtime_ns):
+            raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Motion photo position is stale", status=404)
+        location = still
+    else:
+        raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Unsupported motion photo", status=404)
+    offset, length = int(pair["motion_offset"]), int(pair["motion_length"])
+    if offset < 0 or length <= 0 or offset > location.size or length > location.size - offset:
+        raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Motion video extent is invalid", status=404)
+    return pair, location
+
+
+async def _live_identity_digest(path: Path) -> str:
+    from photo_search.ingestion.scanner import sha256_file
+
+    async with _LIVE_IDENTITY_READ_SLOTS:
+        operation = asyncio.create_task(asyncio.to_thread(sha256_file, path))
+        try:
+            return await asyncio.shield(operation)
+        except asyncio.CancelledError:
+            try:
+                await operation
+            finally:
+                raise
+
+
+@router.get("/assets/{asset_id}/live-photo-video", summary="Controlled Live Photo video")
+@router.head("/assets/{asset_id}/live-photo-video", include_in_schema=False)
+async def asset_live_photo_video(request: Request, asset_id: int, location_id: int = Query(..., gt=0)) -> Response:
+    catalog = service_of(request).catalog
+    pair, location = _current_live_pair(catalog, int(asset_id), int(location_id))
+    still = resolve_registered_location(catalog, int(asset_id), int(location_id))
+    still_digest = await _live_identity_digest(still.absolute_path)
+    resolve_registered_location(catalog, int(asset_id), int(location_id))
+    if still_digest != pair["still_revision"]:
+        raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Still photo has changed", status=404)
+    if pair["pair_format"] == "APPLE":
+        digest = await _live_identity_digest(location.absolute_path)
+        resolve_source_relative_location(service_of(request).catalog, int(pair["motion_source_id"]),
+                                         str(pair["motion_relative_path"]), location_id=int(location_id),
+                                         size=location.size, mtime_ns=location.mtime_ns)
+        if digest != pair["motion_revision"]:
+            raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Motion video has changed", status=404)
+    current_pair, current_location = _current_live_pair(catalog, int(asset_id), int(location_id))
+    if dict(current_pair) != dict(pair) or current_location != location:
+        raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Motion photo changed during validation", status=404)
+    length = int(pair["motion_length"])
+    offset = int(pair["motion_offset"])
+    identity = ":".join(str(pair[key]) for key in (
+        "still_revision", "still_location_id", "motion_revision", "motion_size", "motion_mtime_ns",
+        "motion_offset", "motion_length", "parser_version", "pair_format",
+    ))
+    etag = '"' + hashlib.sha256(identity.encode("utf-8")).hexdigest() + '"'
+    headers = {"ETag": etag, "Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+    if _not_modified(request, etag):
+        return Response(status_code=304, headers=headers)
+    byte_range = parse_range(request.headers.get("range"), size=length)
+    if byte_range is None:
+        start, count, status = 0, length, 200
+    else:
+        start, count, status = byte_range.start, byte_range.length, 206
+        headers["Content-Range"] = f"bytes {byte_range.start}-{byte_range.end}/{length}"
+    headers["Content-Length"] = str(count)
+    headers["Content-Type"] = str(pair["motion_mime"])
+    if request.method.upper() == "HEAD":
+        return Response(status_code=status, headers=headers)
+    return StreamingResponse(stream_file(location.absolute_path, start=offset + start, length=count),
+                             status_code=status, headers=headers, media_type=None)
 
 
 @router.get("/assets/{asset_id}/original", summary="Original bytes behind a controlled id")

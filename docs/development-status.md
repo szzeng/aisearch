@@ -1,10 +1,14 @@
+## Current task: P4-LIVE-PHOTO-SUPPORT-A（2026-12-04）
+
+**vivo 样本兼容修复 / 用户手测待完成**：Google JPEG 在声明零 Padding 但存在有限额外间隔时按 JPEG 结构识别，解析器版本升为 2；受影响 CLI 151/151、用户样本隔离链路 1/1。用户自行验界面，本次按其要求不复核；原全量基线失败等边界不变。[任务卡](tasks/P4-LIVE-PHOTO-SUPPORT-A.md) · [报告](reports/P4-LIVE-PHOTO-SUPPORT-A.md)。
+
 ## 前台搜索 GPU 优先（2026-12-04）
 
 **SCOPED IMPLEMENTATION / SOL HIGH REVIEW COMPLETE**：前台优先与后台逐任务持槽已实现；搜索内部重试复用已验证向量，Profile 身份变化会拒绝并可恢复。最终受影响组合 154/154，Sol High 复看通过；历史死锁专项 102 passed / 6 skipped，真实 GPU 未验。[任务卡](tasks/P4-GPU-FOREGROUND-SEARCH-PRIORITY-A.md) · [报告](reports/P4-GPU-FOREGROUND-SEARCH-PRIORITY-A.md)。
 
 ## Current task: P4-VIDEO-MEDIA-A（2026-12-04）
 
-**IMPLEMENTED / ACCEPTANCE PENDING**：MP4 媒体路径、Schema 46、合成视频及真实 Qwen 服务级 smoke 已实现并验证；全量回归复跑后仍有 23 项基线失败，Windows 包启动及视频封面 smoke 通过；播放器等待时展示封面，视频滚轮切换定向 9/9，实际控件待验；媒体响应 no-store 42/42，视频收藏及混合分页 27/27，封面重试轮转及取消恢复 82/82 + 9/9；Terra High 全面复核及 Sol High 聚焦复核发现的问题已修复，最终定向 58/58；用户反馈基本 OK，地点包恢复和来源轮转补验 19/19、Sol 复看关闭；最终打包和包内 Range 待验。[任务卡](tasks/P4-VIDEO-MEDIA-A.md) · [报告](reports/P4-VIDEO-MEDIA-A.md)。
+**IMPLEMENTED / ACCEPTANCE PENDING**：MP4 媒体路径、Schema 46、合成视频及真实 Qwen 服务级 smoke 已实现并验证；全量回归复跑后仍有 23 项基线失败，Windows 包启动及视频封面 smoke 通过；播放器等待时展示封面，视频滚轮切换定向 9/9，实际控件待验；媒体响应 no-store 42/42，视频收藏及混合分页 27/27，封面重试轮转及取消恢复 82/82 + 9/9；Terra High 全面复核及 Sol High 聚焦复核发现的问题已修复，最终定向 58/58；用户反馈基本 OK，地点包恢复和来源轮转补验 19/19、Sol 复看关闭；用户确认最终 Windows 包 HTTP Range 播放已验证。[任务卡](tasks/P4-VIDEO-MEDIA-A.md) · [报告](reports/P4-VIDEO-MEDIA-A.md)。
 ## 源码数据与模型准备（2026-12-04）
 
 源码已加入地名包和外部模型配置说明；Schema 45 验包及新数据根唯一包恢复通过。普通导入在缺历史前驱时失败，已有图库升级、公开分发许可和独立复核仍 PENDING。[任务卡](tasks/P4-SOURCE-RESOURCES-A.md) · [报告](reports/P4-SOURCE-RESOURCES-A.md)。

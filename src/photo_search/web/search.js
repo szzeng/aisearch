@@ -3415,6 +3415,7 @@
 
     var caption = element("div", "tile-caption");
     if (hit.media_type === "video") caption.appendChild(element("span", "video-badge", "▶ " + (hit.duration_ms != null ? (Number(hit.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
+    if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && hit.media_type !== "video") window.AIPhotoInfo.liveBadge(hit.asset_id, caption);
     var head = element("p", "hit-head");
     head.appendChild(element("span", "rank", "第 " + number(hit.rank) + " 名"));
     head.appendChild(element("span", "chip", "资产 #" + hit.asset_id));

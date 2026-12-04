@@ -283,6 +283,7 @@
         var source = element("small", "photo-timeline__source", item.time_label || "");
         card.append(image, label, source);
         if (item.media_type === "video") card.append(element("small", "video-badge", "▶ " + (item.duration_ms != null ? (Number(item.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
+        if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && item.media_type !== "video") window.AIPhotoInfo.liveBadge(item.asset_id, card);
       }
       if (typeof adapter.onOpen === "function") {
         card.addEventListener("click", function (event) {

@@ -2738,6 +2738,7 @@
     var name = element("span", "photo-timeline__filename", filename);
     card.append(image, name);
     if (item.media_type === "video") card.append(element("small", "video-badge", "▶ " + (item.duration_ms != null ? (Number(item.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
+    if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && item.media_type !== "video") window.AIPhotoInfo.liveBadge(item.asset_id, card);
     card.dataset.assetId = String(item.asset_id);
     if (directory) card.append(element("small", "photo-timeline__directory", directory));
     if (directory && item.filename) card.title = directory + filename;
@@ -3226,6 +3227,7 @@
 
     var caption = element("div", "tile-caption");
     if (asset.media_type === "video") caption.appendChild(element("span", "video-badge", "▶ " + (asset.duration_ms != null ? (Number(asset.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
+    if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && asset.media_type !== "video") window.AIPhotoInfo.liveBadge(asset.asset_id, caption);
     var currentSource = asset.current_location
       ? state.sources.find(function (source) {
           return String(source.source_id) === String(asset.current_location.source_id);

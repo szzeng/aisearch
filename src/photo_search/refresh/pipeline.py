@@ -342,6 +342,40 @@ def refresh_library(
         [int(value) for value in requested] if requested else [None]
     )
 
+    # Discover derived Live Photo facts without creating ordinary video assets.
+    from photo_search.refresh.live_photo import discover_apple_pairs, discover_google_jpegs
+    # New and moved photos are examined immediately even if the rotating audit
+    # cursor is far away. Chunk IDs to bound the indexed lookup and SQL arguments.
+    priority_failures = 0
+    if not build and not overflow:
+        priority_ids = sorted(content_delta | location_delta)
+        for start in range(0, len(priority_ids), 500):
+            chunk = priority_ids[start:start + 500]
+            for discover in (discover_google_jpegs, discover_apple_pairs):
+                result = discover(catalog, scopes=scopes, build=True, target_ids=chunk,
+                                  cancel_check=cancel_check, pause_control=pause_control)
+                priority_failures += result["failed"]
+                stopped = cancelled()
+                if stopped is not None:
+                    return stopped
+    live_photo = discover_google_jpegs(
+        catalog, scopes=scopes, build=build, cancel_check=cancel_check, pause_control=pause_control,
+    )
+    live_photo["failed"] += priority_failures
+    if priority_failures:
+        live_photo["state"] = STAGE_FAILED
+    apple_live = discover_apple_pairs(
+        catalog, scopes=scopes, build=build, cancel_check=cancel_check, pause_control=pause_control,
+    )
+    live_photo["apple"] = apple_live
+    live_photo["failed"] += apple_live["failed"]
+    if apple_live["state"] == STAGE_FAILED:
+        live_photo["state"] = STAGE_FAILED
+    status.set_stage("live_photo", live_photo)
+    stopped = cancelled()
+    if stopped is not None:
+        return stopped
+
     # Prepare bounded MP4 facts/posters before the semantic selector sees them.
     video = _video_stage(
         catalog, scopes=scopes, content_delta=content_delta, full=build or overflow,
@@ -485,6 +519,8 @@ def refresh_library(
     ]
     if video["failed_assets"]:
         failures.append("video")
+    if live_photo["failed"]:
+        failures.append("live_photo")
     if max(int(semantic.get("failed_assets", 0)), int(semantic.get("backlog_failed", 0))) > 0:
         # Content the encoder was handed and refused is reported as a partial failure: the
         # rest of the library is searchable, and the durable failure remains visible.

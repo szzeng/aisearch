@@ -400,3 +400,41 @@ async def stream_file(path: Path, *, start: int = 0, length: int | None = None) 
                 yield chunk
         finally:
             await asyncio.to_thread(stream.close)
+
+
+def resolve_source_relative_location(
+    catalog: Any, source_id: int, relative_path: str, *, location_id: int,
+    size: int | None = None, mtime_ns: int | None = None,
+) -> ControlledLocation:
+    """Apply the same controlled-path checks to an attached source-relative file.
+
+    With no observation, inspect only after checking the source-relative path and
+    every component for reparse points. With an observation, require an exact match.
+    """
+    source = catalog.read_one("SELECT root_path,status FROM source_roots WHERE source_id=?", (int(source_id),))
+    if source is None or str(source["status"]) != "ONLINE":
+        raise ApiError(SOURCE_OFFLINE, "the source is not currently available")
+    try:
+        path_key(relative_path)
+    except CatalogError as error:
+        raise ApiError(ACCESS_DENIED, "the source-relative path is invalid") from error
+    parts = _relative_parts(relative_path)
+    root = str(source["root_path"])
+    absolute = Path(root).joinpath(*parts)
+    if not parts or not is_same_or_ancestor(root, absolute) or root_key(absolute) == root_key(root):
+        raise ApiError(ACCESS_DENIED, "the source-relative path escapes its root")
+    _reject_reparse_points(root, parts, location_id=int(location_id))
+    if size is None or mtime_ns is None:
+        try:
+            observation = absolute.stat()
+        except OSError as error:
+            raise ApiError(SOURCE_FILE_MISSING, "the source-relative file is unavailable") from error
+        size, mtime_ns = observation.st_size, observation.st_mtime_ns
+    return _resolve_row({"location_id": int(location_id), "source_id": int(source_id),
+                         "relative_path": relative_path, "root_path": root,
+                         "size": int(size), "mtime_ns": int(mtime_ns)})
+
+
+def resolve_observed_location_row(row: Any) -> ControlledLocation:
+    """Use the standard path guards with a row read from a trusted catalog query."""
+    return _resolve_row(row)

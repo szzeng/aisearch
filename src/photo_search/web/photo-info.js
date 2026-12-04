@@ -129,6 +129,31 @@
         });
       });
   }
+  var pendingLiveBadges = [], liveBadgeScheduled = false;
+  function drainLiveBadges() {
+    liveBadgeScheduled = false;
+    var batch = pendingLiveBadges.splice(0, 100);
+    if (!batch.length) return;
+    var ids = Array.from(new Set(batch.map(function (item) { return item.id; })));
+    request("/assets/live-photo-states?asset_ids=" + encodeURIComponent(ids.join(",")))
+      .then(function (body) {
+        var present = new Set((body.asset_ids || []).map(String));
+        batch.forEach(function (item) {
+          if (present.has(item.id) && item.container.isConnected !== false) {
+            item.container.appendChild(node("small", "Live", "video-badge"));
+          }
+        });
+      }).catch(function () { /* Static photos remain usable. */ })
+      .then(function () {
+        if (pendingLiveBadges.length && !liveBadgeScheduled) {
+          liveBadgeScheduled = true; setTimeout(drainLiveBadges, 0);
+        }
+      });
+  }
+  function liveBadge(assetId, container) {
+    pendingLiveBadges.push({ id: String(assetId), container: container });
+    if (!liveBadgeScheduled) { liveBadgeScheduled = true; setTimeout(drainLiveBadges, 0); }
+  }
   function writeRequest(path, method, body) {
     var csrf = document.cookie.split(";").map(function (part) { return part.trim(); })
       .find(function (part) { return part.indexOf("ps_csrf=") === 0; });
@@ -702,6 +727,8 @@
     favoriteButton.setAttribute("aria-pressed", "false");
     favoriteButton.setAttribute("aria-label", "正在读取收藏状态");
     var photoCollectionButton = node("button", "加入照片合集", "photo-viewer-collection"); photoCollectionButton.type = "button";
+    var liveButton = node("button", "▶ Live", "photo-viewer-live"); liveButton.type = "button"; liveButton.hidden = true;
+    headingActions.append(liveButton);
     headingActions.append(similarSearch);
     headingActions.append(favoriteButton);
     headingActions.append(photoCollectionButton);
@@ -749,7 +776,7 @@
     if (options.extension) extension.append(options.extension);
     dialog.setAttribute("aria-labelledby", title.id);
     dialog.append(heading, layout, extension); document.body.append(dialog);
-    var mounted = null, navBusy = false, generation = 0, currentAssetId = null, historyOwned = false, closingFromHistory = false, navigatingToDetails = false, navigatingToSimilar = false;
+    var mounted = null, navBusy = false, generation = 0, livePlayback = 0, currentAssetId = null, historyOwned = false, closingFromHistory = false, navigatingToDetails = false, navigatingToSimilar = false;
     var historyKey = options.historyEntryKey || "photo-viewer-" + serial;
     function viewerHistoryState() {
       var current = window.history.state && typeof window.history.state === "object"
@@ -865,8 +892,10 @@
     }
     function setAsset(nextId, nextOptions) {
       clearDrag(true);
+      livePlayback++;
       if (typeof video.pause === "function") video.pause(); video.removeAttribute("src"); video.removeAttribute("poster");
       if (typeof video.load === "function") video.load(); video.hidden = true; image.hidden = false;
+      video.onended = null; video.onerror = null; video.onloadedmetadata = null; liveButton.hidden = true; liveButton.onclick = null;
       generation++; var thisGeneration = generation;
       currentAssetId = String(nextId); preview.naturalWidth = 0; preview.naturalHeight = 0; preview.scale = 1; preview.mode = "fit"; preview.x = 0; preview.y = 0;
       var isFavorite = false;
@@ -900,6 +929,26 @@
           video.src = API + "/assets/" + encodeURIComponent(currentAssetId) + "/original";
         } else {
           [zoomOut, fit, actual, zoomIn, zoomLabel].forEach(function (item) { item.hidden = false; });
+          if (detail.live_photo && detail.live_photo.location_id) {
+            liveButton.hidden = false;
+            liveButton.onclick = function () {
+              if (thisGeneration !== generation) return;
+              var thisPlay = ++livePlayback;
+              function restore(message) {
+                if (thisGeneration !== generation || thisPlay !== livePlayback) return;
+                video.onended = null; video.onerror = null;
+                if (typeof video.pause === "function") video.pause();
+                video.removeAttribute("src"); if (typeof video.load === "function") video.load();
+                video.hidden = true; image.hidden = false; imageNote.textContent = message || "";
+              }
+              video.onended = function () { restore(""); };
+              video.onerror = function () { restore("动态照片播放不可用，仍可查看静态照片。"); };
+              image.hidden = true; video.hidden = false; imageNote.textContent = "";
+              video.src = API + "/assets/" + encodeURIComponent(currentAssetId) + "/live-photo-video?location_id=" + encodeURIComponent(detail.live_photo.location_id);
+              var playing = video.play();
+              if (playing && typeof playing.catch === "function") playing.catch(function () { restore("动态照片播放不可用，仍可查看静态照片。"); });
+            };
+          }
         }
         if (callerOnDetail) callerOnDetail(detail);
       };
@@ -1157,5 +1206,5 @@
     return handle;
   }
   window.AIPhotoInfo = { render: render, open: open, navigateToDetails: saveDetailReturn, consumeDetailReturn: consumeDetailReturn, restoreDetailReturn: restoreDetailReturn,
-    actionDialog: actionDialog };
+    actionDialog: actionDialog, liveBadge: liveBadge };
 })();
