@@ -1,3 +1,7 @@
+## 0.7.0 个人源码预发布（2026-12-04）
+
+版本、README 和更新日志已更新；版本/API/打包定向测试 38/38、锁文件检查通过。独立有界审查 PENDING；完整回归、安装包和真实图库未验，不作正式发行 PASS。[任务卡](tasks/P4-RELEASE-070.md) · [报告](reports/P4-RELEASE-070.md)。
+
 ## Current task: P4-PHOTO-VIEWER-NAV-A 预读跟进（2026-12-04）
 
 **IMPLEMENTED / BROWSER PENDING**：时间轴查看器接近缓存边缘时预读相邻一页，请求中可浏览已缓存照片；定向 JUnit 48/48。内置浏览器不可用，实际体验待观察。[任务卡](tasks/P4-PHOTO-VIEWER-NAV-A.md) · [报告](reports/P4-PHOTO-VIEWER-NAV-A.md)。
