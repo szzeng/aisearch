@@ -30,3 +30,9 @@ git diff --check
 使用项目内隔离合成图库和 loopback 内置浏览器，确认未识别人脸默认页简洁、可进入已忽略页、TEMPORARY/EXCLUDED 状态切换可见。最后一次批量隐藏合成人脸操作时，浏览器自动化在输入派发阶段超时；没有将该次交互或写入/恢复路径计为 PASS，也没有保存截图（当前工具未提供截图导出）。因此批量隐藏、浏览器端恢复及对应的跨页面可见刷新仍 PENDING。未访问真实照片库，未做大规模性能、GPU、发行测试；没有因此触发全量回归条件。
 
 前次合流遗留的 `P4-UPSTREAM-REVIEW-REMAINDER` 双页面冲突浏览器验收保持独立，本任务未关闭它。JUnit、临时测试数据和日志保留在忽略目录中，不纳入 Git。
+
+## 2026-12-05 参考头像入口
+
+待整理和暂时忽略的候选组、单脸参考头像可点击或按 Enter/空格进入对应人物相册；无头像不提供入口，阻止组展开和选择事件，复用相册历史返回。仅前端展示交互，无数据语义变更。
+
+验证：`.venv\Scripts\python.exe -m pytest -q tests/unit/test_person_inbox_confirm_ui.py tests/unit/test_p4_ui2_batch_select_unify.py --basetemp=.pytest-tmp/person-reference-final --junitxml=test-results/person-reference-final.xml` 为 4 passed；`node --check src/photo_search/web/persons-albums.js`、`git diff --check` 通过。隔离浏览器实际点击、视觉和返回流程未执行，保留 PENDING；未访问真实图库。

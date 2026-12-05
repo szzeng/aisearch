@@ -147,3 +147,9 @@
 **文档修订不等于实施。一个完整交付单元，不预设 B/C。**
 
 执行结果（2026-10-16）：定向 JUnit `test-results/p4-person-organize-ux-cleanup-20261016-final-r3.xml` 52 passed、0 failed、0 skipped，exit 0；Node syntax、受影响 Python Ruff 与 `git diff --check` 均通过。Luna High 最终独立复核通过，无剩余 finding。内置浏览器在隔离合成图库上确认默认整理页、已忽略导航及状态切换；批量隐藏操作触发浏览器自动化工具超时，写入/恢复 UI 流程仍 PENDING，不标浏览器 PASS。整体状态为 IMPLEMENTED / 定向代码验收通过，浏览器完整验收未完成。
+
+## 2026-12-05 参考头像点击
+- 链路与风险：待整理及暂时忽略的参考头像进入对应人物相册，避免误触展开或选择。
+- 做法与边界：复用现有人物相册，不新增读取或写入协议；无参考头像时不提供入口。
+- 验证与停止：定向交互及语法检查，隔离浏览器观察待完成；不作性能承诺。
+- 结果：定向 JUnit 4/4、Node 语法与 diff 检查通过；隔离浏览器未执行，视觉、实际点击和返回待验证。报告见 `docs/reports/P4-PERSON-ORGANIZE-UX-CLEANUP.md`。

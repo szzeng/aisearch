@@ -1,3 +1,7 @@
+## 人物整理参考头像（2026-12-05）
+
+**IMPLEMENTED / BROWSER PENDING**：参考头像进入对应人物相册，定向 JUnit 4/4；隔离浏览器点击、返回与视觉待验。[任务卡](tasks/P4-PERSON-ORGANIZE-UX-CLEANUP.md) · [报告](reports/P4-PERSON-ORGANIZE-UX-CLEANUP.md)。
+
 ## Current task: P4-WINDOWS-RELEASE-OPTIMIZATION-A（2026-12-05）
 
 **IMPLEMENTED / ACCEPTANCE PARTIAL**：staging 安全清理、身份化 PyInstaller 缓存与 CleanBuild、发布耗时/Inventory、Setup-AI-Models 与 FFmpeg 校验已实现；`PlaceDatasetDir` 默认从仓库 pin 定位，无需填写。定向 JUnit 33/33，冷/热构建 203.8/89.4 秒，CleanBuild 构建通过，冻结 API Smoke、FFmpeg 版本、ZIP CRC/SHA 通过。独立 Terra High 有界审查 PASS；正式 Release 入口需干净工作树，故 PowerShell 端到端失败注入未执行。用户随后授权提交、推送及仅源码预发布 0.8.0；没有上传 Windows ZIP。全仓 Ruff 有未改测试文件 F401。详见[任务卡](tasks/P4-WINDOWS-RELEASE-OPTIMIZATION-A.md)与[报告](reports/P4-WINDOWS-RELEASE-OPTIMIZATION-A.md)。

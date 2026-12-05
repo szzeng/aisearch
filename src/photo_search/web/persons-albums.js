@@ -1498,6 +1498,21 @@
     if (summary.held) pieces.push("另有 " + summary.held + " 张脸等待识别更新确认");
     return pieces.join(" · ");
   }
+  function enableReferenceAlbum(reference, person) {
+    if (!person || !person.thumbnail_url || !Number.isSafeInteger(Number(person.person_id)) || Number(person.person_id) <= 0) return;
+    reference.tabIndex = 0;
+    reference.setAttribute("role", "button");
+    reference.setAttribute("aria-label", "打开" + name(person) + "的人物相册");
+    const open = (event) => {
+      event.preventDefault(); event.stopPropagation();
+      if (state.writing || state.pendingWrite || state.faceVisibilityBusy) return;
+      openAlbum(person, { pushHistory: true });
+    };
+    reference.addEventListener("click", open);
+    reference.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") open(event);
+    });
+  }
   function renderInboxFace(container, face, hiddenFace, groupDetails) {
     const card = node("div", undefined, "pa-person-card");
     card.faceId = String(face.face_id); card.face = face; card.hiddenFace = Boolean(hiddenFace);
@@ -1554,6 +1569,7 @@
       card.referenceSide = right;
       const reference = picture(suggestion.thumbnail_url, "参考头像：" + name(suggestion), "pa-avatar pa-reference-avatar");
       if (!suggestion.thumbnail_url) reference.children[0].textContent = "暂无参考头像";
+      enableReferenceAlbum(reference, suggestion);
       right.append(reference, node("span", "可能是" + name(suggestion), "hint"));
       comparison.append(right);
     }
@@ -1691,6 +1707,7 @@
     const referenceSide = node("div", undefined, "pa-inbox-compare-side pa-inbox-compare-reference");
     const reference = picture(candidate && candidate.thumbnail_url, "参考头像：" + (candidate ? name(candidate) : group.candidate_name || "候选人物"), "pa-avatar pa-reference-avatar");
     if (!candidate || !candidate.thumbnail_url) reference.children[0].textContent = "暂无参考头像";
+    enableReferenceAlbum(reference, candidate);
     referenceSide.append(reference, node("span", "参考头像", "hint"));
     const comparison = node("div", undefined, "pa-inbox-face-comparison pa-inbox-group-comparison");
     comparison.append(faceSide, referenceSide);

@@ -53,11 +53,20 @@ const context={URLSearchParams,URL,crypto:{randomUUID:()=>String(++uuid)},setTim
   return ok({faces:[],cards:[],has_more:false});
  }};
 let code=fs.readFileSync('src/photo_search/web/persons-albums.js','utf8');
-code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,renderInboxFace,renderInboxGroup,renderFaceManagement,loadInbox,undo,submitEdit};\n  if (document.readyState === "loading")');
+code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,renderInboxFace,renderInboxGroup,renderFaceManagement,loadInbox,undo,submitEdit,setOpenAlbum(fn){openAlbum=fn;}};\n  if (document.readyState === "loading")');
 vm.createContext(context);vm.runInContext(code,context);const ui=context.ui;
 const writes=()=>calls.filter(c=>c.url.endsWith('/assignment'));
 const descendants=e=>[e,...e.children.flatMap(descendants)];
 (async()=>{
+ const opened=[];ui.setOpenAlbum((person,options)=>opened.push([person.person_id,options.pushHistory]));
+ const event=(key)=>({key,preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;}});
+ const groupRef=ui.renderInboxGroup(group(candidate,faces[0]),'all',false).children[0].children[0].children[1].children[0];
+ let ev=event();groupRef.events.click(ev);assert.deepEqual(opened.pop(),[17,true]);assert(ev.prevented&&ev.stopped);
+ ev=event('Enter');groupRef.events.keydown(ev);assert.deepEqual(opened.pop(),[17,true]);
+ const avatarHost=new Element('div');ui.renderInboxFace(avatarHost,faces[0],false);
+ const avatarRef=avatarHost.children[0].children[0].children[1].children[0];
+ ev=event(' ');avatarRef.events.keydown(ev);assert.deepEqual(opened.pop(),[17,true]);assert(ev.prevented&&ev.stopped);
+ ui.state.writing=true;avatarRef.events.click(event());assert.equal(opened.length,0);ui.state.writing=false;
  // Group reference avatars follow the candidate id in the group key, even when
  // the representative face ranks a different person first.
  const representative={...faces[0],suggestions:[other,candidate]};
