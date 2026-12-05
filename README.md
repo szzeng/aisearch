@@ -11,9 +11,9 @@
 [`日常测试`](docs/testing.md)、[`搜索质量与本地产品改进`](docs/reports/P4-SEARCH-QUALITY.md)。
 当前代码和验证仍在迭代，完整验收范围与未完成项以状态页和对应报告为准。
 
-当前个人源码测试版为 **0.7.0**（Catalog Schema 45，API v1）。这是 GitHub 源码预发布，
+当前个人源码测试版为 **0.8.0**（Catalog Schema 46，API v1）。这是 GitHub 源码预发布，
 不含已验收的 Windows 安装包；功能验收、真实图库与性能验证仍有待完成项。更新说明见
-[`CHANGELOG`](CHANGELOG.md) 与 [`版本更新记录`](docs/reports/P4-RELEASE-070.md)。升级前停止应用，
+[`CHANGELOG`](CHANGELOG.md) 与 [`版本更新记录`](docs/reports/P4-RELEASE-080.md)。升级前停止应用，
 备份已有数据根，并另行备份原图和模型权重；升级后的数据库不保证可供旧版程序使用。
 
 ## 安装与启动（Windows 源码版）

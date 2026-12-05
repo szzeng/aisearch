@@ -1,6 +1,6 @@
 ## Current task: P4-WINDOWS-RELEASE-OPTIMIZATION-A（2026-12-05）
 
-**IMPLEMENTED / ACCEPTANCE PARTIAL**：staging 安全清理、身份化 PyInstaller 缓存与 CleanBuild、发布耗时/Inventory、Setup-AI-Models 与 FFmpeg 校验已实现；`PlaceDatasetDir` 默认从仓库 pin 定位，无需填写。定向 JUnit 33/33，冷/热构建 203.8/89.4 秒，CleanBuild 构建通过，冻结 API Smoke、FFmpeg 版本、ZIP CRC/SHA 通过。独立 Terra High 有界审查 PASS；正式 Release 入口需干净工作树，故 PowerShell 端到端失败注入未执行。用户已授权本地提交，不推送或发布。全仓 Ruff 有未改测试文件 F401。详见[任务卡](tasks/P4-WINDOWS-RELEASE-OPTIMIZATION-A.md)与[报告](reports/P4-WINDOWS-RELEASE-OPTIMIZATION-A.md)。
+**IMPLEMENTED / ACCEPTANCE PARTIAL**：staging 安全清理、身份化 PyInstaller 缓存与 CleanBuild、发布耗时/Inventory、Setup-AI-Models 与 FFmpeg 校验已实现；`PlaceDatasetDir` 默认从仓库 pin 定位，无需填写。定向 JUnit 33/33，冷/热构建 203.8/89.4 秒，CleanBuild 构建通过，冻结 API Smoke、FFmpeg 版本、ZIP CRC/SHA 通过。独立 Terra High 有界审查 PASS；正式 Release 入口需干净工作树，故 PowerShell 端到端失败注入未执行。用户随后授权提交、推送及仅源码预发布 0.8.0；没有上传 Windows ZIP。全仓 Ruff 有未改测试文件 F401。详见[任务卡](tasks/P4-WINDOWS-RELEASE-OPTIMIZATION-A.md)与[报告](reports/P4-WINDOWS-RELEASE-OPTIMIZATION-A.md)。
 
 ## Current task: P4-LIVE-PHOTO-SUPPORT-A（2026-12-04）
 
@@ -20,6 +20,10 @@
 ## 0.7.0 个人源码预发布（2026-12-04）
 
 版本、README 和更新日志已更新；版本/API/打包定向测试 38/38、锁文件检查通过。独立有界审查 PENDING；完整回归、安装包和真实图库未验，不作正式发行 PASS。[任务卡](tasks/P4-RELEASE-070.md) · [报告](reports/P4-RELEASE-070.md)。
+
+## 0.8.0 个人源码预发布（2026-12-05）
+
+包、锁文件本地项目项、应用/API、README 与更新日志统一为 0.8.0；Catalog Schema 46，API v1。发布为 GitHub Pre-release，仅提供源码归档，不附 Windows ZIP。复用 Windows Release 优化报告中的冷/热构建与 Smoke/ZIP 证据；版本定向测试和发布页面同步结果见[版本更新记录](reports/P4-RELEASE-080.md)。完整回归、真实图库及公开分发许可仍未验。
 
 ## Current task: P4-PHOTO-VIEWER-NAV-A 预读跟进（2026-12-04）
 

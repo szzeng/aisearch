@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 — 2026-12-05 — Personal Beta（个人源码测试版）
+
+- 增加 Live Photo 播放支持。
+- Windows Release 复用 PyInstaller 增量构建缓存；本机同环境对照从冷构建 203.8 秒降至热构建 89.4 秒。发布报告增加阶段耗时、包体统计和最大文件清单，并补齐失败 staging 清理、模型准备入口与 FFmpeg 校验。
+- 应用、API 和包版本为 0.8.0；Catalog Schema 46，API v1。
+
+这是 GitHub 源码预发布，提供源码归档，不含 Windows 安装包或模型权重。Windows 包验证不等于公开分发许可核验；完整回归、真实图库、GPU、干净机和容量验收仍未完成。升级前停止应用并备份数据根、原图和模型权重；升级后的数据库不能直接供旧版使用。详见[版本更新记录](docs/reports/P4-RELEASE-080.md)和[当前状态](docs/development-status.md)。
+
 ## 0.7.0 — 2026-12-04 — Personal Beta（个人源码测试版）
 
 - 支持双地图引擎及百度坐标准备，改进地图照片预览和分页；特殊区域与视野边界仍有限制。

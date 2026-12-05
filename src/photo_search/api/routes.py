@@ -289,7 +289,7 @@ from photo_search.search.upload import (
 from photo_search.storage import quick_storage_summary
 from photo_search.taken_time import read as taken_time_read
 
-APP_VERSION = "0.7.0"
+APP_VERSION = "0.8.0"
 
 # Keep media out of HTTP caches; content-addressed application artifacts remain reusable.
 ARTIFACT_CACHE_CONTROL = "no-store"
