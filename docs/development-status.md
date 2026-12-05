@@ -23,7 +23,7 @@
 
 ## 0.8.0 个人源码预发布（2026-12-05）
 
-包、锁文件本地项目项、应用/API、README 与更新日志统一为 0.8.0；Catalog Schema 46，API v1。发布为 GitHub Pre-release，仅提供源码归档，不附 Windows ZIP。复用 Windows Release 优化报告中的冷/热构建与 Smoke/ZIP 证据；版本定向测试和发布页面同步结果见[版本更新记录](reports/P4-RELEASE-080.md)。完整回归、真实图库及公开分发许可仍未验。
+包、锁文件本地项目项、应用/API、README 与更新日志统一为 0.8.0；Catalog Schema 46，API v1。提交与 `0.8.0` tag 已推送；GitHub Pre-release 页面待最终确认后创建，不附 Windows ZIP。复用 Windows Release 优化报告中的冷/热构建与 Smoke/ZIP 证据；版本定向测试和发布页面同步结果见[版本更新记录](reports/P4-RELEASE-080.md)。完整回归、真实图库及公开分发许可仍未验。
 
 ## Current task: P4-PHOTO-VIEWER-NAV-A 预读跟进（2026-12-04）
 

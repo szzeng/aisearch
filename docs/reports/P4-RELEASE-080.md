@@ -1,6 +1,6 @@
 # P4-RELEASE-080 — 0.8.0 个人源码预发布
 
-**状态：** 源码预发布交付；不是 Windows 安装包或正式发行验收。
+**状态：** 版本提交与 tag 已推送；GitHub Release 页面待最终确认后创建。不是 Windows 安装包或正式发行验收。
 
 ## 内容
 
@@ -22,6 +22,6 @@
 
 ## 发布记录
 
-- tag：`0.8.0`，GitHub Pre-release。
-- 发布页：[Photo Search 0.8.0 — Personal Beta](https://github.com/szzeng/aisearch/releases/tag/0.8.0)。
-- 发布页只提供 GitHub 源码归档，没有附 Windows ZIP。
+- tag：`0.8.0` 已推送，指向版本提交。
+- GitHub Release 页面：待 action-time 确认后创建。
+- 计划发布范围：Personal Beta / Pre-release，只提供 GitHub 源码归档，不附 Windows ZIP。
