@@ -22,6 +22,7 @@ def make_bundle(root: Path) -> Path:
         "PhotoSearch.exe",
         "Start-PhotoSearch.cmd",
         "Download-Qwen.cmd",
+        "Setup-AI-Models.cmd",
         "Select-PhotoSearchDataRoot.ps1",
         "Set-PhotoSearch-Data.cmd",
         "README-PORTABLE.txt",
@@ -83,6 +84,26 @@ def make_bundle(root: Path) -> Path:
     trusted_pin = root / "trusted-place-dataset.json"
     trusted_pin.write_text(json.dumps(pin), encoding="utf-8")
     release.PLACE_DATASET_RELEASE_MANIFEST = trusted_pin
+    ffmpeg_files = {}
+    for name in (
+        "ffmpeg.exe",
+        "ffprobe.exe",
+        "avcodec-63.dll",
+        "avdevice-63.dll",
+        "avfilter-12.dll",
+        "avformat-63.dll",
+        "avutil-61.dll",
+        "swresample-7.dll",
+        "swscale-10.dll",
+    ):
+        payload = f"pinned {name}".encode()
+        target = bundle / "_internal/ffmpeg" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+        ffmpeg_files[name] = hashlib.sha256(payload).hexdigest()
+    trusted_ffmpeg = root / "trusted-ffmpeg.json"
+    trusted_ffmpeg.write_text(json.dumps({"files": ffmpeg_files}), encoding="utf-8")
+    release.FFMPEG_RUNTIME_MANIFEST = trusted_ffmpeg
     return bundle
 
 
@@ -120,6 +141,87 @@ def test_bundle_required_paths_and_missing_executable(tmp_path: Path) -> None:
     (bundle / "_internal/tools/prepare_models/manifests/qwen3-vl-embedding-2b-1024d-exif-v2.json").unlink()
     with pytest.raises(ValueError, match="1024d-exif-v2.json"):
         release.validate_bundle(bundle)
+
+
+def test_bundle_requires_ai_setup_launcher(tmp_path: Path) -> None:
+    bundle = make_bundle(tmp_path)
+    (bundle / "Setup-AI-Models.cmd").unlink()
+    with pytest.raises(ValueError, match="Setup-AI-Models.cmd"):
+        release.validate_bundle(bundle)
+
+
+def test_bundle_rejects_missing_or_modified_ffmpeg_runtime(tmp_path: Path) -> None:
+    bundle = make_bundle(tmp_path)
+    (bundle / "_internal/ffmpeg/ffprobe.exe").unlink()
+    with pytest.raises(ValueError, match="ffprobe.exe"):
+        release.validate_bundle(bundle)
+
+
+def test_ffmpeg_version_smoke_runs_both_frozen_executables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bundle = make_bundle(tmp_path)
+    commands: list[list[str]] = []
+
+    class Result:
+        def __init__(self, executable: str) -> None:
+            self.returncode = 0
+            self.stdout = f"{executable.removesuffix('.exe')} version pinned\n"
+            self.stderr = ""
+
+    def fake_run(command: list[str], **kwargs: object) -> Result:
+        commands.append(command)
+        return Result(Path(command[0]).name)
+
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    details = release.validate_ffmpeg_bundle(bundle, run_versions=True)
+    assert details["version_smoke"] == "PASS"
+    assert [Path(command[0]).name for command in commands] == ["ffmpeg.exe", "ffprobe.exe"]
+    assert all(command[1:] == ["-version"] for command in commands)
+    (bundle / "_internal/ffmpeg/ffprobe.exe").write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        release.validate_bundle(bundle)
+
+
+def test_bundle_inventory_reports_sizes_categories_and_largest_files(tmp_path: Path) -> None:
+    bundle = make_bundle(tmp_path)
+    (bundle / "large.dll").write_bytes(b"x" * 100000)
+    (bundle / "small.txt").write_bytes(b"y" * 5)
+    details = release.create_zip(bundle, tmp_path / "inventory.zip")
+    inventory = details["bundle_inventory"]
+    assert inventory["file_count"] == details["entries"]
+    assert inventory["onedir_bytes"] == sum(path.stat().st_size for path, _ in release.archive_entries(bundle))
+    assert inventory["zip_bytes"] == details["zip_bytes"]
+    assert inventory["largest_files"][0]["path"] == "large.dll"
+    assert sum(item["bytes"] for item in inventory["categories"]) == inventory["onedir_bytes"]
+
+
+def test_build_cache_reuse_clean_and_unknown_identity_isolation(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "uv.lock").write_text("lock-a", encoding="utf-8")
+    script = root / "tools/packaging/build_onedir.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("build-a", encoding="utf-8")
+    (root / "tools/packaging/release_windows.py").write_text("helper-a", encoding="utf-8")
+    (root / "tools/packaging/ffmpeg-runtime.json").write_text("ffmpeg-a", encoding="utf-8")
+    (root / "tools/places/bundled-dataset-release.json").parent.mkdir(parents=True)
+    (root / "tools/places/bundled-dataset-release.json").write_text("places-a", encoding="utf-8")
+    (root / "pyproject.toml").write_text("config-a", encoding="utf-8")
+    cache_root = root / "build/release-cache"
+    first = release.prepare_build_cache(root, cache_root)
+    second = release.prepare_build_cache(root, cache_root)
+    assert first["path"] == second["path"]
+    assert first["cache_reused"] is False
+    assert second["cache_reused"] is True
+    marker = Path(first["path"]) / "cache-identity.json"
+    marker.write_text("{}", encoding="utf-8")
+    isolated = release.prepare_build_cache(root, cache_root)
+    assert isolated["path"] != first["path"]
+    assert Path(first["path"]).exists()
+    clean = release.prepare_build_cache(root, cache_root, clean=True)
+    assert clean["path"] != isolated["path"]
+    assert clean["clean_build"] is True
 
 
 def test_archive_is_zip64_readable_and_refuses_overwrite(tmp_path: Path) -> None:
@@ -389,3 +491,12 @@ def test_release_script_publishes_without_overwriting() -> None:
     assert "[IO.File]::Move($reportPart, $reportOutput)" in script
     assert "[IO.File]::Move($zipPart, $zipOutput)" in script
     assert "-NoClobber" not in script
+    assert "finally {" in script
+    assert "$stageCreatedByThisRun" in script
+    assert "build\\release-cache" in script
+    assert "[IO.FileShare]::None" in script
+    assert "$CleanBuild" in script
+    assert "bundle_validation_seconds" in script
+    assert "archive_seconds" in script
+    assert "[Parameter(Mandatory = $true)][string]$PlaceDatasetDir" not in script
+    assert "resources\\place-datasets\\$datasetId" in script

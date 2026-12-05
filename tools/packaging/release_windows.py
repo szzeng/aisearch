@@ -8,12 +8,24 @@ import json
 import math
 import re
 import sys
+import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 SOURCE_OCR_MANIFEST = Path(__file__).resolve().parents[2] / "tools" / "prepare_models" / "manifests" / "face-ocr.json"
 PLACE_DATASET_RELEASE_MANIFEST = Path(__file__).resolve().parents[2] / "tools" / "places" / "bundled-dataset-release.json"
+FFMPEG_RUNTIME_MANIFEST = Path(__file__).resolve().parents[2] / "tools" / "packaging" / "ffmpeg-runtime.json"
+BUILD_CACHE_CONFIG = "onedir-v1;torch+torchvision;onnxruntime-gpu;rapidocr;pillow-heif;rawpy;ffmpeg;place-dataset"
+REQUIRED_FFMPEG_DLLS = {
+    "avcodec-63.dll",
+    "avdevice-63.dll",
+    "avfilter-12.dll",
+    "avformat-63.dll",
+    "avutil-61.dll",
+    "swresample-7.dll",
+    "swscale-10.dll",
+}
 RAW_GEONAMES_DUMPS = {
     "admin1codes.txt",
     "admin1codesascii.txt",
@@ -72,12 +84,54 @@ def release_metadata(root: Path) -> dict[str, str]:
     return {"version": version_match.group(1)}
 
 
-def validate_bundle(bundle: Path) -> dict[str, Any]:
+def validate_ffmpeg_bundle(bundle: Path, *, run_versions: bool = False) -> dict[str, Any]:
+    try:
+        manifest = json.loads(FFMPEG_RUNTIME_MANIFEST.read_text(encoding="utf-8"))
+        files = manifest["files"]
+    except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("pinned FFmpeg runtime manifest is missing or invalid") from exc
+    if not isinstance(files, dict) or not {"ffmpeg.exe", "ffprobe.exe"}.issubset(files):
+        raise ValueError("pinned FFmpeg manifest must include ffmpeg.exe and ffprobe.exe")
+    dlls = {name for name in files if name.casefold().endswith(".dll")}
+    if not REQUIRED_FFMPEG_DLLS.issubset(dlls):
+        raise ValueError("pinned FFmpeg manifest is missing required FFmpeg DLL entries")
+    runtime = bundle / "_internal" / "ffmpeg"
+    for name, expected_digest in files.items():
+        if Path(name).name != name or not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_digest):
+            raise ValueError(f"invalid pinned FFmpeg manifest entry: {name}")
+        path = runtime / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"pinned FFmpeg runtime file is missing from bundle: {name}")
+        digest_state = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest_state.update(chunk)
+        digest = digest_state.hexdigest()
+        if digest.casefold() != expected_digest.casefold():
+            raise ValueError(f"pinned FFmpeg runtime SHA-256 mismatch: {name}")
+    if run_versions:
+        import subprocess
+
+        for executable in ("ffmpeg.exe", "ffprobe.exe"):
+            result = subprocess.run(
+                [str(runtime / executable), "-version"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if result.returncode != 0 or not result.stdout.lower().startswith(executable.removesuffix(".exe")):
+                raise ValueError(f"frozen {executable} -version failed: {result.stderr[-500:]}")
+    return {"files": len(files), "dlls": len(dlls), "version_smoke": "PASS" if run_versions else "NOT_RUN"}
+
+
+def validate_bundle(bundle: Path, *, run_ffmpeg_versions: bool = False) -> dict[str, Any]:
     executable = bundle / "PhotoSearch.exe"
     required = (
         executable,
         bundle / "Start-PhotoSearch.cmd",
         bundle / "Download-Qwen.cmd",
+        bundle / "Setup-AI-Models.cmd",
         bundle / "Select-PhotoSearchDataRoot.ps1",
         bundle / "Set-PhotoSearch-Data.cmd",
         bundle / "README-PORTABLE.txt",
@@ -110,7 +164,78 @@ def validate_bundle(bundle: Path) -> dict[str, Any]:
     if validation_manifests:
         raise ValueError("validation-only manifests must not be bundled: " + ", ".join(validation_manifests))
     pinned_ocr_bundle_resources(bundle)
+    validate_ffmpeg_bundle(bundle, run_versions=run_ffmpeg_versions)
     return _validate_place_dataset_bundle(bundle)
+
+
+def prepare_build_cache(root: Path, cache_root: Path, clean: bool = False) -> dict[str, Any]:
+    import importlib.metadata
+
+    build_script = root / "tools" / "packaging" / "build_onedir.py"
+    release_script = root / "tools" / "packaging" / "release_windows.py"
+    lock = root / "uv.lock"
+    ffmpeg_manifest = root / "tools" / "packaging" / "ffmpeg-runtime.json"
+    place_pin = root / "tools" / "places" / "bundled-dataset-release.json"
+    project_config = root / "pyproject.toml"
+    pyinstaller_version = importlib.metadata.version("pyinstaller")
+    python_version = ".".join(map(str, sys.version_info[:3]))
+    components = {
+        "python": python_version,
+        "pyinstaller": pyinstaller_version,
+        "uv_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest(),
+        "build_script_sha256": hashlib.sha256(build_script.read_bytes()).hexdigest(),
+        "release_helper_sha256": hashlib.sha256(release_script.read_bytes()).hexdigest(),
+        "project_config_sha256": hashlib.sha256(project_config.read_bytes()).hexdigest(),
+        "ffmpeg_manifest_sha256": hashlib.sha256(ffmpeg_manifest.read_bytes()).hexdigest(),
+        "place_dataset_pin_sha256": hashlib.sha256(place_pin.read_bytes()).hexdigest(),
+        "build_config": BUILD_CACHE_CONFIG,
+    }
+    identity = hashlib.sha256(json.dumps(components, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+    cache_root.mkdir(parents=True, exist_ok=True)
+    base = cache_root / (f"clean-{identity}-{uuid.uuid4().hex}" if clean else identity)
+    if not clean and base.exists():
+        marker = base / "cache-identity.json"
+        try:
+            existing = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            existing = None
+        if existing != components:
+            base = cache_root / f"{identity}-fresh-{uuid.uuid4().hex}"
+    reused = base.exists() and not clean
+    base.mkdir(parents=False, exist_ok=False) if not base.exists() else None
+    marker = base / "cache-identity.json"
+    if not marker.exists():
+        marker.write_text(json.dumps(components, indent=2) + "\n", encoding="utf-8")
+    return {
+        "path": str(base.resolve()),
+        "identity": identity,
+        "components": components,
+        "clean_build": clean,
+        "cache_reused": reused,
+    }
+
+
+def bundle_inventory(entries: list[tuple[Path, str]], zip_bytes: int | None = None) -> dict[str, Any]:
+    total = 0
+    categories: dict[str, int] = {}
+    files: list[dict[str, Any]] = []
+    for path, name in entries:
+        size = path.stat().st_size
+        total += size
+        suffix = path.suffix.casefold() or "[no extension]"
+        categories[suffix] = categories.get(suffix, 0) + size
+        files.append({"path": name.removeprefix("PhotoSearch/"), "bytes": size})
+    largest = sorted(files, key=lambda item: (-item["bytes"], item["path"]))[:20]
+    return {
+        "onedir_bytes": total,
+        "zip_bytes": zip_bytes,
+        "file_count": len(entries),
+        "largest_files": largest,
+        "categories": [
+            {"category": name, "bytes": size, "percent": round(size * 100 / total, 2) if total else 0}
+            for name, size in sorted(categories.items(), key=lambda item: (-item[1], item[0]))
+        ],
+    }
 
 
 def _validate_place_dataset_bundle(bundle: Path) -> dict[str, Any]:
@@ -259,11 +384,14 @@ def pinned_ocr_bundle_resources(bundle: Path) -> dict[str, tuple[int, str]]:
     return expected
 
 
-def archive_entries(bundle: Path) -> list[tuple[Path, str]]:
+def archive_entries(bundle: Path, inventory: dict[str, Any] | None = None) -> list[tuple[Path, str]]:
     bundle = bundle.resolve()
     allowed_ocr_resources = pinned_ocr_bundle_resources(bundle)
     entries: list[tuple[Path, str]] = []
     names: set[str] = set()
+    total_bytes = 0
+    categories: dict[str, int] = {}
+    largest_files: list[dict[str, Any]] = []
     for path in sorted(bundle.rglob("*")):
         if path.is_symlink():
             raise ValueError(f"symlinks are not allowed in release ZIP: {path}")
@@ -294,8 +422,31 @@ def archive_entries(bundle: Path) -> list[tuple[Path, str]]:
             raise ValueError(f"duplicate ZIP entry: {name}")
         names.add(name)
         entries.append((path, name))
+        if inventory is not None:
+            size = path.stat().st_size
+            total_bytes += size
+            suffix = path.suffix.casefold() or "[no extension]"
+            categories[suffix] = categories.get(suffix, 0) + size
+            largest_files.append({"path": relative, "bytes": size})
     if not entries:
         raise ValueError("cannot archive an empty onedir")
+    if inventory is not None:
+        inventory.update(
+            {
+                "onedir_bytes": total_bytes,
+                "zip_bytes": None,
+                "file_count": len(entries),
+                "largest_files": sorted(largest_files, key=lambda item: (-item["bytes"], item["path"]))[:20],
+                "categories": [
+                    {
+                        "category": name,
+                        "bytes": size,
+                        "percent": round(size * 100 / total_bytes, 2) if total_bytes else 0,
+                    }
+                    for name, size in sorted(categories.items(), key=lambda item: (-item[1], item[0]))
+                ],
+            }
+        )
     return entries
 
 
@@ -310,7 +461,8 @@ def _validate_zip_name(name: str) -> None:
 def create_zip(bundle: Path, destination_part: Path) -> dict[str, Any]:
     """Stream files into a ZIP64 archive and verify every member before returning."""
     place_pin = validate_bundle(bundle)
-    entries = archive_entries(bundle)
+    inventory: dict[str, Any] = {}
+    entries = archive_entries(bundle, inventory)
     destination_part.parent.mkdir(parents=True, exist_ok=True)
     if destination_part.exists():
         raise FileExistsError(destination_part)
@@ -357,10 +509,12 @@ def create_zip(bundle: Path, destination_part: Path) -> dict[str, Any]:
     with destination_part.open("rb") as stream:
         while chunk := stream.read(1024 * 1024):
             digest.update(chunk)
+    inventory["zip_bytes"] = destination_part.stat().st_size
     return {
         "zip_bytes": destination_part.stat().st_size,
         "sha256": digest.hexdigest().upper(),
         "entries": len(entries),
+        "bundle_inventory": inventory,
         "place_dataset": {
             "dataset_id": place_pin["dataset_id"],
             "content_sha256": place_pin["content_sha256"],
@@ -457,6 +611,11 @@ def main() -> int:
     metadata_parser.add_argument("--root", type=Path, required=True)
     bundle_parser = subparsers.add_parser("validate-bundle")
     bundle_parser.add_argument("--bundle", type=Path, required=True)
+    bundle_parser.add_argument("--run-ffmpeg-versions", action="store_true")
+    cache_parser = subparsers.add_parser("prepare-cache")
+    cache_parser.add_argument("--root", type=Path, required=True)
+    cache_parser.add_argument("--cache-root", type=Path, required=True)
+    cache_parser.add_argument("--clean", action="store_true")
     archive_parser = subparsers.add_parser("archive")
     archive_parser.add_argument("--bundle", type=Path, required=True)
     archive_parser.add_argument("--part", type=Path, required=True)
@@ -476,9 +635,10 @@ def main() -> int:
     try:
         if args.command == "metadata":
             result = release_metadata(args.root.resolve())
+        elif args.command == "prepare-cache":
+            result = prepare_build_cache(args.root.resolve(), args.cache_root.resolve(), args.clean)
         elif args.command == "validate-bundle":
-            validate_bundle(args.bundle.resolve())
-            result = {"valid": True}
+            result = {"valid": True, **validate_bundle(args.bundle.resolve(), run_ffmpeg_versions=args.run_ffmpeg_versions)}
         elif args.command == "archive":
             result = create_zip(args.bundle.resolve(), args.part.resolve())
         elif args.command == "verify-zip":

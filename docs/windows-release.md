@@ -3,19 +3,19 @@
 From a **clean, committed** Windows x64 checkout with Python 3.12.10, the project `.venv`, `uv`, and the locked dependencies available, run this one command from the repository root (or invoke the script by path from another directory):
 
 ```powershell
-.\tools\packaging\release_windows.ps1 -PlaceDatasetDir '.tmp\p4-place-cn\composite-261003'
+.\tools\packaging\release_windows.ps1
 ```
 
 The script reads the package version from `pyproject.toml` and checks it against `APP_VERSION` and the `uv.lock` project entry. It refuses dirty worktrees, mismatched versions, insufficient disk space, and existing files for the same version. It builds a fresh onedir in a unique staging directory, runs the frozen API smoke in place against an isolated synthetic data root, then writes a ZIP, SHA-256 file, and JSON report under `releases/`.
 
-The checked-in place dataset resource pin is currently pending because the historical composite package is unavailable in this checkout. The release command intentionally refuses to build until the candidate is verified with `load_content()` and its content digest is fixed in `tools/places/bundled-dataset-release.json`.
+The script reads `dataset_id` from `tools/places/bundled-dataset-release.json` and defaults to `resources/place-datasets/<dataset_id>`. The build checks the package against the pinned release manifest. Pass `-PlaceDatasetDir` only when deliberately using another local copy of that same pinned dataset.
 
 If the locked build dependencies are missing, install them in the project environment with `uv sync --group dev --locked`, then rerun the release command.
 
 To add the optional 512D Qwen CUDA smoke, pass a model directory explicitly authorized for reading:
 
 ```powershell
-.\tools\packaging\release_windows.ps1 -PlaceDatasetDir '.tmp\p4-place-cn\composite-261003' -QwenModelDir 'D:\path\to\verified\qwen-model'
+.\tools\packaging\release_windows.ps1 -QwenModelDir 'D:\path\to\verified\qwen-model'
 ```
 
 The smoke runs offline against the package's pinned 512D manifest. The model directory is not copied or recorded in the report. Without this explicit option, the report uses `GPU_NOT_TESTED`.

@@ -2,7 +2,8 @@
 param(
     [string]$Python = '',
     [string]$QwenModelDir = '',
-    [Parameter(Mandatory = $true)][string]$PlaceDatasetDir
+    [string]$PlaceDatasetDir = '',
+    [switch]$CleanBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,7 +14,12 @@ $buildScript = Join-Path $root 'tools\packaging\build_onedir.py'
 $smokeScript = Join-Path $root 'tools\diagnostics\packaged_api_smoke.py'
 $releases = Join-Path $root 'releases'
 $stage = $null
+$stageCreatedByThisRun = $false
+$cacheLock = $null
+$buildCache = $null
 $published = [Collections.Generic.List[string]]::new()
+$totalTimer = [Diagnostics.Stopwatch]::StartNew()
+$preflightTimer = [Diagnostics.Stopwatch]::StartNew()
 Push-Location $root
 
 function Invoke-Checked([string]$Executable, [string[]]$Arguments, [string]$Label) {
@@ -50,6 +56,23 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Could not read uv version: $uvVersion" }
     if (-not (Test-Path -LiteralPath (Join-Path $root 'uv.lock') -PathType Leaf)) { throw 'uv.lock is missing.' }
     Invoke-Checked $uv.Source @('lock', '--check', '--offline') 'uv lock --check'
+
+    if (-not $PlaceDatasetDir) {
+        $placePinPath = Join-Path $root 'tools\places\bundled-dataset-release.json'
+        if (-not (Test-Path -LiteralPath $placePinPath -PathType Leaf)) { throw 'The pinned place dataset manifest is missing.' }
+        try {
+            $placePin = Get-Content -LiteralPath $placePinPath -Raw | ConvertFrom-Json
+        } catch {
+            throw "The pinned place dataset manifest is invalid: $_"
+        }
+        $datasetId = [string]$placePin.dataset_id
+        if ($datasetId -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { throw 'The pinned place dataset ID is invalid.' }
+        $PlaceDatasetDir = Join-Path $root ("resources\place-datasets\$datasetId")
+    }
+    if (-not (Test-Path -LiteralPath $PlaceDatasetDir -PathType Container)) {
+        throw "Place dataset directory not found: $PlaceDatasetDir"
+    }
+    $placeDataset = (Resolve-Path -LiteralPath $PlaceDatasetDir).Path
 
     $metadataText = & $pythonExe $helper metadata --root $root
     if ($LASTEXITCODE -ne 0) { throw 'Application version sources are inconsistent.' }
@@ -97,21 +120,39 @@ try {
     }
     $stage = Join-Path $releases ('.release-' + [Guid]::NewGuid().ToString('N'))
     $dist = Join-Path $stage 'dist'
-    $work = Join-Path $stage 'work'
     $bundle = Join-Path $dist 'PhotoSearch'
     $zipPart = Join-Path $stage ($zipName + '.part')
     New-Item -ItemType Directory -Path $stage | Out-Null
+    $stageCreatedByThisRun = $true
+
+    $cacheRoot = Join-Path $root 'build\release-cache'
+    New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
+    try {
+        $cacheLock = [IO.File]::Open((Join-Path $cacheRoot '.release.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    } catch {
+        throw 'Another Windows release process is using the PyInstaller cache.'
+    }
+    $cacheArguments = @($helper, 'prepare-cache', '--root', $root, '--cache-root', $cacheRoot)
+    if ($CleanBuild) { $cacheArguments += '--clean' }
+    $cacheText = & $pythonExe @cacheArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Could not prepare an isolated PyInstaller cache.' }
+    $buildCache = $cacheText | ConvertFrom-Json
+    $work = Join-Path ([string]$buildCache.path) 'work'
+    $preflightTimer.Stop()
 
     $buildStarted = Get-Date
     $buildTimer = [Diagnostics.Stopwatch]::StartNew()
-    $placeDataset = (Resolve-Path -LiteralPath $PlaceDatasetDir).Path
     Invoke-Checked $pythonExe @($buildScript, '--distpath', $dist, '--workpath', $work, '--place-dataset', $placeDataset) 'PyInstaller build'
     $buildTimer.Stop()
-    Invoke-Checked $pythonExe @($helper, 'validate-bundle', '--bundle', $bundle) 'onedir validation'
+    $bundleTimer = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-Checked $pythonExe @($helper, 'validate-bundle', '--bundle', $bundle, '--run-ffmpeg-versions') 'onedir validation'
+    $bundleTimer.Stop()
 
     $smokeWork = Join-Path $stage 'smoke-work'
     $smokeOutput = Join-Path $stage 'packaged-smoke.json'
+    $smokeTimer = [Diagnostics.Stopwatch]::StartNew()
     Invoke-Checked $pythonExe @($smokeScript, '--bundle', $bundle, '--in-place', '--work-dir', $smokeWork, '--output', $smokeOutput) 'packaged API smoke'
+    $smokeTimer.Stop()
     $smoke = Get-Content -LiteralPath $smokeOutput -Raw | ConvertFrom-Json
     if ($smoke.status -ne 'ok' -or $smoke.checks.in_place_frozen_run -ne $true) { throw 'Packaged API smoke did not pass in-place.' }
 
@@ -144,8 +185,10 @@ try {
         $gpuValidation = 'GPU_VERIFIED'
     }
 
+    $archiveTimer = [Diagnostics.Stopwatch]::StartNew()
     $archiveJson = & $pythonExe $helper archive --bundle $bundle --part $zipPart
     if ($LASTEXITCODE -ne 0) { throw 'ZIP creation or integrity verification failed.' }
+    $archiveTimer.Stop()
     $archive = $archiveJson | ConvertFrom-Json
     $hashText = "$($archive.sha256) *$zipName`n"
     $report = [ordered]@{
@@ -157,6 +200,15 @@ try {
         built_at_utc = $buildStarted.ToUniversalTime().ToString('o')
         build_exit_code = 0
         build_seconds = [Math]::Round($buildTimer.Elapsed.TotalSeconds, 1)
+        preflight_seconds = [Math]::Round($preflightTimer.Elapsed.TotalSeconds, 1)
+        pyinstaller_seconds = [Math]::Round($buildTimer.Elapsed.TotalSeconds, 1)
+        bundle_validation_seconds = [Math]::Round($bundleTimer.Elapsed.TotalSeconds, 1)
+        packaged_smoke_seconds = [Math]::Round($smokeTimer.Elapsed.TotalSeconds, 1)
+        archive_seconds = [Math]::Round($archiveTimer.Elapsed.TotalSeconds, 1)
+        total_seconds = [Math]::Round($totalTimer.Elapsed.TotalSeconds, 1)
+        clean_build = [bool]$CleanBuild
+        build_cache_identity = [string]$buildCache.identity
+        build_cache_reused = [bool]$buildCache.cache_reused
         packaged_smoke = 'PASS'
         packaged_smoke_exit_code = 0
         gpu_validation = $gpuValidation
@@ -166,6 +218,7 @@ try {
         zip_bytes = [long]$archive.zip_bytes
         sha256 = [string]$archive.sha256
         entries = [int]$archive.entries
+        bundle_inventory = $archive.bundle_inventory
         place_dataset = $archive.place_dataset
         suitable_for_sharing = $false
     }
@@ -182,9 +235,6 @@ try {
     $published.Add($reportOutput)
     [IO.File]::Move($zipPart, $zipOutput)
     $published.Add($zipOutput)
-    Assert-OwnedStageDirectory $stage $releases
-    Remove-Item -LiteralPath $stage -Recurse -Force
-    $stage = $null
     Write-Host "Version: $version"
     Write-Host "Git SHA: $sha"
     Write-Host "ZIP: $(Join-Path $releases $zipName) ($($archive.zip_bytes) bytes)"
@@ -200,5 +250,15 @@ try {
     Write-Error $_
     exit 1
 } finally {
+    if ($stageCreatedByThisRun -and $stage) {
+        try {
+            Assert-OwnedStageDirectory $stage $releases
+            Remove-Item -LiteralPath $stage -Recurse -Force
+            $stage = $null
+        } catch {
+            Write-Warning "Could not safely clean this run's release staging directory; it was retained: $stage. Reason: $_"
+        }
+    }
+    if ($cacheLock) { $cacheLock.Dispose() }
     Pop-Location
 }

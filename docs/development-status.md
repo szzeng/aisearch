@@ -1,3 +1,7 @@
+## Current task: P4-WINDOWS-RELEASE-OPTIMIZATION-A（2026-12-05）
+
+**IMPLEMENTED / ACCEPTANCE PARTIAL**：staging 安全清理、身份化 PyInstaller 缓存与 CleanBuild、发布耗时/Inventory、Setup-AI-Models 与 FFmpeg 校验已实现；`PlaceDatasetDir` 默认从仓库 pin 定位，无需填写。定向 JUnit 33/33，冷/热构建 203.8/89.4 秒，CleanBuild 构建通过，冻结 API Smoke、FFmpeg 版本、ZIP CRC/SHA 通过。独立 Terra High 有界审查 PASS；正式 Release 入口需干净工作树，故 PowerShell 端到端失败注入未执行。用户已授权本地提交，不推送或发布。全仓 Ruff 有未改测试文件 F401。详见[任务卡](tasks/P4-WINDOWS-RELEASE-OPTIMIZATION-A.md)与[报告](reports/P4-WINDOWS-RELEASE-OPTIMIZATION-A.md)。
+
 ## Current task: P4-LIVE-PHOTO-SUPPORT-A（2026-12-04）
 
 **vivo 样本兼容修复 / 用户手测待完成**：Google JPEG 在声明零 Padding 但存在有限额外间隔时按 JPEG 结构识别，解析器版本升为 2；受影响 CLI 151/151、用户样本隔离链路 1/1。用户自行验界面，本次按其要求不复核；原全量基线失败等边界不变。[任务卡](tasks/P4-LIVE-PHOTO-SUPPORT-A.md) · [报告](reports/P4-LIVE-PHOTO-SUPPORT-A.md)。
