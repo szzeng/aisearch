@@ -44,7 +44,7 @@ function node(tag) {
 }
 const context = {
   document: {readyState: "loading", addEventListener() {}, createElement: node},
-  Date: {now: () => 100000}
+  Date: {now: () => 100000}, setTimeout() { return 1; }, clearTimeout() {}
 };
 vm.createContext(context);
 vm.runInContext(source, context);

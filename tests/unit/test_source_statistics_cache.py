@@ -41,3 +41,23 @@ def test_source_statistics_list_identity_and_degraded_storage() -> None:
         cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding="utf-8", timeout=10,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_source_statistics_overview_batch_and_recovery() -> None:
+    node = shutil.which("node")
+    assert node
+    result = subprocess.run(
+        [node, "tests/unit/source_statistics_overview_test.js"],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding="utf-8", timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_source_statistics_preserves_rename_during_refresh() -> None:
+    node = shutil.which("node")
+    assert node
+    result = subprocess.run(
+        [node, "tests/unit/source_statistics_rename_test.js"],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding="utf-8", timeout=10,
+    )
+    assert result.returncode == 0, result.stderr

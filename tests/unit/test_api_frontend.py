@@ -232,7 +232,8 @@ def test_gallery_management_loads_source_paths_separately_from_details() -> None
     cards = script.split("function renderSources()", 1)[1].split("function addSourceRename", 1)[0]
     assert "source.root_path" not in cards
     assert 'detail.root_path' not in script
-    assert "任务与统计明细" in script
+    assert "任务与统计明细" not in cards
+    assert "更多操作（完整校验扫描、删除来源）" in script
     assert "刷新统计" in cards
     assert "loadSourceDetail(source, detailContent, generation, true)" not in cards
     # Server-supplied text is scrubbed before it is shown (P1-05 report §8.1).

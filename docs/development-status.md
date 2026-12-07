@@ -1,3 +1,7 @@
+## 当前任务：P4-SOURCE-STATISTICS-OVERVIEW-A（2026-12-07）
+
+**IMPLEMENTED / VALIDATION PENDING**：卡片默认显示历史任务状态；缺失或过期时批量更新，建库/同步保守失效与恢复。定向 JUnit 40/40、相关前端 14/14（组合证据），Node 语法通过；用户追加移除重复明细折叠层，保留卡片「更多操作」；移除重复入口并将读取时间显示到秒；首次使用提示仅在无已登记图库时显示，手动刷新更新卡片。最新 JUnit 40/40、相关前端 14/14。追加变更经独立 Terra High 复核并修复统计重绘的改名/展开竞态；既有列表重载期间改名输入或失败提示丢失 P2 按用户决定暂缓，实际浏览器待验。详见[任务卡](tasks/P4-SOURCE-STATISTICS-OVERVIEW-A.md)和[报告](reports/P4-SOURCE-STATISTICS-OVERVIEW-A.md)。用户随后授权提交、推送；不发布。
+
 ## 人物整理参考头像（2026-12-05）
 
 **IMPLEMENTED / BROWSER PENDING**：参考头像进入对应人物相册，定向 JUnit 4/4；隔离浏览器点击、返回与视觉待验。[任务卡](tasks/P4-PERSON-ORGANIZE-UX-CLEANUP.md) · [报告](reports/P4-PERSON-ORGANIZE-UX-CLEANUP.md)。
