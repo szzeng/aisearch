@@ -432,6 +432,36 @@ def ocr_enrichment_counts(catalog: Any, *, source_id: int | None) -> dict[str, i
     }
 
 
+def ocr_fallback_evidence(catalog: Any, *, source_id: int) -> dict[str, int]:
+    """Conservatively classify current GPU/CPU job pairs, without changing jobs.
+
+    The jobs do not record a causal handoff. A later-created CPU job after a
+    failed auto GPU job is evidence of a handoff under normal clock ordering;
+    ties, reused CPU rows and other pairs remain explicitly uncertain.
+    """
+    scope, parameters = _photo_scope(source_id)
+    row = catalog.read_one(
+        f"WITH scoped AS ({scope}) "
+        "SELECT COUNT(*) AS candidates, "
+        "SUM(CASE WHEN c.job_id > g.job_id AND c.created_at > g.updated_at "
+        "THEN 1 ELSE 0 END) AS ordered "
+        "FROM scoped s JOIN assets a ON a.asset_id=s.asset_id "
+        "JOIN jobs g ON g.subject_type='asset' AND g.subject_id=CAST(a.asset_id AS TEXT) "
+        "AND g.input_revision=a.sha256 AND g.task_type=? AND g.processor_id=? "
+        "AND g.requested_device='auto' AND g.state IN ('FAILED','CANCELLED') "
+        "AND g.last_error_code IN ('OCR_GPU_INITIALIZATION_FAILED', "
+        "'OCR_GPU_EXECUTION_FAILED', 'RUNTIME_CAPABILITY_UNAVAILABLE') "
+        "JOIN jobs c ON c.subject_type=g.subject_type AND c.subject_id=g.subject_id "
+        "AND c.input_revision=g.input_revision AND c.task_type=g.task_type "
+        "AND c.processor_id=? AND c.requested_device='cpu' "
+        "AND c.state IN ('QUEUED','RUNNING','RETRY_WAIT','SUCCEEDED','FAILED','BLOCKED')",
+        (*parameters, ocr_contract.OCR_TASK_TYPE, ocr_contract.OCR_GPU_PROCESSOR_ID,
+         ocr_contract.OCR_CPU_PROCESSOR_ID),
+    )
+    return {"fallback_ordered": int(row["ordered"] or 0),
+            "fallback_uncertain": int(row["candidates"] or 0) - int(row["ordered"] or 0)}
+
+
 def served_binding(
     catalog: Any, *, manifest_path: str | None, device_policy: str = "cpu_allowed"
 ) -> dict[str, Any] | None:
@@ -566,6 +596,7 @@ def source_progress(
         if name == "ocr":
             if stage_total:
                 counts = ocr_enrichment_counts(catalog, source_id=int(source_id))
+                counts.update(ocr_fallback_evidence(catalog, source_id=int(source_id)))
             else:
                 counts = dict.fromkeys(
                     ("total", "succeeded", "handled", "pending", "running", "queued", "retry_wait", "failed", "blocked", "unattempted", "attempted"), 0,

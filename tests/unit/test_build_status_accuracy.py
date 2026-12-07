@@ -13,7 +13,9 @@ class Catalog:
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
         CREATE TABLE assets(asset_id INTEGER, sha256 TEXT);
-        CREATE TABLE file_locations(asset_id INTEGER, source_id INTEGER, availability TEXT);
+        CREATE TABLE file_locations(asset_id INTEGER, source_id INTEGER, availability TEXT, relative_path TEXT DEFAULT 'fixture.jpg');
+        CREATE INDEX idx_file_locations_asset ON file_locations(asset_id);
+        CREATE TABLE asset_video_metadata(asset_id INTEGER, input_revision TEXT, probe_status TEXT);
         CREATE TABLE jobs(subject_id TEXT, subject_type TEXT, input_revision TEXT,
                           task_type TEXT, processor_id TEXT, state TEXT);
         CREATE TABLE artifacts(artifact_id INTEGER, input_revision TEXT);
@@ -29,7 +31,7 @@ class Catalog:
 def test_semantic_counts_unique_current_confirmed_generation_and_present_scope():
     c = Catalog()
     c.db.executemany("INSERT INTO assets VALUES (?, ?)", [(i, f"rev{i}") for i in range(1, 5)])
-    c.db.executemany("INSERT INTO file_locations VALUES (?, 1, ?)",
+    c.db.executemany("INSERT INTO file_locations(asset_id, source_id, availability) VALUES (?, 1, ?)",
                      [(1, "PRESENT"), (2, "PRESENT"), (3, "PRESENT"), (4, "MISSING")])
     c.db.executemany("INSERT INTO jobs VALUES (?, 'asset', ?, 'image_embedding', 'p', 'SUCCEEDED')",
                      [(str(i), f"rev{i}") for i in range(1, 5)])
@@ -48,7 +50,7 @@ def test_semantic_counts_unique_current_confirmed_generation_and_present_scope()
 def test_ocr_precedence_is_disjoint_and_ignores_old_revision():
     c = Catalog()
     c.db.executemany("INSERT INTO assets VALUES (?, ?)", [(i, f"r{i}") for i in range(1, 8)])
-    c.db.executemany("INSERT INTO file_locations VALUES (?, 1, 'PRESENT')", [(i,) for i in range(1, 8)])
+    c.db.executemany("INSERT INTO file_locations(asset_id, source_id, availability) VALUES (?, 1, 'PRESENT')", [(i,) for i in range(1, 8)])
     processor = OCR_ACTIVE_PROCESSOR_IDS[0]
     rows = [(1, 'RUNNING'), (2, 'RUNNING'), (3, 'QUEUED'), (4, 'RETRY_WAIT'),
             (5, 'BLOCKED'), (6, 'FAILED')]
@@ -102,6 +104,13 @@ vm.createContext(context); vm.runInContext(source, context);
 const ui = context.ui;
 let text = ui.ocrProgressText({state:"IN_PROGRESS", pending:3, running:1, queued:1, retry_wait:1});
 assert.match(text, /正在识别/); assert.match(text, /排队中/); assert.match(text, /等待重试/);
+text = ui.ocrProgressText({state:"IN_PROGRESS", running:1, queued:2, retry_wait:0, fallback_ordered:4, fallback_uncertain:1});
+assert.match(text, /可能 GPU 故障转 CPU 4 张（按任务时间推测）/);
+assert.match(text, /无法确认是否兜底/); assert.match(text, /正在识别/); assert.match(text, /排队中/);
+text = ui.ocrProgressText({state:"COMPLETE", succeeded:2});
+assert.doesNotMatch(text, /GPU 故障转 CPU/);
+text = ui.ocrProgressText({state:"COMPLETE", succeeded:2, failed:1, fallback_uncertain:1});
+assert.match(text, /1 张识别失败/); assert.match(text, /无法确认/);
 text = ui.ocrProgressText({state:"IN_PROGRESS", pending:3});
 assert.match(text, /等待处理或执行/); assert.doesNotMatch(text, /正在识别/);
 let status = {running:true, worker_alive:true, progress_updated_at_ms:65000,

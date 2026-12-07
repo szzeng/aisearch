@@ -110,3 +110,13 @@ def test_each_source_starts_with_its_own_progress_cycle() -> None:
     assert snapshot["activity"]["completed"] == 0
     assert snapshot["activity"]["total"] == 2
     assert snapshot["activity"]["source_index"] == 2
+
+
+def test_source_identity_is_replaced_and_cleared_between_stages() -> None:
+    status = RefreshStatus(refresh_id="source", source_ids=None, batch_size=2, started_at_ms=1)
+    status.set_activity(phase="scanning", detail="preparing_scan", source_id=5, source_index=1, source_total=2)
+    assert status.snapshot()["activity"]["source_id"] == 5
+    status.set_activity(phase="scanning", detail="preparing_scan", source_id=9, source_index=2, source_total=2)
+    assert status.snapshot()["activity"]["source_id"] == 9
+    status.set_activity(phase="enrichment", detail="processing_images")
+    assert "source_id" not in status.snapshot()["activity"]

@@ -251,6 +251,21 @@ const semanticActivity = render({state:"INDEXING",running:true,mode:"build",sour
     waiting_reason:null},progress_updated_at_ms:65000,
   counters:{sources_requested:1,sources_scanned:1,sources_failed:0}},
   [{source_id:1,display_name:"图库 A"}]);
+assert.match(semanticActivity, /建库范围：图库 A/);
+const activeScan = render({state:"SCANNING",running:true,mode:"build",source_ids:null,
+  activity:{phase:"scanning",detail:"listing_files",source_id:2,source_index:2,source_total:2},
+  counters:{}}, [{source_id:1,display_name:"图库 A"},{source_id:2,display_name:"图库 B"}]);
+assert.match(activeScan, /建库范围：全部图库/);
+assert.match(activeScan, /当前扫描图库：图库 B/);
+assert.match(activeScan, /图库进度：2 \/ 2/);
+const unavailableName = render({state:"SCANNING",running:true,mode:"build",source_ids:[7],
+  activity:{phase:"scanning",detail:"preparing_scan",source_id:7},counters:{}}, []);
+assert.match(unavailableName, /当前扫描图库：图库 #7/);
+const shared = render({state:"ENRICHING",running:true,mode:"build",source_ids:[1,2],
+  activity:{phase:"enrichment",detail:"processing_images"},counters:{}},
+  [{source_id:1,display_name:"图库 A"},{source_id:2,display_name:"图库 B"}]);
+assert.match(shared, /建库范围：图库 A、图库 B/);
+assert.doesNotMatch(shared, /当前扫描图库/);
 assert.match(semanticActivity, /正在建立语义索引/);
 assert.match(semanticActivity, /当前阶段：图片编码/);
 assert.match(semanticActivity, /已完成：1200 \/ 5000/);

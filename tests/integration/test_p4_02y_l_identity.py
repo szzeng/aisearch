@@ -25,7 +25,7 @@ from photo_search.ocr.processor import (
     OCR_GPU_INITIALIZATION_FAILED,
     ocr_executor,
 )
-from photo_search.refresh.progress import enrichment_counts
+from photo_search.refresh.progress import enrichment_counts, ocr_fallback_evidence, source_progress
 from photo_search.scheduler.contracts import JobResult, RuntimeCapabilities
 from photo_search.scheduler.projection import ocr_summary
 
@@ -270,6 +270,9 @@ def test_auto_gpu_success_and_empty_document_never_queue_cpu(
     assert jobs[contract.OCR_GPU_PROCESSOR_ID]["state"] == "SUCCEEDED"
     assert harness.ocr_document(asset_id)["processor_id"] == contract.OCR_GPU_PROCESSOR_ID
     assert result["cpu_fallbacks"] == []
+    assert ocr_fallback_evidence(harness.catalog, source_id=harness.source_id) == {
+        "fallback_ordered": 0, "fallback_uncertain": 0
+    }
 
 
 def test_gpu_success_empty_document_never_queues_cpu(harness: Any, monkeypatch: Any) -> None:
@@ -317,6 +320,8 @@ def test_gpu_ineligibility_or_recognized_device_fault_runs_one_cpu_branch(
     summary = ocr_summary(harness.catalog.db_path)
     assert summary["current_results_by_processor"][contract.OCR_CPU_PROCESSOR_ID] == 1
     assert summary["cpu_fallbacks"]["current_results"] == 1
+    evidence = ocr_fallback_evidence(harness.catalog, source_id=harness.source_id)
+    assert evidence["fallback_ordered"] + evidence["fallback_uncertain"] == 1
     progress = enrichment_counts(
         harness.catalog,
         task_type=contract.OCR_TASK_TYPE,
@@ -654,6 +659,9 @@ def test_unverified_gpu_provider_never_authorizes_auto_cpu_fallback(
     rows = jobs_for(harness, asset_id)
     assert result["gpu_probe_error"]["code"] == "OCR_SESSION_PROVIDER_UNVERIFIED"
     assert contract.OCR_CPU_PROCESSOR_ID not in rows
+    assert ocr_fallback_evidence(harness.catalog, source_id=harness.source_id) == {
+        "fallback_ordered": 0, "fallback_uncertain": 0
+    }
     assert rows[contract.OCR_GPU_PROCESSOR_ID]["state"] == "BLOCKED"
     assert rows[contract.OCR_GPU_PROCESSOR_ID]["last_error_code"] == (
         "OCR_SESSION_PROVIDER_UNVERIFIED"
@@ -3450,3 +3458,78 @@ def test_direct_ocr_drain_refreshes_claim_clock_between_jobs(
     assert scheduler.run_until_idle(executor, worker_id="direct", now_ms=initial) == 2
     assert all(jobs_for(harness, asset)[contract.OCR_CPU_PROCESSOR_ID]["state"] == "SUCCEEDED"
                for asset in assets)
+
+
+def test_ocr_fallback_evidence_is_scoped_and_conservative(harness: Any, monkeypatch: Any) -> None:
+    asset_id = make_asset(harness, "fallback-evidence.jpg")
+    enqueue(harness, asset_id, device="auto")
+    run(harness, monkeypatch, cache=FakeEngineCache(gpu_failure=OCR_GPU_EXECUTION_FAILED))
+    evidence = ocr_fallback_evidence(harness.catalog, source_id=harness.source_id)
+    assert evidence == {"fallback_ordered": 0, "fallback_uncertain": 1}
+    stage = source_progress(harness.catalog, source_id=harness.source_id, binding=None, available={"ocr": True})["stages"]["ocr"]
+    assert stage["fallback_uncertain"] == 1
+    assert stage["succeeded"] == 1
+
+    # A strictly ordered new CPU row can be shown only as time-based evidence.
+    rows = jobs_for(harness, asset_id)
+    cpu = rows[contract.OCR_CPU_PROCESSOR_ID]
+    gpu = rows[contract.OCR_GPU_PROCESSOR_ID]
+    with harness.catalog.write() as connection:
+        connection.execute("UPDATE jobs SET created_at = ? WHERE job_id = ?",
+                           (int(gpu["updated_at"]) + 1, int(cpu["job_id"])))
+    assert ocr_fallback_evidence(harness.catalog, source_id=harness.source_id) == {
+        "fallback_ordered": 1, "fallback_uncertain": 0
+    }
+    with harness.catalog.write() as connection:
+        connection.execute("UPDATE jobs SET requested_device = 'cpu' WHERE job_id = ?",
+                           (int(gpu["job_id"]),))
+    assert ocr_fallback_evidence(harness.catalog, source_id=harness.source_id) == {
+        "fallback_ordered": 0, "fallback_uncertain": 0
+    }
+    with harness.catalog.write() as connection:
+        connection.execute("UPDATE jobs SET requested_device = 'auto', last_error_code = ? WHERE job_id = ?",
+                           ("OCR_SESSION_PROVIDER_UNVERIFIED", int(gpu["job_id"])))
+    assert ocr_fallback_evidence(harness.catalog, source_id=harness.source_id) == {
+        "fallback_ordered": 0, "fallback_uncertain": 0
+    }
+    with harness.catalog.write() as connection:
+        connection.execute("UPDATE jobs SET last_error_code = ? WHERE job_id = ?",
+                           (OCR_GPU_EXECUTION_FAILED, int(gpu["job_id"])))
+        connection.execute("UPDATE assets SET sha256 = ? WHERE asset_id = ?", ("f" * 64, asset_id))
+    assert ocr_fallback_evidence(harness.catalog, source_id=harness.source_id) == {
+        "fallback_ordered": 0, "fallback_uncertain": 0
+    }
+
+
+def test_ocr_fallback_evidence_excludes_other_source(harness: Any, monkeypatch: Any) -> None:
+    first = make_asset(harness, "first.jpg")
+    enqueue(harness, first, device="auto")
+    run(harness, monkeypatch, cache=FakeEngineCache(gpu_failure=OCR_GPU_EXECUTION_FAILED))
+    other_root = harness.tmp_path / "other-library"
+    other_root.mkdir()
+    Image.new("RGB", (260, 120), "white").save(other_root / "other.jpg", "JPEG")
+    other = harness.service.register_source(display_name="other", root_path=other_root)
+    harness.service.run_scan(int(other["source_id"]))
+    assert ocr_fallback_evidence(harness.catalog, source_id=harness.source_id)["fallback_uncertain"] == 1
+    assert ocr_fallback_evidence(harness.catalog, source_id=int(other["source_id"])) == {
+        "fallback_ordered": 0, "fallback_uncertain": 0
+    }
+
+
+def test_ocr_fallback_evidence_uses_job_identity_indexes(harness: Any, monkeypatch: Any) -> None:
+    asset_id = make_asset(harness, "plan.jpg")
+    enqueue(harness, asset_id, device="auto")
+    original = harness.catalog.read_one
+    plans = []
+
+    def capture(sql, parameters=()):
+        if "AS candidates" in sql:
+            plans.extend(str(row["detail"]) for row in harness.catalog.read_all(
+                "EXPLAIN QUERY PLAN " + sql, parameters
+            ))
+        return original(sql, parameters)
+
+    monkeypatch.setattr(harness.catalog, "read_one", capture)
+    ocr_fallback_evidence(harness.catalog, source_id=harness.source_id)
+    assert any("SEARCH g USING" in row for row in plans), plans
+    assert any("SEARCH c USING" in row for row in plans), plans

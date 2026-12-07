@@ -1681,6 +1681,12 @@
     if (Number(stage.unattempted) > 0) {
       notes.push(String(stage.unattempted) + " 张待处理");
     }
+    if (Number(stage.fallback_ordered) > 0) {
+      notes.push("可能 GPU 故障转 CPU " + String(stage.fallback_ordered) + " 张（按任务时间推测）");
+    }
+    if (Number(stage.fallback_uncertain) > 0) {
+      notes.push("存在 GPU 故障和 CPU 任务，无法确认是否兜底");
+    }
     var label = stage.state === "IN_PROGRESS" ? "进行中" :
       (stage.state === "PENDING" ? "待处理" :
         (stage.state === "BLOCKED" ? "受阻" :
@@ -2176,7 +2182,10 @@
     var parts = [];
     if (status.mode === "build") {
       parts.push("开始建库");
-      if (status.running) parts.push(refreshBuildScopeText(status));
+      if (status.running) {
+        if (activityLines) activityLines.splice(1, 0, refreshBuildScopeText(status));
+        else parts.push(refreshBuildScopeText(status));
+      }
     }
     var stateNote = sourcesFailed > 0
       ? (status.running ? "部分来源扫描失败，本轮仍在进行" : "部分来源扫描失败（可重试）")

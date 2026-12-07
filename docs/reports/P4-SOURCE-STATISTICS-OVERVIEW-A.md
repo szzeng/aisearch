@@ -59,3 +59,9 @@ CLI JUnit `test-results/source-first-use-final.xml` 40/40；相关前端 `test-r
 ## 当前扫描图库（2026-12-07）
 
 用户要求补充准确名称：扫描每个来源时，实时 activity 直接携带 source_id，页面使用已加载的来源名称；来源未解析时显示编号。扫描切换及共享媒体准备阶段更新 activity，共享阶段不显示单个图库。已有任务范围仍显示；不按来源序号猜测身份，无新 API、数据库、后台任务或请求。状态字段为可选附加内存字段。按用户要求未运行测试、语法、diff 或浏览器；多来源、失败、暂停和共享阶段、独立 DS-H 全受影响面复核均 PENDING。
+
+## 用户反馈进度未见后的复查（2026-12-07）
+
+原「建库范围」处于进度框外且整个进度区位于图库列表之后；「当前扫描图库」仅在扫描阶段显示，转入共享处理后消失。尚不能确定用户未看到的现场原因，亦未核实其运行版本。现在将进度区移动到图库列表前，并将任务范围放入运行进度区；扫描阶段继续以实时 activity.source_id 显示当前名称，其他阶段只显示范围，避免错误归属。
+
+隔离合成两个图库的实际刷新执行中，扫描开始时依次记录正确来源 ID，API 模型保留 activity 字段，完成后的共享阶段不保留单来源 ID；前端定向测试覆盖当前名称、未知来源编号、全部/多图库范围及共享阶段。`pytest -q tests/unit/test_api_refresher_queue.py tests/unit/test_refresh_progress_state.py tests/unit/test_refresh_pause.py tests/integration/test_p4_02y_library_refresh.py::test_multi_source_scan_publishes_current_source_identity --basetemp=.pytest-tmp/refresh-source-review --junitxml=test-results/refresh-source-review.xml`：40/40，退出 0。Node 语法、受影响 Ruff、进度区 HTML 顺序和 diff-check 通过。按用户此前 CLI 偏好，实际浏览器、焦点/窄屏、实际运行版本及独立 DS-H 受影响面复核仍 PENDING，不标整体 PASS；未使用真实图库、模型或 GPU。

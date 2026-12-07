@@ -16,13 +16,13 @@ window.SourceStatisticsCache={fingerprint:()=>Promise.resolve(fp),read:()=>store
 ui.setup((path,opts)=>new Promise((resolve,reject)=>calls.push({path,opts,resolve,reject})),list);
 ui.state.sources=[{source_id:1,display_name:'A'},{source_id:2,display_name:'B'}];ui.state.sourcesLoaded=true;ui.state.sourcePathsLoaded=true;ui.state.sourcePathsById={'1':'path1','2':'path2'};ui.state.sourceStatisticsStatusKnown=true;
 const flush=()=>new Promise(setImmediate);
-const full=(id,count)=>({source_id:id,root_path:'path'+id,counts:{assets:count,locations_present:count,locations_missing:0},progress:{stages:{semantic:{state:'SEARCHABLE',confirmed:count,total:count},taken_time:{state:'COMPLETE'},gps:{state:'PENDING'},place:{state:'UNAVAILABLE'},face:{state:'IN_PROGRESS'},ocr:{state:'COMPLETE'}}}});
+const full=(id,count)=>({source_id:id,root_path:'path'+id,counts:{assets:count,locations_present:count,locations_missing:0},progress:{stages:{semantic:{state:'SEARCHABLE',confirmed:count,total:count},taken_time:{state:'COMPLETE'},gps:{state:'PENDING'},place:{state:'UNAVAILABLE'},face:{state:'IN_PROGRESS'},ocr:{state:'COMPLETE',succeeded:count,fallback_ordered:id===1?1:0,fallback_uncertain:id===2?1:0}}}});
 function allText(n){return [n.textContent,...(n.children||[]).map(allText)].join(' ')}
 (async()=>{
  ui.restoreSourceStatistics(0);await flush();assert.equal(calls.length,1);assert.equal(calls[0].path,'/sources');
  calls[0].resolve({body:{sources:[full(1,3),full(2,5)]}});await flush();
- assert.equal(stored.length,2);assert.match(allText(list.children[0]),/语义索引 3 \/ 3/);assert.match(allText(list.children[1]),/定位信息 待处理/);assert.match(allText(list.children[1]),/人物 处理中/);assert.match(allText(list.children[0]), /上次读取：[^ ·]+[^·]*[0-9]{2}:[0-9]{2}:[0-9]{2}/);assert.doesNotMatch(allText(list.children[0]),/2026-01-01T00:00:00/);
- ui.state.sourceStatisticsSnapshots={};ui.restoreSourceStatistics(0);await flush();assert.equal(calls.length,1);assert.equal(ui.state.sourceStatisticsSnapshots['2'].counts.assets,5);
+ assert.equal(stored.length,2);assert.match(allText(list.children[0]),/语义索引 3 \/ 3/);assert.match(allText(list.children[1]),/定位信息 待处理/);assert.match(allText(list.children[1]),/人物 处理中/);assert.match(allText(list.children[0]),/可能 GPU 故障转 CPU 1 张/);assert.match(allText(list.children[1]),/无法确认是否兜底/);assert.match(allText(list.children[0]), /上次读取：[^ ·]+[^·]*[0-9]{2}:[0-9]{2}:[0-9]{2}/);assert.doesNotMatch(allText(list.children[0]),/2026-01-01T00:00:00/);
+ ui.state.sourceStatisticsSnapshots={};ui.restoreSourceStatistics(0);await flush();assert.equal(calls.length,1);assert.equal(ui.state.sourceStatisticsSnapshots['2'].counts.assets,5);assert.match(allText(list.children[0]),/可能 GPU 故障转 CPU 1 张/);
  delete ui.state.sourceStatisticsSnapshots['2'];stored=stored.filter(x=>x.source_id!=='2');ui.restoreSourceStatistics(0);await flush();assert.equal(calls.length,2);
  calls[1].reject({code:'TEMP',message:'failed'});await flush();assert.equal(ui.state.sourceStatisticsSnapshots['1'].counts.assets,3);
  ui.markSourceStatisticsStale();assert.equal(stored[0].stale,true);ui.state.sourceStatisticsSnapshots={};ui.restoreSourceStatistics(0);await flush();assert.equal(ui.state.sourceStatisticsSnapshots['1'].stale,true);assert.equal(calls.length,3);

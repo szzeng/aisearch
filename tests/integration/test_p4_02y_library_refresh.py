@@ -2751,3 +2751,31 @@ def test_profile_runtime_change_refused_before_profile_write(env, monkeypatch, m
     assert recovered["stages"]["semantic"]["state"] == "OK"
     assert env.service().catalog.read_one("SELECT COUNT(*) AS n FROM active_search_profile WHERE profile_id IS NOT NULL")["n"] == 1
     assert len(env.adapter.image_calls) == calls_before
+
+
+def test_multi_source_scan_publishes_current_source_identity(tmp_path: Path, monkeypatch) -> None:
+    from photo_search.api.models import LibraryRefreshStatus
+    from photo_search.refresh import pipeline
+
+    env = RefreshEnv.build(tmp_path, photos=1, adapter=StubPinnedAdapter(), manifest=MANIFEST)
+    observed = []
+    original = pipeline._scan_one
+
+    def capture(service, status, **kwargs):
+        current = status.snapshot()
+        observed.append((kwargs["source_id"], LibraryRefreshStatus.model_validate(current).activity))
+        return original(service, status, **kwargs)
+
+    try:
+        second = tmp_path / "second-library"
+        write_jpeg(second / "other.jpg", noise=7)
+        other = env.service().register_source(display_name="second", root_path=second)
+        monkeypatch.setattr(pipeline, "_scan_one", capture)
+        result = env.refresh()
+        assert result["counters"]["sources_scanned"] == 2
+        assert [item[0] for item in observed] == [1, int(other["source_id"])]
+        assert [item[1]["source_id"] for item in observed] == [1, int(other["source_id"])]
+        assert all(item[1]["phase"] == "scanning" for item in observed)
+        assert "source_id" not in (result.get("activity") or {})
+    finally:
+        env.close()

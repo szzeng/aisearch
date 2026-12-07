@@ -1,6 +1,10 @@
+## 当前任务：P4-OCR-FALLBACK-STATUS-A（2026-12-07）
+
+**IMPLEMENTED / VALIDATION PENDING（保守提示）**：用户同意不完整方案；当前来源/版本 GPU 与 CPU 任务按时间推测，UI 明示可能及不确定，复用手动/终态快照，非实时。定向 JUnit 16/16、组合 25/25；真实 UI、GPU、独立 DS-H 待验，不能宣称精确因果或整卡 PASS。[任务卡](tasks/P4-OCR-FALLBACK-STATUS-A.md) · [报告](reports/P4-OCR-FALLBACK-STATUS-A.md)。用户随后授权提交并推送；待验项不变。
+
 ## 当前任务：P4-SOURCE-STATISTICS-OVERVIEW-A（2026-12-07）
 
-**IMPLEMENTED / VALIDATION PENDING**：卡片默认显示历史任务状态；缺失或过期时批量更新，建库/同步保守失效与恢复。定向 JUnit 40/40、相关前端 14/14（组合证据），Node 语法通过；用户追加移除重复明细折叠层，保留卡片「更多操作」；移除重复入口并将读取时间显示到秒；首次使用提示仅在无已登记图库时显示，手动刷新更新卡片。最新 JUnit 40/40、相关前端 14/14。追加建库进度显示任务范围及扫描时的当前图库；后端进度附加来源 ID，按用户要求未验证，独立复核待完成；先前追加变更经独立 Terra High 复核并修复统计重绘的改名/展开竞态；既有列表重载期间改名输入或失败提示丢失 P2 按用户决定暂缓，实际浏览器待验。详见[任务卡](tasks/P4-SOURCE-STATISTICS-OVERVIEW-A.md)和[报告](reports/P4-SOURCE-STATISTICS-OVERVIEW-A.md)。用户随后授权提交、推送；不发布。
+**IMPLEMENTED / VALIDATION PENDING**：卡片默认显示历史任务状态；缺失或过期时批量更新，建库/同步保守失效与恢复。定向 JUnit 40/40、相关前端 14/14（组合证据），Node 语法通过；用户追加移除重复明细折叠层，保留卡片「更多操作」；移除重复入口并将读取时间显示到秒；首次使用提示仅在无已登记图库时显示，手动刷新更新卡片。最新 JUnit 40/40、相关前端 14/14。建库进度移至列表上方，显示任务范围及扫描当前图库；合成刷新及前端 JUnit 40/40，用户现场原因未知，浏览器和独立复核待完成；先前追加变更经独立 Terra High 复核并修复统计重绘的改名/展开竞态；既有列表重载期间改名输入或失败提示丢失 P2 按用户决定暂缓，实际浏览器待验。详见[任务卡](tasks/P4-SOURCE-STATISTICS-OVERVIEW-A.md)和[报告](reports/P4-SOURCE-STATISTICS-OVERVIEW-A.md)。用户随后授权提交、推送；不发布。
 
 ## 人物整理参考头像（2026-12-05）
 
