@@ -134,6 +134,7 @@ class RefreshStatus:
         waiting_reason: str | None = None,
         source_index: int | None = None,
         source_total: int | None = None,
+        source_id: int | None = None,
         cycle: str | None = None,
         mark_progress: bool = True,
     ) -> None:
@@ -151,6 +152,7 @@ class RefreshStatus:
                 and previous.get("phase") == str(phase)
                 and previous.get("cycle") == cycle
                 and previous.get("source_index") == source_index
+                and previous.get("source_id") == source_id
                 and previous.get("total") == total
                 and completed is not None
                 and previous.get("completed") is not None
@@ -173,11 +175,13 @@ class RefreshStatus:
                 activity["source_index"] = max(1, int(source_index))
             if source_total is not None:
                 activity["source_total"] = max(1, int(source_total))
+            if source_id is not None:
+                activity["source_id"] = int(source_id)
             if cycle is not None:
                 activity["cycle"] = str(cycle)
             self._data["activity"] = activity
             progressed = any(previous.get(key) != activity.get(key) for key in (
-                "phase", "detail", "completed", "total", "source_index", "cycle"
+                "phase", "detail", "completed", "total", "source_index", "source_id", "cycle"
             ))
             if mark_progress and progressed:
                 self._data["progress_updated_at_ms"] = observed

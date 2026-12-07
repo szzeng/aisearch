@@ -1996,8 +1996,13 @@
     if (isFinite(completed) && activity.completed !== null && activity.completed !== undefined) {
       lines.push("已完成：" + completed + (isFinite(total) && total > 0 ? " / " + total : ""));
     }
+    if (activity.phase === "scanning" && activity.source_id != null) {
+      var currentSource = state.sources.find(function (source) { return String(source.source_id) === String(activity.source_id); });
+      var currentName = currentSource && currentSource.display_name ? safeText(currentSource.display_name) : "图库 #" + String(activity.source_id);
+      lines.push("当前扫描图库：" + currentName);
+    }
     if (activity.source_index && activity.source_total) {
-      lines.push("当前图库：" + activity.source_index + " / " + activity.source_total);
+      lines.push("图库进度：" + activity.source_index + " / " + activity.source_total);
     }
     lines.push("最近进度：" + refreshAgeText(status));
     if (waiting) {
@@ -2141,6 +2146,16 @@
       });
   }
 
+  function refreshBuildScopeText(status) {
+    if (status.source_ids === null) return "建库范围：全部图库";
+    if (!Array.isArray(status.source_ids) || !status.source_ids.length) return "建库范围：未知";
+    var names = status.source_ids.slice(0, 3).map(function (id) {
+      var source = state.sources.find(function (item) { return String(item.source_id) === String(id); });
+      return source && source.display_name ? safeText(source.display_name) : "图库 #" + String(id);
+    });
+    return "建库范围：" + names.join("、") + (status.source_ids.length > 3 ? " 等 " + status.source_ids.length + " 个图库" : "");
+  }
+
   function renderRefresh(status) {
     var counters = status.counters || {};
     var sourceRows = Array.isArray(status.sources) ? status.sources : [];
@@ -2161,6 +2176,7 @@
     var parts = [];
     if (status.mode === "build") {
       parts.push("开始建库");
+      if (status.running) parts.push(refreshBuildScopeText(status));
     }
     var stateNote = sourcesFailed > 0
       ? (status.running ? "部分来源扫描失败，本轮仍在进行" : "部分来源扫描失败（可重试）")

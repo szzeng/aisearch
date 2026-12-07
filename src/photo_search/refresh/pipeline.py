@@ -306,6 +306,16 @@ def refresh_library(
         stopped = cancelled()
         if stopped is not None:
             return stopped
+        status.set_activity(
+            phase="scanning",
+            detail="preparing_scan",
+            completed=0,
+            total=None,
+            source_index=source_index,
+            source_total=len(requested),
+            source_id=source_id,
+            cycle=f"scan:{source_index}",
+        )
 
         def scan_progress(update: Mapping[str, Any]) -> None:
             status.set_activity(
@@ -315,6 +325,7 @@ def refresh_library(
                 total=update.get("total"),
                 source_index=source_index,
                 source_total=len(requested),
+                source_id=source_id,
                 cycle=f"scan:{source_index}",
             )
 
@@ -332,6 +343,8 @@ def refresh_library(
         if outcome is None:
             continue
         overflow = overflow or bool(outcome["delta_overflow"])
+    # The following media preparation spans all selected sources.
+    status.set_activity(phase="enrichment", detail="processing_images")
     stopped = cancelled()
     if stopped is not None:
         return stopped
