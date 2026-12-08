@@ -1,3 +1,7 @@
+## 当前任务：P4-MAP-LOCATION-COUNT-POSITION-A（2026-12-08）
+
+**IMPLEMENTED / USER VALIDATION PENDING**：位置照片计数显示在地图上方左侧，地图设置按钮与其同一行并靠右紧凑显示；画布填充剩余桌面高度，窄屏高度规则保留。按用户要求未做本轮浏览器验收或测试，留待用户自验。[任务卡](tasks/P4-MAP-LOCATION-COUNT-POSITION-A.md) · [报告](reports/P4-MAP-LOCATION-COUNT-POSITION-A.md)。
+
 ## 当前任务：P4-MAP-VIDEO-SORT-A（2026-12-08）
 
 **IMPLEMENTED / ACCEPTANCE PARTIAL**：地图列表视频角标/时长和最新/最早完整范围排序已实现；百度与 MapLibre 视频封面标记逻辑及聚合数量层已加入。定向 JUnit 49/49，Ruff、Node 语法、py_compile、diff-check 通过；隔离浏览器确认 25 项列表视频样式和排序切换。地图 SDK 实绘、移动/缩放及窄视口待有服务密钥时验；无数据库变化、无需重建。[任务卡](tasks/P4-MAP-VIDEO-SORT-A.md) · [报告](reports/P4-MAP-VIDEO-SORT-A.md)。未访问真实图库、未提交或推送。
