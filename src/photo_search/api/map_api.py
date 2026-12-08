@@ -70,6 +70,21 @@ def _file_creation_time_by_asset(conn: Any, asset_ids: list[int]) -> dict[int, s
     return result
 
 
+def _video_asset_sql(asset_alias: str = "a") -> str:
+    """Classify current videos from prepared facts or their registered MP4 path."""
+    from photo_search.catalog.image_policy import image_location_sql
+
+    image = image_location_sql("video_image")
+    return (
+        f"(EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id={asset_alias}.asset_id "
+        f"AND v.input_revision={asset_alias}.sha256) OR ("
+        f"EXISTS (SELECT 1 FROM file_locations video_path WHERE video_path.asset_id={asset_alias}.asset_id "
+        "AND LOWER(SUBSTR(video_path.relative_path,-4))='.mp4') AND NOT EXISTS "
+        f"(SELECT 1 FROM file_locations video_image WHERE video_image.asset_id={asset_alias}.asset_id "
+        f"AND {image})))"
+    )
+
+
 def _provider_config(request: Request):
     from photo_search.map_provider_config import MapProviderConfigError, read
 
@@ -651,9 +666,9 @@ def _map_assets(
     cell_ids: list[str] | None = None, expected_version: int | None = None,
     expected_derived_revision: int | None = None,
 ) -> dict[str, Any]:
-    if order not in {"asset_id_desc", "capture_time_desc"}:
+    if order not in {"asset_id_desc", "capture_time_desc", "capture_time_asc"}:
         raise HTTPException(status_code=422, detail="unsupported map asset order")
-    if order == "capture_time_desc" and asset_id is not None:
+    if order in {"capture_time_desc", "capture_time_asc"} and asset_id is not None:
         raise HTTPException(
             status_code=422,
             detail="capture-time browsing is unavailable for a single asset",
@@ -722,25 +737,23 @@ def _map_assets(
         time_rules_version = time_read.rules_version(conn)
         fingerprint = json.dumps(
             ([bbox, asset_id, cell_id, grid_zoom, size, version] if order == "asset_id_desc"
-             else [bbox, asset_id, cell_id, grid_zoom, size, version, order,
+             else [bbox, asset_id, cell_id, grid_zoom, size, version, order, "effective-time-v2",
                    catalog_revision, time_rules_version])
             + ([coordinate_mode, derived_revision] if coordinate_mode == "baidu" else [])
             + (["cells", cells_digest] if cells_digest is not None else []),
             separators=(",", ":"),
         )
         after = 0
-        after_bucket = 1
         after_time: int | None = None
         if cursor:
             try:
                 token = json.loads(base64.urlsafe_b64decode(cursor + "=="))
                 if token["q"] != fingerprint or int(token["v"]) != version:
                     raise ValueError("stale cursor")
-                if order == "capture_time_desc":
+                if order in {"capture_time_desc", "capture_time_asc"}:
                     if (int(token["cv"]) != catalog_revision
                             or token.get("tr") != time_rules_version):
                         raise ValueError("stale capture-time cursor")
-                    after_bucket = int(token["b"])
                     after_time = None if token["t"] is None else int(token["t"])
                     after = int(token["a"])
                 else:
@@ -750,33 +763,23 @@ def _map_assets(
                     status_code=422, detail="invalid or expired map cursor"
                 ) from exc
         total = _exact_total(db, conn, version=(version, derived_revision), source=source, where=where, args=args)
-        if order == "capture_time_desc":
+        if order in {"capture_time_desc", "capture_time_asc"}:
             trusted_time = time_read.rules_version_matches(conn)
             source_with_time = source + " LEFT JOIN asset_media_time_facts AS m USING(asset_id)"
-            bucket_sql = (
+            capture_sort_sql = (
                 "CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') "
-                "AND m.taken_at_sort IS NOT NULL THEN 0 ELSE 1 END"
-                if trusted_time else "1"
-            )
-            sort_key_sql = (
-                "CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') "
-                "AND m.taken_at_sort IS NOT NULL THEN m.taken_at_sort ELSE NULL END"
-                if trusted_time else "NULL"
+                "AND m.taken_at_sort IS NOT NULL THEN m.taken_at_sort ELSE a.created_at END"
+                if trusted_time else "a.created_at"
             )
             time_where = where
             time_args = list(args)
-            if cursor:
-                if after_bucket == 0 and after_time is not None:
-                    time_where += (
-                        f" AND ({bucket_sql}>0 OR ({bucket_sql}=0 AND "
-                        f"({sort_key_sql}<? OR ({sort_key_sql}=? AND a.asset_id<?))))"
-                    )
-                    time_args.extend([after_time, after_time, after])
-                else:
-                    time_where += f" AND {bucket_sql}=1 AND a.asset_id<?"
-                    time_args.append(after)
+            direction = "ASC" if order == "capture_time_asc" else "DESC"
+            comparison = ">" if order == "capture_time_asc" else "<"
+            if cursor and after_time is not None:
+                time_where += f" AND ({capture_sort_sql}{comparison}? OR ({capture_sort_sql}=? AND a.asset_id{comparison}?))"
+                time_args.extend([after_time, after_time, after])
             rows = conn.execute(
-                f"SELECT a.asset_id,a.created_at,g.latitude,g.longitude,{bucket_sql} AS time_bucket,{sort_key_sql} AS time_sort FROM {source_with_time} WHERE {time_where} ORDER BY time_bucket ASC,time_sort DESC,a.asset_id DESC LIMIT ?",
+                f"SELECT a.asset_id,a.created_at,g.latitude,g.longitude,{capture_sort_sql} AS time_sort FROM {source_with_time} WHERE {time_where} ORDER BY time_sort {direction},a.asset_id {direction} LIMIT ?",
                 [*time_args, size + 1],
             ).fetchall()
         else:
@@ -789,6 +792,7 @@ def _map_assets(
         rows = rows[:size]
         page_ids = [int(r[0]) for r in rows]
         videos = {}
+        video_assets: set[int] = set()
         display_times: dict[int, str] = {}
         if page_ids:
             marks = ",".join("?" for _ in page_ids)
@@ -796,7 +800,8 @@ def _map_assets(
             time_join = " LEFT JOIN asset_media_time_facts m USING(asset_id)" if trusted_time else ""
             time_projection = ",m.taken_at_sort,m.time_source" if trusted_time else ",NULL,NULL"
             media_rows = conn.execute(
-                "SELECT a.asset_id,v.asset_id,v.duration_ms" + time_projection + " "
+                "SELECT a.asset_id,v.asset_id,v.duration_ms" + time_projection + ", "
+                f"CASE WHEN {_video_asset_sql()} THEN 1 ELSE 0 END AS is_video "
                 "FROM assets a "
                 "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256" + time_join +
                 f"WHERE a.asset_id IN ({marks}) GROUP BY a.asset_id,v.asset_id,v.duration_ms"
@@ -807,6 +812,8 @@ def _map_assets(
                 asset_id_value = int(row[0])
                 if row[1] is not None:
                     videos[asset_id_value] = row[2]
+                if bool(row[-1]):
+                    video_assets.add(asset_id_value)
                 display_time = _display_time_value(row[3], row[4], None)
                 if display_time:
                     display_times[asset_id_value] = display_time
@@ -817,16 +824,16 @@ def _map_assets(
             {
                 "asset_id": int(r[0]),
                 "thumbnail": f"/api/v1/assets/{int(r[0])}/thumbnail",
-                "media_type": "video" if int(r[0]) in videos else "photo",
+                "media_type": "video" if int(r[0]) in video_assets else "photo",
                 "duration_ms": videos.get(int(r[0])),
                 "detail": f"/#/asset/{int(r[0])}",
                 "latitude": float(r[2]),
                 "longitude": float(r[3]),
                 **({"display_time": display_times[int(r[0])]} if int(r[0]) in display_times else {}),
                 **(
-                    {"time_order": "capture_time_desc",
+                    {"time_order": order,
                      "capture_time": time_read.asset_view(conn, int(r[0]))}
-                    if order == "capture_time_desc" else {}
+                    if order in {"capture_time_desc", "capture_time_asc"} else {}
                 ),
             }
             for r in rows
@@ -834,12 +841,11 @@ def _map_assets(
         next_cursor = None
         if has_more and rows:
             token_body = {"q": fingerprint, "v": version, "a": int(rows[-1][0])}
-            if order == "capture_time_desc":
+            if order in {"capture_time_desc", "capture_time_asc"}:
                 token_body.update({
                     "cv": catalog_revision,
                     "tr": time_rules_version,
-                    "b": int(rows[-1][4]),
-                    "t": None if rows[-1][5] is None else int(rows[-1][5]),
+                    "t": int(rows[-1][4]),
                 })
             next_cursor = base64.urlsafe_b64encode(
                 json.dumps(token_body, separators=(",", ":")).encode()
@@ -854,7 +860,7 @@ def _map_assets(
                 {"order": order, "catalog_filter_revision": catalog_revision,
                  "time_rules_version": time_rules_version,
                  "candidate_scope": "grid_cell" if cell_id is not None else "complete_current_viewport"}
-                if order == "capture_time_desc" else {}
+                if order in {"capture_time_desc", "capture_time_asc"} else {}
             ),
         }
 
@@ -912,12 +918,14 @@ def _map_points(
             if include_display_time:
                 fields += ", m.taken_at_sort, m.time_source" if trusted else ", NULL, NULL"
             rows = conn.execute(
-                f"SELECT a.asset_id,g.longitude,g.latitude{fields} FROM {joined} WHERE {where} ORDER BY a.asset_id",
+                f"SELECT a.asset_id,g.longitude,g.latitude,a.created_at{fields}, "
+                f"{_video_asset_sql()} AS is_video "
+                f"FROM {joined} WHERE {where} ORDER BY a.asset_id",
                 ([PROCESSOR_VERSION] if baidu_candidates and coordinate_mode != "baidu" else []) + args,
             ).fetchall()
             point_display_times: dict[int, str] = {}
             if include_display_time:
-                sort_index = 6 if baidu_candidates else 4
+                sort_index = 7 if baidu_candidates else 5
                 needs_creation_time = [
                     int(row[0]) for row in rows
                     if _display_time_value(row[sort_index], row[sort_index + 1], None) is None
@@ -936,9 +944,11 @@ def _map_points(
                     "geometry": {"type": "Point", "coordinates": [float(r[1]), float(r[2])]},
                     "properties": {
                         "asset_id": int(r[0]), "cover_asset_id": int(r[0]),
+                        "created_sort": int(r[3]),
+                        **({"cover_video_asset_id": int(r[0])} if bool(r[-1]) else {}),
                         **({"baidu_candidate": [float(r[4]), float(r[5])]} if baidu_candidates and r[4] is not None else {}),
-                        **({"capture_sort": None if r[3] is None else int(r[3]),
-                            "capture_time": None if r[3] is None else time_contract.normalize_bound(int(r[3]))}
+                        **({"capture_sort": None if r[4] is None else int(r[4]),
+                            "capture_time": None if r[4] is None else time_contract.normalize_bound(int(r[4]))}
                            if include_capture else {}),
                         **({"display_time": point_display_times[int(r[0])]}
                            if int(r[0]) in point_display_times else {}),
@@ -981,6 +991,15 @@ def _map_points(
             f"SELECT ({xexpr}) gx, ({yexpr}) gy, COUNT(*) n, MIN(g.longitude),MAX(g.longitude),MIN(g.latitude),MAX(g.latitude),MIN(a.asset_id),SUM(g.longitude),SUM(g.latitude){candidate_fields} FROM {source} WHERE {where} GROUP BY gx,gy ORDER BY gx,gy",
             [*xargs, *yargs, *candidate_args, *args],
         ), level)
+        cover_ids = [int(row[7]) for row in rows]
+        video_cover_ids: set[int] = set()
+        if cover_ids:
+            marks = ",".join("?" for _ in cover_ids)
+            video_cover_ids = {
+                int(row[0]) for row in conn.execute(
+                    f"SELECT a.asset_id FROM assets a WHERE a.asset_id IN ({marks}) AND {_video_asset_sql()}", cover_ids,
+                )
+            }
         features = [
             {
                 "type": "Feature",
@@ -999,6 +1018,7 @@ def _map_points(
                        if baidu_candidates and int(r[10]) == int(r[2]) else {}),
                     "asset_count": int(r[2]),
                     "cover_asset_id": int(r[7]),
+                    **({"cover_video_asset_id": int(r[7])} if int(r[7]) in video_cover_ids else {}),
                     "cell_bounds": {
                         "west": float(r[3]),
                         "east": float(r[4]),

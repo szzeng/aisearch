@@ -49,15 +49,21 @@
           });
         }
         if (best && best.ids.length && Number.isSafeInteger(Number(p.cover_asset_id)) && Number(p.cover_asset_id)>0 && typeof p.cell_id === "string" && p.cell_id.indexOf("w:")===0) {
-          best.ids.push(p.cell_id); best.count+=Number(p.asset_count)||1; best.cover=Math.min(best.cover,Number(p.cover_asset_id));
+          best.ids.push(p.cell_id); best.count+=Number(p.asset_count)||1;
+          if (Number(p.cover_asset_id) < best.cover) {
+            best.cover=Number(p.cover_asset_id);
+            best.coverIsVideo=Number(p.cover_video_asset_id) === best.cover;
+          }
         } else {
-          var anchor={feature:f,x:xy.x,y:xy.y,ids:typeof p.cell_id === "string" && p.cell_id.indexOf("w:")===0 ? [p.cell_id] : [],count:Number(p.asset_count)||1,cover:Number(p.cover_asset_id)};
+          var anchor={feature:f,x:xy.x,y:xy.y,ids:typeof p.cell_id === "string" && p.cell_id.indexOf("w:")===0 ? [p.cell_id] : [],count:Number(p.asset_count)||1,cover:Number(p.cover_asset_id),coverIsVideo:Number(p.cover_video_asset_id) === Number(p.cover_asset_id)};
           anchors.push(anchor); var key=bx+":"+by; if (!buckets.has(key)) buckets.set(key,[]); buckets.get(key).push(anchor);
         }
       });
       return anchors.map(function (anchor) {
         if (anchor.ids.length<2) return anchor.feature;
         var properties=Object.assign({},anchor.feature.properties,{cell_ids:anchor.ids.slice().sort(),asset_count:anchor.count,cover_asset_id:anchor.cover});
+        if (anchor.coverIsVideo) properties.cover_video_asset_id=anchor.cover;
+        else delete properties.cover_video_asset_id;
         delete properties.cell_id; delete properties.asset_id;
         return {type:"Feature",geometry:anchor.feature.geometry,properties:properties};
       });
@@ -144,7 +150,8 @@
       var photo = picture && candidates.has(picture) ? pictures.get(picture) : null;
       var photoKey = picture && candidates.has(picture) ? JSON.stringify([picture, count, "loaded"]) : null;
       if (photoKey && icons.has(photoKey)) return icons.get(photoKey);
-      var key = photo ? photoKey : String(count);
+      var isVideo=Number(properties.cover_video_asset_id) === Number(properties.cover_asset_id || properties.asset_id);
+      var key = photo ? photoKey : String(count) + (isVideo ? "-video" : "");
       if (icons.has(key)) return icons.get(key);
       var canvas = document.createElement("canvas"), ctx;
       canvas.width = canvas.height = 48; ctx = canvas.getContext("2d");
@@ -164,12 +171,16 @@
           ctx.fillStyle = "white"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
           ctx.fillText(label, 48 - badgeWidth / 2, 10);
         }
+        if (Number(properties.cover_video_asset_id) === Number(properties.cover_asset_id || properties.asset_id)) {
+          ctx.fillStyle="rgba(0,0,0,.78)"; ctx.beginPath(); ctx.roundRect(4,28,18,16,5); ctx.fill();
+          ctx.fillStyle="white"; ctx.beginPath(); ctx.moveTo(11,31); ctx.lineTo(11,41); ctx.lineTo(17,36); ctx.closePath(); ctx.fill();
+        }
         var photoIcon = { canvas: canvas, id: "map-photo-" + key };
         icons.set(key, photoIcon); return photoIcon;
         } catch (_) {
           if (picture) { pictures.delete(picture); failed.add(picture); }
           canvas.width = canvas.height = 48;
-          key = String(count);
+          key = String(count) + (isVideo ? "-video" : "");
           if (icons.has(key)) return icons.get(key);
         }
       }
@@ -177,7 +188,11 @@
       ctx.beginPath(); ctx.arc(24, 24, count === 1 ? 9 : 20, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = "white"; ctx.lineWidth = 2; ctx.stroke();
       if (count > 1) { ctx.fillStyle = "white"; ctx.font = "bold 13px sans-serif";
-        ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(key, 24, 24); }
+        ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(String(count), 24, 24); }
+      if (isVideo) {
+        ctx.fillStyle="rgba(0,0,0,.78)"; ctx.beginPath(); ctx.roundRect(4,28,18,16,5); ctx.fill();
+        ctx.fillStyle="white"; ctx.beginPath(); ctx.moveTo(11,31); ctx.lineTo(11,41); ctx.lineTo(17,36); ctx.closePath(); ctx.fill();
+      }
       var image = { canvas: canvas, id: "map-count-" + key };
       icons.set(key, image); return image;
     }

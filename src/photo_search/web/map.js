@@ -3,7 +3,7 @@
   var API = "/api/v1/map", PAGE = 48, version = null, baiduRevision = null, cursor = null;
   var MAP_RETURN_KEY = "aisearch.map-return.v1";
   var bbox = null, features = [], map = null, engine = null, sequence = 0, timer = null, baiduFallbackReason = "", cameraMoving = false, cameraZooming = false;
-  var orderMode = "asset_id_desc", orderGeneration = 0;
+  var orderMode = "capture_time_desc", orderGeneration = 0;
   var assetMode = true, sourceMode = null, summaryTotal = 0, gridAssets = [], captureRevision = null, captureRules = null;
   var restoreState = null, clusterPaging = null, cellPaging = null, focusIntent = null;
   var cellPageFlight = null, gridScope = null, selectionGeneration = 0, mapLifecycle = 0;
@@ -13,6 +13,7 @@
   var keyboardFocusMode = false, hoverEventsBound = false, highlightedOwner = null;
   var gridNodes = new Map(), gridStart = -1, gridEnd = -1, gridColumns = 0, gridStride = 0, gridFrame = null;
   function $(id) { return document.getElementById(id); }
+  function isTimeOrder() { return orderMode === "capture_time_desc" || orderMode === "capture_time_asc"; }
   function req(url) {
     return fetch(url, { credentials: "same-origin" }).then(function (r) {
       return r.json().then(function (x) {
@@ -227,7 +228,12 @@
   }
   function endpoint(path, b) {
     var q = params(b);
-    if (path === "/points" && map) { q.set("zoom", String(Math.round(map.getZoom()))); q.set("include_display_time", "true"); if (engineName === "baidu") { q.set("grid", "true"); q.set("baidu_candidates", "true"); } else if (orderMode === "capture_time_desc") q.set("include_capture", "true"); }
+    if (path === "/points") {
+      if (map) q.set("zoom", String(Math.round(map.getZoom())));
+      q.set("include_display_time", "true");
+      if (engineName === "baidu") { q.set("grid", "true"); q.set("baidu_candidates", "true"); }
+      else if (isTimeOrder()) q.set("include_capture", "true");
+    }
     var query = q.toString(); return API + path + (query ? "?" + query : "");
   }
   function extent() { bbox = engineName === "baidu" && engine && engine.directBounds ? (engine.directBounds() || bounds()) : bounds(); return bbox; }
@@ -313,11 +319,13 @@
     node.__mapPhotoHover = { asset_id: assetId, coordinates: [longitude, latitude] };
   }
   function syncOrderControls() {
-    $("map-order-default").setAttribute("aria-pressed", String(orderMode === "asset_id_desc"));
-    $("map-order-capture").setAttribute("aria-pressed", String(orderMode === "capture_time_desc"));
+    var latest = orderMode === "capture_time_desc", button = $("map-order-toggle");
+    button.textContent = latest ? "最新" : "最早";
+    button.setAttribute("aria-label", latest ? "当前按最新排序，点击切换为最早" : "当前按最早排序，点击切换为最新");
+    button.setAttribute("aria-pressed", String(!latest));
   }
   function setOrderMode(value) {
-    orderGeneration++; orderMode = value === "capture_time_desc" ? value : "asset_id_desc";
+    orderGeneration++; orderMode = value === "capture_time_asc" ? value : "capture_time_desc";
     syncOrderControls(); refresh();
   }
   function saveMapReturnSnapshot() {
@@ -342,7 +350,7 @@
     addPhotoHoverData(tile, a.asset_id, a.longitude, a.latitude);
     tile.className = "tile"; tile.dataset.assetId = String(a.asset_id);
     img.loading = "lazy"; img.decoding = "async"; img.src = a.thumbnail || ("/api/v1/assets/" + encodeURIComponent(a.asset_id) + "/thumbnail"); img.alt = "照片 " + a.asset_id;
-    if (a.media_type === "video") { var badge = document.createElement("span"); badge.className = "video-badge"; badge.textContent = "▶ " + (a.duration_ms != null ? (Number(a.duration_ms) / 1000).toFixed(1) + " 秒" : "视频"); tile.appendChild(badge); }
+    if (a.media_type === "video") { var badge = document.createElement("span"), duration = Number(a.duration_ms); badge.className = "video-badge"; badge.textContent = "▶" + (a.duration_ms != null && Number.isFinite(duration) ? " " + (duration / 1000).toFixed(1) + " 秒" : ""); badge.setAttribute("aria-label", a.duration_ms != null && Number.isFinite(duration) ? "视频，时长 " + (duration / 1000).toFixed(1) + " 秒" : "视频"); tile.appendChild(badge); }
     if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && a.media_type !== "video") window.AIPhotoInfo.liveBadge(a.asset_id, tile);
     imageButton.type = "button"; imageButton.className = "map-photo-open"; imageButton.setAttribute("aria-label", "打开媒体 " + a.asset_id); imageButton.onclick = function () { openAsset(a.asset_id); }; imageButton.appendChild(img);
     tile.appendChild(imageButton);
@@ -431,6 +439,7 @@
     }
     (data.assets || []).forEach(function (a) {
       gridAssets.push({ asset_id: a.asset_id, longitude: a.longitude, latitude: a.latitude, thumbnail: a.thumbnail,
+        media_type: a.media_type, duration_ms: a.duration_ms,
         capture_time: a.capture_time && a.capture_time.taken_at ? { taken_at: a.capture_time.taken_at } : null,
         display_time: a.display_time || (a.capture_time && a.capture_time.taken_at) || "" });
     });
@@ -463,7 +472,7 @@
     }
     var q=params(b); q.set("limit",PAGE); if (next) q.set("cursor",next);
     if (selection) { q.set("cell_id",selection.id); q.set("grid_zoom",selection.zoom); }
-    if (orderMode === "capture_time_desc") q.set("order",orderMode);
+    q.set("order",orderMode);
     return req(API+"/assets?"+q.toString());
   }
   function requestCellPage(scope, next) {
@@ -477,7 +486,7 @@
   function fallbackGrid(id, b) {
     var target = b || null;
     var url = endpoint("/assets", target) + (target ? "&" : "?") + "limit=" + PAGE;
-    if (orderMode === "capture_time_desc") url += "&order=" + encodeURIComponent(orderMode);
+    url += "&order=" + encodeURIComponent(orderMode);
     req(url).then(function (x) {
       if (id !== sequence) return;
       version = x.member_version; baiduRevision = null;
@@ -492,9 +501,9 @@
   function requestClusterPage(state) {
     if (state.flight) return state.flight;
     var start=state.offset, q=params(bbox); q.set("limit","1");
-    if (orderMode === "capture_time_desc") q.set("order",orderMode);
+    q.set("order",orderMode);
     var flight=req(API+"/assets?"+q.toString()).then(function (snapshot) {
-      if (snapshot.member_version !== state.version || (orderMode === "capture_time_desc" &&
+      if (snapshot.member_version !== state.version || (isTimeOrder() &&
           (snapshot.catalog_filter_revision !== captureRevision || snapshot.time_rules_version !== captureRules))) {
         var error=new Error("stale cluster"); error.status=422; throw error;
       }
@@ -527,22 +536,20 @@
     function members() {
       if (!selectionCurrent()) return;
       var state={id:id,offset:0,total:Number(total),seq:seq,version:expected,loading:true,items:[]};
-      var checkParams=params(bbox); checkParams.set("limit","1"); if (orderMode === "capture_time_desc") checkParams.set("order",orderMode);
+      var checkParams=params(bbox); checkParams.set("limit","1"); checkParams.set("order",orderMode);
       var check=req(API+"/assets?"+checkParams.toString());
       Promise.all([activeEngine.clusterLeaves(id,state.total,0),check]).then(function (result) {
         if (!selectionCurrent()) return;
         var leaves=result[0], snapshot=result[1];
-        if (leaves.length !== state.total || snapshot.member_version !== expected || (orderMode === "capture_time_desc" && (snapshot.catalog_filter_revision !== captureRevision || snapshot.time_rules_version !== captureRules))) {
+        if (leaves.length !== state.total || snapshot.member_version !== expected || (isTimeOrder() && (snapshot.catalog_filter_revision !== captureRevision || snapshot.time_rules_version !== captureRules))) {
           $("notice").textContent="照片列表已变化，正在刷新。"; refresh(); return;
         }
-        state.items=leaves.map(function (f) { var p=f.properties || {}; return {asset_id:Number(p.asset_id),longitude:f.geometry.coordinates[0],latitude:f.geometry.coordinates[1],capture_sort:p.capture_sort == null ? null : Number(p.capture_sort),capture_time:p.capture_time ? {taken_at:p.capture_time} : null,display_time:p.display_time || p.capture_time || ""}; });
+        state.items=leaves.map(function (f) { var p=f.properties || {}; return {asset_id:Number(p.asset_id),longitude:f.geometry.coordinates[0],latitude:f.geometry.coordinates[1],capture_sort:p.capture_sort == null ? null : Number(p.capture_sort),created_sort:p.created_sort == null ? null : Number(p.created_sort),capture_time:p.capture_time ? {taken_at:p.capture_time} : null,display_time:p.display_time || p.capture_time || "",media_type:p.cover_video_asset_id != null ? "video" : "photo"}; });
         state.items.sort(function (a,b) {
-          if (orderMode === "capture_time_desc") {
-            if (a.capture_sort === null && b.capture_sort !== null) return 1;
-            if (a.capture_sort !== null && b.capture_sort === null) return -1;
-            if (a.capture_sort !== b.capture_sort) return b.capture_sort-a.capture_sort;
-          }
-          return b.asset_id-a.asset_id;
+          var ak=a.capture_sort == null ? a.created_sort : a.capture_sort, bk=b.capture_sort == null ? b.created_sort : b.capture_sort;
+          var direction=orderMode === "capture_time_asc" ? 1 : -1;
+          if (ak !== bk) return direction * (ak-bk);
+          return direction * (a.asset_id-b.asset_id);
         });
         clusterPaging=state; cellPaging=null; state.loading=false; loadClusterLeaves();
       }).catch(function () { if (selectionCurrent()) $("notice").textContent="聚合照片读取失败，请重新选择。"; });
@@ -551,13 +558,13 @@
   }
   function fetchSnapshot(id, b, attempt) {
     var assetUrl = endpoint("/assets", b) + (b ? "&" : "?") + "limit=" + PAGE;
-    if (orderMode === "capture_time_desc") assetUrl += "&order=" + encodeURIComponent(orderMode);
-    var canCheckSavedCursor = restoreState && orderMode === "capture_time_desc" && restoreState.order === "capture_time_desc" &&
+    assetUrl += "&order=" + encodeURIComponent(orderMode);
+    var canCheckSavedCursor = restoreState && isTimeOrder() && restoreState.order === orderMode &&
       restoreState.cursor && sameBounds(restoreState.bbox, b);
     var cursorCheck = Promise.resolve(true);
     if (canCheckSavedCursor) {
       var checkUrl = endpoint("/assets", b) + (b ? "&" : "?") + "limit=" + PAGE +
-        "&order=capture_time_desc&cursor=" + encodeURIComponent(restoreState.cursor);
+        "&order=" + encodeURIComponent(orderMode) + "&cursor=" + encodeURIComponent(restoreState.cursor);
       cursorCheck = req(checkUrl).then(function () { return true; }, function () { return false; });
     }
     return Promise.all([req(endpoint("/points", b)), req(assetUrl), cursorCheck]).then(function (result) {
@@ -571,7 +578,7 @@
         $("grid-title").textContent = "照片列表正在更新";
         return;
       }
-      if (orderMode === "capture_time_desc" && engineName === "maplibre" && points.mode === "photos" &&
+      if (isTimeOrder() && engineName === "maplibre" && points.mode === "photos" &&
           (points.catalog_filter_revision !== assets.catalog_filter_revision || points.time_rules_version !== assets.time_rules_version)) {
         if (attempt < 3) return fetchSnapshot(id,b,attempt+1);
         $("notice").textContent="拍摄时间正在更新，请稍后重试。"; return;
@@ -581,8 +588,8 @@
       features = points.features || []; cursor = assets.next_cursor;
       var restoreView = restoreState && restoreState.viewOnly && restoreState.version === version;
       var canRestore = (!b || b.coordinate_mode !== "baidu") && restoreState && restoreState.version === version &&
-        (restoreState.order || "asset_id_desc") === orderMode && sameBounds(restoreState.bbox, b);
-      if (canRestore && restoreState.order === "capture_time_desc") {
+        (restoreState.order || "capture_time_desc") === orderMode && sameBounds(restoreState.bbox, b);
+      if (canRestore && isTimeOrder()) {
         canRestore = cursorIsCurrent && (restoreState.cursor || sameCaptureAssets(restoreState.assets, assets.assets));
       }
       if (restoreView) {
@@ -611,8 +618,8 @@
       }
       title(points.total);
       if (b && b.coordinate_mode === "baidu") $("grid-title").textContent = "地图范围 · " + points.total + " 张照片";
-      if (orderMode === "capture_time_desc") {
-        $("grid-title").textContent = (b && b.coordinate_mode === "baidu" ? "地图范围" : "附近候选范围") + " · 按可信拍摄时间排序 · " + points.total + " 张照片";
+      if (isTimeOrder()) {
+        $("grid-title").textContent = (b && b.coordinate_mode === "baidu" ? "地图范围" : "附近候选范围") + " · 按拍摄时间排序（缺失时按加入时间）· " + points.total + " 张照片";
       }
       $("notice").textContent = points.total ? (engineName === "baidu" ? (b && b.coordinate_mode === "baidu" ? "" : (baiduFallbackReason || "当前显示视野附近的候选照片，边缘范围可能存在偏差。")) : "") :
         (summaryTotal > 0 ? "当前范围没有带位置的照片。" + (baiduFallbackReason ? " " + baiduFallbackReason : "") : "当前图库没有带位置的照片。");
@@ -856,7 +863,7 @@
           var sc=saved && Array.isArray(saved.center) ? saved.center.map(Number) : null;
           if (sc && sc.length === 2 && sc.every(isFinite) && sc[0]>=-180 && sc[0]<=180 && sc[1]>=-90 && sc[1]<=90 && isFinite(Number(saved.zoom)) && saved.zoom>=0 && saved.zoom<=19) {
             center=sc; zoom=Number(saved.zoom);
-            if (saved.version === s.member_version && saved.viewOnly && initialOrder === orderGeneration) { restoreState=saved; orderMode=saved.order === "capture_time_desc" ? saved.order : "asset_id_desc"; syncOrderControls(); }
+            if (saved.version === s.member_version && saved.viewOnly && initialOrder === orderGeneration) { restoreState=saved; orderMode=saved.order === "capture_time_asc" ? "capture_time_asc" : "capture_time_desc"; syncOrderControls(); }
           }
           function select(p) { if (p.asset_id && (!p.asset_count || Number(p.asset_count)===1)) openAsset(p.asset_id); else if (Array.isArray(p.cell_ids)) openCell(p.cell_ids,p.grid_zoom,p.asset_count); else if (p.cell_id) openCell(p.cell_id,p.grid_zoom,p.asset_count); }
           function ready() {
@@ -918,8 +925,7 @@
     window.addEventListener("resize", function () { scheduleGrid(); if (engineName === "baidu" && engine) schedule(); });
     probePageCapabilities();
     $("more").onclick = loadMore;
-    $("map-order-default").onclick = function () { setOrderMode("asset_id_desc"); };
-    $("map-order-capture").onclick = function () { setOrderMode("capture_time_desc"); };
+    $("map-order-toggle").onclick = function () { setOrderMode(orderMode === "capture_time_desc" ? "capture_time_asc" : "capture_time_desc"); };
     $("map-layer-controls").addEventListener("click", function (event) {
       var button = event.target.closest("button[data-layer]"); if (!button) return;
       var layer = button.dataset.layer;

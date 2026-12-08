@@ -4,7 +4,7 @@ class FakeImage { constructor() { this.naturalWidth=40; this.naturalHeight=30; i
 function PointLayer(opts) { this.opts=opts; this.setData=d=>{if(rejectSetData) throw new Error("SDK error"); this.data=d;this.draws=(this.draws||0)+1; this.lastIcons=deferIcons ? [] : d.features.map(f=>opts.icon(f.properties).id)}; this.clearData=()=>{this.data=null}; this.addEventListener=(n,f)=>{this.click=f}; layer=this; }
 let destroyed=0; function FakeMap() { this.addLayer=()=>{}; this.destroy=()=>destroyed++; }
 const ops=[];
-function context() { return {beginPath(){},arc(){},fill(){},stroke(){},fillText(t){ops.push(['text',t])},save(){},restore(){},roundRect(){},clip(){},drawImage(i){if(failDrawCount>0){failDrawCount--;throw new Error('draw failure')} ops.push(['image',i.url])},measureText(t){return {width:t.length*7}}}; }
+function context() { return {beginPath(){},arc(){},fill(){},stroke(){},fillText(t){ops.push(['text',t])},moveTo(){ops.push(['video-triangle'])},lineTo(){},closePath(){},save(){},restore(){},roundRect(){},clip(){},drawImage(i){if(failDrawCount>0){failDrawCount--;throw new Error('draw failure')} ops.push(['image',i.url])},measureText(t){return {width:t.length*7}}}; }
 const w={BMap:{Map:FakeMap,PointLayer},setTimeout:(f,ms)=>{assert.equal(ms,250);frames.push(f)},AISEARCH_BAIDU:{convertPoints:p=>{calls++;return Promise.resolve(p)}}};
 const c={window:w,Image:FakeImage,Map,Set,Number,Math,Promise,JSON,document:{createElement:()=>({getContext:context})}};
 vm.createContext(c); vm.runInContext(fs.readFileSync('src/photo_search/web/baidu-map-engine.js','utf8'),c);
@@ -12,7 +12,7 @@ const f=(id,count=1)=>({type:'Feature',geometry:{type:'Point',coordinates:[id,0]
 (async()=>{
  const e=w.AISEARCH_BAIDU_ENGINE.create('map',p=>selected=p);
  assert.equal(layer.opts.renderStage,'poi'); assert.deepStrictEqual(Array.from(layer.opts.iconSize),[40,40]);
- await e.setData({member_version:1,features:Array.from({length:60},(_,i)=>f(i+1,2))});
+ await e.setData({member_version:1,features:Array.from({length:60},(_,i)=>{const feature=f(i+1,2);if(i===0)feature.properties.cover_video_asset_id=1;return feature})});
  assert.equal(calls,1); assert.equal(images.length,4); assert.equal(layer.data.features.length,0);
  while(images.some(i=>i.onload)) { const i=images.find(x=>x.onload); i.onload(); }
  assert.equal(images.length,60); assert.equal(frames.length,1); frames.shift()(); assert.equal(calls,1); assert.equal(layer.draws,2);
@@ -21,6 +21,7 @@ const f=(id,count=1)=>({type:'Feature',geometry:{type:'Point',coordinates:[id,0]
  await e.setData({member_version:1,features:[f(1,2)]});
  assert.equal(layer.lastIcons[0],icon1.id); assert.equal(images.length,60);
  assert(ops.some(x=>x[0]==='text'&&x[1]==='2'));
+ assert(ops.some(x=>x[0]==='video-triangle'),'video marker icon is drawn over its cover without replacing the count');
  layer.click({value:{properties:layer.data.features[0].properties}}); assert.equal(selected.cell_id,'cell');
  await e.setData({member_version:2,features:[f(1,2),f(99)]}); assert.equal(images.length,62);
  assert.equal(layer.data.features.length,0);

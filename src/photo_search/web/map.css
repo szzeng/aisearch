@@ -132,12 +132,22 @@
 .map-grid-spacer[hidden] { display: none; }
 
 .tile {
+  position: relative;
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--panel);
   box-shadow: 0 2px 8px rgb(24 35 32 / 8%);
+}
+
+.tile > .video-badge {
+  position: absolute;
+  z-index: 1;
+  top: 0.45rem;
+  left: 0.45rem;
+  max-width: calc(100% - 0.9rem);
+  pointer-events: none;
 }
 
 .tile > .map-photo-open:hover { background: var(--tint); }

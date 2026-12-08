@@ -51,6 +51,14 @@
     }
     map.on("styleimagemissing", function (event) {
       var id=event && event.id, match=typeof id === "string" && /^map-count-([2-9][0-9]*|1[0-9]+)$/.exec(id);
+      if (id === "map-video-icon") {
+        var videoCanvas=document.createElement("canvas"), videoCtx=videoCanvas.getContext("2d");
+        videoCanvas.width=videoCanvas.height=20;
+        videoCtx.fillStyle="rgba(0,0,0,.78)"; videoCtx.beginPath(); videoCtx.roundRect(1,1,18,18,5); videoCtx.fill();
+        videoCtx.fillStyle="#fff"; videoCtx.beginPath(); videoCtx.moveTo(8,5); videoCtx.lineTo(8,15); videoCtx.lineTo(15,10); videoCtx.closePath(); videoCtx.fill();
+        try { map.addImage(id,videoCtx.getImageData(0,0,20,20)); } catch (_) {}
+        return;
+      }
       if (!match || badges.has(id) || badges.size >= 1000) return;
       var c=document.createElement("canvas"), ctx=c.getContext("2d"); c.width=Math.max(20,match[1].length*8+10); c.height=20;
       ctx.fillStyle="#2463eb"; ctx.beginPath(); ctx.roundRect(0,0,c.width,20,9); ctx.fill();
@@ -59,7 +67,7 @@
       try { map.addImage(id,ctx.getImageData(0,0,c.width,20)); badges.add(id); } catch (_) {}
     });
     function removeSource() {
-      ["photo-count", "photo-image", "photo-circle"].forEach(function (id) { if (map.getLayer(id)) map.removeLayer(id); });
+      ["photo-count", "photo-video", "photo-image", "photo-circle"].forEach(function (id) { if (map.getLayer(id)) map.removeLayer(id); });
       if (map.getSource("photos")) map.removeSource("photos");
     }
     function setData(data) {
@@ -74,11 +82,15 @@
       if (source) source.setData(data);
       else {
         map.addSource("photos", {type:"geojson", data:data, cluster:cluster, maxzoom:20, clusterRadius:40, clusterMaxZoom:19,
-          clusterProperties:{cover_asset_id:["min",["get","cover_asset_id"]]}});
+          clusterProperties:{cover_asset_id:["min",["get","cover_asset_id"]],
+            cover_video_asset_id:["min",["coalesce",["get","cover_video_asset_id"],9007199254740991]]}});
         map.addLayer({id:"photo-circle",type:"circle",source:"photos",paint:{"circle-radius":20,"circle-color":"#2463eb","circle-stroke-color":"#fff","circle-stroke-width":2}});
         map.addLayer({id:"photo-image",type:"symbol",source:"photos",
           filter:["in",["to-string",["get","cover_asset_id"]],["literal",[]]],
           layout:{"icon-image":["concat","map-photo-",["to-string",["get","cover_asset_id"]]],"icon-allow-overlap":true,"icon-size":40/48}});
+        map.addLayer({id:"photo-video",type:"symbol",source:"photos",
+          filter:["==",["to-number",["get","cover_video_asset_id"]],["to-number",["get","cover_asset_id"]]],
+          layout:{"icon-image":"map-video-icon","icon-allow-overlap":true,"icon-ignore-placement":true,"icon-size":0.9,"icon-offset":[-15,15]}});
         map.addLayer({id:"photo-count",type:"symbol",source:"photos",
           filter:[">",["coalesce",["get","point_count"],["get","asset_count"],1],1],
           layout:{"icon-image":["concat","map-count-",["to-string",["coalesce",["get","point_count"],["get","asset_count"],1]]],
@@ -111,7 +123,7 @@
     });
     map.on("click", function (event) {
       if (!selectable || !map.getLayer("photo-circle")) return;
-      var hitLayers = ["photo-count", "photo-image", "photo-circle"].filter(function (id) { return Boolean(map.getLayer(id)); });
+      var hitLayers = ["photo-count", "photo-video", "photo-image", "photo-circle"].filter(function (id) { return Boolean(map.getLayer(id)); });
       var f = map.queryRenderedFeatures(event.point,{layers:hitLayers})[0]; if (!f) return;
       var p = f.properties || {};
       if (p.cluster) options.onCluster(p.cluster_id, f.geometry.coordinates, p.point_count);

@@ -1,3 +1,7 @@
+## 当前任务：P4-MAP-VIDEO-SORT-A（2026-12-08）
+
+**IMPLEMENTED / ACCEPTANCE PARTIAL**：地图列表视频角标/时长和最新/最早完整范围排序已实现；百度与 MapLibre 视频封面标记逻辑及聚合数量层已加入。定向 JUnit 49/49，Ruff、Node 语法、py_compile、diff-check 通过；隔离浏览器确认 25 项列表视频样式和排序切换。地图 SDK 实绘、移动/缩放及窄视口待有服务密钥时验；无数据库变化、无需重建。[任务卡](tasks/P4-MAP-VIDEO-SORT-A.md) · [报告](reports/P4-MAP-VIDEO-SORT-A.md)。未访问真实图库、未提交或推送。
+
 ## 地图相册拍摄时间下方留白（2026-12-08）
 
 **IMPLEMENTED / 用户目视验收待完成**：地图卡片时间行高度从 3.4rem 收紧为 2.4rem，垂直内边距同步收紧，固定网格行高仍保留。用户要求自行验收，本次未运行测试或浏览器检查。[任务卡](tasks/P4-MAP-TIME-SPACING-UX-A.md) · [报告](reports/P4-MAP-TIME-SPACING-UX-A.md)。

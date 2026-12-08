@@ -143,6 +143,11 @@ def test_video_gps_is_available_to_map_and_geo_detail(api_env):
         assert page.status_code == 200, page.text
         assert page.json()["total"] == 1
         assert page.json()["assets"][0]["asset_id"] == row["asset_id"]
+        assert page.json()["assets"][0]["media_type"] == "video"
+        assert page.json()["assets"][0]["duration_ms"] is None
+        points = await client.get("/api/v1/map/points", params={"include_capture": "true"})
+        assert points.status_code == 200, points.text
+        assert points.json()["features"][0]["properties"]["cover_video_asset_id"] == row["asset_id"]
         ordered = await client.get("/api/v1/map/assets", params={"limit": 5, "order": "capture_time_desc"})
         assert ordered.status_code == 200, ordered.text
         assert ordered.json()["assets"][0]["capture_time"]["time_source"] == "VIDEO_CONTAINER"

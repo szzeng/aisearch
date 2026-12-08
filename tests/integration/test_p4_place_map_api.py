@@ -193,6 +193,7 @@ def test_map_capture_time_order_pages_the_complete_viewport_and_binds_revisions(
         "ORDER BY a.asset_id DESC LIMIT 3"
     )]
     with catalog.write() as conn:
+        conn.execute("UPDATE assets SET created_at=1")
         for asset_id, sort_key in zip(ids, (100, 300, 200), strict=True):
             conn.execute(
                 "INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) "
@@ -229,6 +230,21 @@ def test_map_capture_time_order_pages_the_complete_viewport_and_binds_revisions(
         assert second.status_code == 200, second.text
         assert second.json()["assets"][0]["asset_id"] == ids[0]
         assert second.json()["assets"][1]["capture_time"] is None
+        earliest = await client.get("/api/v1/map/assets", params={"limit": 8, "order": "capture_time_asc"})
+        assert earliest.status_code == 200, earliest.text
+        earliest_pages = list(earliest.json()["assets"])
+        earliest_cursor = earliest.json()["next_cursor"]
+        while earliest_cursor:
+            earliest_next = await client.get("/api/v1/map/assets", params={
+                "limit": 8, "order": "capture_time_asc", "cursor": earliest_cursor,
+            })
+            assert earliest_next.status_code == 200, earliest_next.text
+            earliest_pages.extend(earliest_next.json()["assets"])
+            earliest_cursor = earliest_next.json()["next_cursor"]
+        assert len(earliest_pages) == earliest.json()["total"]
+        effective_keys = [row["capture_time"]["taken_at_sort"] if row["capture_time"] else 1 for row in earliest_pages]
+        assert effective_keys == sorted(effective_keys)
+        assert [row["capture_time"]["taken_at_sort"] for row in earliest_pages[-3:]] == [100, 200, 300]
         with catalog.write() as conn:
             conn.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
         stale = await client.get("/api/v1/map/assets", params={
@@ -306,6 +322,7 @@ def test_cell_capture_order_is_stable_across_page_and_rejects_stale_cursor(api_e
     _seed_map(api_env, 60)
     catalog = api_env.service.catalog
     with catalog.write() as conn:
+        conn.execute("UPDATE assets SET created_at=1")
         rows = conn.execute("SELECT asset_id FROM asset_geo_facts WHERE longitude > 100 AND status='VALID' ORDER BY asset_id").fetchall()
         for index, row in enumerate(rows):
             conn.execute("INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) VALUES(?,?,'EXIF_ORIGINAL','MEDIUM')", (row[0], index * 100))
@@ -320,7 +337,7 @@ def test_cell_capture_order_is_stable_across_page_and_rejects_stale_cursor(api_e
         second = (await client.get("/api/v1/map/assets", params={**query, "cursor": first["next_cursor"]})).json()
         all_rows = first["assets"] + second["assets"]
         assert len({row["asset_id"] for row in all_rows}) == first["total"]
-        keys = [row["capture_time"]["taken_at_sort"] if row["capture_time"] is not None else -1 for row in all_rows]
+        keys = [row["capture_time"]["taken_at_sort"] if row["capture_time"] is not None else 1 for row in all_rows]
         assert keys == sorted(keys, reverse=True)
         with catalog.write() as conn:
             conn.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
