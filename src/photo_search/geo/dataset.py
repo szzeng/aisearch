@@ -92,7 +92,7 @@ PLACE_LEGACY_MAX_FLOOR = 16
 # 0045 adds derived Baidu coordinates without changing place-package contracts.
 # 0046 adds video facts without changing the place package format.
 # 0047 adds unrelated Live Photo facts; the place package contract is unchanged.
-PLACE_COMPAT_REVIEWED_THROUGH = 47
+PLACE_COMPAT_REVIEWED_THROUGH = 48
 
 #: Earth radius used by the deterministic haversine distance, in metres.
 EARTH_RADIUS_M = 6371008.8

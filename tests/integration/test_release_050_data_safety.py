@@ -91,7 +91,11 @@ def test_schema43_backup_restore_preserves_human_facts_vectors_and_originals(
     # Start from a real schema 41 database and scan only synthetic source photos.
     monkeypatch.setattr(schema, "SUPPORTED_SCHEMA_VERSION", 41)
     monkeypatch.setattr(schema, "MIGRATIONS_DIR", migrations_upto(tmp_path, 41))
-    library = build_library(tmp_path, ("release one.jpg", "release two.jpg"))
+    # Emulate the pre-48 scanner while constructing the historical catalog.
+    from photo_search.ingestion import scanner
+    with monkeypatch.context() as old_scanner:
+        old_scanner.setattr(scanner, "_record_creation_time", lambda *args: None)
+        library = build_library(tmp_path, ("release one.jpg", "release two.jpg"))
     data_root = library.data_root
     source_paths = sorted(library.root.glob("*.jpg"))
     source_hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in source_paths}
@@ -104,11 +108,11 @@ def test_schema43_backup_restore_preserves_human_facts_vectors_and_originals(
     monkeypatch.undo()
     migration = migrate_database(data_root=data_root)
     assert migration.previous_version == 41
-    assert migration.schema_version == 47
-    assert migration.applied == (42, 43, 44, 45, 46, 47)
+    assert migration.schema_version == 48
+    assert migration.applied == (42, 43, 44, 45, 46, 47, 48)
 
     with Catalog.open(data_root=data_root) as catalog:
-        assert catalog.schema_version == 47
+        assert catalog.schema_version == 48
         spec = embedding_spec()
         scheduler = configured_scheduler(catalog, [spec])
         index_vector(
@@ -195,14 +199,14 @@ def test_schema43_backup_restore_preserves_human_facts_vectors_and_originals(
     assert rejected.value.code == "BACKUP_SCHEMA_MISMATCH"
     assert list(mismatch_target.iterdir()) == []
     assert not list(tmp_path.glob(".mismatch-restore-root.restore-staging-*"))
-    assert int(json.loads((bundle / MANIFEST_NAME).read_text(encoding="utf-8"))["schema_version"]) == 47
+    assert int(json.loads((bundle / MANIFEST_NAME).read_text(encoding="utf-8"))["schema_version"]) == 48
 
     restored_root = tmp_path / "empty-restore-root"
     restored_root.mkdir()
     restored = restore_backup(bundle=bundle, data_root=restored_root)
-    assert restored["status"] == "ok" and restored["schema_version"] == 47
+    assert restored["status"] == "ok" and restored["schema_version"] == 48
     with Catalog.open(data_root=restored_root) as catalog:
-        assert catalog.schema_version == 47
+        assert catalog.schema_version == 48
         assert _human_facts(catalog, asset_id) == facts_before
         assert _vector_facts(catalog, asset_id) == vector_before
         query_after = search_assets(

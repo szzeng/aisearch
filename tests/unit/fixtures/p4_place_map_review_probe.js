@@ -14,7 +14,7 @@ function setup(fetchImpl) {
     BMap:{Point:function(lng,lat){this.lng=lng;this.lat=lat}},BMAP_NORMAL_MAP:1,BMAP_SATELLITE_MAP:2,BMAP_HYBRID_MAP:3,
     sessionStorage:{getItem(){return null},setItem(){}},location:{search:'',href:''},setTimeout(){return 1},clearTimeout(){},setInterval(){return 1},clearInterval(){},
     fetch(url,options){calls.push(url);return fetchImpl(url,options)}};
-  vm.createContext(context);
+  context.AbortController = AbortController; vm.createContext(context);
   let src=fs.readFileSync('src/photo_search/web/map.js','utf8');
   src=src.replace('  if (document.readyState === "loading")',`  renderGrid=function(){}; clearPhotoHover=function(){};
   globalThis.review={refresh,schedule,loadSettingsUi,fallback,loadMore,selectCluster,requestFocusAsset,applyFocusIntent,openAsset,
@@ -29,7 +29,7 @@ function setup(fetchImpl) {
 const flush=async()=>{for(let i=0;i<8;i++)await new Promise(setImmediate)};
 const response=x=>({ok:true,json:async()=>x});
 const points=v=>({mode:'photos',member_version:v,total:v,features:[]});
-const assets=v=>({member_version:v,total:v,assets:[],next_cursor:null});
+const assets=v=>({member_version:v,total:v,assets:[],next_cursor:null,catalog_filter_revision:null,time_rules_version:null});
 (async()=>{
  const result={};
  const mixed=setup(url=>Promise.resolve(response(url.includes('/points')?points(1):assets(2))));mixed.context.review.refresh();await flush();

@@ -790,7 +790,8 @@ def test_the_persons_page_reports_application_and_catalog_versions() -> None:
     shell, script, _ = _persons_documents()
 
     assert 'id="app-meta"' in shell
-    assert 'api("/capabilities").then((body) =>' in script
+    assert 'api("/capabilities/page").then((body) =>' in script
+    assert "window.AIPhotoTime.showCachedVersion()" in script
     assert "window.AIPhotoTime.versionLabel(body)" in script
     assert "只读受控访问" not in script
     assert "本机人物整理" not in script
@@ -1407,4 +1408,24 @@ ui.setup((path, options) => {
         cwd=Path(__file__).resolve().parents[2],
         capture_output=True, text=True, encoding="utf-8", timeout=10,
     )
+    assert result.returncode == 0, result.stderr
+
+
+def test_sidebar_version_cache_is_shared_across_page_loads_and_fails_safely() -> None:
+    import subprocess
+    helper = Path(__file__).resolve().parents[2] / "src/photo_search/web/media-time.js"
+    script = r"""
+const vm=require('node:vm'), fs=require('node:fs'), assert=require('node:assert/strict');
+const data=new Map(), storage={getItem:k=>data.get(k)||null,setItem:(k,v)=>data.set(k,v)};
+const source=fs.readFileSync(process.argv[1],'utf8');
+function page(store) { const meta={textContent:'读取版本…'}; const context={window:{sessionStorage:store},document:{cookie:'ps_csrf=first-session',readyState:'complete',getElementById:()=>meta}}; vm.runInNewContext(source,context); return {context,meta}; }
+const first=page(storage); assert.equal(first.context.window.AIPhotoTime.showCachedVersion(),'');
+first.context.window.AIPhotoTime.versionLabel({app_version:'0.8.0',schema_version:48});
+const second=page(storage); assert.equal(second.meta.textContent,'v0.8.0\n图库格式 V48');
+second.context.window.AIPhotoTime.versionLabel({app_version:'0.8.1',schema_version:48});
+assert.equal(page(storage).meta.textContent,'v0.8.1\n图库格式 V48');
+const different=page(storage); different.context.document.cookie='ps_csrf=second-session'; assert.equal(different.context.window.AIPhotoTime.showCachedVersion(),'');
+const blocked=page({getItem(){throw Error()},setItem(){throw Error()}}); assert.equal(blocked.context.window.AIPhotoTime.showCachedVersion(),'');
+"""
+    result = subprocess.run(["node", "-e", script, str(helper)], capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr

@@ -130,10 +130,8 @@
   }
   function loadAppMeta() {
     const appMeta = document.getElementById("app-meta");
-    if (!appMeta) return;
-    api("/capabilities").then((body) => {
-      const schema = body.schema_version === null || body.schema_version === undefined
-        ? "尚未初始化" : "v" + body.schema_version;
+    if (!appMeta || window.AIPhotoTime.showCachedVersion()) return;
+    api("/capabilities/page").then((body) => {
       appMeta.textContent = window.AIPhotoTime.versionLabel(body);
     }).catch(() => { appMeta.textContent = ""; });
   }

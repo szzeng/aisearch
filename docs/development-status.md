@@ -1,3 +1,7 @@
+## 当前任务：P4-MAP-READ-PERF-GUARD-A（2026-12-09）
+
+**IMPLEMENTED / USER VALIDATION PENDING**：独立复核的初始化、深链与离线副本问题及返回页面恢复竞态已修；侧栏版本按标签页和认证会话复用，定向测试通过。Schema 48 扫描记录创建时间，地图批量读取并支持视野请求与数据库查询取消；地名包兼容至 48。定向测试与失败复测详见[报告](reports/P4-MAP-READ-PERF-GUARD-A.md)和[任务卡](tasks/P4-MAP-READ-PERF-GUARD-A.md)。用户接受 Terra High 独立复核，自行浏览器验收；未访问真实图库、未跑全仓。
+
 ## 当前任务：P4-MAP-LOCATION-COUNT-POSITION-A（2026-12-08）
 
 **IMPLEMENTED / USER VALIDATION PENDING**：位置照片计数显示在地图上方左侧，地图设置按钮与其同一行并靠右紧凑显示；画布填充剩余桌面高度，窄屏高度规则保留。代码已随剩余地图页面改动提交并推送；按用户要求未做本轮浏览器验收或测试，留待用户自验。[任务卡](tasks/P4-MAP-LOCATION-COUNT-POSITION-A.md) · [报告](reports/P4-MAP-LOCATION-COUNT-POSITION-A.md)。

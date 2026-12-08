@@ -227,3 +227,13 @@ def test_unchanged_composite_package_activates_and_reloads_at_schema21(tmp_path)
         )[0]["display_name"] == "Tokyo"
         assert content.cn_admin.resolve(36.65, 117.0)["district"] == "relation/3"
     assert snapshot(package) == original
+
+
+def test_legacy_package_is_accepted_at_schema48_and_rejected_at_49(tmp_path):
+    package = tmp_path / "schema48-package"
+    build_package(package, compatible=(5, 18))
+    original = snapshot(package)
+    dataset.load_content(package, supported_schema_version=48)
+    assert snapshot(package) == original
+    with pytest.raises(CatalogError):
+        dataset.load_content(package, supported_schema_version=49)

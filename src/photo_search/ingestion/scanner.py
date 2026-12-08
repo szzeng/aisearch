@@ -172,6 +172,7 @@ class FileObservation:
     size: int
     mtime_ns: int
     path_key: str
+    created_ns: int | None = None
 
 
 @dataclass(frozen=True)
@@ -310,13 +311,30 @@ def observe_file(relative_path: str, absolute_path: Path) -> FileObservation:
         info = os.stat(absolute_path)
     except OSError as error:
         raise _wrap_os_error(error, target=absolute_path, directory=False) from error
+    created_ns = getattr(info, "st_birthtime_ns", None)
+    if created_ns is None and os.name == "nt":
+        created_ns = getattr(info, "st_ctime_ns", None)
     return FileObservation(
         relative_path=relative_path,
         absolute_path=absolute_path,
         size=int(info.st_size),
         mtime_ns=int(info.st_mtime_ns),
         path_key=path_key(relative_path),
+        created_ns=created_ns,
     )
+
+
+def _record_creation_time(connection: Any, location_id: int | None, created_ns: int | None) -> None:
+    if location_id is None:
+        return
+    if created_ns is None:
+        connection.execute("DELETE FROM file_location_creation_times WHERE location_id=?", (location_id,))
+    else:
+        connection.execute(
+            "INSERT INTO file_location_creation_times(location_id,created_ns) VALUES (?,?) "
+            "ON CONFLICT(location_id) DO UPDATE SET created_ns=excluded.created_ns",
+            (location_id, int(created_ns)),
+        )
 
 
 def iter_observations(root: Path) -> Iterator[FileObservation]:
@@ -839,6 +857,7 @@ class _ScanRun:
                         mtime_ns=observation.mtime_ns,
                         now_ms=now_ms,
                     )
+                    _record_creation_time(connection, observed.location_id, observation.created_ns)
                     self._note_observation(observed)
                 self._write_progress(
                     connection,
@@ -1094,6 +1113,7 @@ class _ScanRun:
                     now_ms=now_ms,
                 )
                 if bound:
+                    _record_creation_time(connection, location_id, confirmed.created_ns)
                     asset_row = connection.execute(
                         "SELECT asset_id FROM assets WHERE sha256 = ?", (digest,)
                     ).fetchone()

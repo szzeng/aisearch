@@ -81,7 +81,7 @@ const context = {
   globalThis: null
 };
 context.globalThis = context;
-vm.createContext(context);
+context.AbortController = AbortController; vm.createContext(context);
 let source = fs.readFileSync('src/photo_search/web/map.js', 'utf8');
 source = source.slice(0, source.lastIndexOf('})();')) +
   ';globalThis.hoverReview={bindPhotoHover,drawGrid,loadClusterLeaves,clearPhotoHover,openAsset,fallback,setMap(m){map=m;},state(){return {mouseHoverOwner,focusHoverOwner,hoverMarker,hoverMarkerElement,keyboardFocusMode};},setClusterPaging(value){clusterPaging=value;},setSequence(id,v){sequence=id;version=v;}};' + source.slice(source.lastIndexOf('})();'));

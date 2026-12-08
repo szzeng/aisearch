@@ -540,3 +540,88 @@ def test_baidu_combined_cells_keep_members_and_cursor_versions(api_env):
         assert (await client.post("/api/v1/map/assets/cells", headers=headers,
                 json={**thousand_body, "grid_zoom": 10, "cell_ids": thousand})).status_code == 200
     api_env.scenario(scenario)
+
+
+def test_map_disconnect_interrupts_worker_and_other_reads_continue(api_env, monkeypatch):
+    import asyncio
+    import threading
+
+    from photo_search.api import catalog_reads, map_api
+
+    catalog = api_env.service.catalog
+    started = threading.Event()
+    disconnect = asyncio.Event()
+    class Request:
+        async def receive(self):
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
+    def long_query(db):
+        with db.read_snapshot() as conn:
+            started.set()
+            return conn.execute("WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT sum(x) FROM n").fetchone()[0]
+    monkeypatch.setattr(map_api, "_read", lambda request: catalog)
+    async def run():
+        task = asyncio.create_task(map_api._disconnectable_read(Request(), long_query))
+        assert await asyncio.to_thread(started.wait, 5)
+        disconnect.set()
+        response = await asyncio.wait_for(task, 5)
+        assert response.status_code == 499
+        workers = catalog_reads._workers(catalog)
+        for _ in range(200):
+            if not workers.foreground_busy():
+                break
+            await asyncio.sleep(.01)
+        assert not workers.foreground_busy()
+        result = await asyncio.wait_for(catalog_reads.run_catalog_read(catalog, lambda db: db.read_one("SELECT 1 AS n")["n"]), 5)
+        assert result == 1
+    asyncio.run(run())
+
+
+def test_map_page_and_points_batch_time_without_filesystem(api_env, monkeypatch):
+    from photo_search.api import map_api
+    from photo_search.taken_time import read as time_read
+
+    _seed_map(api_env, count=52)
+    catalog = api_env.service.catalog
+    with catalog.write() as conn:
+        conn.execute("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (time_contract.RULES_VERSION_KEY, str(time_contract.RULES_VERSION)))
+        conn.execute("DELETE FROM file_location_creation_times")
+    statements = []
+    catalog.connection.set_trace_callback(statements.append)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unexpected per-item query or filesystem access")
+    with monkeypatch.context() as patch:
+        patch.setattr(time_read, "asset_view", forbidden)
+        patch.setattr(os, "stat", forbidden)
+        try:
+            page = map_api._map_assets(catalog, limit=48, order="capture_time_desc")
+            points = map_api._map_points(catalog, include_display_time=True)
+        finally:
+            catalog.connection.set_trace_callback(None)
+    assert len(page["assets"]) == 48
+    assert all("display_time" not in item for item in page["assets"])
+    assert all("display_time" not in item["properties"] for item in points["features"])
+    assert sum("JOIN file_location_creation_times" in sql for sql in statements) == 2
+    assert not any("FROM asset_media_time_facts WHERE asset_id =" in sql for sql in statements)
+
+
+def test_creation_time_uses_only_online_present_locations(api_env):
+    from photo_search.api.map_api import _creation_times
+
+    _seed_map(api_env, count=15)
+    catalog = api_env.service.catalog
+    with catalog.write() as conn:
+        first = conn.execute("SELECT location_id,asset_id,source_id FROM file_locations ORDER BY location_id LIMIT 1").fetchone()
+        conn.execute("INSERT INTO file_location_creation_times(location_id,created_ns) VALUES (?,?) ON CONFLICT(location_id) DO UPDATE SET created_ns=excluded.created_ns", (first[0], 1000000000000000000))
+        conn.execute("UPDATE source_roots SET status='OFFLINE' WHERE source_id=?", (first[2],))
+        conn.execute("INSERT INTO source_roots(display_name,root_path,volume_hint,status) VALUES('copy','synthetic-copy','C:','ONLINE')")
+        source = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(?,?,?, ?,1,1,'PRESENT')", (source, 'copy.jpg', 'copy.jpg', first[1]))
+        location = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute("INSERT INTO file_location_creation_times VALUES(?,?)", (location, 1100000000000000000))
+    with catalog.read_snapshot() as conn:
+        assert _creation_times(conn, [first[1]])[first[1]] == datetime.fromtimestamp(1100000000).isoformat(timespec='seconds')
+    with catalog.write() as conn:
+        conn.execute("UPDATE file_locations SET availability='MISSING' WHERE location_id=?", (location,))
+    with catalog.read_snapshot() as conn:
+        assert _creation_times(conn, [first[1]]) == {}

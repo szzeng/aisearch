@@ -90,7 +90,7 @@ from photo_search.catalog.errors import SCHEMA_INCONSISTENT, CatalogError
 # 0045 isolates unverified Baidu coordinate candidates from authoritative GPS.
 # 0046 adds independent video facts and read-only combined media views.
 # 0047 adds location-scoped derived Live Photo facts.
-SUPPORTED_SCHEMA_VERSION = 47
+SUPPORTED_SCHEMA_VERSION = 48
 SCHEMA_VERSION_KEY = "schema_version"
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

@@ -678,3 +678,26 @@ def test_scan_paused_worker_keeps_lease_and_resumes(library):
     assert not errors
     assert result[0].job_id == initial['job_id']
     assert result[0].scan_id == int(initial['subject_id'])
+
+
+def test_fast_refresh_backfills_creation_without_hashing(library, monkeypatch):
+    from photo_search.ingestion import scanner
+
+    full(library)
+    with library.catalog.write() as conn:
+        conn.execute("DELETE FROM file_location_creation_times")
+    original = scanner.observe_file
+    def observe(relative, absolute):
+        from dataclasses import replace
+        return replace(original(relative, absolute), created_ns=1234567890000000000)
+    monkeypatch.setattr(scanner, "observe_file", observe)
+    monkeypatch.setattr(scanner, "sha256_file", lambda *args, **kwargs: pytest.fail("unexpected hash"))
+    outcome = scan(library)
+    assert outcome["hash_targets"] == 0
+    assert library.catalog.read_one("SELECT count(*) AS n FROM file_location_creation_times WHERE created_ns=1234567890000000000")["n"] == 3
+    def unknown(relative, absolute):
+        from dataclasses import replace
+        return replace(original(relative, absolute), created_ns=None)
+    monkeypatch.setattr(scanner, "observe_file", unknown)
+    scan(library)
+    assert library.catalog.read_one("SELECT count(*) AS n FROM file_location_creation_times")["n"] == 0

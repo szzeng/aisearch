@@ -85,6 +85,7 @@ CORE_TABLES = {
     # P4-PERSON-INBOX-HIDE-A: visibility is independent for each detected face.
     "face_inbox_hidden",
     "file_locations",
+    "file_location_creation_times",
     # P4-PLACE-MAP-A materialized membership revision (0017).
     "map_member_revision",
     # P4-PLACE-CN validated admin identities, package rows, and source links (0018).
@@ -1029,7 +1030,7 @@ def test_photo_smart_policy_migration_preserves_legacy_rule_exclusions_and_cache
     _create_historical_catalog(db_path, 42)
     _seed_legacy_smart_cache(db_path)
     migrated = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert migrated.previous_version == 42 and migrated.applied == (43, 44, 45, 46, 47)
+    assert migrated.previous_version == 42 and migrated.applied == (43, 44, 45, 46, 47, 48)
     connection = open_readonly(db_path)
     try:
         cache = connection.execute(
@@ -1094,7 +1095,7 @@ def test_retention_scope_0044_upgrade_and_failure_rollback(tmp_path: Path, monke
         assert failure.value.code == MIGRATION_FAILED
         assert inspect_database(db_path) == 43
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 43 and upgraded.applied == (44, 45, 46, 47)
+    assert upgraded.previous_version == 43 and upgraded.applied == (44, 45, 46, 47, 48)
     connection = open_readonly(db_path)
     try:
         assert connection.execute("SELECT cleanup_scope FROM library_retention_runs WHERE run_id='old-run'").fetchone()[0] == "MISSING"
@@ -1198,7 +1199,7 @@ def test_baidu_0045_upgrade_and_failure_rollback(tmp_path: Path, monkeypatch: py
         finally:
             old.close()
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 44 and upgraded.applied == (45, 46, 47)
+    assert upgraded.previous_version == 44 and upgraded.applied == (45, 46, 47, 48)
     connection = open_readonly(db_path)
     try:
         assert connection.execute("SELECT COUNT(*) FROM photo_smart_exclusions WHERE smart_id=1").fetchone()[0] == 1
@@ -1229,7 +1230,7 @@ def test_video_0046_upgrade_and_failure_rollback(tmp_path: Path, monkeypatch: py
         finally:
             old.close()
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 45 and upgraded.applied == (46, 47)
+    assert upgraded.previous_version == 45 and upgraded.applied == (46, 47, 48)
     connection = open_readonly(db_path)
     try:
         assert connection.execute("SELECT COUNT(*) FROM photo_smart_exclusions WHERE smart_id=1").fetchone()[0] == 1
@@ -1264,10 +1265,43 @@ def test_live_photo_0047_failure_rolls_back_and_preserves_favorite(
     finally:
         old.close()
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 46 and upgraded.applied == (47,)
+    assert upgraded.previous_version == 46 and upgraded.applied == (47, 48)
     new = open_readonly(db_path)
     try:
         assert new.execute('SELECT count(*) FROM asset_favorites WHERE asset_id=1').fetchone()[0] == 1
         assert list(new.execute('PRAGMA foreign_key_check')) == []
     finally:
         new.close()
+
+
+def test_creation_times_0048_upgrade_and_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = _db_path(tmp_path)
+    _create_historical_catalog(db_path, 47)
+    conn = connect_rw(db_path)
+    conn.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(1,?,1,1,'ACTIVE')", ('a' * 64,))
+    conn.execute("INSERT INTO asset_favorites(asset_id,added_at_ms) VALUES(1,1)")
+    conn.close()
+    broken = tmp_path / "migrations-0048-broken"
+    shutil.copytree(schema.MIGRATIONS_DIR, broken)
+    migration = broken / "0048_file_location_creation_times.sql"
+    migration.write_text(migration.read_text(encoding="utf-8") + "\nSELECT injected_failure;\n", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, "MIGRATIONS_DIR", broken)
+        with pytest.raises(CatalogError) as failure:
+            migrate_database(db_path, data_root=_data_root(tmp_path))
+        assert failure.value.code == MIGRATION_FAILED
+        assert inspect_database(db_path) == 47
+    conn = open_readonly(db_path)
+    try:
+        assert "file_location_creation_times" not in schema.business_tables(conn)
+        assert conn.execute("SELECT count(*) FROM asset_favorites WHERE asset_id=1").fetchone()[0] == 1
+    finally:
+        conn.close()
+    result = migrate_database(db_path, data_root=_data_root(tmp_path))
+    assert result.previous_version == 47 and result.applied == (48,)
+    conn = open_readonly(db_path)
+    try:
+        assert conn.execute("SELECT count(*) FROM asset_favorites WHERE asset_id=1").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM file_location_creation_times").fetchone()[0] == 0
+    finally:
+        conn.close()

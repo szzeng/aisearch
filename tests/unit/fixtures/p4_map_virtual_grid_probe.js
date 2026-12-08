@@ -83,7 +83,7 @@ const context = {
   globalThis: null
 };
 context.globalThis = context;
-vm.createContext(context);
+context.AbortController = AbortController; vm.createContext(context);
 let source = fs.readFileSync('src/photo_search/web/map.js', 'utf8');
 source = source.slice(0, source.lastIndexOf('})();')) +
   ';globalThis.hoverReview={drawGrid,renderGrid,moveGridFocus,state(){return {gridAssets,gridNodes};}};' + source.slice(source.lastIndexOf('})();'));

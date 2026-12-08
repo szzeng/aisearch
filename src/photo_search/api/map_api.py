@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import math
 from collections.abc import Iterable
 from datetime import datetime
-from os import name as OS_NAME
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from photo_search.api.catalog_reads import map_count_cache, run_catalog_read
-from photo_search.api.errors import ApiError
-from photo_search.api.files import resolve_observed_location_row
 from photo_search.api.routes import _read_bounded_body, service_of
 from photo_search.taken_time import contract as time_contract
 from photo_search.taken_time import read as time_read
@@ -34,40 +32,43 @@ def _display_time_value(taken_at_sort: Any, time_source: Any, file_creation_time
     return file_creation_time
 
 
-def _file_creation_time_by_asset(conn: Any, asset_ids: list[int]) -> dict[int, str]:
-    """Read creation times from safely resolved positions with one bounded catalog query."""
+def _creation_times(conn: Any, asset_ids: list[int]) -> dict[int, str]:
     if not asset_ids:
         return {}
     rows = conn.execute(
-        "SELECT l.location_id,l.source_id,l.relative_path,l.path_key,l.size,l.mtime_ns,"
-        "l.availability,s.root_path,s.status AS source_status,l.asset_id "
-        "FROM file_locations l JOIN source_roots s ON s.source_id=l.source_id "
-        "WHERE l.asset_id IN (SELECT value FROM json_each(?)) "
-        "ORDER BY l.asset_id,CASE l.availability WHEN 'PRESENT' THEN 0 ELSE 1 END,l.location_id",
-        (json.dumps(asset_ids, separators=(",", ":")),),
+        "SELECT l.asset_id,t.created_ns FROM file_locations l "
+        "JOIN file_location_creation_times t ON t.location_id=l.location_id "
+        "JOIN source_roots s ON s.source_id=l.source_id "
+        "WHERE s.status='ONLINE' AND l.availability='PRESENT' AND l.asset_id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY l.asset_id,l.location_id", (json.dumps(asset_ids),),
     )
-    locations: dict[int, list[Any]] = {}
-    for row in rows:
-        if str(row["availability"]) == "PRESENT":
-            locations.setdefault(int(row["asset_id"]), []).append(row)
     result: dict[int, str] = {}
-    for asset_id in asset_ids:
-        for row in locations.get(int(asset_id), []):
+    for asset_id, created_ns in rows:
+        if int(asset_id) not in result:
             try:
-                location = resolve_observed_location_row(row)
-                info = location.absolute_path.stat()
-                created_ns = getattr(info, "st_birthtime_ns", None)
-                if created_ns is None and OS_NAME == "nt":
-                    created_ns = getattr(info, "st_ctime_ns", None)
-                if created_ns is None:
-                    continue
-                result[int(asset_id)] = datetime.fromtimestamp(
-                    int(created_ns) / 1_000_000_000
-                ).isoformat(timespec="seconds")
-                break
-            except (ApiError, OSError, OverflowError, ValueError):
-                continue
+                result[int(asset_id)] = datetime.fromtimestamp(int(created_ns) / 1_000_000_000).isoformat(timespec="seconds")
+            except (OSError, OverflowError, ValueError):
+                pass
     return result
+
+
+async def _disconnectable_read(request: Request, query: Any, **kwargs: Any) -> Any:
+    async def wait_for_disconnect() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    work = asyncio.create_task(run_catalog_read(_read(request), query, **kwargs))
+    disconnected = asyncio.create_task(wait_for_disconnect())
+    try:
+        await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        if work.done():
+            return work.result()
+        disconnected.result()
+        return Response(status_code=499)
+    finally:
+        disconnected.cancel()
+        work.cancel()
+        await asyncio.gather(disconnected, work, return_exceptions=True)
 
 
 def _video_asset_sql(asset_alias: str = "a") -> str:
@@ -563,7 +564,7 @@ def _asset_id_page(conn: Any, *, source: str, where: str, args: list[Any],
 
 @router.get("/summary")
 async def map_summary(request: Request) -> dict[str, Any]:
-    return await run_catalog_read(_read(request), _map_summary)
+    return await _disconnectable_read(request, _map_summary)
 
 
 def _map_summary(db: Any) -> dict[str, Any]:
@@ -614,8 +615,8 @@ async def map_assets(
     order: str = "asset_id_desc",
     coordinate_mode: str = "wgs84",
 ) -> dict[str, Any]:
-    return await run_catalog_read(
-        _read(request), _map_assets, west=west, south=south, east=east, north=north,
+    return await _disconnectable_read(
+        request, _map_assets, west=west, south=south, east=east, north=north,
         limit=limit, cursor=cursor, asset_id=asset_id, cell_id=cell_id,
         grid_zoom=grid_zoom, order=order, coordinate_mode=coordinate_mode,
     )
@@ -654,7 +655,7 @@ async def map_assets_cells(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail="invalid coordinate version")
     if body.get("coordinate_mode", "wgs84") == "baidu" and derived is None:
         raise HTTPException(status_code=422, detail="coordinate version required")
-    return await run_catalog_read(_read(request), _map_assets, cell_ids=cells,
+    return await _disconnectable_read(request, _map_assets, cell_ids=cells,
                                   expected_version=expected, expected_derived_revision=derived, **body)
 
 
@@ -794,18 +795,19 @@ def _map_assets(
         videos = {}
         video_assets: set[int] = set()
         display_times: dict[int, str] = {}
+        capture_times: dict[int, Any] = {}
         if page_ids:
             marks = ",".join("?" for _ in page_ids)
             trusted_time = time_read.rules_version_matches(conn)
             time_join = " LEFT JOIN asset_media_time_facts m USING(asset_id)" if trusted_time else ""
-            time_projection = ",m.taken_at_sort,m.time_source" if trusted_time else ",NULL,NULL"
+            time_projection = ",m.taken_at_sort,m.time_source,m.time_confidence,m.timezone_offset,m.camera" if trusted_time else ",NULL,NULL,NULL,NULL,NULL"
             media_rows = conn.execute(
                 "SELECT a.asset_id,v.asset_id,v.duration_ms" + time_projection + ", "
                 f"CASE WHEN {_video_asset_sql()} THEN 1 ELSE 0 END AS is_video "
                 "FROM assets a "
                 "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256" + time_join +
                 f"WHERE a.asset_id IN ({marks}) GROUP BY a.asset_id,v.asset_id,v.duration_ms"
-                + (",m.taken_at_sort,m.time_source" if trusted_time else ""), page_ids,
+                + (",m.taken_at_sort,m.time_source,m.time_confidence,m.timezone_offset,m.camera" if trusted_time else ""), page_ids,
             )
             needs_creation_time: list[int] = []
             for row in media_rows:
@@ -814,12 +816,16 @@ def _map_assets(
                     videos[asset_id_value] = row[2]
                 if bool(row[-1]):
                     video_assets.add(asset_id_value)
+                if row[4] is not None:
+                    sort_key = None if row[3] is None else int(row[3])
+                    source = str(row[4])
+                    capture_times[asset_id_value] = {"taken_at": None if sort_key is None else time_contract.normalize_bound(sort_key), "taken_at_sort": sort_key, "time_source": source, "time_confidence": str(row[5]), "timezone_offset_minutes": None if row[6] is None else int(row[6]), "label": time_contract.label_for(source), "camera": None if row[7] is None else str(row[7])}
                 display_time = _display_time_value(row[3], row[4], None)
                 if display_time:
                     display_times[asset_id_value] = display_time
                 else:
                     needs_creation_time.append(asset_id_value)
-            display_times.update(_file_creation_time_by_asset(conn, needs_creation_time))
+            display_times.update(_creation_times(conn, needs_creation_time))
         assets = [
             {
                 "asset_id": int(r[0]),
@@ -832,7 +838,7 @@ def _map_assets(
                 **({"display_time": display_times[int(r[0])]} if int(r[0]) in display_times else {}),
                 **(
                     {"time_order": order,
-                     "capture_time": time_read.asset_view(conn, int(r[0]))}
+                     "capture_time": capture_times.get(int(r[0]))}
                     if order in {"capture_time_desc", "capture_time_asc"} else {}
                 ),
             }
@@ -879,8 +885,8 @@ async def map_points(
     baidu_candidates: bool = False,
     coordinate_mode: str = "wgs84",
 ) -> dict[str, Any]:
-    return await run_catalog_read(
-        _read(request), _map_points, west=west, south=south, east=east, north=north, zoom=zoom, grid=grid, include_capture=include_capture, include_display_time=include_display_time, baidu_candidates=baidu_candidates, coordinate_mode=coordinate_mode,
+    return await _disconnectable_read(
+        request, _map_points, west=west, south=south, east=east, north=north, zoom=zoom, grid=grid, include_capture=include_capture, include_display_time=include_display_time, baidu_candidates=baidu_candidates, coordinate_mode=coordinate_mode,
     )
 
 
@@ -930,7 +936,7 @@ def _map_points(
                     int(row[0]) for row in rows
                     if _display_time_value(row[sort_index], row[sort_index + 1], None) is None
                 ]
-                file_creation_times = _file_creation_time_by_asset(conn, needs_creation_time)
+                file_creation_times = _creation_times(conn, needs_creation_time)
                 for row in rows:
                     asset_id_value = int(row[0])
                     display_time = _display_time_value(
