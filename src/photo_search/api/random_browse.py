@@ -106,13 +106,15 @@ def _random_source_windows(catalog: Any, source_id: int, rng: Any) -> list[int]:
 
 def sample_asset_ids(
     catalog: Any, *, source_id: int | None, count: int, recent_ids: Iterable[Any] = (),
-    rng: Any | None = None,
+    rng: Any | None = None, media_type: str = "all",
 ) -> dict[str, Any]:
     """Read a bounded candidate pool, avoid recent IDs when possible, and shuffle once."""
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_BATCH_SIZE:
         raise ApiError(RANDOM_SAMPLE_INVALID, "随机数量必须在 1 到 1000 之间", status=422)
     if source_id is not None and (isinstance(source_id, bool) or int(source_id) < 1):
         raise ApiError(RANDOM_SAMPLE_INVALID, "图库范围参数无效", status=422)
+    if media_type not in ("all", "photo", "video"):
+        raise ApiError(RANDOM_SAMPLE_INVALID, "媒体类型参数无效", status=422)
     recent = validate_ids(recent_ids, limit=MAX_RECENT_IDS)
     rng = rng or random.SystemRandom()
     with catalog.read_snapshot():
@@ -129,7 +131,7 @@ def sample_asset_ids(
         qualified: list[int] = []
         for offset in range(0, len(unique), MAX_BATCH_SIZE):
             qualified.extend(eligible_random_ids(
-                catalog, unique[offset:offset + MAX_BATCH_SIZE], source_id=source_id,
+                catalog, unique[offset:offset + MAX_BATCH_SIZE], source_id=source_id, media_type=media_type,
             ))
         unique = qualified
         rng.shuffle(unique)

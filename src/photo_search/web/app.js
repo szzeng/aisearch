@@ -2533,6 +2533,7 @@
     }
     var saved = {
       sourceId: random.sourceId,
+      mediaType: document.getElementById("browse-media-type").value,
       batchSize: random.batchSize,
       batchIds: random.batchIds.slice(0, 1000),
       recentIds: random.recentIds.slice(0, 1200),
@@ -2561,6 +2562,7 @@
 
   function restoreRandomSnapshot(saved) {
     if (!saved || !Array.isArray(saved.batchIds) || !Array.isArray(saved.recentIds)) return false;
+    if ((saved.mediaType || "all") !== document.getElementById("browse-media-type").value) return false;
     var random = state.browse.random;
     random.sourceId = String(saved.sourceId || "");
     random.batchSize = Math.max(1, Math.min(1000, Number(saved.batchSize) || 300));
@@ -2657,6 +2659,7 @@
     return request("/photo-random-sample", { method: "POST", body: {
       source_id: random.sourceId ? Number(random.sourceId) : null,
       count: requestedCount,
+      media_type: document.getElementById("browse-media-type").value,
       recent_ids: random.recentIds.slice(0, 1200),
     } }).then(function (result) {
       if (version !== random.requestVersion || state.browse.mode !== "random") return false;
@@ -2796,6 +2799,7 @@
       method: "POST", body: {
         source_id: random.sourceId ? Number(random.sourceId) : null,
         count: requestedCount,
+        media_type: document.getElementById("browse-media-type").value,
         recent_ids: random.recentIds.slice(0, 1200),
       },
     });
@@ -2943,6 +2947,7 @@
     var scope = state.browse.sourceId
       ? { kind: "source", source_id: Number(state.browse.sourceId) }
       : { kind: "all" };
+    scope.media_type = document.getElementById("browse-media-type").value;
     if (!state.browse.timelineMount) {
       state.browse.timelineMount = window.PhotoTimeline.mount({
         host: els.browseTimeline,
@@ -3413,7 +3418,6 @@
     state.browse.order = String(snapshot.order || "time_desc");
     state.browse.captureFrom = String(snapshot.captureFrom || "");
     state.browse.captureTo = String(snapshot.captureTo || "");
-    if (snapshot.random) restoreRandomSnapshot(snapshot.random);
     state.browse.mode = snapshot.mode === "timeline" ? "timeline" : (snapshot.mode === "random" ? "random" : "list");
     state.browse.timelineReturnAnchor = String(snapshot.timelineReturnAnchor || "");
     state.browse.returnScrollY = Math.max(0, Number(snapshot.scrollY) || 0);
@@ -3434,6 +3438,7 @@
     ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name, index) {
       var control = document.getElementById("browse-" + name); if (control && snapshot.mediaFilters) control.value = snapshot.mediaFilters[index] || (name === "duration-min" || name === "duration-max" ? "" : "all");
     });
+    if (snapshot.random) restoreRandomSnapshot(snapshot.random);
     try { window.sessionStorage.removeItem(BROWSE_RETURN_KEY); } catch (_error) {}
     return true;
   }
@@ -6189,7 +6194,26 @@
       state.browse.order = els.browseOrder.value;
       loadBrowse(true);
     });
-    ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name) {
+    document.getElementById("browse-media-type").addEventListener("change", function () {
+      if (this.value === "photo") {
+        ["video-codec", "resolution"].forEach(function (name) { document.getElementById("browse-" + name).value = "all"; });
+        ["duration-min", "duration-max"].forEach(function (name) { document.getElementById("browse-" + name).value = ""; });
+      }
+      state.browse.returnPending = false;
+      state.browse.timelineReturnAnchor = "";
+      state.browse.returnAssetId = "";
+      state.browse.loaded = false;
+      resetRandomForSource();
+      if (state.browse.timelineMount) {
+        state.browse.timelineMount.dispose();
+        state.browse.timelineMount = null;
+        state.browse.timelineScope = "";
+      }
+      if (state.browse.mode === "timeline") showBrowseMode("timeline");
+      else if (state.browse.mode === "random") startRandomBatch(false);
+      else loadBrowse(true);
+    });
+    ["video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name) {
       var control = document.getElementById("browse-" + name);
       if (control) control.addEventListener("change", function () { loadBrowse(true); });
     });

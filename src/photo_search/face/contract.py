@@ -43,6 +43,16 @@ CONTRACT_VERSION = "p2-contracts.v1"
 
 FACE_PROCESSOR_ID = "face-model@1"
 FACE_TASK_TYPE = "image_face"
+FACE_VIDEO_TASK_TYPE = "video_poster_face_v1"
+FACE_VIDEO_ARTIFACT_REVISION = "face-document.video-poster-1.v1"
+
+
+def video_face_task_type(poster_time_ms: int) -> str:
+    return f"{FACE_VIDEO_TASK_TYPE}_{int(poster_time_ms)}"
+
+
+def video_face_artifact_revision(poster_time_ms: int) -> str:
+    return f"{FACE_VIDEO_ARTIFACT_REVISION}:{int(poster_time_ms)}"
 FACE_SPEC_REVISION = "face-buffalo-l-scrfd-arcface-v2"
 FACE_DETECTOR_ID = "scrfd-det-10g@1"
 FACE_ARTIFACT_REVISION = "face-document.v2"

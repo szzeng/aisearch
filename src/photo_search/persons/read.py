@@ -20,7 +20,7 @@ from typing import Any
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.catalog.errors import FACE_MAPPING_NOT_FOUND, CatalogError
-from photo_search.catalog.video import photo_asset_sql
+from photo_search.catalog.video import media_asset_sql
 from photo_search.persons import mapping as mapping_module
 from photo_search.persons import operations as operation_module
 from photo_search.persons.contracts import ENTITY_TYPE_FACE_CONTROL
@@ -240,7 +240,7 @@ def person_page(
         "JOIN faces AS f ON f.face_id=l.face_id "
         "JOIN assets AS a ON a.asset_id=f.asset_id "
         "WHERE l.person_id=p.person_id AND a.state='ACTIVE' AND "
-        + photo_asset_sql(asset_alias="a")[0] + " AND "
+        + media_asset_sql(asset_alias="a")[0] + " AND "
         + MEMBER_PREDICATE + ")",
     ]
     parameters: list[Any] = [0 if after is None else int(after)]

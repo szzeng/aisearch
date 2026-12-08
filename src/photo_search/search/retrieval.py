@@ -33,7 +33,7 @@ from photo_search.catalog.errors import (
     CatalogError,
 )
 from photo_search.catalog.image_policy import image_location_sql
-from photo_search.catalog.video import media_asset_sql, media_filter_sql, photo_asset_sql
+from photo_search.catalog.video import media_asset_sql, media_filter_sql
 from photo_search.indexing.store import LanceVectorIndex
 from photo_search.media.video import POSTER_PROCESSOR_ID
 from photo_search.persons.collection_sql import collection_condition
@@ -369,8 +369,7 @@ def scope_condition(
         parameters.append(int(scope.source_id))
     # A removed source leaves valid catalog history but can no longer contribute
     # a search hit. Registered missing positions retain their availability filters.
-    policy = photo_asset_sql if scope.person_ids or scope.collection_id is not None else media_asset_sql
-    photo_sql, photo_parameters = policy(
+    photo_sql, photo_parameters = media_asset_sql(
         source_id=scope.source_id, asset_alias=alias,
         require_location=True,
     )

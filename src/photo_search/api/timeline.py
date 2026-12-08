@@ -18,7 +18,11 @@ from typing import Any
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.catalog.errors import CATALOG_FILTER_REVISION_STALE
-from photo_search.catalog.video import is_supported_video_path, media_asset_sql, photo_asset_sql
+from photo_search.catalog.video import (
+    is_supported_video_path,
+    media_asset_sql,
+    media_filter_sql,
+)
 from photo_search.persons.collection_sql import collection_condition
 from photo_search.persons.identity import resolve_canonical_person_id
 from photo_search.places import revision
@@ -59,7 +63,7 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
            photo_collection_id: int | None = None, photo_collection_instance: str | None = None,
            photo_collection_revision: int | None = None,
            place_kind: str | None = None, place_key: str | None = None,
-           data_root: Any = None, member_joined: bool = False) -> tuple[str, list[Any], dict[str, Any]]:
+           data_root: Any = None, member_joined: bool = False, media_type: str = "all") -> tuple[str, list[Any], dict[str, Any]]:
     if kind not in SCOPES:
         if kind == "place":
             raise ApiError("TIMELINE_SCOPE_DEFERRED", "地点时间轴由 P4-UI-PLACES-E 提供", status=501)
@@ -85,13 +89,16 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
     if kind != "place" and (place_kind is not None or place_key is not None):
         raise _fail("place_kind and place_key are only valid for place scope", field="place_key")
 
-    policy = photo_asset_sql if kind in ("person", "collection") else media_asset_sql
-    photo_sql, photo_params = policy(
+    photo_sql, photo_params = media_asset_sql(
         source_id=int(source_id) if kind == "source" else None
     )
-    clauses = ["a.state = 'ACTIVE'", photo_sql]
-    params: list[Any] = list(photo_params)
-    binding: dict[str, Any] = {"kind": kind, "source_id": None, "person_id": None,
+    try:
+        media_sql, media_params = media_filter_sql(media_type=media_type)
+    except ValueError as error:
+        raise _fail("unsupported media type", field="media_type") from error
+    clauses = ["a.state = 'ACTIVE'", photo_sql, media_sql]
+    params: list[Any] = [*photo_params, *media_params]
+    binding: dict[str, Any] = {"kind": kind, "media_type": media_type, "source_id": None, "person_id": None,
                                "collection_id": None, "collection_instance": None,
                                "collection_revision": None,
                                "photo_collection_id": None, "photo_collection_instance": None,
@@ -470,7 +477,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                   year: int | None = None, month: int | None = None,
                   seek_year: int | None = None, seek_month: int | None = None,
                   cursor: str | None = None, anchor: str | None = None,
-                  before_cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
+                  before_cursor: str | None = None, limit: int | None = None,
+                  media_type: str = "all") -> dict[str, Any]:
     """Return one read-snapshot page with date projections and a scope-bound continuation."""
     _validate(time_basis, group_by, bucket, year, month)
     if time_basis == "capture" and bucket == "all" and year is not None:
@@ -480,7 +488,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         where, params, scope = _scope(catalog, kind, source_id, person_id, collection_id,
                                       photo_collection_id, photo_collection_instance, photo_collection_revision,
                                       place_kind, place_key, data_root,
-                                      member_joined=kind == "photo_collection")
+                                      member_joined=kind == "photo_collection", media_type=media_type)
         revision_value = revision.read_filter_revision(connection)
         cursor_revision = (place_timeline.cursor_revision(revision_value, scope["place_revisions"])
                            if kind == "place" else revision_value)
@@ -582,7 +590,8 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
                      photo_collection_revision: int | None = None,
                      place_kind: str | None = None, place_key: str | None = None,
                      data_root: Any = None,
-                     time_basis: str = "capture", year: int | None = None) -> dict[str, Any]:
+                     time_basis: str = "capture", year: int | None = None,
+                     media_type: str = "all") -> dict[str, Any]:
     """Exact scoped date facets and mutually exclusive capture-time readiness counts."""
     if time_basis not in BASES:
         raise _fail("time_basis must be capture or library", field="time_basis")
@@ -591,7 +600,7 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
     with catalog.read_snapshot() as connection:
         base, params, scope = _scope(catalog, kind, source_id, person_id, collection_id,
                                      photo_collection_id, photo_collection_instance, photo_collection_revision,
-                                     place_kind, place_key, data_root)
+                                     place_kind, place_key, data_root, media_type=media_type)
         revision_value = revision.read_filter_revision(connection)
         rules = time_read.rules_version(connection)
         rules_match = rules == time_contract.RULES_VERSION

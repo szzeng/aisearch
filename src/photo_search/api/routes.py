@@ -1971,6 +1971,9 @@ async def sample_random_photos(
     source_id = payload.get("source_id")
     if source_id is not None and (isinstance(source_id, bool) or not str(source_id).isdigit() or int(source_id) < 1):
         raise ApiError(random_browse.RANDOM_SAMPLE_INVALID, "图库范围参数无效", status=422)
+    media_type = payload.get("media_type", "all")
+    if media_type not in ("all", "photo", "video"):
+        raise ApiError(random_browse.RANDOM_SAMPLE_INVALID, "媒体类型参数无效", status=422)
     count = payload.get("count", 300)
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= random_browse.MAX_BATCH_SIZE:
         raise ApiError(random_browse.RANDOM_SAMPLE_INVALID, "随机数量必须在 1 到 1000 之间", status=422)
@@ -1981,6 +1984,7 @@ async def sample_random_photos(
     return await run_catalog_read(
         service.catalog, random_browse.sample_asset_ids,
         source_id=None if source_id is None else int(source_id), count=count, recent_ids=recent_ids,
+        media_type=media_type,
     )
 
 
@@ -2015,6 +2019,7 @@ async def list_timeline_assets(
     photo_collection_revision: int | None = Query(default=None, ge=1),
     place_kind: Literal["city", "province", "district", "country"] | None = None,
     place_key: str | None = Query(default=None, min_length=1, max_length=256),
+    media_type: Literal["all", "photo", "video"] = "all",
     time_basis: Literal["capture", "library"] = "capture",
     group_by: Literal["day", "month", "year"] = "day",
     bucket: Literal["all", "capture", "unknown", "pending"] = "all",
@@ -2040,6 +2045,7 @@ async def list_timeline_assets(
         place_kind=place_kind,
         place_key=place_key,
         data_root=service.data_root,
+        media_type=media_type,
         time_basis=time_basis,
         group_by=group_by,
         bucket=bucket,
@@ -2066,6 +2072,7 @@ async def get_timeline_periods(
     photo_collection_revision: int | None = Query(default=None, ge=1),
     place_kind: Literal["city", "province", "district", "country"] | None = None,
     place_key: str | None = Query(default=None, min_length=1, max_length=256),
+    media_type: Literal["all", "photo", "video"] = "all",
     time_basis: Literal["capture", "library"] = "capture",
     year: int | None = Query(default=None, ge=1, le=9999),
 ) -> dict[str, Any]:
@@ -2082,6 +2089,7 @@ async def get_timeline_periods(
         place_kind=place_kind,
         place_key=place_key,
         data_root=service.data_root,
+        media_type=media_type,
         time_basis=time_basis,
         year=year,
     )
@@ -3648,31 +3656,41 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
     path = cache.face_crop_path(key=key)
     etag = f'"{FACE_CROP_PROCESSOR_ID}:{key}"'
     headers = {"ETag": etag, "Cache-Control": ARTIFACT_CACHE_CONTROL}
-    if not cache.is_published(path):
-        # 1. the source must still be a registered position that passes every boundary check
-        location = resolve_present_location(catalog, asset_id)
-        # 2. the frozen preview is published first, exactly like ``/assets/{id}/preview``
-        preview = _ensure_preview(service, asset_id, sha256)
-        # 3. the crop is rendered off the event loop, then published atomically
-        # JPEG draft decoding can make the recorded face frame smaller than the
-        # original header. The immutable detection document tells us which frame
-        # its box actually uses, without rewriting faces or running recognition.
-        artifact = catalog.read_one(
-            "SELECT * FROM artifacts WHERE artifact_id = ?", (str(row["artifact_id"]),)
+    from photo_search.catalog.video import is_video_asset
+    from photo_search.media.video_processing import POSTER_SPEC
+
+    video = is_video_asset(catalog.connection, asset_id)
+    source_size = None
+    preview = None
+    if video:
+        poster_fact = catalog.read_one(
+            "SELECT poster_time_ms FROM asset_video_metadata WHERE asset_id=? AND input_revision=? "
+            "AND processor_id=? AND probe_status='READY' AND poster_time_ms IS NOT NULL",
+            (asset_id, sha256, POSTER_SPEC.processor_id),
         )
+        preview = cache.artifact_path(spec=POSTER_SPEC, sha256=sha256)
+        if poster_fact is None or not cache.is_published(preview):
+            raise ApiError("SOURCE_FILE_MISSING", "视频封面尚未就绪", status=404)
+        artifact = catalog.read_one("SELECT * FROM artifacts WHERE artifact_id = ?", (str(row["artifact_id"]),))
         source_size = await asyncio.to_thread(
-            recorded_face_frame,
-            catalog.data_root,
-            dict(row),
-            None if artifact is None else dict(artifact),
-            box=box,
-            sha256=sha256,
+            recorded_face_frame, catalog.data_root, dict(row),
+            None if artifact is None else dict(artifact), box=box, sha256=sha256,
+            poster_time_ms=int(poster_fact["poster_time_ms"]),
         )
         if source_size is None:
-            source_size = await asyncio.to_thread(probe_original_frame, location.absolute_path)
-        payload = await asyncio.to_thread(
-            render_crop, preview, box=box, source_size=source_size
-        )
+            raise ApiError("FACE_STATE_CONFLICT", "视频人脸坐标不可验证", status=409)
+    if not cache.is_published(path):
+        if not video:
+            location = resolve_present_location(catalog, asset_id)
+            preview = _ensure_preview(service, asset_id, sha256)
+            artifact = catalog.read_one("SELECT * FROM artifacts WHERE artifact_id = ?", (str(row["artifact_id"]),))
+            source_size = await asyncio.to_thread(
+                recorded_face_frame, catalog.data_root, dict(row),
+                None if artifact is None else dict(artifact), box=box, sha256=sha256,
+            )
+            if source_size is None:
+                source_size = await asyncio.to_thread(probe_original_frame, location.absolute_path)
+        payload = await asyncio.to_thread(render_crop, preview, box=box, source_size=source_size)
         cache.publish(path, payload)
     if _not_modified(request, etag):
         return Response(status_code=304, headers=headers)

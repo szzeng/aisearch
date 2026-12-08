@@ -1950,12 +1950,14 @@ def _enrichment_stages(
             stop_check=pause_aware_cancel,
         ),
         "face": lambda: _face_stage(
-            catalog, service.data_root, content, source_detail=face_profile == "source_detail",
+            catalog, service.data_root,
+            content | _video_face_backlog(catalog, scopes=scopes, limit=max(0, ENRICH_LIMIT - len(content))),
+            source_detail=face_profile == "source_detail",
             engine_cache=face_cache, source_ids=scopes,
             recover_cr2=mode == REFRESH_MODE_BUILD,
             cancel_check=cancel_check,
             resume_pending=mode != REFRESH_MODE_BUILD,
-            status=status,
+            status=status, pause_control=pause_control,
             **({"release_semantic_worker": encoder_release} if encoder_release is not None else {}),
         ),
         "ocr": lambda: _ocr_stage(
@@ -2597,7 +2599,160 @@ def _resolver_stage(
     return {"state": STAGE_OK, "targets": len(targets), "new_jobs": created, "steps": steps}
 
 
+def _video_face_backlog(catalog: Any, *, scopes: Sequence[int | None], limit: int) -> set[int]:
+    """Pick a bounded page of ready posters lacking a finished face task."""
+    from photo_search.face import contract as face_contract
+    from photo_search.media.video_processing import POSTER_SPEC
+
+    if limit <= 0:
+        return set()
+    source_ids = sorted({int(value) for value in scopes if value is not None})
+    source_sql = ""
+    scope_params: list[Any] = []
+    if None not in scopes:
+        if not source_ids:
+            return set()
+        source_sql = " AND l.source_id IN (" + ",".join("?" for _ in source_ids) + ")"
+        scope_params.extend(source_ids)
+    key = "video_face_retry_cursor:" + ("all" if None in scopes else ",".join(map(str, source_ids)))
+    saved = catalog.read_one("SELECT value FROM metadata WHERE key=?", (key,))
+    try:
+        cursor = max(0, int(saved["value"])) if saved else 0
+    except (TypeError, ValueError):
+        cursor = 0
+
+    def page(after: int) -> list[Any]:
+        return catalog.read_all(
+            "SELECT v.asset_id FROM asset_video_metadata v JOIN assets a "
+            "ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
+            "WHERE a.state='ACTIVE' AND v.processor_id=? AND v.probe_status='READY' "
+            "AND v.poster_time_ms IS NOT NULL AND v.asset_id>? AND (NOT EXISTS (SELECT 1 FROM jobs j "
+            "WHERE j.subject_type='asset' AND j.subject_id=CAST(a.asset_id AS TEXT) "
+            "AND j.input_revision=a.sha256 AND j.task_type=(? || '_' || CAST(v.poster_time_ms AS TEXT)) AND j.processor_id=? "
+            "AND (j.state IN ('SUCCEEDED','FAILED','CANCELLED') OR "
+            "(j.state='BLOCKED' AND COALESCE(j.last_error_code,'') NOT IN ('SOURCE_FILE_MISSING','ARTIFACT_MISSING')))) "
+            "OR (EXISTS (SELECT 1 FROM jobs done WHERE done.subject_type='asset' "
+            "AND done.subject_id=CAST(a.asset_id AS TEXT) AND done.input_revision=a.sha256 "
+            "AND done.processor_id='face-model@1' AND done.task_type='video_poster_face_v1_' || CAST(v.poster_time_ms AS TEXT) "
+            "AND done.state='SUCCEEDED') AND NOT EXISTS (SELECT 1 FROM metadata mf "
+            "WHERE mf.key='video_face_current:' || CAST(a.asset_id AS TEXT) "
+            "AND mf.value=a.sha256 || ':video-poster@1:' || CAST(v.poster_time_ms AS TEXT))) "
+            "OR EXISTS (SELECT 1 FROM face_association_queue fq WHERE fq.asset_id=a.asset_id)) "
+            "AND EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id "
+            "AND l.availability='PRESENT'" + source_sql + ") ORDER BY v.asset_id LIMIT ?",
+            (POSTER_SPEC.processor_id, after, face_contract.FACE_VIDEO_TASK_TYPE,
+             face_contract.FACE_PROCESSOR_ID, *scope_params, int(limit)),
+        )
+    rows = page(cursor)
+    if not rows and cursor:
+        rows = page(0)
+    if rows:
+        with catalog.write() as connection:
+            connection.execute(
+                "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, str(rows[-1]["asset_id"])),
+            )
+    return {int(row["asset_id"]) for row in rows}
+
+
 def _face_stage(
+    catalog: Any, data_root: Any, assets: set[int], *, source_detail: bool = True,
+    engine_cache: Any | None = None, source_ids: Sequence[int | None] = (None,),
+    recover_cr2: bool = False, cancel_check: Callable[[], bool] | None = None,
+    resume_pending: bool = False, status: RefreshStatus | None = None,
+    pause_control: Any | None = None, release_semantic_worker: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Process existing photo work, followed by ready video posters in the same bounded page."""
+    from photo_search.face import service as face_service
+    from photo_search.media.cache import MediaCache
+    from photo_search.media.video_processing import POSTER_SPEC
+
+    photo = _photo_face_stage(
+        catalog, data_root, assets, source_detail=source_detail, engine_cache=engine_cache,
+        source_ids=source_ids, recover_cr2=recover_cr2, cancel_check=cancel_check,
+        resume_pending=resume_pending, status=status, pause_control=pause_control,
+        release_semantic_worker=release_semantic_worker,
+    )
+    if photo.get("state") == STAGE_FAILED:
+        return photo
+    ids = sorted({int(value) for value in assets})[:ENRICH_LIMIT]
+    if resume_pending and len(ids) < ENRICH_LIMIT:
+        pending = _video_face_backlog(catalog, scopes=source_ids, limit=ENRICH_LIMIT - len(ids))
+        ids = sorted(set(ids) | pending)
+    if not ids:
+        return photo
+    cache = MediaCache.open(data_root)
+    candidates = []
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        marks = ",".join("?" for _ in batch)
+        rows = catalog.read_all(
+            "SELECT v.asset_id,v.input_revision FROM asset_video_metadata v JOIN assets a "
+            "ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
+            f"WHERE v.asset_id IN ({marks}) AND v.processor_id=? AND v.probe_status='READY' "
+            "AND v.poster_time_ms IS NOT NULL", (*batch, POSTER_SPEC.processor_id),
+        )
+        candidates.extend(int(row["asset_id"]) for row in rows if cache.is_published(
+            cache.artifact_path(spec=POSTER_SPEC, sha256=str(row["input_revision"]))))
+    if not candidates:
+        return photo
+    if cancel_check is not None and cancel_check():
+        return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": len(candidates), "steps": 0}
+    if photo.get("state") == STAGE_SKIPPED and photo.get("reason"):
+        return {**photo, "targets": int(photo.get("targets", 0)) + len(candidates)}
+    try:
+        if engine_cache is not None:
+            engine_cache.verified_weights(data_root)
+        else:
+            from photo_search.face import weights as face_weights
+            face_weights.resolve_and_verify(data_root)
+    except CatalogError as error:
+        return {"state": STAGE_SKIPPED, "reason": str(error.code),
+                "targets": int(photo.get("targets", 0)) + len(candidates), "steps": int(photo.get("steps", 0))}
+    steps = 0
+    while True:
+        if pause_control is not None and pause_control.requested():
+            if engine_cache is not None:
+                engine_cache.release_sessions()
+            pause_control.checkpoint()
+        def allowed() -> bool:
+            return not ((cancel_check is not None and cancel_check()) or
+                        (pause_control is not None and pause_control.requested()))
+        result = face_service.detect(
+            catalog, data_root=data_root, asset_ids=candidates, video_poster=True,
+            engine_cache=engine_cache, include_decisions=False, claim_check=allowed,
+            release_semantic_worker=release_semantic_worker,
+            progress_callback=lambda update: _set_activity(
+                status, phase="face", detail="processing_faces",
+                completed=steps + int(update.get("steps") or 0), total=len(candidates),
+                cycle="video-poster-face",
+            ),
+        )
+        steps += int(result["run"].get("steps", 0))
+        if cancel_check is not None and cancel_check():
+            return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": len(candidates), "steps": steps}
+        if pause_control is None or not pause_control.requested():
+            break
+    if result["run"].get("reason") in ("BACKGROUND_MODEL_SLOT_BUSY", "CANCELLED"):
+        return {"state": STAGE_FAILED, "reason": result["run"]["reason"], "targets": len(candidates), "steps": steps}
+    for start in range(0, len(candidates), 500):
+        batch = candidates[start:start + 500]
+        marks = ",".join("?" for _ in batch)
+        blocked = catalog.read_one(
+            "SELECT 1 FROM jobs j JOIN asset_video_metadata v ON CAST(j.subject_id AS INTEGER)=v.asset_id "
+            "AND j.input_revision=v.input_revision AND j.task_type='video_poster_face_v1_' || CAST(v.poster_time_ms AS TEXT) "
+            f"WHERE v.asset_id IN ({marks}) AND j.subject_type='asset' AND j.processor_id='face-model@1' "
+            "AND j.state='BLOCKED' AND j.last_error_code='ARTIFACT_MISSING' LIMIT 1", tuple(batch),
+        )
+        if blocked:
+            return {"state": STAGE_FAILED, "reason": "ARTIFACT_MISSING", "targets": len(candidates), "steps": steps}
+    return {"state": STAGE_OK, "targets": int(photo.get("targets", 0)) + len(candidates),
+            "queued": int(photo.get("queued", 0)) + int(result["enqueue"]["queued"]),
+            "steps": int(photo.get("steps", 0)) + steps,
+            "association": int(photo.get("association", 0)) + int(result.get("association", {}).get("processed", 0))}
+
+
+def _photo_face_stage(
     catalog: Any, data_root: Any, assets: set[int], *, source_detail: bool = True,
     engine_cache: Any | None = None, source_ids: Sequence[int | None] = (None,),
     recover_cr2: bool = False, cancel_check: Callable[[], bool] | None = None,

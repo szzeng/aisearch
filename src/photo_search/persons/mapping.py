@@ -713,7 +713,31 @@ def hold_face_ids(
         (int(asset_id), spec_revision, spec_revision),
     ).fetchall()
     held = {str(row["new_face_id"]) for row in rows}
-    from photo_search.face.contract import FACE_DETAIL_SPEC_REVISION
+    # A different video poster is a different image, even when both use the same
+    # embedding generation. Geometry cannot prove which old human decision applies.
+    # Keep all newly detected faces out of automatic grouping until the old human
+    # knowledge is resolved or the new face is handled manually.
+    from photo_search.face.contract import FACE_DETAIL_SPEC_REVISION, FACE_SPEC_REVISION
+    if spec_revision is None or str(spec_revision) == FACE_SPEC_REVISION:
+        from photo_search.face.processor import artifact_id_for, human_controlled_face_ids
+
+        video = connection.execute(
+            "SELECT a.sha256,v.poster_time_ms FROM assets a JOIN asset_video_metadata v "
+            "ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+            "WHERE a.asset_id=? AND v.processor_id='video-poster@1' "
+            "AND v.probe_status='READY' AND v.poster_time_ms IS NOT NULL", (int(asset_id),),
+        ).fetchone()
+        if video is not None:
+            current_artifact = artifact_id_for(str(video["sha256"])) + f":video-poster-1:{int(video['poster_time_ms'])}"
+            controlled = human_controlled_face_ids(connection, asset_id=int(asset_id))
+            if controlled:
+                old = connection.execute(
+                    "SELECT face_id FROM faces WHERE asset_id=? AND artifact_id<>?", (int(asset_id), current_artifact),
+                ).fetchall()
+                if any(str(row["face_id"]) in controlled for row in old):
+                    held.update(str(row["face_id"]) for row in connection.execute(
+                        "SELECT face_id FROM faces WHERE asset_id=? AND artifact_id=?", (int(asset_id), current_artifact),
+                    ) if str(row["face_id"]) not in controlled)
     if spec_revision is None or str(spec_revision) == FACE_DETAIL_SPEC_REVISION:
         held.update(unverified_detail_hold_face_ids(connection, asset_id=asset_id))
     return held

@@ -13,7 +13,7 @@ from typing import Any
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.api.queries import encode_capture_cursor, read_asset_page_in_snapshot
 from photo_search.catalog.errors import CATALOG_FILTER_REVISION_STALE
-from photo_search.catalog.video import photo_asset_sql
+from photo_search.catalog.video import media_asset_sql
 from photo_search.persons import albums
 from photo_search.persons.collection_sql import collection_condition
 from photo_search.persons.contracts import normalize_person_name
@@ -166,7 +166,7 @@ def _collection_photo_counts(connection: Any, collection_ids: list[int]) -> dict
     if not collection_ids:
         return {}
     placeholders = ", ".join("?" for _ in collection_ids)
-    photo_sql, photo_parameters = photo_asset_sql(asset_alias="a")
+    photo_sql, photo_parameters = media_asset_sql(asset_alias="a")
     ids = tuple(int(collection_id) for collection_id in collection_ids)
     # Bound the recursive seed before reading faces. Multiple stable anchors may
     # resolve to the same person after a merge, so visit that person's faces once.
@@ -402,7 +402,7 @@ def edit_face_members(
         ids = tuple(face_ids)
         placeholders = ",".join("?" for _ in ids)
         if action == "add":
-            photo_sql, photo_parameters = photo_asset_sql(asset_alias="a")
+            photo_sql, photo_parameters = media_asset_sql(asset_alias="a")
             rows = connection.execute(
                 "SELECT f.face_id, f.asset_id, f.input_revision FROM faces AS f "
                 "JOIN assets AS a ON a.asset_id=f.asset_id WHERE f.face_id IN (" + placeholders + ") "
@@ -582,7 +582,7 @@ def _people_page(
     ):
         raise ApiError(INVALID_CURSOR, "合集人物游标无效", status=409)
     continuation = ""
-    photo_sql, _photo_parameters = photo_asset_sql(asset_alias="f")
+    photo_sql, _photo_parameters = media_asset_sql(asset_alias="f")
     parameters: list[Any] = [int(collection_id)]
     if after is not None:
         continuation = (
@@ -703,7 +703,7 @@ def _photo_page(
     if inner is not None and not isinstance(inner, str):
         raise ApiError(INVALID_CURSOR, "合集照片游标无效", status=409)
     condition, condition_parameters = collection_condition(int(collection_id))
-    photo_sql, photo_parameters = photo_asset_sql()
+    photo_sql, photo_parameters = media_asset_sql()
     photo_count = int(
         catalog.read_one(
             f"SELECT COUNT(*) AS total FROM assets AS a WHERE {condition} AND {photo_sql}",
@@ -721,7 +721,7 @@ def _photo_page(
     page["next_cursor"] = None
     if page["has_more"]:
         last_id = int(page["assets"][-1]["asset_id"])
-        metadata = catalog.read_one("SELECT taken_at_sort FROM asset_metadata WHERE asset_id = ?", (last_id,))
+        metadata = catalog.read_one("SELECT taken_at_sort FROM asset_media_time_facts WHERE asset_id = ?", (last_id,))
         sort_key = None if metadata is None else metadata["taken_at_sort"]
         next_inner = encode_capture_cursor(int(sort_key is not None), int(sort_key or 0), last_id, page["catalog_filter_revision"])
         page["next_cursor"] = _encode(_PHOTOS_CURSOR_PREFIX, binding, next_inner)

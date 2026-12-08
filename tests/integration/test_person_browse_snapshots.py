@@ -174,3 +174,48 @@ def test_invalid_photo_cursor_releases_snapshot(browse_library, kind):
     assert not catalog.connection.in_transaction
     with catalog.write() as connection:
         assert connection.execute("SELECT 1").fetchone()[0] == 1
+
+
+def test_person_and_collection_include_video_and_page_by_media_time(browse_library):
+    harness, _, person, _, collection = browse_library
+    catalog = harness.catalog
+    video = harness.add_asset("clip.mp4")
+    video_face = harness.add_face(video)
+    harness.add_link(video_face, person)
+    solo = harness.add_person(name="视频人物")
+    only_video = harness.add_asset("solo.mp4")
+    harness.add_link(harness.add_face(only_video), solo)
+    with catalog.write() as db:
+        for asset in (video, only_video):
+            digest = db.execute("SELECT sha256 FROM assets WHERE asset_id=?", (asset,)).fetchone()[0]
+            db.execute(
+                "INSERT INTO asset_video_metadata(asset_id,input_revision,probe_status,"
+                "capture_time_sort,time_source,time_confidence,timezone_offset,geo_status,datum_status,"
+                "raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) "
+                "VALUES(?,?,'READY',?,'VIDEO_CONTAINER','HIGH',0,'ABSENT','ABSENT',? ,?,1,1000,'video-poster@1',1)",
+                (asset, digest, 20290101000000, 'a'*64, f'geo-{asset}'),
+            )
+    cache = MediaCache.open(harness.data_root)
+    people = albums.people_page(catalog, kind="all", q="", limit=100, cursor=None)["persons"]
+    assert next(p for p in people if p["person_id"] == solo)["asset_count"] == 1
+    first = albums.photo_page(catalog, cache, person_id=person, limit=1, cursor=None)
+    assert first["assets"][0]["asset_id"] == video
+    assert first["assets"][0]["media_type"] == "video"
+    second = albums.photo_page(catalog, cache, person_id=person, limit=1, cursor=first["next_cursor"])
+    assert second["assets"][0]["asset_id"] != video
+    args = dict(instance_token=collection["instance_token"], limit=1)
+    first = collections.photo_page(catalog, cache, collection["collection_id"], **args)
+    assert first["assets"][0]["asset_id"] == video
+    second = collections.photo_page(catalog, cache, collection["collection_id"], cursor=first["next_cursor"], **args)
+    assert second["assets"][0]["asset_id"] != video
+    from photo_search.api.timeline import timeline_page, timeline_periods
+    assert video in {item["asset_id"] for item in timeline_page(catalog, kind="person", person_id=person)["assets"]}
+    assert timeline_periods(catalog, kind="person", person_id=solo)["counts"]["effective_total"] == 1
+    from photo_search.catalog.errors import CatalogError
+    from photo_search.search.retrieval import SearchScope, scope_condition
+    condition, values = scope_condition(catalog.connection, SearchScope.build(person_ids=(solo,)))
+    matches = catalog.read_all(f"SELECT a.asset_id FROM assets a WHERE {condition}", tuple(values))
+    assert [row["asset_id"] for row in matches] == [only_video]
+    from photo_search.face.service import enqueue_source_detail
+    with pytest.raises(CatalogError):
+        enqueue_source_detail(catalog, asset_id=video)

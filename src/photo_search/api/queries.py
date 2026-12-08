@@ -27,7 +27,6 @@ from photo_search.catalog.video import (
     is_supported_video_path,
     media_asset_sql,
     media_filter_sql,
-    photo_asset_sql,
 )
 from photo_search.media.cache import MediaCache
 from photo_search.media.contract import PREVIEW_SPEC, THUMBNAIL_SPEC
@@ -234,13 +233,15 @@ def summarize_asset(
     }
 
 
-def eligible_random_ids(catalog: Any, asset_ids: list[int], *, source_id: int | None) -> list[int]:
+def eligible_random_ids(catalog: Any, asset_ids: list[int], *, source_id: int | None,
+                        media_type: str = "all") -> list[int]:
     """Recheck a bounded candidate set with the shared photo and PRESENT predicates."""
     if not asset_ids:
         return []
     if len(asset_ids) > 1000:
         raise ValueError("random browse candidate chunk exceeds its bounded size")
     photo_sql, photo_parameters = media_asset_sql(source_id=source_id)
+    media_sql, media_parameters = media_filter_sql(media_type=media_type)
     placeholders = ",".join("?" for _ in asset_ids)
     if source_id is None:
         present_sql = (
@@ -248,17 +249,17 @@ def eligible_random_ids(catalog: Any, asset_ids: list[int], *, source_id: int | 
             "idx_file_locations_present_asset WHERE p.asset_id=a.asset_id "
             "AND p.availability='PRESENT')"
         )
-        parameters: tuple[Any, ...] = (*asset_ids, *photo_parameters)
+        parameters: tuple[Any, ...] = (*asset_ids, *photo_parameters, *media_parameters)
     else:
         present_sql = (
             "EXISTS (SELECT 1 FROM file_locations AS p INDEXED BY "
             "idx_file_locations_present_source_asset WHERE p.source_id=? "
             "AND p.asset_id=a.asset_id AND p.availability='PRESENT')"
         )
-        parameters = (*asset_ids, *photo_parameters, int(source_id))
+        parameters = (*asset_ids, *photo_parameters, *media_parameters, int(source_id))
     rows = catalog.read_all(
         "SELECT a.asset_id FROM assets AS a "
-        f"WHERE a.asset_id IN ({placeholders}) AND ({photo_sql}) AND {present_sql}",
+        f"WHERE a.asset_id IN ({placeholders}) AND ({photo_sql}) AND ({media_sql}) AND {present_sql}",
         parameters,
     )
     found = {int(row["asset_id"]) for row in rows}
@@ -649,20 +650,23 @@ def _asset_chunk(
         # Sparse person/collection membership is an indexed candidate set. Let
         # SQLite visit those assets before sorting; scanning the global time
         # index can otherwise inspect the whole library for a tiny album.
-        join = " LEFT JOIN asset_metadata AS m ON m.asset_id = a.asset_id"
-        selection += ", m.taken_at_sort AS capture_sort"
+        join = (" LEFT JOIN asset_metadata AS m ON m.asset_id = a.asset_id"
+                " LEFT JOIN asset_video_metadata AS v ON v.asset_id = a.asset_id "
+                "AND v.input_revision = a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED')")
+        capture_sort = "(CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END)"
+        selection += f", {capture_sort} AS capture_sort"
         if after is not None:
             known, sort_key, asset_id, _bound_revision = after
             if int(known) == 1:
                 conditions.append(
-                    "((m.taken_at_sort IS NOT NULL AND (m.taken_at_sort < ? OR "
-                    "(m.taken_at_sort = ? AND a.asset_id < ?))) OR m.taken_at_sort IS NULL)"
+                    f"(({capture_sort} IS NOT NULL AND ({capture_sort} < ? OR "
+                    f"({capture_sort} = ? AND a.asset_id < ?))) OR {capture_sort} IS NULL)"
                 )
                 parameters.extend([int(sort_key), int(sort_key), int(asset_id)])
             else:
-                conditions.append("(m.taken_at_sort IS NULL AND a.asset_id < ?)")
+                conditions.append(f"({capture_sort} IS NULL AND a.asset_id < ?)")
                 parameters.append(int(asset_id))
-        ordering = "(m.taken_at_sort IS NULL), m.taken_at_sort DESC, a.asset_id DESC"
+        ordering = f"({capture_sort} IS NULL), {capture_sort} DESC, a.asset_id DESC"
     elif order == ORDER_CAPTURE_DESC:
         # Ordered reads are split per time_source below to use the existing
         # (time_source, taken_at_sort, asset_id) index without a global sort.
@@ -679,8 +683,7 @@ def _asset_chunk(
         conditions.append("a.asset_id > ?")
         parameters.append(0 if after is None else int(after))
         ordering = "a.asset_id"
-    policy = photo_asset_sql if prefer_member_scan else media_asset_sql
-    photo_sql, photo_parameters = policy(source_id=source_id)
+    photo_sql, photo_parameters = media_asset_sql(source_id=source_id)
     conditions.append(photo_sql)
     parameters.extend(photo_parameters)
     if media_sql:

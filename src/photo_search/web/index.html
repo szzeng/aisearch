@@ -14,11 +14,11 @@
     <script src="/web/favorites-ui.js?v=p4-map-memory-guard-a-1" defer></script>
     <script src="/web/photo-info.js?v=p4-live-photo-a-2" defer></script>
     <script src="/web/memories.js?v=p4-photo-memories-a-2" defer></script>
-    <script src="/web/photo-timeline.js?v=p4-live-photo-a-1" defer></script>
+    <script src="/web/photo-timeline.js?v=p4-video-person-a-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-ocr-fallback-a-1" defer></script>
+    <script src="/web/app.js?v=p4-video-person-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -222,9 +222,9 @@
           <select id="browse-source">
             <option value="">全部图库</option>
           </select>
-          <div id="browse-list-filters" hidden>
           <label for="browse-media-type">媒体</label>
           <select id="browse-media-type"><option value="all">全部</option><option value="photo">照片</option><option value="video">视频</option></select>
+          <div id="browse-list-filters" hidden>
           <label for="browse-video-codec">视频编码</label>
           <select id="browse-video-codec"><option value="all">不限</option><option value="h264">H.264</option><option value="hevc">H.265</option></select>
           <label for="browse-duration-min">时长（秒）</label>

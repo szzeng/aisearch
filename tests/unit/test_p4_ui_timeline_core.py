@@ -563,3 +563,18 @@ def test_timeline_http_routes_are_session_protected_and_readable(api_env: ApiEnv
 
     periods = api_env.scenario(scenario)
     assert periods["counts_conserve"]
+
+
+def test_timeline_media_filter_applies_to_pages_periods_and_cursor(api_env: ApiEnv) -> None:
+    (api_env.library / "clip.mp4").write_bytes(b"synthetic video identity")
+    source_id, ids = seed_timeline(api_env)
+    catalog = api_env.service.catalog
+    video_id = ids["clip.mp4"]
+    videos = timeline_page(catalog, kind="source", source_id=source_id, media_type="video", limit=1)
+    assert [item["asset_id"] for item in videos["assets"]] == [video_id]
+    assert timeline_periods(catalog, kind="source", source_id=source_id, media_type="video")["counts"]["effective_total"] == 1
+    photos = timeline_page(catalog, media_type="photo", limit=2)
+    assert all(item["asset_id"] != video_id for item in photos["assets"])
+    assert timeline_periods(catalog, media_type="photo")["counts"]["effective_total"] == 5
+    with pytest.raises(ApiError):
+        timeline_page(catalog, media_type="video", cursor=photos["next_cursor"])

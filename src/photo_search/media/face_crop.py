@@ -152,7 +152,8 @@ def normalize_original_size(size: tuple[int, int], orientation: int) -> tuple[in
 
 
 def recorded_face_frame(
-    data_root: Path, face: Any, artifact: Any, *, box: FaceBox, sha256: str
+    data_root: Path, face: Any, artifact: Any, *, box: FaceBox, sha256: str,
+    poster_time_ms: int | None = None
 ) -> tuple[int, int] | None:
     """Recover the existing box's frame without migrating any detection facts.
 
@@ -164,6 +165,7 @@ def recorded_face_frame(
         FACE_DETAIL_ARTIFACT_REVISION,
         FACE_DETAIL_SPEC_REVISION,
         FACE_PROCESSOR_ID,
+        FACE_VIDEO_ARTIFACT_REVISION,
     )
 
     if artifact is None and not str(face["artifact_id"]).startswith("face-document:"):
@@ -180,8 +182,8 @@ def recorded_face_frame(
         artifact is None
         or artifact["lifecycle_state"] != "PUBLISHED"
         or artifact["artifact_type"] != "structured"
-        or artifact["artifact_revision"]
-        not in {"face-document.v1", "face-document.v2", FACE_DETAIL_ARTIFACT_REVISION}
+        or (artifact["artifact_revision"] not in {"face-document.v1", "face-document.v2", FACE_DETAIL_ARTIFACT_REVISION, FACE_VIDEO_ARTIFACT_REVISION}
+            and not str(artifact["artifact_revision"]).startswith(FACE_VIDEO_ARTIFACT_REVISION + ":"))
         or artifact["processor_id"] != FACE_PROCESSOR_ID
         or str(artifact["input_revision"]) != str(sha256)
         or str(face["input_revision"]) != str(sha256)
@@ -195,6 +197,8 @@ def recorded_face_frame(
         if (
             payload["processor_id"] != FACE_PROCESSOR_ID
             or payload["input_revision"] != sha256
+            or (str(artifact["artifact_revision"]).startswith(FACE_VIDEO_ARTIFACT_REVISION) and
+                (poster_time_ms is None or payload.get("poster_time_ms") != poster_time_ms))
             or (
                 detail
                 and (

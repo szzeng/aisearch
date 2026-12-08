@@ -59,11 +59,12 @@ def _report_face_slot_errors(function: Callable[..., dict[str, Any]]) -> Callabl
             task_type = (
                 contract.FACE_DETAIL_AUTO_TASK_TYPE if kwargs.get("automatic_detail")
                 else contract.FACE_DETAIL_TASK_TYPE if kwargs.get("source_detail")
+                else contract.video_face_task_type(int(kwargs["video_poster_time"])) if kwargs.get("video_poster") and kwargs.get("video_poster_time") is not None
                 else contract.FACE_TASK_TYPE
             )
             return {
                 "steps": 0, "jobs": job_counts(catalog, task_type=task_type),
-                "pending_jobs": pending_job_count(catalog),
+                "pending_jobs": pending_job_count(catalog, task_type=task_type),
                 "reason": "CANCELLED" if isinstance(error, BackgroundSlotCancelled)
                 else "BACKGROUND_MODEL_SLOT_BUSY",
             }
@@ -165,6 +166,10 @@ def enqueue_targets(
 
 def enqueue_source_detail(catalog: Catalog, *, asset_id: int, device: str = "auto") -> dict[str, Any]:
     """Queue one opt-in source-detail run, deduplicated by the durable job identity."""
+    from photo_search.catalog.video import is_video_asset
+
+    if is_video_asset(catalog.connection, int(asset_id)):
+        raise CatalogError("USAGE", "source-detail face detection is only available for photos")
     target = face_targets(catalog, asset_ids=[int(asset_id)], limit=1)
     if not target:
         raise CatalogError("ASSET_NOT_FOUND", "the selected photo has no readable original")
@@ -287,8 +292,8 @@ def job_counts(catalog: Catalog, *, task_type: str = contract.FACE_TASK_TYPE) ->
     }
 
 
-def pending_job_count(catalog: Catalog) -> int:
-    counts = job_counts(catalog)
+def pending_job_count(catalog: Catalog, *, task_type: str = contract.FACE_TASK_TYPE) -> int:
+    counts = job_counts(catalog, task_type=task_type)
     return sum(
         count for state, count in counts.items() if state in ("QUEUED", "RUNNING", "RETRY_WAIT")
     )
@@ -436,6 +441,8 @@ def run_queue(
     clock: Callable[[], float] | None = None,
     source_detail: bool = False,
     automatic_detail: bool = False,
+    video_poster: bool = False,
+    video_poster_time: int | None = None,
     job_ids: Sequence[int] | None = None,
     claim_check: Callable[[], bool] | None = None,
     release_semantic_worker: Callable[[], None] | None = None,
@@ -443,13 +450,14 @@ def run_queue(
 ) -> dict[str, Any]:
     """Drain the runnable face jobs; bounded, single-threaded, no sleeping."""
     spec = face_processor_spec(
-        source_detail=source_detail, automatic_detail=automatic_detail
+        source_detail=source_detail, automatic_detail=automatic_detail, video_poster=video_poster,
+        video_poster_time=video_poster_time
     )
     scheduler = build_scheduler(catalog, spec)
     scheduler.job_ids = None if job_ids is None else tuple(int(value) for value in job_ids)
     if (job_ids is not None and not job_ids) or (claim_check is not None and not claim_check()):
         return {"steps": 0, "jobs": job_counts(catalog, task_type=spec.task_type),
-                "pending_jobs": pending_job_count(catalog), "reason": "NO_CLAIM_ALLOWED"}
+                "pending_jobs": pending_job_count(catalog, task_type=spec.task_type), "reason": "NO_CLAIM_ALLOWED"}
     cache = engine_cache or FaceEngineCache()
 
     def stopped() -> bool:
@@ -509,7 +517,7 @@ def run_queue(
         except (BackgroundSlotBusy, BackgroundSlotCancelled) as error:
             return {
                 "steps": steps, "jobs": job_counts(catalog, task_type=spec.task_type),
-                "pending_jobs": pending_job_count(catalog),
+                "pending_jobs": pending_job_count(catalog, task_type=spec.task_type),
                 "reason": "CANCELLED" if isinstance(error, BackgroundSlotCancelled)
                 else "BACKGROUND_MODEL_SLOT_BUSY", **evidence,
             }
@@ -526,10 +534,11 @@ def run_queue(
                 if automatic_detail
                 else contract.FACE_DETAIL_TASK_TYPE
                 if source_detail
+                else contract.video_face_task_type(int(video_poster_time)) if video_poster and video_poster_time is not None
                 else contract.FACE_TASK_TYPE
             ),
         ),
-        "pending_jobs": pending_job_count(catalog),
+        "pending_jobs": pending_job_count(catalog, task_type=spec.task_type),
         **evidence,
     }
 
@@ -667,13 +676,67 @@ def detect(
     asset_ids: Sequence[int] | None = None,
     engine_cache: FaceEngineCache | None = None,
     source_detail: bool = False,
+    video_poster: bool = False,
+    video_poster_time: int | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     claim_check: Callable[[], bool] | None = None,
     include_decisions: bool = True,
     release_semantic_worker: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """The whole closed loop: queue, detect, publish candidates, group conservatively."""
-    targets = face_targets(catalog, asset_ids=asset_ids, limit=limit)
+    if video_poster and video_poster_time is None:
+        # Separate scheduler identities by actual poster frame, preserving photo job identities.
+        groups: dict[int, list[int]] = {}
+        for candidate in face_targets(catalog, asset_ids=asset_ids, limit=limit):
+            row = catalog.read_one(
+                "SELECT poster_time_ms FROM asset_video_metadata WHERE asset_id=? AND input_revision=? "
+                "AND processor_id='video-poster@1' AND probe_status='READY' AND poster_time_ms IS NOT NULL",
+                (candidate["asset_id"], candidate["input_revision"]),
+            )
+            if row is not None:
+                groups.setdefault(int(row["poster_time_ms"]), []).append(int(candidate["asset_id"]))
+        combined: dict[str, Any] = {"enqueue": {"targets": 0, "queued": 0, "rewound": 0, "live": 0},
+                                    "run": {"steps": 0}, "index": {}, "association": {},
+                                    "index_after_association": {}, "jobs": {}}
+        for frame, ids in groups.items():
+            if claim_check is not None and not claim_check():
+                break
+            completed = int(combined["run"]["steps"])
+            def report_group(update: dict[str, Any]) -> None:
+                if progress_callback is not None:
+                    progress_callback({**update, "steps": completed + int(update.get("steps", 0))})
+            result = detect(catalog, data_root=data_root, device=device, force=force, limit=limit,
+                            asset_ids=ids, engine_cache=engine_cache, video_poster=True,
+                            video_poster_time=frame, progress_callback=report_group if progress_callback is not None else None,
+                            claim_check=claim_check, include_decisions=include_decisions,
+                            release_semantic_worker=release_semantic_worker)
+            for key in combined["enqueue"]:
+                combined["enqueue"][key] += int(result["enqueue"].get(key, 0))
+            combined["run"]["steps"] += int(result["run"].get("steps", 0))
+            if result["run"].get("reason"):
+                combined["run"]["reason"] = result["run"]["reason"]
+            combined["association"]["processed"] = int(combined["association"].get("processed", 0)) + int(result.get("association", {}).get("processed", 0))
+            if combined["run"].get("reason") in ("CANCELLED", "BACKGROUND_MODEL_SLOT_BUSY"):
+                break
+        return combined
+    if video_poster:
+        from photo_search.media.cache import MediaCache
+        from photo_search.media.video_processing import POSTER_SPEC
+
+        candidates = face_targets(catalog, asset_ids=asset_ids, limit=limit)
+        media_cache = MediaCache.open(data_root if data_root is not None else catalog.data_root)
+        targets = []
+        for candidate in candidates:
+            row = catalog.read_one(
+                "SELECT 1 FROM asset_video_metadata WHERE asset_id=? AND input_revision=? "
+                "AND processor_id=? AND probe_status='READY' AND poster_time_ms=?",
+                (candidate["asset_id"], candidate["input_revision"], POSTER_SPEC.processor_id, video_poster_time),
+            )
+            path = media_cache.artifact_path(spec=POSTER_SPEC, sha256=candidate["input_revision"])
+            if row is not None and media_cache.is_published(path):
+                targets.append(candidate)
+    else:
+        targets = face_targets(catalog, asset_ids=asset_ids, limit=limit)
     all_targets = list(targets)
     if source_detail:
         from photo_search.face.detail_policy import restore
@@ -686,7 +749,8 @@ def detect(
             ):
                 eligible.append(target)
         targets = eligible
-    task_type = contract.FACE_DETAIL_AUTO_TASK_TYPE if source_detail else contract.FACE_TASK_TYPE
+    task_type = (contract.video_face_task_type(int(video_poster_time)) if video_poster and video_poster_time is not None else
+                 contract.FACE_DETAIL_AUTO_TASK_TYPE if source_detail else contract.FACE_TASK_TYPE)
     queued = enqueue_targets(
         catalog, targets, now_ms=catalog.now_ms(), force=bool(force), device=str(device),
         task_type=task_type,
@@ -698,6 +762,60 @@ def detect(
     selected_jobs = _job_ids_for_targets(
         catalog, targets, task_type=task_type, processor_id=contract.FACE_PROCESSOR_ID
     )
+    if video_poster and selected_jobs:
+        # Verify repaired immutable documents before reopening blocked work. No file I/O
+        # takes place inside the write transaction below.
+        from photo_search.artifacts.store import ArtifactStore
+        repaired = []
+        store = ArtifactStore.open(data_root if data_root is not None else catalog.data_root)
+        for job_id in selected_jobs:
+            blocked = catalog.read_one(
+                "SELECT input_revision FROM jobs WHERE job_id=? AND state='BLOCKED' AND last_error_code='ARTIFACT_MISSING'", (job_id,),
+            )
+            if blocked is None:
+                continue
+            artifact = catalog.read_one(
+                "SELECT * FROM artifacts WHERE processor_id=? AND input_revision=? AND artifact_revision=? AND lifecycle_state='PUBLISHED'",
+                (contract.FACE_PROCESSOR_ID, blocked["input_revision"], contract.video_face_artifact_revision(int(video_poster_time))),
+            )
+            if artifact is not None:
+                try:
+                    store.read(artifact)
+                except CatalogError:
+                    continue
+                repaired.append(job_id)
+        with catalog.write() as connection:
+            for job_id in repaired:
+                connection.execute(
+                    "UPDATE jobs SET state='QUEUED',attempts=0,run_after=?,updated_at=?, "
+                    "last_error_code=NULL,last_error_message=NULL,blocking_reason=NULL "
+                    "WHERE job_id=? AND state='BLOCKED' AND last_error_code='ARTIFACT_MISSING'",
+                    (catalog.now_ms(), catalog.now_ms(), job_id),
+                )
+            for job_id in selected_jobs:
+                connection.execute(
+                    "UPDATE jobs SET state='QUEUED',attempts=0,run_after=?,updated_at=?, "
+                    "last_error_code=NULL,last_error_message=NULL,blocking_reason=NULL "
+                    "WHERE job_id=? AND state='SUCCEEDED' AND NOT EXISTS (SELECT 1 FROM metadata m "
+                    "JOIN jobs j ON j.job_id=? WHERE m.key='video_face_current:' || j.subject_id "
+                    "AND m.value=j.input_revision || ':video-poster@1:' || ?)",
+                    (catalog.now_ms(), catalog.now_ms(), job_id, job_id, str(video_poster_time)),
+                )
+                connection.execute(
+                    "UPDATE jobs SET state='QUEUED',attempts=0,run_after=?,updated_at=?, "
+                    "last_error_code=NULL,last_error_message=NULL,blocking_reason=NULL "
+                    "WHERE job_id=? AND state='BLOCKED' AND last_error_code='SOURCE_FILE_MISSING'",
+                    (catalog.now_ms(), catalog.now_ms(), job_id),
+                )
+        active = []
+        for start in range(0, len(selected_jobs), 500):
+            batch = selected_jobs[start:start + 500]
+            marks = ",".join("?" for _ in batch)
+            active.extend(int(row["job_id"]) for row in catalog.read_all(
+                f"SELECT job_id FROM jobs WHERE job_id IN ({marks}) AND state IN ('QUEUED','RETRY_WAIT','RUNNING')",
+                tuple(batch),
+            ))
+        selected_jobs = active
     run = run_queue(
         catalog,
         data_root=data_root,
@@ -706,6 +824,8 @@ def detect(
         engine_cache=engine_cache,
         source_detail=bool(source_detail),
         automatic_detail=bool(source_detail),
+        video_poster=video_poster,
+        video_poster_time=video_poster_time,
         job_ids=selected_jobs,
         progress_callback=progress_callback,
         claim_check=claim_check,

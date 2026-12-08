@@ -291,7 +291,7 @@ const request=async(path,{body}={})=>{
   }
   throw new Error(path);
 };
-const context={state,els,window:{PhotoScrollPager:null,PhotoFavorites:null,scrollTo(){},requestAnimationFrame(fn){fn();}},
+const context={state,els,document:{getElementById(){return {value:"all"};}},window:{PhotoScrollPager:null,PhotoFavorites:null,scrollTo(){},requestAnimationFrame(fn){fn();}},
   PAGE_SIZE:50,request,Promise,Number,Array,Set,Boolean,Math,String,Date,
   text:(element,value)=>{element.textContent=value;},describe:error=>error.message,persistRandomBrowse(){},
   renderRandomAssets(){const random=state.browse.random;random.hasMore=random.loadedPages*PAGE_SIZE<random.batchIds.length;},
@@ -326,3 +326,14 @@ vm.runInContext([
         [node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_random_media_filter_applies_before_sampling() -> None:
+    catalog = MiniCatalog()
+    video = sample_asset_ids(catalog, source_id=1, count=1000, rng=random.Random(2), media_type="video")
+    photo = sample_asset_ids(catalog, source_id=1, count=1000, rng=random.Random(2), media_type="photo")
+    assert video["asset_ids"] == [652]
+    assert set(photo["asset_ids"]) == set(range(1, 651))
+    assert sample_asset_ids(catalog, source_id=2, count=10, media_type="video")["asset_ids"] == []
+    with pytest.raises(ApiError):
+        sample_asset_ids(catalog, source_id=None, count=1, media_type="invalid")

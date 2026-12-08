@@ -9,7 +9,7 @@ from typing import Any
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.api.queries import encode_capture_cursor, read_asset_page_in_snapshot
-from photo_search.catalog.video import photo_asset_sql
+from photo_search.catalog.video import media_asset_sql
 from photo_search.face.contract import (
     FACE_ARTIFACT_REVISION,
     FACE_DETAIL_SPEC_REVISION,
@@ -96,7 +96,7 @@ def _album_summaries(
         for value in (int(row["person_id"]), row["avatar_face_id"] or "")
     )
     page = f"WITH page(person_id, stored_avatar) AS (VALUES {values}) "
-    photo_sql, _photo_parameters = photo_asset_sql(asset_alias="f")
+    photo_sql, _photo_parameters = media_asset_sql(asset_alias="f")
     asset_count_column = (
         "" if reuse_asset_counts else f", COUNT(DISTINCT CASE WHEN {photo_sql} THEN f.asset_id END) AS asset_count"
     )
@@ -232,7 +232,7 @@ def _photo_page_facts(
     if rules_version_matches(connection):
         rows = connection.execute(
             "SELECT asset_id, taken_at_sort, time_source, time_confidence, "
-            "timezone_offset, camera FROM asset_metadata "
+            "timezone_offset, camera FROM asset_media_time_facts "
             f"WHERE asset_id IN ({placeholders})",
             tuple(asset_ids),
         ).fetchall()
@@ -375,7 +375,7 @@ def _people_page(
         "JOIN faces AS f ON f.face_id = l.face_id "
         "JOIN assets AS member_asset ON member_asset.asset_id = f.asset_id "
         "WHERE l.person_id = p.person_id AND member_asset.state = 'ACTIVE' AND "
-        + photo_asset_sql(asset_alias="member_asset")[0] + " AND "
+        + media_asset_sql(asset_alias="member_asset")[0] + " AND "
         + MEMBER_PREDICATE + ")"
     )
     if kind == "unnamed" and quality_view == "clean":
@@ -387,7 +387,7 @@ def _people_page(
             "JOIN assets AS member_asset ON member_asset.asset_id = f.asset_id "
             "LEFT JOIN face_assignment_controls AS qc ON qc.face_id = f.face_id "
             "WHERE l.person_id = p.person_id AND member_asset.state = 'ACTIVE' AND "
-            + photo_asset_sql(asset_alias="member_asset")[0] + " AND "
+            + media_asset_sql(asset_alias="member_asset")[0] + " AND "
             + MEMBER_PREDICATE
             + " AND (" + qualifies_sql("f")
             + " OR qc.mode = 'MANUAL_ASSIGNED' OR EXISTS (SELECT 1 FROM face_exclusions AS qe "
@@ -448,7 +448,7 @@ def _people_page(
                 "JOIN face_person_links AS l ON l.person_id = candidate.person_id "
                 "JOIN faces AS f ON f.face_id = l.face_id WHERE "
                 + MEMBER_PREDICATE
-                + " AND " + photo_asset_sql(asset_alias="f")[0] + " GROUP BY l.person_id)"
+                + " AND " + media_asset_sql(asset_alias="f")[0] + " GROUP BY l.person_id)"
             )
             latest_select = ""
         else:
@@ -459,7 +459,7 @@ def _people_page(
                 "JOIN face_person_links AS l ON l.person_id = candidate.person_id "
                 "JOIN faces AS f ON f.face_id = l.face_id JOIN assets AS a ON a.asset_id = f.asset_id WHERE "
                 + MEMBER_PREDICATE
-                + " AND " + photo_asset_sql(asset_alias="f")[0] + " GROUP BY l.person_id)"
+                + " AND " + media_asset_sql(asset_alias="f")[0] + " GROUP BY l.person_id)"
             )
             latest_select = ", COALESCE(ec.latest_asset_added_at, 0) AS page_latest_asset_added_at"
         continuation_conditions: list[str] = []
@@ -566,7 +566,7 @@ def _photo_page(
     if page["has_more"]:
         last_id = int(page["assets"][-1]["asset_id"])
         metadata = catalog.read_one(
-            "SELECT taken_at_sort FROM asset_metadata WHERE asset_id = ?", (last_id,)
+            "SELECT taken_at_sort FROM asset_media_time_facts WHERE asset_id = ?", (last_id,)
         )
         sort_key = None if metadata is None else metadata["taken_at_sort"]
         continuation = encode_capture_cursor(

@@ -2055,6 +2055,7 @@
       const card = button("", event => preview(id, event.currentTarget), "pa-photo-card");
       card.setAttribute("aria-label", "查看照片 " + id);
       card.append(picture(photoURL(id, "thumbnail"), "照片 " + id, "pa-photo", state.photoIds.length < 3));
+      if (item.media_type === "video") card.append(node("span", "▶ 视频", "video-badge"));
       if (item.person_faces && item.person_faces.length) {
         const faces = node("span", undefined, "pa-photo-person");
         if (state.collection) faces.append(node("span", "这张照片包含合集成员"));
@@ -2143,6 +2144,7 @@
           const card = button("", event => preview(id, event.currentTarget, null, item), "pa-photo-card");
           card.setAttribute("aria-label", "查看照片 " + id);
           card.append(picture(photoURL(id, "thumbnail"), "照片 " + id, "pa-photo"));
+          if (item.media_type === "video") card.append(node("span", "▶ 视频", "video-badge"));
           const sourceLabel = item.time_basis === "library" ? "加入图库时间"
             : item.time_label === "capture" ? "可信拍摄时间"
               : item.time_label === "file_time" ? "文件时间" : item.time_label;
