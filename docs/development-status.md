@@ -16,9 +16,9 @@
 
 **IMPLEMENTED / VALIDATION PENDING**：Terra High 复核问题及后续发现已修，复看无新增确定问题；受影响 JUnit 266/266，回收流程补测 6/6（重叠）。真实模型、用户手测与 DS-H 待验。[任务卡](tasks/P4-VIDEO-PERSON-A.md) · [报告](reports/P4-VIDEO-PERSON-A.md)。未提交或推送。
 
-## 当前任务：P4-OCR-FALLBACK-STATUS-A（2026-12-07）
+## 当前任务：P4-OCR-FALLBACK-STATUS-A（2026-12-08）
 
-**IMPLEMENTED / VALIDATION PENDING（保守提示）**：用户同意不完整方案；当前来源/版本 GPU 与 CPU 任务按时间推测，UI 明示可能及不确定，复用手动/终态快照，非实时。定向 JUnit 16/16、组合 25/25；真实 UI、GPU、独立 DS-H 待验，不能宣称精确因果或整卡 PASS。[任务卡](tasks/P4-OCR-FALLBACK-STATUS-A.md) · [报告](reports/P4-OCR-FALLBACK-STATUS-A.md)。用户随后授权提交并推送；待验项不变。
+**PASS（用户接受的保守提示范围）**：当前图库/照片版本 GPU 与 CPU 任务按时间顺序估算，UI 标明“可能”；同时间或复用旧任务提示无法确认。内置浏览器以合成库验证 GPU 正常与兜底卡片，390×844 换行可读；定向 JUnit 8/8、来源统计 JS 1/1、Node/Ruff/diff-check 通过。独立 Luna H 全面审核 PASS、无 P0–P3 blocker。精确因果、建库期间实时计数和真实 GPU/图库未验，且不属于用户接受的保守收口范围。未提交、未推送。[任务卡](tasks/P4-OCR-FALLBACK-STATUS-A.md) · [报告](reports/P4-OCR-FALLBACK-STATUS-A.md)。
 
 ## 当前任务：P4-SOURCE-STATISTICS-OVERVIEW-A（2026-12-07）
 
