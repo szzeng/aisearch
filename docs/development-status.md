@@ -2,6 +2,9 @@
 
 **IMPLEMENTED / USER VALIDATION PENDING**：位置照片计数显示在地图上方左侧，地图设置按钮与其同一行并靠右紧凑显示；画布填充剩余桌面高度，窄屏高度规则保留。按用户要求未做本轮浏览器验收或测试，留待用户自验。[任务卡](tasks/P4-MAP-LOCATION-COUNT-POSITION-A.md) · [报告](reports/P4-MAP-LOCATION-COUNT-POSITION-A.md)。
 
+## 当前任务：P4-MAP-REGION-SEARCH-A（2026-12-08）
+
+**进行中 / 等待用户实测**：国内搜索定位期间临时切为 BD-09 并恢复原模式；最近 20 项搜索历史及清空入口、地图右下角当前位置按钮已实现。照片刷新复用现有地图事件。地图列表标题移除拍摄时间排序回退说明，排序逻辑不变。定向 JUnit 13/13 通过，首次发现缺失坐标误转零点并已修复；Node 语法和 diff-check 在最后文案修改前通过，用户要求不再追加验证。历史/定位按钮验收待用户确认。未访问真实图库、未提交或推送。详见[任务卡](tasks/P4-MAP-REGION-SEARCH-A.md)与[报告](reports/P4-MAP-REGION-SEARCH-A.md)。
 ## 当前任务：P4-MAP-VIDEO-SORT-A（2026-12-08）
 
 **IMPLEMENTED / ACCEPTANCE PARTIAL**：地图列表视频角标/时长和最新/最早完整范围排序已实现；百度与 MapLibre 视频封面标记逻辑及聚合数量层已加入。定向 JUnit 49/49，Ruff、Node 语法、py_compile、diff-check 通过；隔离浏览器确认 25 项列表视频样式和排序切换。地图 SDK 实绘、移动/缩放及窄视口待有服务密钥时验；无数据库变化、无需重建。[任务卡](tasks/P4-MAP-VIDEO-SORT-A.md) · [报告](reports/P4-MAP-VIDEO-SORT-A.md)。未访问真实图库、未提交或推送。

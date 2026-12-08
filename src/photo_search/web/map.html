@@ -4,14 +4,14 @@
 <script src="/web/media-time.js?v=p4-album-media-time-ux-a-2" defer></script>
 
 <link rel="stylesheet" href="/web/styles.css?v=p4-album-media-time-ux-a-2">
-<link rel="stylesheet" href="/web/map.css?v=p4-map-location-count-position-a-3">
+<link rel="stylesheet" href="/web/map.css?v=p4-map-region-search-a-3">
 <link rel="stylesheet" href="/web/photo-info.css?v=p4-video-media-a-1">
 <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
 <script src="/web/maplibre-map-engine.js?v=p4-dual-engine-a-8" defer></script>
 <script src="/web/baidu-map-engine.js?v=p4-dual-engine-b-4" defer></script>
 <script src="/web/favorites-ui.js?v=p4-map-memory-guard-b-2" defer></script>
     <script src="/web/photo-info.js?v=p4-album-media-time-ux-a-2" defer></script>
-<script src="/web/map.js?v=p4-map-video-sort-a-2" defer></script>    <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
+<script src="/web/map.js?v=p4-map-region-search-a-8" defer></script>    <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell map-page"><a class="skip-link" href="#main">跳到主要内容</a>
 <aside class="app-sidebar" aria-label="应用导航"><a class="app-brand" href="/" aria-label="本机图片搜索首页"><span class="app-meta app-version" id="app-meta" role="status" aria-live="polite">读取版本…</span></a>
@@ -25,7 +25,7 @@
         <button type="submit">搜索</button>
       </form>
 </header>
-<p id="notice" class="notice" role="status"></p><main id="main" class="map-page-main" tabindex="-1"><div class="map-canvas-panel"><div class="map-location-summary"><span id="summary"></span><button id="map-settings-open" type="button">地图设置</button></div><div class="map-canvas-wrap"><div id="map" aria-label="照片地图"></div><div id="map-layer-controls" role="group" aria-label="地图底图"><button type="button" data-layer="normal" aria-pressed="true">标准地图</button><button type="button" data-layer="satellite" aria-pressed="false">卫星影像</button><button type="button" data-layer="hybrid" aria-pressed="false">混合地图</button></div></div></div><section><h2 id="grid-title">当前范围 · 0 张照片</h2><div class="map-order-controls" role="group" aria-label="照片列表排序"><button id="map-order-toggle" type="button" aria-label="当前按最新排序，点击切换为最早">最新</button></div><div id="grid" tabindex="-1" aria-label="地图照片列表"></div><button id="more" hidden>加载更多</button></section></main>
+<p id="notice" class="notice" role="status"></p><main id="main" class="map-page-main" tabindex="-1"><div class="map-canvas-panel"><div class="map-canvas-wrap"><div id="map" aria-label="照片地图"></div><div id="map-layer-controls" role="group" aria-label="地图底图"><button type="button" data-layer="normal" aria-pressed="true">标准地图</button><button type="button" data-layer="satellite" aria-pressed="false">卫星影像</button><button type="button" data-layer="hybrid" aria-pressed="false">混合地图</button></div><div id="map-region-search" class="map-region-search" hidden><label class="sr-only" for="map-region-query">搜索地图地区</label><input id="map-region-query" type="search" maxlength="128" autocomplete="off" placeholder="搜索省市、区县或地点" aria-label="搜索地图地区"><div id="map-region-history" class="map-region-history" hidden><div class="map-region-history-heading"><span>最近搜索</span><button id="map-region-history-clear" type="button">清除</button></div><div id="map-region-history-list" class="map-region-history-list" role="group" aria-label="最近搜索"></div></div></div><button id="map-locate-current" class="map-locate-current" type="button" aria-label="定位到当前位置" title="定位到当前位置">⌖ <span>定位</span></button></div></div><section><h2 id="grid-title">当前范围 · 0 张照片</h2><div class="map-order-controls" role="group" aria-label="照片列表排序"><button id="map-order-toggle" type="button" aria-label="当前按最新排序，点击切换为最早">最新</button></div><div id="grid" tabindex="-1" aria-label="地图照片列表"></div><button id="more" hidden>加载更多</button></section></main>
 </div><!-- .app-workspace -->
 <dialog id="map-settings" aria-labelledby="map-settings-title"><form method="dialog" class="map-settings-panel">
 <div class="map-settings-heading"><h2 id="map-settings-title">地图设置</h2><button type="submit" aria-label="关闭地图设置">关闭</button></div>
