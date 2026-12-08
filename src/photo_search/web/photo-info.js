@@ -560,7 +560,7 @@
       }
       addField(list, "大小", bytes(detail.byte_size));
       var taken = detail.taken_time || null;
-      addField(list, "时间", taken && taken.taken_at ? (taken.label === "capture" ? "拍摄时间 " : "文件时间 ") + taken.taken_at.replace("T", " ") : null);
+      addField(list, "时间", taken && taken.taken_at ? (taken.label === "capture" ? "拍摄时间 " : "文件时间 ") + window.AIPhotoTime.format(taken.taken_at) : null);
       addField(list, "相机", taken && taken.camera);
       content.append(list);
       var pathSection = node("section", undefined, "photo-info-paths"); pathSection.append(node("h3", "文件位置"));

@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+from datetime import datetime
+
+from photo_search.taken_time import contract as time_contract
 
 
 def _seed_map(api_env, count: int = 20) -> None:
@@ -231,6 +235,69 @@ def test_map_capture_time_order_pages_the_complete_viewport_and_binds_revisions(
             "limit": 2, "order": "capture_time_desc", "cursor": body["next_cursor"],
         })
         assert stale.status_code == 422
+
+    api_env.scenario(scenario)
+
+
+def test_default_map_list_prefers_capture_then_uses_file_creation_time(api_env) -> None:
+    _seed_map(api_env, count=15)
+    catalog = api_env.service.catalog
+    rows = catalog.read_all(
+        "SELECT asset_id,relative_path FROM file_locations WHERE relative_path LIKE ? OR relative_path LIKE ?",
+        ("%photo-000.jpg", "%photo-001.jpg"),
+    )
+    ids_by_path = {
+        str(row["relative_path"]).replace("\\", "/").rsplit("/", 1)[-1]: int(row["asset_id"])
+        for row in rows
+    }
+    captured_id, fallback_id = ids_by_path["photo-000.jpg"], ids_by_path["photo-001.jpg"]
+    capture_sort = 20231231010257
+    fallback_path = api_env.library / "map" / "photo-001.jpg"
+    original = fallback_path.stat()
+    creation_ns = getattr(original, "st_birthtime_ns", None)
+    if creation_ns is None and os.name == "nt":
+        creation_ns = getattr(original, "st_ctime_ns", None)
+    assert creation_ns is not None
+    deliberately_different_mtime = int(creation_ns) + 5 * 24 * 60 * 60 * 1_000_000_000
+    os.utime(fallback_path, ns=(original.st_atime_ns, deliberately_different_mtime))
+    with catalog.write() as conn:
+        update = conn.execute(
+            "UPDATE file_locations SET mtime_ns=? WHERE asset_id=? AND relative_path=?",
+            (deliberately_different_mtime, fallback_id, next(
+                str(row["relative_path"]) for row in rows if int(row["asset_id"]) == fallback_id
+            )),
+        )
+        assert update.rowcount == 1
+        conn.execute(
+            "INSERT INTO metadata(key,value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (time_contract.RULES_VERSION_KEY, str(time_contract.RULES_VERSION)),
+        )
+        conn.execute(
+            "INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) "
+            "VALUES(?,?,'EXIF_ORIGINAL','MEDIUM')",
+            (captured_id, capture_sort),
+        )
+    expected_creation_time = datetime.fromtimestamp(
+        int(creation_ns) / 1_000_000_000
+    ).isoformat(timespec="seconds")
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        page_response = await client.get("/api/v1/map/assets", params={"limit": 100})
+        assert page_response.status_code == 200, page_response.text
+        page = page_response.json()
+        by_id = {asset["asset_id"]: asset for asset in page["assets"]}
+        assert by_id[captured_id]["display_time"] == time_contract.normalize_bound(capture_sort)
+        assert by_id[fallback_id]["display_time"] == expected_creation_time
+        points_response = await client.get(
+            "/api/v1/map/points", params={"include_display_time": "true"}
+        )
+        assert points_response.status_code == 200, points_response.text
+        points = points_response.json()
+        point_by_id = {feature["properties"]["asset_id"]: feature["properties"] for feature in points["features"]}
+        assert point_by_id[captured_id]["display_time"] == time_contract.normalize_bound(capture_sort)
+        assert point_by_id[fallback_id]["display_time"] == expected_creation_time
 
     api_env.scenario(scenario)
 

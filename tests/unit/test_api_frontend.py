@@ -791,8 +791,7 @@ def test_the_persons_page_reports_application_and_catalog_versions() -> None:
 
     assert 'id="app-meta"' in shell
     assert 'api("/capabilities").then((body) =>' in script
-    assert '"版本 " + body.app_version' in script
-    assert '" · 图库格式 " + schema' in script
+    assert "window.AIPhotoTime.versionLabel(body)" in script
     assert "只读受控访问" not in script
     assert "本机人物整理" not in script
 
@@ -800,9 +799,34 @@ def test_the_persons_page_reports_application_and_catalog_versions() -> None:
 def test_shell_version_metadata_uses_consistent_user_facing_copy() -> None:
     for asset in ("app.js", "search.js", "places.js", "persons-albums.js"):
         script = (read_static(asset) or b"").decode("utf-8")
-        assert " · 图库格式 " in script, asset
+        assert "window.AIPhotoTime.versionLabel(body)" in script, asset
         assert "只读受控访问" not in script, asset
         assert "本机人工整理" not in script, asset
+
+
+def test_shared_media_time_formatter_removes_fractional_seconds_only() -> None:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    assert node is not None, "Node is required for the shared media-time formatting check"
+    root = Path(__file__).resolve().parents[2]
+    helper = root / "src" / "photo_search" / "web" / "media-time.js"
+    script = (
+        'global.window={}; require(' + repr(str(helper)) + '); '
+        'const assert=require("node:assert/strict"); '
+        'assert.equal(window.AIPhotoTime.format("2026-12-08T07:12:57.000"),"2026-12-08 07:12:57"); '
+        'assert.equal(window.AIPhotoTime.format("2026-12-08T07:12:57.123+08:00"),"2026-12-08 07:12:57+08:00"); '
+        'assert.equal(window.AIPhotoTime.format("2026-12-08T07:12:57.123+00:00",true),"2026-12-08 07:12:57"); '
+        'assert.equal(window.AIPhotoTime.versionLabel({app_version:"0.8.0",schema_version:47}),"v0.8.0\\n图库格式 V47");'
+    )
+    result = subprocess.run([node, "-e", script], cwd=root, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_source_cards_omit_the_unchecked_disk_status_hint() -> None:
+    script = (read_static("app.js") or b"").decode("utf-8")
+    assert "磁盘状态未实时检查" not in script
 
 
 def test_the_persons_page_reaches_data_only_through_the_protected_api() -> None:
@@ -1063,7 +1087,7 @@ def test_the_browse_page_labels_file_time_and_never_invents_a_timezone() -> None
     assert "文件修改时间" in script
     # The wall-clock string is rendered verbatim and the offset comes from the recorded
     # minutes; the page never re-derives either from the browser's clock or timezone.
-    assert 'String(view.taken_at)' in script
+    assert 'window.AIPhotoTime.format(view.taken_at)' in script
     assert "function offsetText(minutes)" in script
     assert "getTimezoneOffset" not in script
     assert "toISOString" not in script

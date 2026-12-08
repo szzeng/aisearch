@@ -227,7 +227,7 @@
   }
   function endpoint(path, b) {
     var q = params(b);
-    if (path === "/points" && map) { q.set("zoom", String(Math.round(map.getZoom()))); if (engineName === "baidu") { q.set("grid", "true"); q.set("baidu_candidates", "true"); } else if (orderMode === "capture_time_desc") q.set("include_capture", "true"); }
+    if (path === "/points" && map) { q.set("zoom", String(Math.round(map.getZoom()))); q.set("include_display_time", "true"); if (engineName === "baidu") { q.set("grid", "true"); q.set("baidu_candidates", "true"); } else if (orderMode === "capture_time_desc") q.set("include_capture", "true"); }
     var query = q.toString(); return API + path + (query ? "?" + query : "");
   }
   function extent() { bbox = engineName === "baidu" && engine && engine.directBounds ? (engine.directBounds() || bounds()) : bounds(); return bbox; }
@@ -338,19 +338,18 @@
     catch (_) { return false; }
   }
   function makeGridTile(a) {
-    var tile = document.createElement("article"), img = document.createElement("img"), button = document.createElement("button"), imageButton = document.createElement("button");
+    var tile = document.createElement("article"), img = document.createElement("img"), imageButton = document.createElement("button");
     addPhotoHoverData(tile, a.asset_id, a.longitude, a.latitude);
     tile.className = "tile"; tile.dataset.assetId = String(a.asset_id);
     img.loading = "lazy"; img.decoding = "async"; img.src = a.thumbnail || ("/api/v1/assets/" + encodeURIComponent(a.asset_id) + "/thumbnail"); img.alt = "照片 " + a.asset_id;
     if (a.media_type === "video") { var badge = document.createElement("span"); badge.className = "video-badge"; badge.textContent = "▶ " + (a.duration_ms != null ? (Number(a.duration_ms) / 1000).toFixed(1) + " 秒" : "视频"); tile.appendChild(badge); }
     if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && a.media_type !== "video") window.AIPhotoInfo.liveBadge(a.asset_id, tile);
-    button.textContent = "查看照片"; button.className = "map-photo-action"; button.onclick = function () { openAsset(a.asset_id); };
-    imageButton.type = "button"; imageButton.className = "map-photo-open"; imageButton.setAttribute("aria-label", "查看照片 " + a.asset_id); imageButton.onclick = button.onclick; imageButton.appendChild(img);
-    tile.appendChild(imageButton); tile.appendChild(button);
+    imageButton.type = "button"; imageButton.className = "map-photo-open"; imageButton.setAttribute("aria-label", "打开媒体 " + a.asset_id); imageButton.onclick = function () { openAsset(a.asset_id); }; imageButton.appendChild(img);
+    tile.appendChild(imageButton);
     if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(a.asset_id, { focusablePending: true }));
     var date = document.createElement("small");
-    date.textContent = a.capture_time && a.capture_time.taken_at ? String(a.capture_time.taken_at).replace("T", " ") : "";
-    tile.appendChild(date);
+    date.textContent = window.AIPhotoTime.format(a.display_time || (a.capture_time && a.capture_time.taken_at), true);
+    if (date.textContent) tile.appendChild(date);
     return tile;
   }
   function renderGrid() {
@@ -399,9 +398,9 @@
     if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
     var box = $("grid"), tile = hoverOwner(event.target);
     if (!tile || !Number.isInteger(tile.__mapGridIndex)) return;
-    var first = tile.querySelector(".map-photo-open"), action = tile.querySelector(".map-photo-action");
+    var first = tile.querySelector(".map-photo-open");
     var favorite = tile.querySelector(".favorite-star");
-    var last = favorite && !favorite.disabled ? favorite : action;
+    var last = favorite && !favorite.disabled ? favorite : first;
     if (event.shiftKey ? event.target !== first : event.target !== last) return;
     var next = tile.__mapGridIndex + (event.shiftKey ? -1 : 1);
     if (next < 0 || next >= gridAssets.length || gridNodes.has(next)) return;
@@ -415,7 +414,7 @@
     var target = gridNodes.get(next);
     if (target) {
       var star = event.shiftKey && target.querySelector(".favorite-star");
-      var focus = event.shiftKey ? (star && !star.disabled ? star : target.querySelector(".map-photo-action")) : target.querySelector(".map-photo-open");
+      var focus = event.shiftKey ? (star && !star.disabled ? star : target.querySelector(".map-photo-open")) : target.querySelector(".map-photo-open");
       if (focus) focus.focus();
 
     }
@@ -432,7 +431,8 @@
     }
     (data.assets || []).forEach(function (a) {
       gridAssets.push({ asset_id: a.asset_id, longitude: a.longitude, latitude: a.latitude, thumbnail: a.thumbnail,
-        capture_time: a.capture_time && a.capture_time.taken_at ? { taken_at: a.capture_time.taken_at } : null });
+        capture_time: a.capture_time && a.capture_time.taken_at ? { taken_at: a.capture_time.taken_at } : null,
+        display_time: a.display_time || (a.capture_time && a.capture_time.taken_at) || "" });
     });
     cursor = data.next_cursor;
     gridEnd = -1;
@@ -535,7 +535,7 @@
         if (leaves.length !== state.total || snapshot.member_version !== expected || (orderMode === "capture_time_desc" && (snapshot.catalog_filter_revision !== captureRevision || snapshot.time_rules_version !== captureRules))) {
           $("notice").textContent="照片列表已变化，正在刷新。"; refresh(); return;
         }
-        state.items=leaves.map(function (f) { var p=f.properties || {}; return {asset_id:Number(p.asset_id),longitude:f.geometry.coordinates[0],latitude:f.geometry.coordinates[1],capture_sort:p.capture_sort == null ? null : Number(p.capture_sort),capture_time:p.capture_time ? {taken_at:p.capture_time} : null}; });
+        state.items=leaves.map(function (f) { var p=f.properties || {}; return {asset_id:Number(p.asset_id),longitude:f.geometry.coordinates[0],latitude:f.geometry.coordinates[1],capture_sort:p.capture_sort == null ? null : Number(p.capture_sort),capture_time:p.capture_time ? {taken_at:p.capture_time} : null,display_time:p.display_time || p.capture_time || ""}; });
         state.items.sort(function (a,b) {
           if (orderMode === "capture_time_desc") {
             if (a.capture_sort === null && b.capture_sort !== null) return 1;
@@ -822,6 +822,8 @@
   function revealPersonsNav(body) {
     var link = $("nav-persons");
     if (!link) return;
+    var meta = $("app-meta");
+    if (meta) meta.textContent = window.AIPhotoTime.versionLabel(body);
     var version = Number(body && body.schema_version);
     link.hidden = !(isFinite(version) && version >= 13 && String(body && body.schema_status) === "ok");
   }

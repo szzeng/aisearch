@@ -35,7 +35,7 @@ const BMap={Map:FakeMap,Point:class { constructor(lng,lat){this.lng=lng;this.lat
 const resizeObservers=[];
 class FakeResizeObserver { constructor(callback){this.callback=callback;this.disconnected=false;resizeObservers.push(this);} observe(){} disconnect(){this.disconnected=true;} }
 let preferredMap="baidu", libreMarkerRemoved=0;
-const window={location:{href:"/"},AISEARCH_MAP_ENGINE:{preferred:async()=>preferredMap,loadLibre:async()=>{}},AISEARCH_BAIDU:{load:async()=>BMap},addEventListener(){},removeEventListener(){}};
+const window={location:{href:"/"},AIPhotoTime:{format:value=>String(value||"").replace("T"," ").replace(/(\d{2}:\d{2}:\d{2})\.\d+(?=(?:Z|[+-]\d{2}:?\d{2})?$)/,"$1")},AISEARCH_MAP_ENGINE:{preferred:async()=>preferredMap,loadLibre:async()=>{}},AISEARCH_BAIDU:{load:async()=>BMap},addEventListener(){},removeEventListener(){}};
 const fetches=[]; const faceWrites=[]; const changeTokens=[]; let releaseDetail,releaseFavoriteState,releaseOcr,faceWriteStatus=200,holdFaceWrite=false,releaseFaceWrite,holdFaceRead=false,releaseFaceRead;
 window.localStorage={setItem:(key,value)=>changeTokens.push({key,value}),getItem:()=>null};
 const ok=body=>({ok:true,status:200,json:async()=>body});
@@ -190,7 +190,8 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.ok(!host.textContent.includes("D:\\library\\escape.jpg"),"parent traversal is not shown as a complete path");
   assert.ok(!host.textContent.includes("D:\\library\\rooted.jpg"),"rooted relative paths are rejected");
   assert.ok(!host.textContent.includes("D:\\library\\E:drive-relative.jpg"),"drive-relative paths are rejected");
-  assert.match(host.textContent,/文件时间 2020-01-02 03:04:05\.000/);
+  assert.match(host.textContent,/文件时间 2020-01-02 03:04:05/);
+  assert.ok(!host.textContent.includes("03:04:05.000"));
   assert.equal(maps[0].center.lng,0); assert.equal(maps[0].center.lat,0);
   assert.equal(maps[0].marker.point.lng,0); assert.equal(maps[0].marker.point.lat,0);
   assert.equal(maps[0].type,"normal");

@@ -56,9 +56,9 @@ def test_map_hover_marker_and_photo_actions_keep_local_styles():
     assert "z-index: 2 !important" in marker
     assert "pointer-events: none" in marker
     assert ".tile button" not in css
-    assert ".tile > .map-photo-action" in css
     assert ".tile > .map-photo-open" in css
-    assert 'button.className = "map-photo-action"' in js
+    assert 'imageButton.setAttribute("aria-label", "打开媒体 " + a.asset_id)' in js
+    assert 'button.textContent = "查看照片"' not in js
     assert "window.PhotoFavorites.button(a.asset_id, { focusablePending: true })" in js
-    assert "map.css?v=p4-dual-engine-b-2" in html
-    assert "map.js?v=p4-live-photo-a-1" in html
+    assert "map.css?v=p4-album-media-time-ux-a-2" in html
+    assert "map.js?v=p4-album-media-time-ux-a-2" in html

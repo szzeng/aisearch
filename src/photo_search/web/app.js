@@ -1133,9 +1133,6 @@
       card.appendChild(heading);
       var rootPath = state.sourcePathsById[String(source.source_id)];
       card.appendChild(element("code", "source-path", rootPath || (state.sourcePathsError || state.sourcePathsLoaded ? "图库路径暂不可用" : "正在读取图库路径…")));
-      var sourceMeta = "磁盘状态未实时检查";
-      if (source.volume_hint) sourceMeta += " · " + safeText(source.volume_hint);
-      card.appendChild(element("p", "source-meta", sourceMeta));
       var key = String(source.source_id);
       var snapshot = visibleSourceStatistics(key);
       var statistics = element("p", "source-meta source-statistics");
@@ -2839,7 +2836,7 @@
   function timelineRenderAsset(item) {
     var card = element("button", "photo-timeline__card");
     card.type = "button";
-    card.setAttribute("aria-label", "打开照片 " + item.asset_id + "，" + (item.display_time || item.time_label));
+    card.setAttribute("aria-label", "打开照片 " + item.asset_id + "，" + window.AIPhotoTime.format(item.display_time || item.time_label));
     var image = element("img", null, "");
     image.alt = "照片 " + item.asset_id;
     image.loading = "lazy";
@@ -3292,7 +3289,7 @@
     if (view.label === "capture") {
       return (
         "拍摄时间 " +
-        String(view.taken_at) +
+        window.AIPhotoTime.format(view.taken_at) +
         offsetText(view.timezone_offset_minutes) +
         "（" +
         String(view.time_confidence) +
@@ -3301,7 +3298,7 @@
         "）"
       );
     }
-    return "文件时间" + (view.taken_at ? " " + String(view.taken_at) : "") + "（" + source + "）";
+    return "文件时间" + (view.taken_at ? " " + window.AIPhotoTime.format(view.taken_at) : "") + "（" + source + "）";
   }
 
   function paintCaptureTime(assetId, node) {
@@ -3355,7 +3352,7 @@
     caption.appendChild(element("span", null, locationLine));
     var meta = element("span", "meta", state.browse.mode === "random"
       ? (asset.display_time && asset.display_time.value
-        ? (asset.display_time.source === "capture" ? "拍摄时间 " : "创建时间 ") + asset.display_time.value.replace("T", " ")
+        ? (asset.display_time.source === "capture" ? "拍摄时间 " : "创建时间 ") + window.AIPhotoTime.format(asset.display_time.value)
         : "时间未知") + " · " + asset.location_count + " 个位置"
       : "资产 #" + asset.asset_id + " · 加入时间 " + formatMoment(asset.created_at) + " · " + asset.location_count + " 个位置");
     caption.appendChild(meta);
@@ -5784,11 +5781,7 @@
         if (state.detailReturnWarning) showNotice("原来源状态已失效或不可用；仍可查看当前照片，关闭后会安全返回照片页。");
         else clearNotice();
         revealPersonsNav(body);
-        var schema =
-          body.schema_version === null || body.schema_version === undefined
-            ? "尚未初始化"
-            : "v" + body.schema_version;
-        text(els.appMeta, "版本 " + body.app_version + " · 图库格式 " + schema);
+        text(els.appMeta, window.AIPhotoTime.versionLabel(body));
       })
       .catch(function (failure) {
         if (failure.code === "SCHEMA_TOO_NEW") {

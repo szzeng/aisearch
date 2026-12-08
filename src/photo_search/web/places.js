@@ -366,11 +366,7 @@
         var body = result.body || {};
         clearNotice();
         revealPersonsNav(body);
-        var schema =
-          body.schema_version === null || body.schema_version === undefined
-            ? "尚未初始化"
-            : "v" + body.schema_version;
-        text(els.appMeta, "版本 " + body.app_version + " · 图库格式 " + schema);
+        text(els.appMeta, window.AIPhotoTime.versionLabel(body));
       })
       .catch(function (failure) {
         if (failure.code === "SCHEMA_TOO_NEW") {

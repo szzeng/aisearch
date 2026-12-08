@@ -6,29 +6,30 @@
     <meta name="color-scheme" content="light dark" />
     <title>人物相册</title>
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="/web/styles.css?v=p4-ui2-overall-ux-polish-7" />
+    <script src="/web/media-time.js?v=p4-album-media-time-ux-a-2" defer></script>
+    <link rel="stylesheet" href="/web/styles.css?v=p4-album-media-time-ux-a-2" />
     <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-favorites-ux-b-1" />
     <link rel="stylesheet" href="/web/persons.css?v=p4-person-reference-a" />
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-video-media-a-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/favorites-ui.js?v=p4-map-memory-guard-a-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-live-photo-a-2" defer></script>
-    <script src="/web/photo-timeline.js?v=p4-live-photo-a-1" defer></script>
+    <script src="/web/photo-info.js?v=p4-album-media-time-ux-a-2" defer></script>
+    <script src="/web/photo-timeline.js?v=p4-album-media-time-ux-a-2" defer></script>
     <script src="/web/persons.js?v=p4-ui2-person-batch-ux-fix-a-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1" defer></script>
-    <script src="/web/persons-albums.js?v=p4-video-person-a-1" defer></script>
+    <script src="/web/persons-albums.js?v=p4-album-media-time-ux-a-2" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
   <body class="app-shell">
     <a class="skip-link" href="#main">跳到主要内容</a>
 
     <aside class="app-sidebar" aria-label="应用导航">
-      <a class="app-brand" href="/" aria-label="本机图片搜索首页">相册</a>
+      <a class="app-brand" href="/" aria-label="本机图片搜索首页"><span class="app-meta app-version" id="app-meta" role="status" aria-live="polite">读取版本…</span></a>
       <nav class="app-nav" aria-label="主要导航">
-        <a class="nav-link" data-shell-page="photos" href="/"><span class="nav-icon" aria-hidden="true">▦</span>照片</a>
+        <a class="nav-link" data-shell-page="photos" href="/"><span class="nav-icon" aria-hidden="true">▦</span>相册</a>
         <a class="nav-link" data-shell-page="memories" href="/?view=memories"><span class="nav-icon" aria-hidden="true">◷</span>回忆</a><a class="nav-link" data-shell-page="favorites" href="/?view=favorites"><span class="nav-icon" aria-hidden="true">☆</span>收藏</a>
-        <a class="nav-link" data-shell-page="photo-collections" href="/?view=photo-collections"><span class="nav-icon" aria-hidden="true">▤</span>照片合集</a>
+        <a class="nav-link" data-shell-page="photo-collections" href="/?view=photo-collections"><span class="nav-icon" aria-hidden="true">▤</span>合集</a>
         <!-- The existing page capability probe reveals this entry when person data is readable. -->
         <a class="nav-link" id="nav-persons" href="/persons" hidden data-shell-page="persons" aria-current="page"><span class="nav-icon" aria-hidden="true">♙</span>人物</a>
         <a class="nav-link" data-shell-page="places" href="/places"><span class="nav-icon" aria-hidden="true">⌖</span>地点</a>
@@ -48,7 +49,6 @@
         <button type="submit">全库搜索</button>
         <button id="global-search-scope" type="button" hidden>搜索此相册</button>
       </form>
-      <p class="app-meta" id="app-meta" role="status" aria-live="polite"></p>
     </header>
 
     <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>

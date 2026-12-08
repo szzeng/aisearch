@@ -22,6 +22,10 @@ def test_five_pages_share_the_working_transition_navigation() -> None:
         assert 'data-shell-page="photo-collections" href="/?view=photo-collections"' in document
         assert 'data-shell-page="management" href="/?view=sources"' in document
         assert 'class="global-search-form' in document
+        assert 'id="app-meta"' in document
+        assert 'media-time.js?v=p4-album-media-time-ux-a-2' in document
+        assert ">相册</a>" in document
+        assert ">合集</a>" in document
         assert 'data-shell-page="search" href="/search"' not in document
         assert 'id="main"' in document
 

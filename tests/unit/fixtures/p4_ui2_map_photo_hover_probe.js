@@ -69,7 +69,7 @@ const context = {
     createElement(tag) { return new Node(tag); }, querySelectorAll() { return []; },
     addEventListener(name, fn) { (docListeners[name] ||= []).push(fn); }
   },
-  window: { addEventListener(){}, innerHeight: 600, getComputedStyle(node) { return node === grid ? {gridTemplateColumns: "200px 200px 200px", rowGap: "8px"} : {overflowY: "auto"}; } },
+  window: { addEventListener(){}, AIPhotoTime: {format: value => String(value || "")}, innerHeight: 600, getComputedStyle(node) { return node === grid ? {gridTemplateColumns: "200px 200px 200px", rowGap: "8px"} : {overflowY: "auto"}; } },
   BMap: { Point: class { constructor(lng,lat){this.lng=lng;this.lat=lat;} }, Marker: class {
     constructor(point) { this.lngLat=[point.lng,point.lat]; this.element={style:{display:"none"}}; markers.push(this); }
     setPosition(point) { this.lngLat=[point.lng,point.lat]; }
@@ -121,7 +121,7 @@ result.mouseAfterTouch = marker.element.style.display;
 docListeners.keydown[0]({ key: 'Tab' });
 grid.dispatch('focusin', { target: aButton });
 const focusMarker = state().hoverMarker;
-grid.dispatch('focusout', { target: aButton, relatedTarget: a.children[1] });
+grid.dispatch('focusout', { target: aButton, relatedTarget: aButton });
 result.focusWithinCard = state().hoverMarker === focusMarker && marker.element.style.display === 'block';
 grid.dispatch('pointerover', { target: b, pointerType: 'mouse' });
 result.mousePriority = marker.lngLat;

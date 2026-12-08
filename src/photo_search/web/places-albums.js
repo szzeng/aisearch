@@ -17,7 +17,6 @@
   var timeline = null;
   var albumRequest = 0;
   var detailGeneration = 0;
-  var correctionGeneration = 0;
   var detailCanBack = false;
   var listLoaded = false;
   var listScrollY = 0;
@@ -146,7 +145,7 @@
     return { kind: kind.value, name: name.value, scrollY: Number(window.scrollY || 0), focus: focus };
   }
   function restoreList(snapshot, loadIfEmpty) {
-    detailGeneration++; correctionGeneration++; albumRequest++;
+    detailGeneration++; albumRequest++;
     disposeTimeline(true);
     current = null; detailCanBack = false;
     if (snapshot) { if (isPlaceKind(snapshot.kind)) kind.value = snapshot.kind; name.value = snapshot.name || ""; listScrollY = Number(snapshot.scrollY || 0); }
@@ -203,7 +202,7 @@
     if (heading && heading.scrollIntoView) heading.scrollIntoView({ block: "start" });
   }
   function showDetailLoading(route, message) {
-    detailGeneration++; correctionGeneration++; albumRequest++;
+    detailGeneration++; albumRequest++;
     disposeTimeline(true); current = null; refreshSearchScopeAction();
     switchView("detail");
     currentTitle.replaceChildren(); detailStatus.replaceChildren(); photos.replaceChildren();
@@ -215,7 +214,7 @@
     return detailGeneration;
   }
   function showDetailError(route, message, retry) {
-    detailGeneration++; correctionGeneration++;
+    detailGeneration++;
     disposeTimeline(true); current = null; refreshSearchScopeAction();
     currentTitle.replaceChildren(); detailStatus.replaceChildren(); photos.replaceChildren();
     var back = el("button", "album-back", "返回地点相册列表"); back.type = "button";
@@ -278,25 +277,10 @@
           card.appendChild(view);
           if (item.media_type === "video") card.appendChild(el("small", "video-badge", "▶ " + (item.duration_ms != null ? (Number(item.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
           if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && item.media_type !== "video") window.AIPhotoInfo.liveBadge(item.asset_id, card);
-          var dateLabel = item.display_time || (item.date_state === "unknown"
+          var dateLabel = window.AIPhotoTime.format(item.display_time || (item.date_state === "unknown"
             ? "日期未知 · 按加入图库日期" : item.date_state === "pending"
-              ? "日期待就绪 · 按加入图库日期" : item.time_label || "查看照片");
+              ? "日期待就绪 · 按加入图库日期" : item.time_label || "查看照片"));
           card.appendChild(el("small", "album-photo__date", dateLabel));
-          var tools = document.createElement("details"); tools.className = "album-correction";
-          tools.appendChild(el("summary", null, "更多操作"));
-          var body = el("div", "album-correction__body");
-          var assign = el("div", "album-correction__assign");
-          var input = el("input"); input.type = "search"; input.maxLength = 200; input.placeholder = "搜索地点名称";
-          input.setAttribute("aria-label", "搜索要更正到的地点"); assign.appendChild(input);
-          var find = el("button", null, "改到其他地点"); find.type = "button";
-          find.addEventListener("click", function () { correct(item.asset_id, "assign", input, body); }); assign.appendChild(find);
-          assign.appendChild(el("small", "hint", "选择真实地点后保存，不能直接写入任意文本。")); body.appendChild(assign);
-          var exclude = el("button", null, "排除此照片的地点归属"); exclude.type = "button";
-          exclude.addEventListener("click", function () { correct(item.asset_id, "unassign", input, body); }); body.appendChild(exclude);
-          body.appendChild(el("small", "hint", "排除后会阻止自动重新归入此地点。"));
-          var restore = el("button", null, "恢复自动识别"); restore.type = "button";
-          restore.addEventListener("click", function () { correct(item.asset_id, "restore_auto", input, body); }); body.appendChild(restore);
-          tools.appendChild(body); card.appendChild(tools);
           return card;
         }
       }
@@ -380,82 +364,6 @@
   function csrf() {
     var match = document.cookie.match(/(?:^|;\s*)ps_csrf=([^;]+)/); return match ? decodeURIComponent(match[1]) : "";
   }
-  function write(assetId, action, placeRef) {
-    return get("/assets/" + assetId + "/place").then(function (state) {
-      var assignment = state.assignment || {};
-      var payload = { action: action, expected_revision: Number(assignment.revision || 0), request_id: "album-" + Date.now() + "-" + Math.random().toString(16).slice(2) };
-      if (action === "assign") payload.target_place_ref = placeRef;
-      return fetch(api + "/assets/" + assetId + "/place-assignment", { method: "PUT", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf() }, body: JSON.stringify(payload) }).then(function (r) { return r.json().then(function (b) { if (!r.ok) throw new Error(b.message || b.code || "保存失败"); return b; }); });
-    });
-  }
-  function refreshCurrentAlbum() {
-    if (!current || detailView.hidden) return;
-    var album = current;
-    var request = ++correctionGeneration;
-    var key = String(album.kind) + "\u0000" + String(album.key);
-    get("/places/albums?" + new URLSearchParams({ kind: album.kind }).toString()).then(function (body) {
-      if (request !== correctionGeneration || current !== album || detailView.hidden) return;
-      var updated = (body.albums || []).find(function (item) { return String(item.kind) === String(album.kind) && String(item.key) === String(album.key); });
-      if (!updated) {
-        showDetailError({ kind: album.kind, key: album.key }, "此地点已没有有效照片，或地点已失效。", function () { openRoute({ kind: album.kind, key: String(album.key) }, "replace", detailCanBack); });
-        return;
-      }
-      current = updated;
-      var heading = currentTitle.querySelector(".album-current-title__heading");
-      if (heading) {
-        var total = heading.querySelector(".album-total"); if (total) total.textContent = updated.total + " 张有效照片";
-        var parent = heading.querySelector(".album-parent"); if (parent) parent.textContent = updated.parent || "";
-      }
-      refreshSearchScopeAction();
-      detailStatus.textContent = "正在更新此地点的照片…";
-      var saved = timeline && timeline.snapshot();
-      if (timeline) timeline.reset(saved && saved.anchor || null);
-      window.setTimeout(function () { if (current === updated) detailStatus.textContent = ""; }, 0);
-    }).catch(function (error) {
-      if (request !== correctionGeneration || current !== album) return;
-      detailStatus.replaceChildren(el("p", "error", "地点更正已保存，但相册刷新失败：" + error.message));
-      var retry = el("button", null, "重试刷新相册"); retry.type = "button"; retry.addEventListener("click", refreshCurrentAlbum); detailStatus.appendChild(retry);
-    });
-  }
-  function correct(assetId, action, input, holder) {
-    var generation = detailGeneration;
-    var scopeKey = current ? String(current.kind) + "\u0000" + String(current.key) : "";
-    function refreshIfCurrent() {
-      if (generation === detailGeneration && current && scopeKey === String(current.kind) + "\u0000" + String(current.key)) refreshCurrentAlbum();
-    }
-    function showMessage(text, failed) {
-      var status = holder.querySelector(".album-correction__status");
-      if (!status) { status = el("p", "album-correction__status"); holder.appendChild(status); }
-      status.setAttribute("role", failed ? "alert" : "status");
-      status.className = "album-correction__status" + (failed ? " error" : ""); status.textContent = text;
-    }
-    if (action === "unassign" || action === "restore_auto") {
-      write(assetId, action, null).then(function () { showMessage("已保存，正在更新当前地点相册…", false); refreshIfCurrent(); }).catch(function (e) { showMessage(e.message, true); });
-      return;
-    }
-    var choice = input && input.value.trim();
-    if (!choice) { showMessage("请输入地点名称，再从真实地点目录中选择。", true); if (input) input.focus(); return; }
-    get("/places/choices?" + new URLSearchParams({ name: choice }).toString()).then(function (body) {
-      if (generation !== detailGeneration) return;
-      holder.querySelectorAll(".place-choice-list").forEach(function (item) { item.remove(); });
-      var choices = body.choices || [];
-      if (!choices.length) throw new Error("没有找到可选地点。请调整搜索词后重试。");
-      var list = el("div", "place-choice-list");
-      list.setAttribute("aria-label", "可选地点");
-      list.appendChild(el("small", "hint", "请选择真实地点；同名地点显示上级和来源："));
-      choices.forEach(function (place) {
-        var button = el("button", null, place.name + (place.parent ? " · 上级 " + place.parent : "") + "（来源：" + place.source + "）");
-        button.type = "button";
-        button.addEventListener("click", function () {
-          button.disabled = true;
-          write(assetId, "assign", place.selection_ref).then(function () { showMessage("已保存，正在更新当前地点相册…", false); refreshIfCurrent(); }).catch(function (e) { button.disabled = false; showMessage(e.message, true); });
-        });
-        list.appendChild(button);
-      });
-      holder.appendChild(list);
-    }).catch(function (e) { if (generation === detailGeneration) showMessage(e.message, true); });
-  }
-
   kind.addEventListener("change", loadAlbums);
   var manageButton = document.getElementById("open-place-management");
   var manageBack = document.getElementById("back-to-place-albums");

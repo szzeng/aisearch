@@ -27,14 +27,14 @@ def test_all_photo_pages_load_the_versioned_shared_viewer() -> None:
     web = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web"
     for page in ("index.html", "search.html", "persons.html", "places.html", "map.html"):
         document = (web / page).read_text(encoding="utf-8")
-        assert "/web/photo-info.js?v=p4-live-photo-a-2" in document
+        assert "/web/photo-info.js?v=p4-album-media-time-ux-a-2" in document
         assert "/web/photo-info.css?v=p4-video-media-a-1" in document
         assert 'data-shell-page="favorites" href="/?view=favorites"' in document
-    assert "search.js?v=p4-live-photo-a-1" in (web / "search.html").read_text(encoding="utf-8")
+    assert "search.js?v=p4-album-media-time-ux-a-2" in (web / "search.html").read_text(encoding="utf-8")
     assert "persons.js?v=p4-ui2-person-batch-ux-fix-a-1" in (web / "persons.html").read_text(encoding="utf-8")
-    assert "persons-albums.js?v=p4-person-group-batch-a-2" in (web / "persons.html").read_text(encoding="utf-8")
-    assert "places-albums.js?v=p4-live-photo-a-1" in (web / "places.html").read_text(encoding="utf-8")
-    assert "/web/app.js?v=p4-live-photo-a-1" in (web / "index.html").read_text(encoding="utf-8")
+    assert "persons-albums.js?v=p4-album-media-time-ux-a-2" in (web / "persons.html").read_text(encoding="utf-8")
+    assert "places-albums.js?v=p4-place-album-more-options-ux-a-1" in (web / "places.html").read_text(encoding="utf-8")
+    assert "/web/app.js?v=p4-album-media-time-ux-a-2" in (web / "index.html").read_text(encoding="utf-8")
     assert "/web/map.js?v=" in (web / "map.html").read_text(encoding="utf-8")
     assert 'event.target === dialog' in (web / "places-albums.js").read_text(encoding="utf-8"), "the place viewer fallback closes on backdrop clicks"
     assert 'element("button", "thumb-frame")' in (web / "app.js").read_text(encoding="utf-8")
@@ -125,7 +125,7 @@ const document={readyState:"loading",addEventListener(){}};
 let code=fs.readFileSync("src/photo_search/web/app.js","utf8");
 code=code.replace('  if (document.readyState === "loading")',
   '  globalThis.ui={state,handleHash,restoreBrowseReturn,browseFingerprint,probeCapabilities,setElements(value){els=value;},setRenderDetail(fn){renderDetail=fn;}};\n  if (document.readyState === "loading")');
-document.getElementById=()=>null;
+document.getElementById=id=>id==="browse-media-type"?{value:"all"}:null;
 const context={document,window,location,history:{replaceState(){}},URLSearchParams,URL,console,fetch:async()=>({status:200,headers:{get:()=>"application/json"},ok:true,json:async()=>({app_version:"test",schema_version:13,schema_status:"ok"})})};
 vm.createContext(context);vm.runInContext(code,context);
 const ui=context.ui,main={focus(){}},assetGrid={querySelector(){return null;},setAttribute(){}};
@@ -223,7 +223,7 @@ function page(url,referrer=""){
   const window={location,scrollY:420,sessionStorage:{getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)},
     requestAnimationFrame:fn=>fn(),scrollTo(){},history:{replaceState(_s,_t,u){location.replace(u);},pushState(_s,_t,u){location.replace(u);}},
     PhotoTimeline:{mount:()=>({setReturnAnchor(){},setScope(){}})}};
-  const document={readyState:"loading",referrer,addEventListener(){},getElementById:()=>null,createElement:tag=>new Element(tag),querySelectorAll:()=>[]};
+  const document={readyState:"loading",referrer,addEventListener(){},getElementById:id=>id==="browse-media-type"?{value:"all"}:null,createElement:tag=>new Element(tag),querySelectorAll:()=>[]};
   const context={window,document,location,history:window.history,URL,URLSearchParams,console,
     fetch:async url=>{assert.equal(url,"/api/v1/sources/summary");return{status:200,ok:true,headers:{get:()=>"application/json"},json:async()=>({sources:[{source_id:1,display_name:"synthetic"}]})};}};
   vm.createContext(context);

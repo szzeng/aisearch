@@ -95,7 +95,7 @@ let code = fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");
 code = code.replace('  if (document.readyState === "loading")',
   '  globalThis.ui = {state, boot, openAlbum, openPersonById, preview, loadPhotos, showTimeline};\n  if (document.readyState === "loading")');
 const deepLink=process.argv[1].startsWith("deep_link");
-if (!context.window) context.window={location:{search:deepLink?"?person_id=8&from_photo=photo":"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(key,value){changeTokens.push({key,value});}}};
+if (!context.window) context.window={AIPhotoTime:{format:value=>String(value)},location:{search:deepLink?"?person_id=8&from_photo=photo":"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(key,value){changeTokens.push({key,value});}}};
 if(process.argv[1].startsWith("shared_write")) context.window.AIPhotoInfo={open(id,options){
   sharedOptions=options; sharedHandle={dialog:{open:true},assetId:id,setAsset(id){this.assetId=id;},setPosition(value){this.position=value;},setNavigationEnabled(previous,next){this.previous=previous;this.next=next;},close(){this.dialog.open=false;options.onClose();}};
   return sharedHandle;

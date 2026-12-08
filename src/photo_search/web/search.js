@@ -3425,7 +3425,7 @@
     );
     if (hit.capture_time && hit.capture_time.taken_at) {
       caption.appendChild(element("span", "hit-evidence",
-        "拍摄时间：" + String(hit.capture_time.taken_at).replace("T", " ")));
+        "拍摄时间：" + window.AIPhotoTime.format(hit.capture_time.taken_at)));
     }
     if (hit.match_time_ms != null) {
       caption.appendChild(element("span", "hit-evidence", "代表帧位置：" + (Number(hit.match_time_ms) / 1000).toFixed(1) + " 秒"));
@@ -3579,7 +3579,7 @@
     var taken = detail.taken_time;
     if (taken && taken.taken_at) {
       var timeLabel = taken.label === "file_time" ? "文件时间 " : "拍摄时间 ";
-      parts.push(timeLabel + String(taken.taken_at).replace("T", " "));
+      parts.push(timeLabel + window.AIPhotoTime.format(taken.taken_at));
       if (taken.camera) parts.push("相机 " + taken.camera);
     } else {
       parts.push("未记录拍摄时间");
@@ -4008,11 +4008,7 @@
               "）：人物筛选已禁用，本次不会发送人物条件。"
           );
         }
-        var schema =
-          body.schema_version === null || body.schema_version === undefined
-            ? "尚未初始化"
-            : "v" + body.schema_version;
-        text(els.appMeta, "版本 " + body.app_version + " · 图库格式 " + schema);
+        text(els.appMeta, window.AIPhotoTime.versionLabel(body));
         text(els.bindingHint, "搜索配置将在搜索时确认；分项覆盖率可按需查看。");
       },
       function (failure) {

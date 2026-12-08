@@ -96,11 +96,11 @@
 
 .tile small {
   box-sizing: border-box;
-  height: 3.4rem;
+  height: 2.4rem;
   overflow: hidden;
   overflow-wrap: anywhere;
   display: block;
-  padding: 0.35rem 0.45rem;
+  padding: 0.15rem 0.45rem;
   color: var(--fg-muted);
 }
 
@@ -124,7 +124,7 @@
 
 #grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
   gap: 0.5rem;
 }
 
@@ -140,9 +140,7 @@
   box-shadow: 0 2px 8px rgb(24 35 32 / 8%);
 }
 
-.tile > .map-photo-action:hover,
 .tile > .map-photo-open:hover { background: var(--tint); }
-.tile > .map-photo-action:focus-visible,
 .tile > .map-photo-open:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
 
 .tile img {
@@ -242,11 +240,5 @@
 
   .map-page-main > section {
     overflow: visible;
-  }
-}
-
-@media (max-width: 420px) {
-  #grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

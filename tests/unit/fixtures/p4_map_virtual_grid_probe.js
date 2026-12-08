@@ -71,7 +71,7 @@ const context = {
     createElement(tag) { return new Node(tag); }, querySelectorAll() { return []; },
     addEventListener(name, fn) { (docListeners[name] ||= []).push(fn); }
   },
-  window: { innerHeight: 600, getComputedStyle(node) { return node === grid ? {gridTemplateColumns: "200px 200px 200px", rowGap: "8px"} : {overflowY: "auto"}; } },
+  window: { innerHeight: 600, addEventListener() {}, AIPhotoTime: {format: value => String(value || "")}, getComputedStyle(node) { return node === grid ? {gridTemplateColumns: "200px 200px 200px", rowGap: "8px"} : {overflowY: "auto"}; } },
   BMap: { Point: class { constructor(lng,lat){this.lng=lng;this.lat=lat;} }, Marker: class {
     constructor(point) { this.lngLat=[point.lng,point.lat]; this.element={style:{display:"none"}}; markers.push(this); }
     setPosition(point) { this.lngLat=[point.lng,point.lat]; }
@@ -110,7 +110,7 @@ const top = grid.children.filter(n => n.classList.contains("tile")).map(n => Num
 const high = Math.max(...review.state().gridNodes.keys());
 const oldLast = review.state().gridNodes.get(high);
 let preventedForward = false;
-review.moveGridFocus({key:'Tab', shiftKey:false, target:oldLast.children[1], preventDefault(){preventedForward=true;}});
+review.moveGridFocus({key:'Tab', shiftKey:false, target:oldLast.children[0], preventDefault(){preventedForward=true;}});
 const forwardId = context.document.activeElement.parentNode.dataset.assetId;
 const low = Math.min(...review.state().gridNodes.keys());
 const oldFirst = review.state().gridNodes.get(low);

@@ -7,12 +7,16 @@ import hashlib
 import json
 import math
 from collections.abc import Iterable
+from datetime import datetime
+from os import name as OS_NAME
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from photo_search.api.catalog_reads import map_count_cache, run_catalog_read
+from photo_search.api.errors import ApiError
+from photo_search.api.files import resolve_observed_location_row
 from photo_search.api.routes import _read_bounded_body, service_of
 from photo_search.taken_time import contract as time_contract
 from photo_search.taken_time import read as time_read
@@ -21,6 +25,49 @@ router = APIRouter(prefix="/api/v1/map", tags=["map"])
 MAX_PHOTO_POINTS = 5000
 MAX_GRID_CELLS = 1000
 ASSET_PAGE_PROBE_SIZE = 4096
+
+
+def _display_time_value(taken_at_sort: Any, time_source: Any, file_creation_time: str | None) -> str | None:
+    """Prefer a trusted capture time, then the current filesystem creation time."""
+    if taken_at_sort is not None and time_source in {"EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER"}:
+        return time_contract.normalize_bound(int(taken_at_sort))
+    return file_creation_time
+
+
+def _file_creation_time_by_asset(conn: Any, asset_ids: list[int]) -> dict[int, str]:
+    """Read creation times from safely resolved positions with one bounded catalog query."""
+    if not asset_ids:
+        return {}
+    rows = conn.execute(
+        "SELECT l.location_id,l.source_id,l.relative_path,l.path_key,l.size,l.mtime_ns,"
+        "l.availability,s.root_path,s.status AS source_status,l.asset_id "
+        "FROM file_locations l JOIN source_roots s ON s.source_id=l.source_id "
+        "WHERE l.asset_id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY l.asset_id,CASE l.availability WHEN 'PRESENT' THEN 0 ELSE 1 END,l.location_id",
+        (json.dumps(asset_ids, separators=(",", ":")),),
+    )
+    locations: dict[int, list[Any]] = {}
+    for row in rows:
+        if str(row["availability"]) == "PRESENT":
+            locations.setdefault(int(row["asset_id"]), []).append(row)
+    result: dict[int, str] = {}
+    for asset_id in asset_ids:
+        for row in locations.get(int(asset_id), []):
+            try:
+                location = resolve_observed_location_row(row)
+                info = location.absolute_path.stat()
+                created_ns = getattr(info, "st_birthtime_ns", None)
+                if created_ns is None and OS_NAME == "nt":
+                    created_ns = getattr(info, "st_ctime_ns", None)
+                if created_ns is None:
+                    continue
+                result[int(asset_id)] = datetime.fromtimestamp(
+                    int(created_ns) / 1_000_000_000
+                ).isoformat(timespec="seconds")
+                break
+            except (ApiError, OSError, OverflowError, ValueError):
+                continue
+    return result
 
 
 def _provider_config(request: Request):
@@ -742,13 +789,30 @@ def _map_assets(
         rows = rows[:size]
         page_ids = [int(r[0]) for r in rows]
         videos = {}
+        display_times: dict[int, str] = {}
         if page_ids:
             marks = ",".join("?" for _ in page_ids)
-            videos = {int(row[0]): row[1] for row in conn.execute(
-                "SELECT v.asset_id,v.duration_ms FROM asset_video_metadata v JOIN assets a "
-                "ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
-                f"WHERE v.asset_id IN ({marks})", page_ids,
-            )}
+            trusted_time = time_read.rules_version_matches(conn)
+            time_join = " LEFT JOIN asset_media_time_facts m USING(asset_id)" if trusted_time else ""
+            time_projection = ",m.taken_at_sort,m.time_source" if trusted_time else ",NULL,NULL"
+            media_rows = conn.execute(
+                "SELECT a.asset_id,v.asset_id,v.duration_ms" + time_projection + " "
+                "FROM assets a "
+                "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256" + time_join +
+                f"WHERE a.asset_id IN ({marks}) GROUP BY a.asset_id,v.asset_id,v.duration_ms"
+                + (",m.taken_at_sort,m.time_source" if trusted_time else ""), page_ids,
+            )
+            needs_creation_time: list[int] = []
+            for row in media_rows:
+                asset_id_value = int(row[0])
+                if row[1] is not None:
+                    videos[asset_id_value] = row[2]
+                display_time = _display_time_value(row[3], row[4], None)
+                if display_time:
+                    display_times[asset_id_value] = display_time
+                else:
+                    needs_creation_time.append(asset_id_value)
+            display_times.update(_file_creation_time_by_asset(conn, needs_creation_time))
         assets = [
             {
                 "asset_id": int(r[0]),
@@ -758,6 +822,7 @@ def _map_assets(
                 "detail": f"/#/asset/{int(r[0])}",
                 "latitude": float(r[2]),
                 "longitude": float(r[3]),
+                **({"display_time": display_times[int(r[0])]} if int(r[0]) in display_times else {}),
                 **(
                     {"time_order": "capture_time_desc",
                      "capture_time": time_read.asset_view(conn, int(r[0]))}
@@ -804,18 +869,20 @@ async def map_points(
     zoom: int = 3,
     grid: bool = False,
     include_capture: bool = False,
+    include_display_time: bool = False,
     baidu_candidates: bool = False,
     coordinate_mode: str = "wgs84",
 ) -> dict[str, Any]:
     return await run_catalog_read(
-        _read(request), _map_points, west=west, south=south, east=east, north=north, zoom=zoom, grid=grid, include_capture=include_capture, baidu_candidates=baidu_candidates, coordinate_mode=coordinate_mode,
+        _read(request), _map_points, west=west, south=south, east=east, north=north, zoom=zoom, grid=grid, include_capture=include_capture, include_display_time=include_display_time, baidu_candidates=baidu_candidates, coordinate_mode=coordinate_mode,
     )
 
 
 def _map_points(
     db: Any, *, west: float | None = None, south: float | None = None,
     east: float | None = None, north: float | None = None, zoom: int = 3, grid: bool = False,
-    include_capture: bool = False, baidu_candidates: bool = False, coordinate_mode: str = "wgs84",
+    include_capture: bool = False, include_display_time: bool = False,
+    baidu_candidates: bool = False, coordinate_mode: str = "wgs84",
 ) -> dict[str, Any]:
     from photo_search.baidu_coordinates import PROCESSOR_VERSION
 
@@ -830,7 +897,7 @@ def _map_points(
         version = _revision(conn)
         total = _exact_total(db, conn, version=(version, derived_revision), source=source, where=where, args=args)
         if total <= MAX_PHOTO_POINTS and not grid:
-            trusted = include_capture and time_read.rules_version_matches(conn)
+            trusted = (include_capture or include_display_time) and time_read.rules_version_matches(conn)
             fields = (", CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') "
                       "AND m.taken_at_sort IS NOT NULL THEN m.taken_at_sort ELSE NULL END"
                       if trusted else ", NULL")
@@ -842,10 +909,27 @@ def _map_points(
                            " AND b.processor_version=?")
             if baidu_candidates:
                 fields += ", b.longitude, b.latitude"
+            if include_display_time:
+                fields += ", m.taken_at_sort, m.time_source" if trusted else ", NULL, NULL"
             rows = conn.execute(
                 f"SELECT a.asset_id,g.longitude,g.latitude{fields} FROM {joined} WHERE {where} ORDER BY a.asset_id",
                 ([PROCESSOR_VERSION] if baidu_candidates and coordinate_mode != "baidu" else []) + args,
             ).fetchall()
+            point_display_times: dict[int, str] = {}
+            if include_display_time:
+                sort_index = 6 if baidu_candidates else 4
+                needs_creation_time = [
+                    int(row[0]) for row in rows
+                    if _display_time_value(row[sort_index], row[sort_index + 1], None) is None
+                ]
+                file_creation_times = _file_creation_time_by_asset(conn, needs_creation_time)
+                for row in rows:
+                    asset_id_value = int(row[0])
+                    display_time = _display_time_value(
+                        row[sort_index], row[sort_index + 1], file_creation_times.get(asset_id_value)
+                    )
+                    if display_time:
+                        point_display_times[asset_id_value] = display_time
             features = [
                 {
                     "type": "Feature",
@@ -856,6 +940,8 @@ def _map_points(
                         **({"capture_sort": None if r[3] is None else int(r[3]),
                             "capture_time": None if r[3] is None else time_contract.normalize_bound(int(r[3]))}
                            if include_capture else {}),
+                        **({"display_time": point_display_times[int(r[0])]}
+                           if int(r[0]) in point_display_times else {}),
                     },
                 }
                 for r in rows

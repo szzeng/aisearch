@@ -134,7 +134,7 @@
     api("/capabilities").then((body) => {
       const schema = body.schema_version === null || body.schema_version === undefined
         ? "尚未初始化" : "v" + body.schema_version;
-      appMeta.textContent = "版本 " + body.app_version + " · 图库格式 " + schema;
+      appMeta.textContent = window.AIPhotoTime.versionLabel(body);
     }).catch(() => { appMeta.textContent = ""; });
   }
   function message(value, transient) {
@@ -2148,9 +2148,9 @@
           const sourceLabel = item.time_basis === "library" ? "加入图库时间"
             : item.time_label === "capture" ? "可信拍摄时间"
               : item.time_label === "file_time" ? "文件时间" : item.time_label;
-          const dateLabel = item.display_time || (item.date_state === "unknown"
+          const dateLabel = window.AIPhotoTime.format(item.display_time || (item.date_state === "unknown"
             ? "日期未知 · 按加入图库日期" : item.date_state === "pending"
-              ? "日期待就绪 · 按加入图库日期" : item.time_label || "查看照片");
+              ? "日期待就绪 · 按加入图库日期" : item.time_label || "查看照片"));
           card.append(node("span", dateLabel, "pa-photo-date"));
           if (item.display_time && sourceLabel) card.append(node("small", sourceLabel, "pa-photo-source"));
           return card;

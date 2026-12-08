@@ -279,7 +279,7 @@
         card = element("button", "photo-timeline__card"); card.type = "button";
         var image = element("img", "", ""); image.alt = "照片 " + item.asset_id; image.loading = "lazy";
         image.decoding = "async"; image.src = item.thumbnail_url;
-        var label = element("span", "photo-timeline__date", item.display_time || item.time_label);
+        var label = element("span", "photo-timeline__date", window.AIPhotoTime.format(item.display_time || item.time_label));
         var source = element("small", "photo-timeline__source", item.time_label || "");
         card.append(image, label, source);
         if (item.media_type === "video") card.append(element("small", "video-badge", "▶ " + (item.duration_ms != null ? (Number(item.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));

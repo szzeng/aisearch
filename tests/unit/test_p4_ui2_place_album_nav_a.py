@@ -22,9 +22,9 @@ def test_places_page_versions_assets_and_scopes_hidden_views() -> None:
     web = ROOT / "src" / "photo_search" / "web"
     page = (web / "places.html").read_text(encoding="utf-8")
     styles = (web / "places.css").read_text(encoding="utf-8")
-    assert "places-albums.js?v=p4-live-photo-a-1" in page
-    assert "places.js?v=p4-ui2-copy-daily-ux-3" in page
-    assert "places.css?v=p4-ui2-places-simplify-a-1" in page
+    assert "places-albums.js?v=p4-place-album-more-options-ux-a-1" in page
+    assert "places.js?v=p4-album-media-time-ux-a-2" in page
+    assert "places.css?v=p4-place-album-more-options-ux-a-1" in page
     assert 'id="open-place-management"' in page and "整理地点</button>" in page
     assert 'id="place-management" class="panel place-management" hidden' in page
     assert 'data-place-panel="panel-suggestions"' in page and 'data-place-panel="panel-directory"' in page
@@ -69,7 +69,7 @@ const stack=[{url:href,state:null}], history={index:0,state:null,
   forward(){if(this.index+1<stack.length){this.index++;const item=stack[this.index];href=item.url;this.state=item.state;(listeners.popstate||[]).forEach(fn=>fn({state:item.state}));}}
 };
 const document={cookie:'ps_csrf=test',activeElement:null,body:new Element('body'),getElementById:get,createElement:tag=>new Element(tag),querySelectorAll(selector){return selector==='[data-place-panel]'?menuButtons:[];}};
-const window={location,history,scrollY:123,PhotoTimeline:null,scopes:[],delayAlbums:location.search.includes('race='),pendingAlbums:[],SearchScopeEntry:{configure(){return function(scope){window.scopes.push(scope);}}},
+const window={location,history,scrollY:123,PhotoTimeline:null,AIPhotoTime:{format:value=>String(value)},scopes:[],delayAlbums:location.search.includes('race='),pendingAlbums:[],SearchScopeEntry:{configure(){return function(scope){window.scopes.push(scope);}}},
   addEventListener(name,fn){(listeners[name]||(listeners[name]=[])).push(fn);},dispatchEvent(event){(listeners[event.type]||[]).forEach(fn=>fn(event));},CustomEvent:function(type,options){this.type=type;this.detail=options&&options.detail;},setTimeout(fn){setImmediate(fn);},clearTimeout(){},
   scrollTo(_x,y){this.scrollY=typeof y==='number'?y:((y&&y.top)||0);},alert(message){throw Error(message);}};
 let requests=[],mounts=[],resets=[];
@@ -179,24 +179,17 @@ def test_management_hash_wins_over_album_deep_link_and_only_clears_album_params(
     )
 
 
-def test_place_correction_refreshes_current_timeline_without_remount_or_url_change() -> None:
+def test_place_album_cards_keep_photo_open_without_more_options() -> None:
     _run_node(
         DOM
         + r"""
 (async()=>{
   await settle();get('album-cards').children[0].fire('click');await settle();
-  const route=window.location.href, options=mounts[0];
-  const photo=options.adapter.renderAsset({asset_id:'asset-1',date_state:'unknown',time_label:'日期未知'});
-  const correction=photo.children.find(node=>node.className==='album-correction');
-  const body=correction.children.find(node=>node.className==='album-correction__body');
-  const input=body.children.find(node=>node.tag==='div').children.find(node=>node.tag==='input');input.value='历下区';
-  body.children.find(node=>node.tag==='div').children.find(node=>node.tag==='button').fire('click');await settle();
-  const choices=correction.querySelector('.place-choice-list');assert.ok(choices);
-  choices.children[1].fire('click');await settle();
-  assert.equal(mounts.length,1);assert.deepEqual(resets,['anchor-x']);
-  assert.equal(window.location.href,route);assert.equal(new URL(route).searchParams.get('album_key'),'cn:3');
-  assert.ok(requests.some(r=>r.url.includes('/place-assignment')));
-  assert.ok(requests.some(r=>r.url.includes('/places/albums?kind=city')));
+  const photo=mounts[0].adapter.renderAsset({asset_id:'asset-1',date_state:'unknown',time_label:'日期未知'});
+  assert.equal(photo.children.some(node=>node.className==='album-correction'),false);
+  const open=photo.children.find(node=>node.className==='album-photo-open');
+  assert.ok(open);assert.equal(typeof open.events.click,'function');
+  assert.ok(photo.children.some(node=>node.className==='album-photo__date'));
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
     )
@@ -219,30 +212,6 @@ def test_manage_mode_is_opt_in_and_switches_one_tool_panel_at_a_time() -> None:
   assert.equal(get('panel-suggestions').hidden,true);assert.match(window.location.href,/place_view=manage/);
   get('back-to-place-albums').fire('click');await settle();
   assert.equal(get('place-management').hidden,true);assert.equal(get('album-list-view').hidden,false);
-})().catch(e=>{console.error(e);process.exitCode=1;});
-"""
-    )
-
-
-def test_place_correction_actions_keep_explicit_assignment_contracts() -> None:
-    _run_node(
-        DOM
-        + r"""
-(async()=>{
-  await settle();get('album-cards').children[0].fire('click');await settle();
-  const photo=mounts[0].adapter.renderAsset({asset_id:'asset-1',date_state:'unknown'});
-  const details=photo.children.find(node=>node.className==='album-correction');
-  const body=details.children.find(node=>node.className==='album-correction__body');
-  assert.match(body.textContent,/排除后会阻止自动重新归入此地点/);
-  const actions=body.children.filter(node=>node.tag==='button');
-  assert.equal(actions[0].textContent,'排除此照片的地点归属');
-  assert.equal(actions[1].textContent,'恢复自动识别');
-  actions[0].fire('click');await settle();actions[1].fire('click');await settle();
-  const writes=requests.filter(request=>request.url.includes('/place-assignment'));
-  assert.equal(writes.length,2);
-  assert.equal(JSON.parse(writes[0].options.body).action,'unassign');
-  assert.equal(JSON.parse(writes[1].options.body).action,'restore_auto');
-  writes.forEach(write=>assert.equal(write.options.headers['X-CSRF-Token'],'test'));
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
     )

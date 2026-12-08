@@ -1,3 +1,13 @@
+## 地图相册拍摄时间下方留白（2026-12-08）
+
+**IMPLEMENTED / 用户目视验收待完成**：地图卡片时间行高度从 3.4rem 收紧为 2.4rem，垂直内边距同步收紧，固定网格行高仍保留。用户要求自行验收，本次未运行测试或浏览器检查。[任务卡](tasks/P4-MAP-TIME-SPACING-UX-A.md) · [报告](reports/P4-MAP-TIME-SPACING-UX-A.md)。
+## 地点相册照片移除更多选项（2026-12-08）
+
+**PASS（限定 UI 范围）**：地点相册照片菜单已移除，缩略图预览与详情保留。定向 JUnit 56/56，Node 语法和 diff-check 通过；隔离浏览器观察地点相册及 390px 布局。合成库无人物记录，人物页现场菜单未验；人物预览和公共时间轴定向测试通过。独立有界复核及修正后复看通过。详见[任务卡](tasks/P4-PLACE-ALBUM-MORE-OPTIONS-UX-A.md)与[报告](reports/P4-PLACE-ALBUM-MORE-OPTIONS-UX-A.md)。未访问真实图库、未提交或推送。
+## 相册界面及媒体时间显示优化（2026-12-08）
+
+**PASS（受影响面验收）**：媒体时间统一省略毫秒；侧栏名称、两行版本信息、图库管理来源卡片及地图相册时间/缩略图入口完成调整。受影响 JUnit 52/52，Ruff、Node 语法、`py_compile`、diff-check 通过；隔离内置浏览器确认首页、图库管理和地图列表/预览。文件创建回退不逐图查库；资产页最多100项，地图点集最多5000项，未测延迟且不承诺上限内无等待增加。底图服务未配置，列表降级正常；未访问真实图库或跑全仓测试。详见[任务卡](tasks/P4-ALBUM-MEDIA-TIME-UX-A.md)与[报告](reports/P4-ALBUM-MEDIA-TIME-UX-A.md)。
+
 ## 当前任务：P4-VIDEO-PERSON-A（2026-12-08）
 
 **IMPLEMENTED / VALIDATION PENDING**：Terra High 复核问题及后续发现已修，复看无新增确定问题；受影响 JUnit 266/266，回收流程补测 6/6（重叠）。真实模型、用户手测与 DS-H 待验。[任务卡](tasks/P4-VIDEO-PERSON-A.md) · [报告](reports/P4-VIDEO-PERSON-A.md)。未提交或推送。

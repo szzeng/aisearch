@@ -1314,6 +1314,17 @@ body.app-shell {
   text-decoration: none;
 }
 
+.app-brand .app-version {
+  max-width: 11rem;
+  white-space: pre-line;
+  color: var(--fg-muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
 .app-brand::before {
   display: inline-grid;
   width: 2rem;
