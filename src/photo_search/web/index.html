@@ -19,7 +19,7 @@
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-album-media-time-ux-a-2" defer></script>
+    <script src="/web/app.js?v=p4-source-management-cleanup-a" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -83,12 +83,8 @@
           <div class="management-section-heading">
             <div>
               <h3 id="gallery-sources-title">图库来源</h3>
-              <p class="hint">查看已登记来源，按图库开始建库或同步变化。</p>
             </div>
           </div>
-        <p class="home-actions">
-          <button type="button" id="view-all-galleries">查看全部图库照片</button>
-        </p>
         <div id="refresh-status" class="hint" role="status" aria-live="polite"></div>
         <ul id="sources-list" class="sources"></ul>
           <div class="library-actions">

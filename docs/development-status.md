@@ -1,3 +1,7 @@
+## 图库管理说明与入口精简（2026-12-09）
+
+**IMPLEMENTED / USER VALIDATION PENDING**：图库来源区域移除说明及“查看全部图库照片”按钮，移除事件绑定并更新缓存版本；用户要求自行验证，未运行测试或浏览器验收。[任务卡](tasks/P4-SOURCE-MANAGEMENT-CLEANUP-A.md) · [报告](reports/P4-SOURCE-MANAGEMENT-CLEANUP-A.md)。
+
 ## 当前任务：P4-MAP-TIME-SORT-SQL-PERF-A（2026-12-09）
 
 **IMPLEMENTED / USER VALIDATION PENDING**：时间排序改为候选按主键关联视频/照片事实；10,000 项合成库大范围两方向约 3.3 秒→50 毫秒，默认大致持平，非真实图库或浏览器延迟。定向 JUnit 43/43 和静态检查通过；独立 Terra High 复核无剩余确定问题，用户接受 Terra High 作为本次独立复核；用户自验真实地图及建库争用。[任务卡](tasks/P4-MAP-TIME-SORT-SQL-PERF-A.md) · [报告](reports/P4-MAP-TIME-SORT-SQL-PERF-A.md)。

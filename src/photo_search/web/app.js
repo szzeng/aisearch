@@ -5983,12 +5983,6 @@
       event.preventDefault();
       returnFromDetail();
     });
-    document.getElementById("view-all-galleries").addEventListener("click", function () {
-      state.browse.sourceId = "";
-      els.browseSource.value = "";
-      state.browse.loaded = false;
-      showView("browse");
-    });
     document.getElementById("photo-collection-create").addEventListener("submit", function (event) {
       event.preventDefault();
       var input = document.getElementById("photo-collection-name");

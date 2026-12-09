@@ -49,7 +49,7 @@ def test_map_and_collection_copy_explain_what_the_count_means() -> None:
     assert "地图底图暂不可用，仍可通过照片列表浏览。" in fallback
     assert "fallbackGrid(id, null)" in fallback
     assert "fallback(++sequence)" in map_source
-    assert "app.js?v=p4-album-media-time-ux-a-2" in (WEB / "index.html").read_text(encoding="utf-8")
+    assert "app.js?v=p4-source-management-cleanup-a" in (WEB / "index.html").read_text(encoding="utf-8")
     assert "places.js?v=p4-album-media-time-ux-a-2" in (WEB / "places.html").read_text(encoding="utf-8")
     assert "map.js?v=p4-album-media-time-ux-a-2" in (WEB / "map.html").read_text(encoding="utf-8")
 

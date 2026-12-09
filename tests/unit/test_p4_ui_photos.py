@@ -64,7 +64,7 @@ def test_gallery_management_sections_keep_existing_controls_and_order() -> None:
     maintenance = html.index('class="management-panel maintenance-management-panel"')
     assert overview < sources < model < maintenance
     for element_id in (
-        "sources-status", "active-search-model", "sources-list", "view-all-galleries",
+        "sources-status", "active-search-model", "sources-list",
         "source-form", "source-name", "source-root", "build-all-library", "refresh-library",
         "embedding-provider-list", "storage-management-details",
     ):
