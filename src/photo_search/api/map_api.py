@@ -766,12 +766,27 @@ def _map_assets(
         total = _exact_total(db, conn, version=(version, derived_revision), source=source, where=where, args=args)
         if order in {"capture_time_desc", "capture_time_asc"}:
             trusted_time = time_read.rules_version_matches(conn)
-            source_with_time = source + " LEFT JOIN asset_media_time_facts AS m USING(asset_id)"
-            capture_sort_sql = (
-                "CASE WHEN m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') "
-                "AND m.taken_at_sort IS NOT NULL THEN m.taken_at_sort ELSE a.created_at END"
-                if trusted_time else "a.created_at"
-            )
+            if trusted_time:
+                # Match asset_media_time_facts: a current READY/UNSUPPORTED video
+                # suppresses the photo fact even when its own time is untrusted.
+                source_with_time = (
+                    source + " LEFT JOIN asset_video_metadata AS sort_video"
+                    " ON sort_video.asset_id=a.asset_id AND sort_video.input_revision=a.sha256"
+                    " AND sort_video.probe_status IN ('READY','UNSUPPORTED')"
+                    " LEFT JOIN asset_metadata AS sort_photo ON sort_photo.asset_id=a.asset_id"
+                )
+                capture_sort_sql = (
+                    "CASE WHEN sort_video.asset_id IS NOT NULL THEN "
+                    "CASE WHEN sort_video.time_source='VIDEO_CONTAINER' "
+                    "AND sort_video.capture_time_sort IS NOT NULL THEN sort_video.capture_time_sort "
+                    "ELSE a.created_at END "
+                    "WHEN sort_photo.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
+                    "AND sort_photo.taken_at_sort IS NOT NULL THEN sort_photo.taken_at_sort "
+                    "ELSE a.created_at END"
+                )
+            else:
+                source_with_time = source
+                capture_sort_sql = "a.created_at"
             time_where = where
             time_args = list(args)
             direction = "ASC" if order == "capture_time_asc" else "DESC"
@@ -806,7 +821,7 @@ def _map_assets(
                 f"CASE WHEN {_video_asset_sql()} THEN 1 ELSE 0 END AS is_video "
                 "FROM assets a "
                 "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256" + time_join +
-                f"WHERE a.asset_id IN ({marks}) GROUP BY a.asset_id,v.asset_id,v.duration_ms"
+                f" WHERE a.asset_id IN ({marks}) GROUP BY a.asset_id,v.asset_id,v.duration_ms"
                 + (",m.taken_at_sort,m.time_source,m.time_confidence,m.timezone_offset,m.camera" if trusted_time else ""), page_ids,
             )
             needs_creation_time: list[int] = []

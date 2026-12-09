@@ -255,6 +255,76 @@ def test_map_capture_time_order_pages_the_complete_viewport_and_binds_revisions(
     api_env.scenario(scenario)
 
 
+
+def test_map_time_order_matches_original_view_with_mixed_video_facts(api_env):
+    from photo_search.api import map_api
+
+    _seed_map(api_env, 70)
+    catalog = api_env.service.catalog
+    with catalog.write() as conn:
+        conn.execute("UPDATE assets SET created_at=200")
+        rows = conn.execute("SELECT a.asset_id,a.sha256,g.location_id,g.latitude,g.longitude "
+                            "FROM assets a JOIN asset_geo_facts g USING(asset_id) "
+                            "WHERE g.status='VALID' AND g.input_revision=a.sha256 "
+                            "AND EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id AND l.availability='PRESENT') "
+                            "ORDER BY a.asset_id").fetchall()
+        conn.executemany(
+            "INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) "
+            "VALUES(?,?,'EXIF_ORIGINAL','MEDIUM')", [(r[0], 300 + int(r[0]) % 3) for r in rows])
+        for row, status, source, key, stale in zip(
+            rows[:4], ['READY', 'UNSUPPORTED', 'FAILED', 'READY'],
+            ['VIDEO_CONTAINER', 'FILE_MTIME', 'FILE_MTIME', 'VIDEO_CONTAINER'],
+            [100, None, None, 100], [False, False, False, True], strict=True
+        ):
+            conn.execute(
+                "INSERT INTO asset_video_metadata(asset_id,input_revision,location_id,probe_status,"
+                "capture_time_sort,time_source,time_confidence,timezone_offset,geo_status,latitude,longitude,"
+                "datum_status,raw_gps_json,raw_fields_checksum_sha256,geo_fact_id,fact_revision,processor_id,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?, 'VALID',?,?,'ASSUMED_WGS84','{}',?,?,1,'test',1)",
+                (row[0], ('f' * 64 if stale else row[1]), row[2], status, key, source,
+                 'HIGH' if key is not None else 'LOW', 0 if key is not None else None,
+                 row[3], row[4], 'a' * 64, f'video-{row[0]}'),
+            )
+    def legacy_rows(direction):
+        where, args = map_api._where(None)
+        source = map_api._from_sql(None) + " LEFT JOIN asset_media_time_facts m USING(asset_id)"
+        sql = ("SELECT a.asset_id, CASE WHEN m.time_source IN "
+               "('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') AND m.taken_at_sort IS NOT NULL "
+               "THEN m.taken_at_sort ELSE a.created_at END AS time_sort "
+               f"FROM {source} WHERE {where} ORDER BY time_sort {direction},a.asset_id {direction}")
+        return [(int(r[0]), int(r[1])) for r in catalog.read_all(sql, args)]
+
+    for direction, order in [('ASC', 'capture_time_asc'), ('DESC', 'capture_time_desc')]:
+        expected = legacy_rows(direction)
+        found = []
+        cursor = None
+        while True:
+            page = map_api._map_assets(catalog, order=order, cursor=cursor, limit=48)
+            found.extend(item['asset_id'] for item in page['assets'])
+            cursor = page['next_cursor']
+            if cursor is None:
+                break
+        assert found == [item[0] for item in expected]
+        assert len(found) == len(set(found)) and len(found) > 48
+        by_id = dict(expected)
+        assert by_id[int(rows[0][0])] == 100
+        assert by_id[int(rows[1][0])] == 200  # current video suppresses photo time
+        assert by_id[int(rows[2][0])] == 300 + int(rows[2][0]) % 3  # failed video
+        assert by_id[int(rows[3][0])] == 300 + int(rows[3][0]) % 3  # stale video
+
+    with catalog.write() as conn:
+        conn.execute("UPDATE metadata SET value='999' WHERE key=?", (time_contract.RULES_VERSION_KEY,))
+    traces = []
+    catalog.connection.set_trace_callback(traces.append)
+    try:
+        page = map_api._map_assets(catalog, order='capture_time_desc', limit=48)
+    finally:
+        catalog.connection.set_trace_callback(None)
+    sort_sql = next(sql for sql in traces if ' AS time_sort FROM ' in sql)
+    assert 'asset_media_time_facts' not in sort_sql
+    assert 'asset_metadata' not in sort_sql and 'asset_video_metadata AS sort_video' not in sort_sql
+    assert [r['asset_id'] for r in page['assets']] == sorted((int(r[0]) for r in legacy_rows('DESC')), reverse=True)[:48]
+
 def test_default_map_list_prefers_capture_then_uses_file_creation_time(api_env) -> None:
     _seed_map(api_env, count=15)
     catalog = api_env.service.catalog
@@ -480,7 +550,24 @@ def test_baidu_viewport_uses_same_saved_members_for_points_and_pages(api_env):
         assert page["next_cursor"]
         old_cursor = page["next_cursor"]
         second = (await client.get("/api/v1/map/assets", params={**bounds, "limit": 48, "cursor": old_cursor})).json()
-        assert len({x["asset_id"] for x in page["assets"]+second["assets"]}) == page["total"]
+        members = {x["asset_id"] for x in page["assets"] + second["assets"]}
+        assert len(members) == page["total"]
+        for order, reverse in (("capture_time_desc", True), ("capture_time_asc", False)):
+            sorted_assets = []
+            cursor = None
+            while True:
+                response = await client.get("/api/v1/map/assets", params={**bounds, "limit": 48, "order": order, **({"cursor": cursor} if cursor else {})})
+                assert response.status_code == 200
+                body = response.json()
+                sorted_assets.extend(body["assets"])
+                cursor = body["next_cursor"]
+                if not cursor:
+                    break
+            ids = [item["asset_id"] for item in sorted_assets]
+            assert set(ids) == members and len(ids) == len(members)
+            created = {int(row[0]): int(row[1]) for row in catalog.read_all("SELECT asset_id,created_at FROM assets")}
+            keys = [(item["capture_time"]["taken_at_sort"] if item["capture_time"] and item["capture_time"]["time_source"] in ("EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER") else created[item["asset_id"]], item["asset_id"]) for item in sorted_assets]
+            assert keys == sorted(keys, reverse=reverse)
         group_cells = [f["properties"]["cell_id"] for f in points["features"][:2]]
         assert len(group_cells) == 2
         group_body = {**bounds, "grid_zoom": points["grid_zoom"], "cell_ids": group_cells,

@@ -1,3 +1,7 @@
+## 当前任务：P4-MAP-TIME-SORT-SQL-PERF-A（2026-12-09）
+
+**IMPLEMENTED / USER VALIDATION PENDING**：时间排序改为候选按主键关联视频/照片事实；10,000 项合成库大范围两方向约 3.3 秒→50 毫秒，默认大致持平，非真实图库或浏览器延迟。定向 JUnit 43/43 和静态检查通过；独立 Terra High 复核无剩余确定问题，用户接受 Terra High 作为本次独立复核；用户自验真实地图及建库争用。[任务卡](tasks/P4-MAP-TIME-SORT-SQL-PERF-A.md) · [报告](reports/P4-MAP-TIME-SORT-SQL-PERF-A.md)。
+
 ## 当前任务：P4-MAP-DEFAULT-ORDER-RESTORE-A（2026-12-09）
 
 **IMPLEMENTED / USER VALIDATION PENDING**：默认资产 ID 降序及默认/最新/最早按钮已恢复，重复选择不刷新；版本一致时排序仅刷新列表，失配则完整刷新；最新定向 JUnit 32/32 和静态检查通过。用户自行浏览器验收与真实图库空闲/建库性能对照；独立工程复核待完成。[任务卡](tasks/P4-MAP-DEFAULT-ORDER-RESTORE-A.md) · [报告](reports/P4-MAP-DEFAULT-ORDER-RESTORE-A.md)。
