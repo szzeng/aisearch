@@ -1,3 +1,7 @@
+## 当前任务：P4-MAP-DEFAULT-ORDER-RESTORE-A（2026-12-09）
+
+**IMPLEMENTED / USER VALIDATION PENDING**：默认资产 ID 降序及默认/最新/最早按钮已恢复，重复选择不刷新；版本一致时排序仅刷新列表，失配则完整刷新；最新定向 JUnit 32/32 和静态检查通过。用户自行浏览器验收与真实图库空闲/建库性能对照；独立工程复核待完成。[任务卡](tasks/P4-MAP-DEFAULT-ORDER-RESTORE-A.md) · [报告](reports/P4-MAP-DEFAULT-ORDER-RESTORE-A.md)。
+
 ## 当前任务：P4-MAP-READ-PERF-GUARD-A（2026-12-09）
 
 **IMPLEMENTED / USER VALIDATION PENDING**：独立复核的初始化、深链与离线副本问题及返回页面恢复竞态已修；侧栏版本按标签页和认证会话复用，定向测试通过。Schema 48 扫描记录创建时间，地图批量读取并支持视野请求与数据库查询取消；地名包兼容至 48。定向测试与失败复测详见[报告](reports/P4-MAP-READ-PERF-GUARD-A.md)和[任务卡](tasks/P4-MAP-READ-PERF-GUARD-A.md)。用户接受 Terra High 独立复核，自行浏览器验收；未访问真实图库、未跑全仓。

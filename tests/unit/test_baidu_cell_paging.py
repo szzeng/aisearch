@@ -14,9 +14,9 @@ const fs=require('fs'),vm=require('vm'),assert=require('assert');
 let nodes={},pending=[];
 function el(id){return nodes[id] ||= {textContent:'',hidden:false,disabled:false,children:[],
  appendChild(x){this.children.push(x)},setAttribute(){},querySelectorAll(){return []}}}
-const c={window:{},document:{readyState:'loading',addEventListener(){},getElementById:el,
+const c={window:{addEventListener(){}},document:{readyState:'loading',addEventListener(){},getElementById:el,
  createElement:()=>({appendChild(){},setAttribute(){},className:'',dataset:{}})},
- URLSearchParams,Promise,Number,Math,location:{href:''},fetch:url=>new Promise(resolve=>pending.push({url,resolve}))};
+ AbortController,URLSearchParams,Promise,Number,Math,location:{href:''},fetch:url=>new Promise(resolve=>pending.push({url,resolve}))};
 let code=fs.readFileSync('src/photo_search/web/map.js','utf8');
 code=code.replace('  if (document.readyState === "loading")',
  '  globalThis.probe={openCell,loadMore,setState(){bbox={west:1,south:2,east:3,north:4};sequence=7;version=9;}};\n  if (document.readyState === "loading")');

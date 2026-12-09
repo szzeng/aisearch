@@ -601,9 +601,40 @@ def test_map_page_and_points_batch_time_without_filesystem(api_env, monkeypatch)
     assert len(page["assets"]) == 48
     assert all("display_time" not in item for item in page["assets"])
     assert all("display_time" not in item["properties"] for item in points["features"])
+    assert all("capture_sort" in item["properties"] for item in points["features"])
+    assert "catalog_filter_revision" in points and "time_rules_version" in points
     assert sum("JOIN file_location_creation_times" in sql for sql in statements) == 2
     assert not any("FROM asset_media_time_facts WHERE asset_id =" in sql for sql in statements)
 
+
+
+def test_default_map_order_uses_asset_id_page_without_time_sort(api_env, monkeypatch):
+    from photo_search.api import map_api
+
+    _seed_map(api_env, count=60)
+    catalog = api_env.service.catalog
+    statements = []
+    calls = []
+    original = map_api._asset_id_page
+
+    def page(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(map_api, "_asset_id_page", page)
+    catalog.connection.set_trace_callback(statements.append)
+    try:
+        first = map_api._map_assets(catalog, limit=48, order="asset_id_desc")
+        assert first["next_cursor"] is not None
+        second = map_api._map_assets(catalog, limit=48, order="asset_id_desc", cursor=first["next_cursor"])
+    finally:
+        catalog.connection.set_trace_callback(None)
+    ids = [item["asset_id"] for item in first["assets"] + second["assets"]]
+    assert "catalog_filter_revision" in first and "time_rules_version" in first
+    assert len(first["assets"]) == 48 and len(ids) == first["total"]
+    assert ids == sorted(ids, reverse=True)
+    assert len(calls) == 2
+    assert not any("ORDER BY time_sort" in sql for sql in statements)
 
 def test_creation_time_uses_only_online_present_locations(api_env):
     from photo_search.api.map_api import _creation_times

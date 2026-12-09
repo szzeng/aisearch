@@ -48,7 +48,7 @@ let source=fs.readFileSync('src/photo_search/web/map.js','utf8');
 source=source.slice(0,source.lastIndexOf('})();')) +
  ';globalThis.probe={applyFocusIntent,setState(m,i,v){map=m;focusIntent=i;version=v;},setSchedule(fn){schedule=fn}};' +
  source.slice(source.lastIndexOf('})();'));
-const c={window:{addEventListener(){}},document:{readyState:'loading',addEventListener(){}},BMap:{Point:class{constructor(lng,lat){this.lng=lng;this.lat=lat;}}}};
+const c={AbortController,window:{addEventListener(){}},document:{readyState:'loading',addEventListener(){}},BMap:{Point:class{constructor(lng,lat){this.lng=lng;this.lat=lat;}}}};
 vm.createContext(c);vm.runInContext(source,c);
 let center,refreshes=0;c.probe.setSchedule(()=>refreshes++);
 c.probe.setState({centerAndZoom:(p,z)=>{center=[p.lng,p.lat,z]}},{version:7,asset:{longitude:0,latitude:0}},7);

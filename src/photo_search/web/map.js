@@ -4,9 +4,9 @@
   var MAP_RETURN_KEY = "aisearch.map-return.v1";
   var REGION_SEARCH_HISTORY_KEY = "aisearch.map-region-search.v1", REGION_SEARCH_HISTORY_LIMIT = 20;
   var bbox = null, features = [], map = null, engine = null, sequence = 0, timer = null, baiduFallbackReason = "", cameraMoving = false, cameraZooming = false;
-  var orderMode = "capture_time_desc", orderGeneration = 0;
+  var orderMode = "asset_id_desc", orderGeneration = 0;
   var assetMode = true, sourceMode = null, summaryTotal = 0, gridAssets = [], captureRevision = null, captureRules = null;
-  var restoreState = null, clusterPaging = null, cellPaging = null, focusIntent = null;
+  var restoreState = null, clusterPaging = null, cellPaging = null, focusIntent = null, pointSnapshot = null;
   var cellPageFlight = null, gridScope = null, selectionGeneration = 0, mapLifecycle = 0;
   var engineName = "baidu", enginePreferences = null, preferencesUnavailable = false, viewSaveTimer = null, tileStatusTimer = null, preferenceFlight = Promise.resolve();
   var runtimeConfig = null, basemapLayer = "normal", settingsDialog = null, clearArmed = false;
@@ -275,7 +275,7 @@
   }
   openCoordinateChannel();
   window.addEventListener("pagehide", function () {
-    cancelViewport(); cancelLifecycle(); sequence++; cameraMoving=false; cameraZooming=false;
+    cancelViewport(); cancelLifecycle(); pointSnapshot=null; sequence++; cameraMoving=false; cameraZooming=false;
     coordinatePageActive=false; coordinatePageGeneration++; var wasFailed = coordinateAutoFailed; cancelCoordinatePreparation(false); coordinateAutoFailed=wasFailed;
     clearInterval(coordinateAutoTimer); coordinateAutoTimer=null; coordinatePoll=null;
     if (coordinateChannel) { coordinateChannel.close(); coordinateChannel=null; }
@@ -522,14 +522,15 @@
     node.__mapPhotoHover = { asset_id: assetId, coordinates: [longitude, latitude] };
   }
   function syncOrderControls() {
-    var latest = orderMode === "capture_time_desc", button = $("map-order-toggle");
-    button.textContent = latest ? "最新" : "最早";
-    button.setAttribute("aria-label", latest ? "当前按最新排序，点击切换为最早" : "当前按最早排序，点击切换为最新");
-    button.setAttribute("aria-pressed", String(!latest));
+    [["map-order-default", "asset_id_desc"], ["map-order-latest", "capture_time_desc"],
+      ["map-order-earliest", "capture_time_asc"]].forEach(function (item) {
+      $(item[0]).setAttribute("aria-pressed", String(orderMode === item[1]));
+    });
   }
   function setOrderMode(value) {
-    orderGeneration++; orderMode = value === "capture_time_asc" ? value : "capture_time_desc";
-    syncOrderControls(); refresh();
+    if (!["asset_id_desc", "capture_time_desc", "capture_time_asc"].includes(value) || value === orderMode) return;
+    orderGeneration++; orderMode = value;
+    syncOrderControls(); refreshOrder();
   }
   function saveMapReturnSnapshot() {
     if (!map || version === null || !window.sessionStorage) return false;
@@ -738,7 +739,7 @@
     function selectionCurrent() { return selected === selectionGeneration && current(seq,expected) && engine === activeEngine; }
     function members() {
       if (!selectionCurrent()) return;
-      var state={id:id,offset:0,total:Number(total),seq:seq,version:expected,loading:true,items:[]};
+      var state={id:id,coordinates:coordinates,offset:0,total:Number(total),seq:seq,version:expected,loading:true,items:[]};
       var checkParams=params(bbox); checkParams.set("limit","1"); checkParams.set("order",orderMode);
       var check=req(API+"/assets?"+checkParams.toString());
       Promise.all([activeEngine.clusterLeaves(id,state.total,0),check]).then(function (result) {
@@ -749,6 +750,7 @@
         }
         state.items=leaves.map(function (f) { var p=f.properties || {}; return {asset_id:Number(p.asset_id),longitude:f.geometry.coordinates[0],latitude:f.geometry.coordinates[1],capture_sort:p.capture_sort == null ? null : Number(p.capture_sort),created_sort:p.created_sort == null ? null : Number(p.created_sort),capture_time:p.capture_time ? {taken_at:p.capture_time} : null,display_time:p.display_time || p.capture_time || "",media_type:p.cover_video_asset_id != null ? "video" : "photo"}; });
         state.items.sort(function (a,b) {
+          if (!isTimeOrder()) return b.asset_id - a.asset_id;
           var ak=a.capture_sort == null ? a.created_sort : a.capture_sort, bk=b.capture_sort == null ? b.created_sort : b.capture_sort;
           var direction=orderMode === "capture_time_asc" ? 1 : -1;
           if (ak !== bk) return direction * (ak-bk);
@@ -791,7 +793,7 @@
       features = points.features || []; cursor = assets.next_cursor;
       var restoreView = restoreState && restoreState.viewOnly && restoreState.version === version;
       var canRestore = (!b || b.coordinate_mode !== "baidu") && restoreState && restoreState.version === version &&
-        (restoreState.order || "capture_time_desc") === orderMode && sameBounds(restoreState.bbox, b);
+        (restoreState.order || "asset_id_desc") === orderMode && sameBounds(restoreState.bbox, b);
       if (canRestore && isTimeOrder()) {
         canRestore = cursorIsCurrent && (restoreState.cursor || sameCaptureAssets(restoreState.assets, assets.assets));
       }
@@ -807,7 +809,14 @@
         drawGrid(assets, true);
       }
       if (engine) {
-        engine.setData(points).catch(function (error) {
+        var activeEngine = engine, activeMap = map, activeZoom = map && Math.round(map.getZoom());
+        engine.setData(points).then(function (applied) {
+          if (applied !== false && id === sequence && engine === activeEngine && map === activeMap) {
+            pointSnapshot = { bounds: b, zoom: activeZoom, engine: activeEngine, map: activeMap,
+              version: points.member_version, baiduRevision: baiduRevision, mode: points.mode,
+              captureRevision: points.catalog_filter_revision, captureRules: points.time_rules_version };
+          }
+        }).catch(function (error) {
           if (id === sequence) {
             var code = error && typeof error.code === "string" && /^(timeout|exception|invalid_result(?:_(?:empty|status|points|count|coordinate))?|status_[0-9]{1,4})$/.test(error.code)
               ? error.code : "unknown";
@@ -829,9 +838,41 @@
       applyFocusIntent();
     });
   }
+  function refreshOrder() {
+    var saved = pointSnapshot, b = extent();
+    if (!saved || !engine || !map || saved.engine !== engine || saved.map !== map ||
+        !sameBounds(saved.bounds, b) || saved.zoom !== Math.round(map.getZoom()) || cameraMoving || cameraZooming) {
+      refresh(); return;
+    }
+    var selectedCell = cellPaging, selectedCluster = clusterPaging;
+    cancelViewport(); selectionGeneration++; clearPhotoHover();
+    cellPaging = null; clusterPaging = null; cursor = null;
+    var id = ++sequence, selected = selectionGeneration;
+    $("more").hidden = true; $("more").disabled = true;
+    $("grid-title").textContent = "正在同步照片列表…";
+    var url = endpoint("/assets", b) + (b ? "&" : "?") + "limit=" + PAGE + "&order=" + encodeURIComponent(orderMode);
+    req(url).then(function (assets) {
+      if (id !== sequence || selected !== selectionGeneration || pointSnapshot !== saved) return;
+      if (assets.member_version !== saved.version ||
+          (saved.baiduRevision !== null && assets.baidu_coordinate_revision !== saved.baiduRevision) ||
+          (engineName === "maplibre" && saved.mode === "photos" &&
+           (assets.catalog_filter_revision !== saved.captureRevision || assets.time_rules_version !== saved.captureRules))) {
+        refresh(); return;
+      }
+      if (selectedCell) { openCell(selectedCell.ids || selectedCell.id, selectedCell.zoom, selectedCell.total); return; }
+      if (selectedCluster) { selectCluster(selectedCluster.id, selectedCluster.coordinates, selectedCluster.total); return; }
+      drawGrid(assets, true); title(assets.total);
+      if (b.coordinate_mode === "baidu") $("grid-title").textContent = "地图范围 · " + assets.total + " 张照片";
+    }).catch(function (error) {
+      if (id !== sequence || (error && error.name === "AbortError")) return;
+      $("notice").textContent = "照片列表暂时无法读取，请重试。";
+      $("more").disabled = false;
+    });
+  }
   function refresh() {
     if (engineName === "baidu" && (cameraMoving || cameraZooming)) return;
     cancelViewport();
+    pointSnapshot = null;
     selectionGeneration++;
     clearPhotoHover();
     cellPaging = null; clusterPaging = null;
@@ -1016,7 +1057,7 @@
     });
   }
   function teardownMap() {
-    cancelViewport(); cancelLifecycle();
+    cancelViewport(); cancelLifecycle(); pointSnapshot=null;
     disposeRegionSearch();
     clearInterval(coordinateAutoTimer); coordinateAutoTimer=null; coordinatePoll=null;
     if (coordinateBusy || coordinatePreparing) cancelCoordinatePreparation(false);
@@ -1071,7 +1112,7 @@
           var sc=saved && Array.isArray(saved.center) ? saved.center.map(Number) : null;
           if (sc && sc.length === 2 && sc.every(isFinite) && sc[0]>=-180 && sc[0]<=180 && sc[1]>=-90 && sc[1]<=90 && isFinite(Number(saved.zoom)) && saved.zoom>=0 && saved.zoom<=19) {
             center=sc; zoom=Number(saved.zoom);
-            if (saved.version === s.member_version && saved.viewOnly && initialOrder === orderGeneration) { restoreState=saved; orderMode=saved.order === "capture_time_asc" ? "capture_time_asc" : "capture_time_desc"; syncOrderControls(); }
+            if (saved.version === s.member_version && saved.viewOnly && initialOrder === orderGeneration) { restoreState=saved; orderMode=["capture_time_asc", "capture_time_desc"].includes(saved.order) ? saved.order : "asset_id_desc"; syncOrderControls(); }
           } else returnedView = false;
           function select(p) { if (p.asset_id && (!p.asset_count || Number(p.asset_count)===1)) openAsset(p.asset_id); else if (Array.isArray(p.cell_ids)) openCell(p.cell_ids,p.grid_zoom,p.asset_count); else if (p.cell_id) openCell(p.cell_id,p.grid_zoom,p.asset_count); }
           function createMap() {
@@ -1092,7 +1133,7 @@
             tileStatusTimer=setTimeout(function () { if (!tileReady && map===liveMap) $("map-connection-status").textContent="SDK 已加载；底图状态未确认，请查看地图。"; },12000);
             map.centerAndZoom(new BMap.Point(center[0],center[1]),Math.max(3,Math.round(zoom)));
             function cameraCurrent() { return map===liveMap && lifecycle===mapLifecycle; }
-            function cameraChanging() { cancelViewport(); selectionGeneration++; sequence++; if (engine) engine.invalidate(); clearTimeout(timer); cursor=null; cellPaging=null; clusterPaging=null; $("more").hidden=true; }
+            function cameraChanging() { pointSnapshot=null; cancelViewport(); selectionGeneration++; sequence++; if (engine) engine.invalidate(); clearTimeout(timer); cursor=null; cellPaging=null; clusterPaging=null; $("more").hidden=true; }
             map.addEventListener("movestart",function () { if (!cameraCurrent()) return; cameraMoving=true; cameraChanging(); });
             map.addEventListener("zoomstart",function () { if (!cameraCurrent()) return; cameraZooming=true; cameraChanging(); });
             map.addEventListener("moveend",function () { if (!cameraCurrent()) return; cameraMoving=false; if (!cameraZooming) schedule(); });
@@ -1100,7 +1141,7 @@
           } else {
             disposeRegionSearch();
             engine=window.AISEARCH_MAPLIBRE_ENGINE.create("map",{center:center,zoom:zoom,key:key,layer:basemapLayer,onSelect:select,onCluster:selectCluster}); map=engine.map;
-            map.on("movestart",function () { cancelViewport(); sequence++; }); map.on("zoomstart",function () { cancelViewport(); sequence++; });
+            map.on("movestart",function () { pointSnapshot=null; cancelViewport(); sequence++; }); map.on("zoomstart",function () { pointSnapshot=null; cancelViewport(); sequence++; });
             map.on("moveend",schedule); map.on("zoomend",schedule); map.once("style.load",ready);
             // A failed or slow tile service must not hold the list hostage.
             bbox=null; fallbackGrid(sequence,null);
@@ -1148,7 +1189,9 @@
     window.addEventListener("resize", function () { scheduleGrid(); if (engineName === "baidu" && engine) schedule(); });
     probePageCapabilities();
     $("more").onclick = loadMore;
-    $("map-order-toggle").onclick = function () { setOrderMode(orderMode === "capture_time_desc" ? "capture_time_asc" : "capture_time_desc"); };
+    $("map-order-default").onclick = function () { setOrderMode("asset_id_desc"); };
+    $("map-order-latest").onclick = function () { setOrderMode("capture_time_desc"); };
+    $("map-order-earliest").onclick = function () { setOrderMode("capture_time_asc"); };
     $("map-layer-controls").addEventListener("click", function (event) {
       var button = event.target.closest("button[data-layer]"); if (!button) return;
       var layer = button.dataset.layer;

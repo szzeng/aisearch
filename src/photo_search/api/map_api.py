@@ -861,10 +861,11 @@ def _map_assets(
             "total": int(total),
             "next_cursor": next_cursor,
             "member_version": version,
+            "catalog_filter_revision": catalog_revision,
+            "time_rules_version": time_rules_version,
             **({"baidu_coordinate_revision": derived_revision, "coordinate_mode": coordinate_mode} if coordinate_mode == "baidu" else {}),
             **(
-                {"order": order, "catalog_filter_revision": catalog_revision,
-                 "time_rules_version": time_rules_version,
+                {"order": order,
                  "candidate_scope": "grid_cell" if cell_id is not None else "complete_current_viewport"}
                 if order in {"capture_time_desc", "capture_time_asc"} else {}
             ),
@@ -955,7 +956,7 @@ def _map_points(
                         **({"baidu_candidate": [float(r[4]), float(r[5])]} if baidu_candidates and r[4] is not None else {}),
                         **({"capture_sort": None if r[4] is None else int(r[4]),
                             "capture_time": None if r[4] is None else time_contract.normalize_bound(int(r[4]))}
-                           if include_capture else {}),
+                           if include_capture or include_display_time else {}),
                         **({"display_time": point_display_times[int(r[0])]}
                            if int(r[0]) in point_display_times else {}),
                     },
@@ -966,7 +967,7 @@ def _map_points(
                         "total": total, "member_version": version}
             if coordinate_mode == "baidu":
                 response.update(baidu_coordinate_revision=derived_revision, coordinate_mode=coordinate_mode)
-            if include_capture:
+            if include_capture or include_display_time:
                 revision_row = conn.execute("SELECT revision FROM catalog_filter_revision WHERE revision_id=1").fetchone()
                 response["catalog_filter_revision"] = int(revision_row[0]) if revision_row else 0
                 response["time_rules_version"] = time_read.rules_version(conn)
