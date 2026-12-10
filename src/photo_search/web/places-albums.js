@@ -323,6 +323,9 @@
       showManagement(managementPanelFromHash((window.location.hash || "").slice(1)), "replace"); return;
     }
     if (route.hasAlbumParam) {
+      // Viewer history entries share the album URL; keep the mounted timeline.
+      if (timeline && current && !detailView.hidden &&
+          String(current.kind) === String(route.kind) && String(current.key) === String(route.key)) return;
       openRoute(route, "pop", Boolean(event && event.state && event.state.__placeAlbumReturn));
       return;
     }

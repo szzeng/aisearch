@@ -22,7 +22,7 @@ def test_places_page_versions_assets_and_scopes_hidden_views() -> None:
     web = ROOT / "src" / "photo_search" / "web"
     page = (web / "places.html").read_text(encoding="utf-8")
     styles = (web / "places.css").read_text(encoding="utf-8")
-    assert "places-albums.js?v=p4-place-album-more-options-ux-a-1" in page
+    assert "places-albums.js?v=p4-place-viewer-return-a-1" in page
     assert "places.js?v=p4-album-media-time-ux-a-2" in page
     assert "places.css?v=p4-place-album-more-options-ux-a-1" in page
     assert 'id="open-place-management"' in page and "整理地点</button>" in page
@@ -229,6 +229,28 @@ def test_detail_url_wins_over_manage_query_and_clears_conflicting_query() -> Non
   assert.equal(get('album-detail-view').hidden,false);assert.equal(get('place-management').hidden,true);
   assert.equal(url.searchParams.get('album_key'),'cn:3');assert.equal(url.searchParams.has('place_view'),false);
   assert.equal(url.searchParams.get('keep'),'yes');assert.equal(mounts.length,1);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+    )
+
+
+def test_viewer_history_keeps_mounted_place_timeline() -> None:
+    _run_node(
+        DOM
+        + r"""
+(async()=>{
+  await settle(); get('album-cards').children[0].fire('click'); await settle();
+  const originalMount = mounts[0], calls = requests.length;
+  window.history.pushState({photoViewerKey:'viewer'},'',window.location.href);
+  window.history.back(); await settle();
+  assert.equal(mounts.length,1); assert.equal(mounts[0],originalMount);
+  assert.equal(requests.length,calls);
+  window.history.forward(); await settle();
+  assert.equal(mounts.length,1); assert.equal(requests.length,calls);
+  window.history.back(); window.history.back(); await settle();
+  assert.equal(get('album-list-view').hidden,false);
+  window.history.forward(); await settle();
+  assert.equal(mounts.length,2); assert.equal(mounts[1].restoreView.assetId,'asset-x');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
     )
