@@ -166,6 +166,7 @@ def recorded_face_frame(
         FACE_DETAIL_SPEC_REVISION,
         FACE_PROCESSOR_ID,
         FACE_VIDEO_ARTIFACT_REVISION,
+        FACE_VIDEO_HD_ARTIFACT_REVISION,
     )
 
     if artifact is None and not str(face["artifact_id"]).startswith("face-document:"):
@@ -183,7 +184,7 @@ def recorded_face_frame(
         or artifact["lifecycle_state"] != "PUBLISHED"
         or artifact["artifact_type"] != "structured"
         or (artifact["artifact_revision"] not in {"face-document.v1", "face-document.v2", FACE_DETAIL_ARTIFACT_REVISION, FACE_VIDEO_ARTIFACT_REVISION}
-            and not str(artifact["artifact_revision"]).startswith(FACE_VIDEO_ARTIFACT_REVISION + ":"))
+            and not str(artifact["artifact_revision"]).startswith((FACE_VIDEO_ARTIFACT_REVISION + ":", FACE_VIDEO_HD_ARTIFACT_REVISION + ":")))
         or artifact["processor_id"] != FACE_PROCESSOR_ID
         or str(artifact["input_revision"]) != str(sha256)
         or str(face["input_revision"]) != str(sha256)
@@ -197,7 +198,7 @@ def recorded_face_frame(
         if (
             payload["processor_id"] != FACE_PROCESSOR_ID
             or payload["input_revision"] != sha256
-            or (str(artifact["artifact_revision"]).startswith(FACE_VIDEO_ARTIFACT_REVISION) and
+            or (str(artifact["artifact_revision"]).startswith((FACE_VIDEO_ARTIFACT_REVISION, FACE_VIDEO_HD_ARTIFACT_REVISION)) and
                 (poster_time_ms is None or payload.get("poster_time_ms") != poster_time_ms))
             or (
                 detail
@@ -361,7 +362,7 @@ def crop_key(*, face_id: str, box: FaceBox, sha256: str) -> str:
 
 
 def render_crop(
-    preview_path: str | Path,
+    preview_path: str | Path | io.BytesIO,
     *,
     box: FaceBox,
     source_size: tuple[int, int],
@@ -369,7 +370,7 @@ def render_crop(
     quality: int = FACE_CROP_JPEG_QUALITY,
 ) -> bytes:
     """Crop one face out of a published preview and encode the bounded JPEG avatar."""
-    candidate = Path(preview_path)
+    candidate = preview_path if isinstance(preview_path, io.BytesIO) else Path(preview_path)
     try:
         with Image.open(candidate) as preview:
             preview.load()

@@ -18,7 +18,11 @@ from typing import Any, Callable
 
 from photo_search.catalog.sqlite_io import connect_rw, open_readonly
 from photo_search.config import catalog_db_path, resolve_data_root
-from photo_search.media.contract import PREVIEW_PROCESSOR_ID, THUMBNAIL_PROCESSOR_ID
+from photo_search.media.contract import (
+    PREVIEW_PROCESSOR_ID,
+    RAW_PREVIEW_SPEC,
+    THUMBNAIL_PROCESSOR_ID,
+)
 from photo_search.media.video import POSTER_PROCESSOR_ID
 
 ARTIFACT_ORPHAN_AGE_MS = 7 * 24 * 60 * 60 * 1000
@@ -63,6 +67,26 @@ def _is_managed_preview(path: Path, root: Path) -> bool:
         and rel[1].startswith("catalog-preview@") and _MEDIA_FILE.fullmatch(rel[4])
         and rel[2] == rel[4][:2] and rel[3] == rel[4][2:4]
     )
+
+
+def _raw_preview_protected(connection: Any, path: Path, root: Path) -> bool:
+    """Protect RAW caches, including old versions, without opening original files."""
+    if not _is_managed_preview(path, root):
+        return False
+    if path.relative_to(root).parts[1] == RAW_PREVIEW_SPEC.processor_id:
+        return True
+    if connection is None:
+        return True
+    try:
+        row = connection.execute(
+            "SELECT COUNT(*), COALESCE(MAX(CASE WHEN lower(l.relative_path) LIKE '%.cr2' "
+            "OR lower(l.relative_path) LIKE '%.arw' THEN 1 ELSE 0 END), 0) "
+            "FROM assets a JOIN file_locations l ON l.asset_id=a.asset_id WHERE a.sha256=?",
+            (path.stem,),
+        ).fetchone()
+        return row is None or int(row[0]) == 0 or bool(row[1])
+    except sqlite3.Error:
+        return True
 
 
 def _file_bytes(path: Path) -> int | None:
@@ -819,7 +843,8 @@ def inspect_storage(data_root: str | Path | None, *, max_files: int = MAX_SCAN_F
                 bucket = categories[name]
                 bucket["files"] += 1
                 bucket["bytes"] += size
-                if name == "previews" and _is_managed_preview(path, root):
+                raw_protected = name == "previews" and _raw_preview_protected(connection, path, root)
+                if name == "previews" and _is_managed_preview(path, root) and not raw_protected:
                     bucket["preview_clear_files"] += 1
                     bucket["preview_clear_bytes"] += size
                 candidate = _artifact_candidate(path, root, now, ARTIFACT_ORPHAN_AGE_MS) if name == "artifacts" else None
@@ -847,6 +872,8 @@ def inspect_storage(data_root: str | Path | None, *, max_files: int = MAX_SCAN_F
                     reasons["artifact_references_unavailable"] = reasons.get("artifact_references_unavailable", 0) + 1
                 if candidate is None and name in {"thumbnails", "previews", "cache"}:
                     candidate = _is_media_candidate(path, root, now)
+                    if raw_protected:
+                        candidate = None
                 if candidate:
                     candidate_files_by_scope[candidate.scope] = candidate_files_by_scope.get(candidate.scope, 0) + 1
                     candidate_bytes_by_scope[candidate.scope] = candidate_bytes_by_scope.get(candidate.scope, 0) + size
@@ -938,15 +965,23 @@ def storage_clean(data_root: str | Path | None, *, scopes: tuple[str, ...], appl
         selected = [item for item in candidates if item.scope in scopes]
         if "previews" in scopes:
             preview_root = root / "previews"
-            if _safe_directory(preview_root, root):
-                for path, reason in _walk(preview_root):
-                    if reason:
-                        continue
-                    safe = _safe_file(path, root)
-                    if safe is not None and _is_managed_preview(path, root) and all(item.path != path for item in selected):
-                        if sum(1 for item in selected if item.scope == "previews") >= DELETE_BATCH_SIZE:
-                            break
-                        selected.append(Candidate(path, "previews", FileIdentity.from_stat(safe)))
+            connection = _connection(root)
+            try:
+                selected = [item for item in selected if not _raw_preview_protected(connection, item.path, root)]
+                if _safe_directory(preview_root, root):
+                    for path, reason in _walk(preview_root):
+                        if reason:
+                            continue
+                        safe = _safe_file(path, root)
+                        if (safe is not None and _is_managed_preview(path, root)
+                                and not _raw_preview_protected(connection, path, root)
+                                and all(item.path != path for item in selected)):
+                            if sum(1 for item in selected if item.scope == "previews") >= DELETE_BATCH_SIZE:
+                                break
+                            selected.append(Candidate(path, "previews", FileIdentity.from_stat(safe)))
+            finally:
+                if connection is not None:
+                    connection.close()
         return selected
 
     if not apply:
@@ -988,6 +1023,9 @@ def storage_clean(data_root: str | Path | None, *, scopes: tuple[str, ...], appl
             for batch_start in range(0, len(selected), DELETE_BATCH_SIZE):
                 for candidate in selected[batch_start : batch_start + DELETE_BATCH_SIZE]:
                     if not _identity_matches(candidate.path, root, candidate.identity):
+                        skipped += 1
+                        continue
+                    if _raw_preview_protected(connection, candidate.path, root):
                         skipped += 1
                         continue
                     if candidate.scope == "artifacts":

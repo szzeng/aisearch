@@ -14,7 +14,7 @@ from typing import Any
 
 from photo_search.catalog.errors import FORMAT_UNSUPPORTED
 from photo_search.media.cache import MediaCache
-from photo_search.media.contract import KINDS, MediaSpec, spec_for
+from photo_search.media.contract import KINDS, PREVIEW, RAW_PREVIEW_SPEC, MediaSpec, spec_for
 from photo_search.media.pipeline import STATE_UNSUPPORTED
 
 _ASSET_SQL = """
@@ -69,6 +69,12 @@ def asset_media_states(
             "record": None,
         }
         artifact = cache.artifact_path(spec=spec, sha256=sha256)
+        raw_artifact = cache.artifact_path(spec=RAW_PREVIEW_SPEC, sha256=sha256) if kind == PREVIEW else None
+        if raw_artifact is not None and cache.is_published(raw_artifact):
+            state.update(processor_id=RAW_PREVIEW_SPEC.processor_id, long_edge=RAW_PREVIEW_SPEC.long_edge,
+                         state=MEDIA_STATE_READY)
+            states[spec.kind] = state
+            continue
         if cache.is_published(artifact):
             state["state"] = MEDIA_STATE_READY
             states[spec.kind] = state

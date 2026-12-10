@@ -173,7 +173,7 @@ class FaceIndexCoordinator:
         )
 
     def active_generation(self) -> Any:
-        if self.spec_revision == contract.FACE_DETAIL_SPEC_REVISION:
+        if self.spec_revision in (contract.FACE_DETAIL_SPEC_REVISION, contract.FACE_VIDEO_HD_SPEC_REVISION):
             row = self.generation()
             return row if row is not None and str(row["state"]) == "READY" and (
                 str(row["space_id"]) == contract.FACE_SPACE_ID
@@ -449,7 +449,7 @@ class FaceIndexCoordinator:
             "AND is_active = 1",
             (row["space_id"],),
         ).fetchone()
-        if active is None and self.spec_revision != contract.FACE_DETAIL_SPEC_REVISION:
+        if active is None and self.spec_revision not in (contract.FACE_DETAIL_SPEC_REVISION, contract.FACE_VIDEO_HD_SPEC_REVISION):
             connection.execute(
                 "UPDATE face_index_generations SET is_active = 1, updated_at = ? "
                 "WHERE generation_id = ?",
@@ -468,6 +468,7 @@ class FaceIndexCoordinator:
             detail_policy.COMPATIBLE_SPECS if detail_policy.compatibility_verified()
             else (_GEOMETRY_V1, _GEOMETRY_V2)
         )
+        allowed_specs = (*allowed_specs, contract.FACE_VIDEO_HD_SPEC_REVISION)
         if self.spec_revision not in allowed_specs:
             return []
         generation_ids = []
@@ -757,10 +758,19 @@ def asset_faces(
             " AND l.decision = 'CONFIRMED') AS effective "
             "FROM faces AS f LEFT JOIN face_embeddings AS e ON e.face_id = f.face_id "
             "AND e.processor_id = ? WHERE f.asset_id = ? AND f.spec_revision = ? "
+            + _current_video_face_sql("f", spec_revision) +
             "ORDER BY f.ordinal, f.face_id",
             (contract.FACE_PROCESSOR_ID, int(asset_id), str(spec_revision)),
         )
     )
+
+
+def _current_video_face_sql(alias: str, spec_revision: str) -> str:
+    if str(spec_revision) != contract.FACE_VIDEO_HD_SPEC_REVISION:
+        return ""
+    return (f" AND EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id={alias}.asset_id "
+            f"AND v.input_revision={alias}.input_revision AND v.processor_id='video-poster@1' "
+            f"AND v.probe_status='READY' AND {alias}.artifact_id LIKE '%:video-poster-2:' || CAST(v.poster_time_ms AS TEXT)) ")
 
 
 def decide_for_face(
@@ -920,7 +930,8 @@ def _index_complete(catalog: Catalog, index: FaceIndexCoordinator, *, asset_id: 
     row = catalog.read_one(
         "SELECT COUNT(*) AS total FROM faces AS f WHERE f.asset_id = ? AND f.spec_revision = ? "
         "AND NOT EXISTS (SELECT 1 FROM face_index_entries AS e WHERE e.face_id = f.face_id "
-        " AND e.generation_id = ? AND e.state = 'CONFIRMED' AND e.artifact_id=f.artifact_id)",
+        " AND e.generation_id = ? AND e.state = 'CONFIRMED' AND e.artifact_id=f.artifact_id)"
+        + _current_video_face_sql("f", index.spec_revision),
         (int(asset_id), index.spec_revision, index.generation_id),
     )
     return int(row["total"]) == 0
@@ -1156,13 +1167,18 @@ def _reconcile_asset(
                 "AND input_revision=(SELECT sha256 FROM assets WHERE asset_id=?)",
                 (catalog.now_ms(), asset_id, asset_id),
             )
+        # User permits old video detections to be replaced: do not let the old frame's
+        # links look like a second face in the new HD frame during association.
+        video_occupancy = ((" AND f.spec_revision='" + contract.FACE_VIDEO_HD_SPEC_REVISION + "'")
+                           + _current_video_face_sql("f", spec_revision)
+                           if str(spec_revision) == contract.FACE_VIDEO_HD_SPEC_REVISION else "")
         person_in_asset = {
             int(row["person_id"])
             for row in connection.execute(
                 "SELECT DISTINCT l.person_id FROM face_person_links AS l "
                 "JOIN faces AS f ON f.face_id = l.face_id "
                 "WHERE f.asset_id = ? AND l.decision = 'CONFIRMED' AND NOT "
-                + superseded_machine_sql(),
+                + superseded_machine_sql() + video_occupancy,
                 (int(asset_id),),
             ).fetchall()
         }

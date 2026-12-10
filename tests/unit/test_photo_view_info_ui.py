@@ -27,14 +27,14 @@ def test_all_photo_pages_load_the_versioned_shared_viewer() -> None:
     web = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web"
     for page in ("index.html", "search.html", "persons.html", "places.html", "map.html"):
         document = (web / page).read_text(encoding="utf-8")
-        assert "/web/photo-info.js?v=p4-album-media-time-ux-a-2" in document
+        assert "/web/photo-info.js?v=p4-media-optimize-a-1" in document
         assert "/web/photo-info.css?v=p4-video-media-a-1" in document
         assert 'data-shell-page="favorites" href="/?view=favorites"' in document
     assert "search.js?v=p4-album-media-time-ux-a-2" in (web / "search.html").read_text(encoding="utf-8")
     assert "persons.js?v=p4-ui2-person-batch-ux-fix-a-1" in (web / "persons.html").read_text(encoding="utf-8")
-    assert "persons-albums.js?v=p4-album-media-time-ux-a-2" in (web / "persons.html").read_text(encoding="utf-8")
+    assert "persons-albums.js?v=p4-sidebar-version-cache-a-1" in (web / "persons.html").read_text(encoding="utf-8")
     assert "places-albums.js?v=p4-place-album-more-options-ux-a-1" in (web / "places.html").read_text(encoding="utf-8")
-    assert "/web/app.js?v=p4-source-management-cleanup-a" in (web / "index.html").read_text(encoding="utf-8")
+    assert "/web/app.js?v=p4-media-optimize-a-1" in (web / "index.html").read_text(encoding="utf-8")
     assert "/web/map.js?v=" in (web / "map.html").read_text(encoding="utf-8")
     assert 'event.target === dialog' in (web / "places-albums.js").read_text(encoding="utf-8"), "the place viewer fallback closes on backdrop clicks"
     assert 'element("button", "thumb-frame")' in (web / "app.js").read_text(encoding="utf-8")
@@ -54,7 +54,7 @@ def test_return_snapshots_validate_map_bbox_and_search_revisions() -> None:
     assert "restoreState.version === version &&" in map_source
     assert '(restoreState.order || "asset_id_desc") === orderMode && sameBounds(restoreState.bbox, b)' in map_source
     assert "sameCaptureAssets(restoreState.assets, assets.assets)" in map_source
-    assert '"&order=capture_time_desc&cursor=" + encodeURIComponent(restoreState.cursor)' in map_source
+    assert '"&order=" + encodeURIComponent(orderMode) + "&cursor=" + encodeURIComponent(restoreState.cursor)' in map_source
     assert '"/search/sessions/" + encodeURIComponent(saved.search_session_id) + "/time?limit=1"' in search_source
     assert "currentRulesVersion !== saved.timeBrowseRulesVersion" in search_source
     assert "返回时未恢复旧结果" in search_source

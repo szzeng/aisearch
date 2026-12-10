@@ -1,3 +1,7 @@
+## 当前任务：P4-MEDIA-OPTIMIZE-A（2026-12-09）
+
+**IMPLEMENTED / VALIDATION PENDING**：照片原图优先、RAW 预览例外与视频 v2 已接通；用户接受的 Terra High 独立复核发现三项问题已修并复看关闭。视频/人物增量 112/112、清理 30/30；MP4 默认播放器修复定向 27/27，Terra High 复核无确定问题；用户反馈浏览器测试 OK；真实媒体/模型效果、连续翻图内存及实际争用未确认。[任务卡](tasks/P4-MEDIA-OPTIMIZE-A.md) · [报告](reports/P4-MEDIA-OPTIMIZE-A.md)。
+
 ## 图库管理说明与入口精简（2026-12-09）
 
 **IMPLEMENTED / USER VALIDATION PENDING**：图库来源区域移除说明及“查看全部图库照片”按钮，移除事件绑定并更新缓存版本；用户要求自行验证，未运行测试或浏览器验收。[任务卡](tasks/P4-SOURCE-MANAGEMENT-CLEANUP-A.md) · [报告](reports/P4-SOURCE-MANAGEMENT-CLEANUP-A.md)。

@@ -370,9 +370,9 @@ class MediaGenerator:
     ) -> tuple[dict[str, MediaAttempt], int]:
         """Build missing CR2 thumbnail/preview outputs from one canonical RAW decode."""
         from photo_search.media import raw_arw, raw_cr2
-        from photo_search.media.contract import PREVIEW_SPEC, THUMBNAIL_SPEC
+        from photo_search.media.contract import PREVIEW_SPEC, RAW_PREVIEW_SPEC, THUMBNAIL_SPEC
 
-        specs = (THUMBNAIL_SPEC, PREVIEW_SPEC)
+        specs = (THUMBNAIL_SPEC, RAW_PREVIEW_SPEC)
         retry_kinds = {str(kind) for kind in retry_failed_kinds}
         started = {spec.kind: time.perf_counter() for spec in specs}
         outcomes: dict[str, MediaAttempt] = {}
@@ -380,6 +380,9 @@ class MediaGenerator:
             spec.kind: self.cache.artifact_path(spec=spec, sha256=target.sha256)
             for spec in specs
         }
+        legacy_preview = self.cache.artifact_path(spec=PREVIEW_SPEC, sha256=target.sha256)
+        if not self.cache.is_published(artifacts["preview"]) and self.cache.is_published(legacy_preview):
+            artifacts["preview"] = legacy_preview
         pending = []
         for spec in specs:
             if self.cache.is_published(artifacts[spec.kind]):
@@ -440,6 +443,13 @@ class MediaGenerator:
             # A `.cr2` path can still contain arbitrary bytes. Its extension never
             # overrides the normal decoder's content-based format decision.
             for spec in to_generate:
+                if spec.kind == "preview":
+                    outcomes[spec.kind] = self._attempt(
+                        spec, target, STATE_UNSUPPORTED, started[spec.kind],
+                        code=FORMAT_UNSUPPORTED,
+                        message="no verified RAW source for a permanent RAW preview",
+                    )
+                    continue
                 outcomes[spec.kind] = self.build(
                     spec,
                     target,
@@ -695,9 +705,9 @@ class MediaGenerator:
         failure_limit: int = 20,
     ) -> dict[str, Any]:
         """Build thumbnail and preview for a bounded CR2 page, sharing each RAW decode."""
-        from photo_search.media.contract import PREVIEW_SPEC, THUMBNAIL_SPEC
+        from photo_search.media.contract import RAW_PREVIEW_SPEC, THUMBNAIL_SPEC
 
-        specs = (THUMBNAIL_SPEC, PREVIEW_SPEC)
+        specs = (THUMBNAIL_SPEC, RAW_PREVIEW_SPEC)
         summaries = {
             spec.kind: self._empty_summary(spec, considered=len(targets)) for spec in specs
         }

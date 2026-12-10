@@ -274,3 +274,27 @@ def test_fixed_windows_adapters_use_only_the_registered_path(monkeypatch, tmp_pa
         local_actions.perform_local_action(executable_named, "open")
     assert failure.value.code == "ACCESS_DENIED"
     assert opened == [original]
+
+
+@pytest.mark.parametrize("name", ["视频.mp4", "视频.MP4"])
+def test_local_action_opens_registered_video_with_default_app(api_env, monkeypatch, name) -> None:
+    video = api_env.library / name
+    video.write_bytes(b"synthetic video bytes")
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+    location_id = _asset_locations(api_env, asset_id)[0]
+    opened: list[Path] = []
+    monkeypatch.setattr(routes, "_desktop_supported", lambda: True)
+    monkeypatch.setattr(local_actions, "_system_open", opened.append)
+
+    async def scenario(client: AsyncClient) -> None:
+        csrf = await api_env.authenticate(client)
+        response = await client.post(
+            f"/api/v1/assets/{asset_id}/local-action",
+            json={"action": "open", "location_id": location_id},
+            headers=api_env.post_headers(csrf),
+        )
+        assert response.status_code == 200, response.text
+        assert opened == [video.resolve()]
+
+    api_env.scenario(scenario)

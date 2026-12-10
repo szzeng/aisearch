@@ -144,11 +144,11 @@ def test_the_crop_comes_from_that_faces_own_box(api_env) -> None:
     crops = sorted((api_env.data_root / "cache" / "face-crops" / "face-crop@2").rglob("*.jpg"))
     assert len(crops) == 2
     assert any(path.read_bytes() == left.content for path in crops)
-    # The frozen preview it was rendered from really exists as well.
+    # The 1600px working image is temporary; only the final avatars are stored.
     previews = sorted(
         (api_env.data_root / "previews" / "catalog-preview@1").rglob("*.jpg")
     )
-    assert len(previews) == 1
+    assert not previews
 
 
 def test_a_small_face_is_not_enlarged(api_env) -> None:
@@ -166,6 +166,26 @@ def test_a_small_face_is_not_enlarged(api_env) -> None:
         # rounded outward, so the crop keeps its real extent instead of being blown up to the
         # 256 px bound.
         assert image.size == (34, 34), image.size
+
+
+def test_face_crop_reuses_new_raw_preview(api_env, monkeypatch) -> None:
+    from photo_search.api import routes
+    from photo_search.media.contract import RAW_PREVIEW_SPEC
+
+    seeded = seeded_two_faces(api_env)
+    cache = api_env.service.media_cache()
+    raw_path = cache.artifact_path(spec=RAW_PREVIEW_SPEC, sha256=seeded["sha256"])
+    cache.publish(raw_path, (api_env.library / "双色.jpg").read_bytes())
+    monkeypatch.setattr(routes, "_crop_from_original", lambda *a, **k: pytest.fail("unexpected source decode"))
+
+    async def scenario(client: AsyncClient) -> Any:
+        await api_env.authenticate(client)
+        return await client.get(f"/api/v1/faces/{seeded['left']}/thumbnail")
+
+    response = api_env.scenario(scenario)
+    assert response.status_code == 200
+    red, blue = mean_channels(response.content)
+    assert red > blue
 
 
 def test_a_rotated_photo_is_cropped_in_its_upright_frame(api_env) -> None:

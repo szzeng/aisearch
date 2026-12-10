@@ -256,7 +256,7 @@ def match_state_for(
 
 
 def _detail_comparison_face(connection: sqlite3.Connection, old: Any, new: Any) -> Any:
-    """Normalize verified historical draft geometry only for a source-detail pair."""
+    """Normalize recorded frames when detections have different working resolutions."""
     from photo_search.face.contract import FACE_DETAIL_SPEC_REVISION
     if str(new["spec_revision"]) != FACE_DETAIL_SPEC_REVISION:
         return old
@@ -717,7 +717,10 @@ def hold_face_ids(
     # embedding generation. Geometry cannot prove which old human decision applies.
     # Keep all newly detected faces out of automatic grouping until the old human
     # knowledge is resolved or the new face is handled manually.
-    from photo_search.face.contract import FACE_DETAIL_SPEC_REVISION, FACE_SPEC_REVISION
+    from photo_search.face.contract import (
+        FACE_DETAIL_SPEC_REVISION,
+        FACE_SPEC_REVISION,
+    )
     if spec_revision is None or str(spec_revision) == FACE_SPEC_REVISION:
         from photo_search.face.processor import artifact_id_for, human_controlled_face_ids
 
@@ -779,7 +782,7 @@ def requeue_asset(
             return
         spec_revision = current
     spec_revision = str(spec_revision)
-    from photo_search.face.contract import FACE_DETAIL_SPEC_REVISION
+    from photo_search.face.contract import FACE_DETAIL_SPEC_REVISION, FACE_VIDEO_HD_SPEC_REVISION
 
     if spec_revision == FACE_DETAIL_SPEC_REVISION:
         # Source-detail uses a separate composite queue, gated by per-asset authorization.
@@ -801,7 +804,7 @@ def requeue_asset(
             (int(asset_id), spec_revision, int(row["revision"]) + 1, int(now_ms)),
         )
         return
-    if spec_revision != _current_spec_revision():
+    if spec_revision not in (_current_spec_revision(), FACE_VIDEO_HD_SPEC_REVISION):
         # Historical source profiles remain review-only unless an explicit supported path
         # says otherwise; never rewrite the asset-keyed v2 queue with another generation.
         return

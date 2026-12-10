@@ -136,6 +136,48 @@ def test_old_and_new_artifacts_coexist_and_no_face_publication_retires_machine_i
         harness.close()
 
 
+def test_video_hd_index_compares_existing_photo_vectors_without_replacing_active_generation(tmp_path):
+    from photo_search.face.index import FaceIndexCoordinator, reconcile_asset
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        photo = harness.add_asset("known.jpg")
+        video = harness.add_asset("video-hd.mp4")
+        record = make_record(ordinal=0, bbox=shifted_bbox(0), landmarks=shifted_landmarks(0))
+        harness.write_face_document(photo, [record])
+        photo_index = FaceIndexCoordinator(harness.catalog)
+        photo_index.process_all(now_ms=2)
+        person = reconcile_asset(harness.catalog, asset_id=photo)[0]["person_id"]
+        photo_index.process_all(now_ms=3)
+        active = photo_index.active_generation()["generation_id"]
+        sha = harness.catalog.read_one("SELECT sha256 FROM assets WHERE asset_id=?", (video,))[0]
+        payload = build_payload(input_revision=sha, location_id=1,
+                                document=FaceDocument((1280, 720), (1280, 720), 1.0, (record,), 1),
+                                decode_format="JPEG", video_poster_time=2000, video_hd=True)
+        ref = artifact_ref(payload)
+        prepared = SimpleNamespace(ref=SimpleNamespace(artifact_type="structured", artifact_id=ref["artifact_id"]),
+                                   payload=json.dumps(payload).encode())
+        with harness.catalog.write() as db:
+            db.execute("INSERT INTO asset_video_metadata(asset_id,input_revision,probe_status,time_source,time_confidence,"
+                       "geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) "
+                       "VALUES(?,?,'READY','FILE_MTIME','LOW','ABSENT','ABSENT',?,'geo-index',1,2000,'video-poster@1',1)",
+                       (video, sha, "a" * 64))
+            persist_face_document(db, job=SimpleNamespace(subject_id=video, task_type=contract.FACE_VIDEO_HD_TASK_TYPE + "_2000"),
+                                  result=SimpleNamespace(input_revision=sha), prepared=[prepared], now_ms=3)
+        hd_index = FaceIndexCoordinator(harness.catalog, spec_revision=contract.FACE_VIDEO_HD_SPEC_REVISION)
+        hd_index.process_all(now_ms=4)
+        assert hd_index.active_generation()["generation_id"] == hd_index.generation_id
+        assert photo_index.active_generation()["generation_id"] == active
+        assert {candidate.person_id for candidate in hd_index.candidates()} == {person}
+        decision = reconcile_asset(harness.catalog, asset_id=video, coordinator=hd_index,
+                                   spec_revision=contract.FACE_VIDEO_HD_SPEC_REVISION)[0]
+        assert decision["person_id"] == person
+        hd_index.process_all(now_ms=5)
+        assert {candidate.person_id for candidate in photo_index.candidates()} == {person}
+    finally:
+        harness.close()
+
+
 def test_geometry_upgrade_keeps_old_people_and_matches_new_people_without_activating_partial_index(
     tmp_path,
 ):

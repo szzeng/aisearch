@@ -139,6 +139,25 @@ def test_poster_cancellation_is_not_retried(tmp_path, monkeypatch):
                              scratch_dir=tmp_path)
 
 
+def test_face_frame_reuses_recorded_poster_time_and_single_stream(tmp_path, monkeypatch):
+    output = io.BytesIO()
+    Image.new("RGB", (1280, 720), "white").save(output, format="JPEG")
+    calls = []
+
+    def run(arguments, **kwargs):
+        calls.append(arguments)
+        return output.getvalue()
+
+    monkeypatch.setattr(video, "_run_bounded", run)
+    payload = video.extract_face_frame(tmp_path / "file.mp4", ffmpeg=tmp_path / "ffmpeg.exe",
+                                       scratch_dir=tmp_path, poster_time_ms=2000, stream_index=3)
+    assert payload == output.getvalue()
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("-ss") + 1] == "2"
+    assert calls[0][calls[0].index("-map") + 1] == "0:3"
+    assert "min(1280,iw)" in calls[0][calls[0].index("-vf") + 1]
+
+
 def test_facts_are_revision_bound_idempotent_and_invalidate_cursors(tmp_path):
     facts = parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}],
                          "format": {"tags": {"creation_time": "2025-01-02T03:04:05Z",

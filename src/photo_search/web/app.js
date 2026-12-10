@@ -358,7 +358,7 @@
         return response.blob().then(function (blob) {
           var url = store.create(owner, token, blob);
           if (!url) return { cancelled: true };
-          return { ok: true, url: url, originalAvailable: available };
+          return { ok: true, url: url, originalAvailable: available, displayKind: response.headers.get("X-Photo-Display") };
         });
       }
       return response
@@ -3807,7 +3807,7 @@
     [zoomOut, fit, actual, zoomIn].forEach(function (control) {
       control.disabled = true;
     });
-    function showPreviewArtifact(artifact, description) {
+    function showPreviewArtifact(artifact, description, onError) {
       var image = placeImage(holder, artifact.url, description, function (loaded) {
         preview.image = loaded;
         preview.naturalWidth = loaded.naturalWidth;
@@ -3818,13 +3818,23 @@
         fitPreview();
       });
       image.className = "detail-preview-image";
+      if (onError) image.addEventListener("error", onError, { once: true });
     }
 
     fetchArtifact("/assets/" + assetId + "/preview", holder, true).then(function (preview) {
       if (preview.cancelled) return;
       if (preview.ok) {
-        showPreviewArtifact(preview, "预览：" + label);
-        text(caption, preview.originalAvailable === "false" ? "预览可用；原文件当前不可用。" : "预览");
+        showPreviewArtifact(preview, "预览：" + label, function () {
+          if (preview.displayKind !== "original") return;
+          fetchArtifact("/assets/" + assetId + "/preview?converted=1", holder, true).then(function (fallback) {
+            if (fallback.ok) {
+              showPreviewArtifact(fallback, "缩放图：" + label);
+              text(caption, fallback.displayKind === "thumbnail" ? "缩略图" : fallback.displayKind === "cached" ? "缓存预览" : "缩放图");
+            }
+          });
+        });
+        var displayText = { original: "原图", scaled: "缩放图", cached: "缓存预览", thumbnail: "缩略图" }[preview.displayKind] || "预览";
+        text(caption, preview.originalAvailable === "false" ? displayText + "可用；原文件当前不可用。" : displayText);
         if (preview.originalAvailable === "false") {
           addBadge(holder, "badge badge-original-missing", "原文件不可用");
         }

@@ -777,6 +777,14 @@
     dialog.setAttribute("aria-labelledby", title.id);
     dialog.append(heading, layout, extension); document.body.append(dialog);
     var mounted = null, navBusy = false, generation = 0, livePlayback = 0, currentAssetId = null, historyOwned = false, closingFromHistory = false, navigatingToDetails = false, navigatingToSimilar = false;
+    var photoObjectUrl = null, photoRequest = null, photoSerial = 0;
+    function releasePhoto() {
+      photoSerial++;
+      if (photoRequest) photoRequest.abort();
+      photoRequest = null;
+      if (photoObjectUrl) URL.revokeObjectURL(photoObjectUrl);
+      photoObjectUrl = null;
+    }
     var historyKey = options.historyEntryKey || "photo-viewer-" + serial;
     function viewerHistoryState() {
       var current = window.history.state && typeof window.history.state === "object"
@@ -892,6 +900,7 @@
     }
     function setAsset(nextId, nextOptions) {
       clearDrag(true);
+      releasePhoto();
       livePlayback++;
       if (typeof video.pause === "function") video.pause(); video.removeAttribute("src"); video.removeAttribute("poster");
       if (typeof video.load === "function") video.load(); video.hidden = true; image.hidden = false;
@@ -916,6 +925,7 @@
         var locations = (detail.locations || []).slice().sort(function (a, b) { return (a.availability === "PRESENT" ? 0 : 1) - (b.availability === "PRESENT" ? 0 : 1); });
         title.textContent = fileName(locations[0], currentAssetId);
         if (detail.media_type === "video") {
+          releasePhoto();
           image.onload = null; image.onerror = null; image.removeAttribute("src"); image.hidden = true; video.hidden = false;
           [zoomOut, fit, actual, zoomIn, zoomLabel].forEach(function (item) { item.hidden = true; });
           similarSearch.disabled = true;
@@ -954,20 +964,38 @@
       };
       mounted = render(panel, currentAssetId, renderOptions);
       var previewUrl = (nextOptions && nextOptions.imageUrl) || options.imageUrl || API + "/assets/" + encodeURIComponent(currentAssetId) + "/preview";
-      var thumbnailUrl = API + "/assets/" + encodeURIComponent(currentAssetId) + "/thumbnail", thumbnailTried = false;
+      var thumbnailUrl = API + "/assets/" + encodeURIComponent(currentAssetId) + "/thumbnail", thumbnailTried = false, convertedTried = false, displayKind = "";
+      function loadPhoto(url) {
+        var requestSerial = ++photoSerial;
+        photoRequest = new AbortController();
+        fetch(url, { credentials: "same-origin", cache: "no-store", signal: photoRequest.signal }).then(function (response) {
+          if (!response.ok) throw new Error("photo unavailable");
+          displayKind = response.headers.get("X-Photo-Display") || "cached";
+          return response.blob();
+        }).then(function (blob) {
+          if (thisGeneration !== generation || requestSerial !== photoSerial) return;
+          if (photoObjectUrl) URL.revokeObjectURL(photoObjectUrl);
+          photoObjectUrl = URL.createObjectURL(blob); image.src = photoObjectUrl;
+        }).catch(function (error) {
+          if (thisGeneration !== generation || requestSerial !== photoSerial || error.name === "AbortError") return;
+          image.onerror();
+        });
+      }
       image.onerror = function () {
         if (thisGeneration !== generation) return;
+        if (photoObjectUrl) { URL.revokeObjectURL(photoObjectUrl); photoObjectUrl = null; }
+        if (!convertedTried && displayKind === "original") { convertedTried = true; loadPhoto(previewUrl + (previewUrl.indexOf("?") < 0 ? "?" : "&") + "converted=1"); return; }
         if (!thumbnailTried) { thumbnailTried = true; imageNote.textContent = "大图暂不可用，正在尝试缩略图……"; image.src = thumbnailUrl; return; }
         imageNote.textContent = "照片预览和缩略图暂不可用。"; image.alt = "照片暂不可用"; zoomLabel.textContent = "预览不可用";
       };
       image.onload = function () {
         if (thisGeneration !== generation) return;
-        imageNote.textContent = thumbnailTried ? "原图暂不可用，当前显示缩略图。" : "";
+        imageNote.textContent = thumbnailTried || displayKind === "thumbnail" ? "当前显示缩略图。" : displayKind === "original" ? "当前显示原图。" : displayKind === "scaled" ? "当前显示缩放图。" : "当前显示缓存预览。";
         preview.naturalWidth = image.naturalWidth || 0; preview.naturalHeight = image.naturalHeight || 0;
         if (!preview.naturalWidth || !preview.naturalHeight) return;
         [zoomOut, fit, actual, zoomIn].forEach(function (button) { button.disabled = false; }); fitPreview();
       };
-      image.src = previewUrl;
+      loadPhoto(previewUrl);
       function applyFavoriteState(value) {
         if (thisGeneration !== generation || currentAssetId !== String(nextId)) return;
         isFavorite = value;
@@ -1173,6 +1201,7 @@
     dialog.addEventListener("close", function () {
       clearDrag(true);
       generation++;
+      releasePhoto();
       if (window.removeEventListener) {
         window.removeEventListener("resize", onWindowResize);
         window.removeEventListener("pointerup", onWindowPointerEnd);

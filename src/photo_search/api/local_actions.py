@@ -1,4 +1,4 @@
-"""Narrow adapters for user-requested Windows desktop actions on registered photos."""
+"""Narrow adapters for Windows desktop actions on registered media."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 from photo_search.api.errors import ACCESS_DENIED, ApiError
 from photo_search.api.files import ControlledLocation
 from photo_search.catalog.image_policy import IMAGE_EXTENSIONS
+from photo_search.catalog.video import is_supported_video_path
 
 
 def _system_open(path: Path) -> None:
@@ -28,8 +29,8 @@ def perform_local_action(location: ControlledLocation, action: str) -> None:
     """Request one of the two fixed Windows operations; never accept a program/path from UI."""
     path = location.absolute_path
     if action == "open":
-        if path.suffix.casefold() not in IMAGE_EXTENSIONS:
-            raise ApiError(ACCESS_DENIED, "this registered file type cannot be opened as an image")
+        if path.suffix.casefold() not in IMAGE_EXTENSIONS and not is_supported_video_path(str(path)):
+            raise ApiError(ACCESS_DENIED, "this registered file type cannot be opened as an image or video")
         _system_open(path)
         return
     if action == "reveal":

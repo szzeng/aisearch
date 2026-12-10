@@ -15,6 +15,7 @@ from photo_search.face.contract import (
     FACE_DETAIL_SPEC_REVISION,
     FACE_PROCESSOR_ID,
     FACE_SPEC_REVISION,
+    FACE_VIDEO_HD_SPEC_REVISION,
 )
 from photo_search.face.detail_policy import superseded_machine_sql
 from photo_search.persons.contracts import PERSON_REVISION_CONFLICT, fail
@@ -687,7 +688,7 @@ _SELECT_FACES = (
 _NOT_HELD = "NOT EXISTS (SELECT 1 FROM face_redetection_groups AS g WHERE g.state = 'OPEN' AND (g.old_face_id = f.face_id OR EXISTS (SELECT 1 FROM face_redetection_mappings AS m WHERE m.old_face_id = g.old_face_id AND m.new_face_id = f.face_id AND m.state = 'SUGGESTED')))"
 # An untouched v1 library remains browsable. After a v2 publication (even NO_FACE),
 # obsolete machine faces leave this work queue; human-controlled anchors remain protected.
-_VISIBLE = f"(f.spec_revision = '{FACE_DETAIL_SPEC_REVISION}' OR f.spec_revision = ? OR c.mode IN ('MANUAL_ASSIGNED', 'MANUAL_UNASSIGNED') OR EXISTS (SELECT 1 FROM face_exclusions AS e WHERE e.face_id = f.face_id AND e.active = 1) OR (NOT EXISTS (SELECT 1 FROM faces AS n WHERE n.asset_id = f.asset_id AND n.spec_revision = ?) AND NOT EXISTS (SELECT 1 FROM artifacts AS a WHERE a.processor_id = ? AND a.input_revision = f.input_revision AND a.artifact_revision = ? AND a.lifecycle_state = 'PUBLISHED')))"
+_VISIBLE = f"(f.spec_revision IN ('{FACE_DETAIL_SPEC_REVISION}', '{FACE_VIDEO_HD_SPEC_REVISION}') OR f.spec_revision = ? OR c.mode IN ('MANUAL_ASSIGNED', 'MANUAL_UNASSIGNED') OR EXISTS (SELECT 1 FROM face_exclusions AS e WHERE e.face_id = f.face_id AND e.active = 1) OR (NOT EXISTS (SELECT 1 FROM faces AS n WHERE n.asset_id = f.asset_id AND n.spec_revision = ?) AND NOT EXISTS (SELECT 1 FROM artifacts AS a WHERE a.processor_id = ? AND a.input_revision = f.input_revision AND a.artifact_revision = ? AND a.lifecycle_state = 'PUBLISHED')))"
 _VISIBILITY_PARAMETERS = (
     FACE_SPEC_REVISION,
     FACE_SPEC_REVISION,

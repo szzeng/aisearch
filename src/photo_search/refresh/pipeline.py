@@ -1940,7 +1940,7 @@ def _enrichment_stages(
             pause_control.checkpoint()
         return bool(cancel_check is not None and cancel_check())
     runners: dict[str, Callable[[], dict[str, Any]]] = {
-        "thumbnail": lambda: _thumbnail_stage(service, content, cancel_check),
+        "thumbnail": lambda: _thumbnail_stage(service, content, cancel_check, source_ids=scopes),
         "taken_time": lambda: _taken_time_stage(catalog, content | location),
         "gps": lambda: _gps_stage(catalog, content),
         "cn_admin": lambda: _cn_admin_stage(catalog, service.data_root, mode, cancel_check),
@@ -2244,14 +2244,13 @@ def _thumbnail_stage(
     if not assets:
         return {"state": STAGE_SKIPPED_NO_TARGETS, "assets": 0, "generated": 0}
     targets = sorted(assets)[:ENRICH_LIMIT]
-    cr2_assets: list[int] = []
+    cr2_assets, rows = _cr2_assets_in_page(service, targets, source_ids=source_ids)
     retry_assets = {"thumbnail": [], "preview": []}
     if retry_cr2_failures:
-        cr2_assets, rows = _cr2_assets_in_page(service, targets, source_ids=source_ids)
         # Snapshot eligible historical failures before this page runs. A fresh failure
         # created below is reported for the next explicit build, not retried immediately.
         retry_assets = _registered_cr2_format_failures(service, targets, rows=rows)
-    if retry_cr2_failures:
+    if cr2_assets:
         cr2_set = set(cr2_assets)
         ordinary = service.generate_media(
             "thumbnail", asset_ids=[asset_id for asset_id in targets if asset_id not in cr2_set],
@@ -2338,7 +2337,7 @@ def _registered_cr2_format_failures(
     service: Any, asset_ids: Sequence[int], *, rows: Sequence[Any] | None = None
 ) -> dict[str, list[int]]:
     """Select CR2 FORMAT_UNSUPPORTED failures once; never replay a spent recovery."""
-    from photo_search.media.contract import spec_for
+    from photo_search.media.contract import RAW_PREVIEW_SPEC, spec_for
     from photo_search.media.raw_arw import is_arw
     from photo_search.media.raw_cr2 import is_cr2
 
@@ -2354,7 +2353,7 @@ def _registered_cr2_format_failures(
     cache = service.media_cache()
     verified: dict[int, bool] = {}
     for kind in result:
-        spec = spec_for(kind)
+        spec = RAW_PREVIEW_SPEC if kind == "preview" else spec_for(kind)
         for asset_id, asset_locations in locations.items():
             row = asset_locations[0]
             sha256 = str(row["sha256"])
@@ -2629,18 +2628,18 @@ def _video_face_backlog(catalog: Any, *, scopes: Sequence[int | None], limit: in
             "AND v.poster_time_ms IS NOT NULL AND v.asset_id>? AND (NOT EXISTS (SELECT 1 FROM jobs j "
             "WHERE j.subject_type='asset' AND j.subject_id=CAST(a.asset_id AS TEXT) "
             "AND j.input_revision=a.sha256 AND j.task_type=(? || '_' || CAST(v.poster_time_ms AS TEXT)) AND j.processor_id=? "
-            "AND (j.state IN ('SUCCEEDED','FAILED','CANCELLED') OR "
+            "AND (j.state='SUCCEEDED' OR "
             "(j.state='BLOCKED' AND COALESCE(j.last_error_code,'') NOT IN ('SOURCE_FILE_MISSING','ARTIFACT_MISSING')))) "
             "OR (EXISTS (SELECT 1 FROM jobs done WHERE done.subject_type='asset' "
             "AND done.subject_id=CAST(a.asset_id AS TEXT) AND done.input_revision=a.sha256 "
-            "AND done.processor_id='face-model@1' AND done.task_type='video_poster_face_v1_' || CAST(v.poster_time_ms AS TEXT) "
+            "AND done.processor_id='face-model@1' AND done.task_type='video_poster_face_v2_' || CAST(v.poster_time_ms AS TEXT) "
             "AND done.state='SUCCEEDED') AND NOT EXISTS (SELECT 1 FROM metadata mf "
             "WHERE mf.key='video_face_current:' || CAST(a.asset_id AS TEXT) "
-            "AND mf.value=a.sha256 || ':video-poster@1:' || CAST(v.poster_time_ms AS TEXT))) "
+            "AND mf.value=a.sha256 || ':video-face@2:' || CAST(v.poster_time_ms AS TEXT))) "
             "OR EXISTS (SELECT 1 FROM face_association_queue fq WHERE fq.asset_id=a.asset_id)) "
             "AND EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id "
             "AND l.availability='PRESENT'" + source_sql + ") ORDER BY v.asset_id LIMIT ?",
-            (POSTER_SPEC.processor_id, after, face_contract.FACE_VIDEO_TASK_TYPE,
+            (POSTER_SPEC.processor_id, after, face_contract.FACE_VIDEO_HD_TASK_TYPE,
              face_contract.FACE_PROCESSOR_ID, *scope_params, int(limit)),
         )
     rows = page(cursor)
@@ -2719,7 +2718,8 @@ def _face_stage(
             return not ((cancel_check is not None and cancel_check()) or
                         (pause_control is not None and pause_control.requested()))
         result = face_service.detect(
-            catalog, data_root=data_root, asset_ids=candidates, video_poster=True,
+            catalog, data_root=data_root, asset_ids=candidates, video_poster=True, video_hd=True,
+            video_source_ids=source_ids,
             engine_cache=engine_cache, include_decisions=False, claim_check=allowed,
             release_semantic_worker=release_semantic_worker,
             progress_callback=lambda update: _set_activity(
@@ -2740,7 +2740,7 @@ def _face_stage(
         marks = ",".join("?" for _ in batch)
         blocked = catalog.read_one(
             "SELECT 1 FROM jobs j JOIN asset_video_metadata v ON CAST(j.subject_id AS INTEGER)=v.asset_id "
-            "AND j.input_revision=v.input_revision AND j.task_type='video_poster_face_v1_' || CAST(v.poster_time_ms AS TEXT) "
+            "AND j.input_revision=v.input_revision AND j.task_type='video_poster_face_v2_' || CAST(v.poster_time_ms AS TEXT) "
             f"WHERE v.asset_id IN ({marks}) AND j.subject_type='asset' AND j.processor_id='face-model@1' "
             "AND j.state='BLOCKED' AND j.last_error_code='ARTIFACT_MISSING' LIMIT 1", tuple(batch),
         )

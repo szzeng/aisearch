@@ -146,11 +146,14 @@ def onnx_runtime_package_id() -> str:
 
 
 def face_processor_spec(
-    *, source_detail: bool = False, automatic_detail: bool = False, video_poster: bool = False, video_poster_time: int | None = None
+    *, source_detail: bool = False, automatic_detail: bool = False, video_poster: bool = False,
+    video_poster_time: int | None = None, video_hd: bool = False,
 ) -> ProcessorSpec:
     """The frozen ``ProcessorSpec`` of the face processor (ADR-0003 §2/§4)."""
     if video_poster and (video_poster_time is None or source_detail):
         raise ValueError("video face jobs require a poster time and cannot use source detail")
+    if video_hd and not video_poster:
+        raise ValueError("HD video face jobs require a poster time")
     if source_detail:
         config = dict(contract.ENGINE_CONFIG)
         config["image_preprocess_version"] = contract.FACE_DETAIL_PREPROCESS_VERSION
@@ -172,8 +175,9 @@ def face_processor_spec(
         image_preprocess_version = contract.FACE_DETAIL_PREPROCESS_VERSION
     else:
         config = dict(contract.ENGINE_CONFIG)
-        spec_revision = contract.FACE_SPEC_REVISION
-        task_type = contract.video_face_task_type(int(video_poster_time)) if video_poster and video_poster_time is not None else contract.FACE_TASK_TYPE
+        spec_revision = contract.FACE_VIDEO_HD_SPEC_REVISION if video_hd else contract.FACE_SPEC_REVISION
+        task_type = (f"{contract.FACE_VIDEO_HD_TASK_TYPE}_{int(video_poster_time)}" if video_hd else
+                     contract.video_face_task_type(int(video_poster_time)) if video_poster and video_poster_time is not None else contract.FACE_TASK_TYPE)
         config_hash = contract.CONFIG_HASH
         image_preprocess_version = contract.FACE_IMAGE_PREPROCESS_VERSION
     weights = [
@@ -283,12 +287,14 @@ def build_payload(
     decode_format: str,
     source_detail: bool = False,
     video_poster_time: int | None = None,
+    video_hd: bool = False,
 ) -> dict[str, Any]:
     """The deterministic face document of one content revision."""
     faces: list[dict[str, Any]] = []
-    spec_revision = (
-        contract.FACE_DETAIL_SPEC_REVISION if source_detail else contract.FACE_SPEC_REVISION
-    )
+    if video_hd and (video_poster_time is None or source_detail):
+        raise ValueError("HD video payload requires a recorded poster time")
+    spec_revision = (contract.FACE_DETAIL_SPEC_REVISION if source_detail else
+                     contract.FACE_VIDEO_HD_SPEC_REVISION if video_hd else contract.FACE_SPEC_REVISION)
     config = dict(contract.ENGINE_CONFIG)
     if source_detail:
         config["image_preprocess_version"] = contract.FACE_DETAIL_PREPROCESS_VERSION
@@ -349,7 +355,8 @@ def build_payload(
         payload["artifact_revision"] = contract.FACE_DETAIL_ARTIFACT_REVISION
     elif video_poster_time is not None:
         payload["spec_revision"] = spec_revision
-        payload["artifact_revision"] = contract.video_face_artifact_revision(video_poster_time)
+        payload["artifact_revision"] = (f"{contract.FACE_VIDEO_HD_ARTIFACT_REVISION}:{int(video_poster_time)}"
+                                        if video_hd else contract.video_face_artifact_revision(video_poster_time))
         payload["poster_time_ms"] = int(video_poster_time)
     return payload
 
@@ -364,7 +371,7 @@ def artifact_ref(payload: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "artifact_id": artifact_id_for(
             str(payload["input_revision"]), spec_revision=spec_revision
-        ) + (f":video-poster-1:{payload['poster_time_ms']}" if "poster_time_ms" in payload else ""),
+        ) + ((f":video-poster-{'2' if spec_revision == contract.FACE_VIDEO_HD_SPEC_REVISION else '1'}:{payload['poster_time_ms']}") if "poster_time_ms" in payload else ""),
         "artifact_type": "structured",
         "artifact_revision": artifact_revision,
         "media_type": contract.FACE_MEDIA_TYPE,
@@ -511,6 +518,54 @@ def extract_for_video_poster(
     return payload
 
 
+def extract_for_video_hd(
+    catalog: Any, *, asset_id: int, input_revision: str, poster_time_ms: int, device: str,
+    data_root: str | Path | None, engine_cache: FaceEngineCache,
+    cancel: Callable[[], bool] | None = None, deadline_ms: int | None = None,
+    clock: Callable[[], float] | None = None,
+    source_ids: Sequence[int | None] | None = None,
+) -> dict[str, Any]:
+    """Analyze one verified HD frame and derive all avatars from that same decode."""
+    import io
+
+    from PIL import Image
+
+    from photo_search.media.cache import MediaCache
+    from photo_search.media.face_crop import crop_key, parse_bbox, render_crop
+    from photo_search.media.video import VideoProcessCancelled
+    from photo_search.media.video_processing import read_face_frame
+
+    root = data_root if data_root is not None else catalog.data_root
+    cancelled = cancel if cancel is not None else lambda: False
+    try:
+        encoded, location_id = read_face_frame(catalog, asset_id, input_revision, poster_time_ms,
+                                              cancelled=cancelled, source_ids=source_ids)
+    except VideoProcessCancelled as error:
+        raise FaceCancelled("cancelled") from error
+    try:
+        with Image.open(io.BytesIO(encoded)) as image:
+            image.load()
+            if image.format != "JPEG" or max(image.size) > 1280:
+                raise CatalogError(ARTIFACT_INVALID, "invalid video face frame")
+            engine = engine_cache.engine(root, device=str(device))
+            document = analyze_image(engine, image, cancel=cancel, deadline_ms=deadline_ms, clock=clock)
+    except OSError as error:
+        raise CatalogError(FILE_READ_ERROR, "video face frame cannot be read") from error
+    payload = build_payload(input_revision=input_revision, location_id=location_id, document=document,
+                            decode_format="JPEG", video_poster_time=poster_time_ms, video_hd=True)
+    validate_payload(payload)
+    cache = MediaCache.open(root)
+    for face in payload["faces"]:
+        if cancelled():
+            raise FaceCancelled("cancelled")
+        box = parse_bbox(face["bbox"])
+        path = cache.face_crop_path(key=crop_key(face_id=face["face_id"], box=box, sha256=input_revision))
+        if not cache.is_published(path):
+            crop = render_crop(io.BytesIO(encoded), box=box, source_size=tuple(payload["original_size"]))
+            cache.publish(path, crop)
+    return payload
+
+
 def _resolve_location(catalog: Any, asset_id: int) -> dict[str, Any]:
     """Reuse the accepted P1-04 controlled-file boundary instead of duplicating it."""
     from photo_search.api.errors import ApiError
@@ -618,6 +673,7 @@ def face_executor(
     clock: Callable[[], float] | None = None,
     wall_clock: Callable[[], int] | None = None,
     preserve_source_detail: bool = False,
+    video_source_ids: Sequence[int | None] | None = None,
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """Build the scheduler executor for ``image_face`` jobs over one catalog.
 
@@ -655,7 +711,20 @@ def face_executor(
                 if preserve_source_detail
                 else None
             )
-            if payload is None and str(request["task_type"]).startswith(contract.FACE_VIDEO_TASK_TYPE + "_"):
+            if payload is None and str(request["task_type"]).startswith(contract.FACE_VIDEO_HD_TASK_TYPE + "_"):
+                task_suffix = str(request["task_type"]).removeprefix(contract.FACE_VIDEO_HD_TASK_TYPE + "_")
+                if not task_suffix.isascii() or not task_suffix.isdecimal():
+                    raise CatalogError(ARTIFACT_INVALID, "invalid HD video task identity")
+                payload = _published_video_poster_payload(catalog, request=request, data_root=data_root, video_hd=True)
+                if payload is None:
+                    payload = extract_for_video_hd(
+                        catalog, asset_id=int(request["subject_id"]),
+                        input_revision=str(request["input_revision"]), poster_time_ms=int(task_suffix),
+                        device=str(request["resolved_device"]), data_root=data_root, engine_cache=cache,
+                        cancel=cancel, deadline_ms=deadline_ms, clock=clock,
+                        source_ids=video_source_ids,
+                    )
+            elif payload is None and str(request["task_type"]).startswith(contract.FACE_VIDEO_TASK_TYPE + "_"):
                 payload = _published_video_poster_payload(catalog, request=request, data_root=data_root)
                 if payload is None:
                     payload = extract_for_video_poster(
@@ -720,12 +789,14 @@ def face_executor(
     return run
 
 
-def _published_video_poster_payload(catalog: Any, *, request: Mapping[str, Any], data_root: Any) -> dict[str, Any] | None:
+def _published_video_poster_payload(catalog: Any, *, request: Mapping[str, Any], data_root: Any,
+                                    video_hd: bool = False) -> dict[str, Any] | None:
     """Reuse immutable completed detection when the current poster returns to a known frame."""
     from photo_search.artifacts.store import ArtifactStore
 
     task_type = str(request["task_type"])
-    suffix = task_type.removeprefix(contract.FACE_VIDEO_TASK_TYPE + "_")
+    prefix = contract.FACE_VIDEO_HD_TASK_TYPE if video_hd else contract.FACE_VIDEO_TASK_TYPE
+    suffix = task_type.removeprefix(prefix + "_")
     if not suffix.isascii() or not suffix.isdecimal():
         raise CatalogError(ARTIFACT_INVALID, "invalid video task identity")
     frame = int(suffix)
@@ -739,7 +810,8 @@ def _published_video_poster_payload(catalog: Any, *, request: Mapping[str, Any],
         raise CatalogError(STALE_INPUT_REVISION, "video poster identity changed")
     artifact = catalog.read_one(
         "SELECT * FROM artifacts WHERE processor_id=? AND input_revision=? AND artifact_revision=? LIMIT 1",
-        (contract.FACE_PROCESSOR_ID, revision, contract.video_face_artifact_revision(frame)),
+        (contract.FACE_PROCESSOR_ID, revision,
+         f"{contract.FACE_VIDEO_HD_ARTIFACT_REVISION}:{frame}" if video_hd else contract.video_face_artifact_revision(frame)),
     )
     if artifact is None:
         return None
@@ -856,12 +928,18 @@ def validate_payload(payload: Mapping[str, Any]) -> None:
         raise CatalogError(ARTIFACT_INVALID, "the document was produced by other weights")
     video_poster = "poster_time_ms" in payload
     source_detail = "spec_revision" in payload and not video_poster
-    if video_poster and (payload["spec_revision"] != contract.FACE_SPEC_REVISION
+    video_hd = video_poster and payload["spec_revision"] == contract.FACE_VIDEO_HD_SPEC_REVISION
+    poster_time = payload.get("poster_time_ms")
+    video_revision = ((f"{contract.FACE_VIDEO_HD_ARTIFACT_REVISION}:{poster_time}"
+                       if video_hd else contract.video_face_artifact_revision(poster_time))
+                      if type(poster_time) is int else None)
+    if video_poster and (payload["spec_revision"] not in (contract.FACE_SPEC_REVISION, contract.FACE_VIDEO_HD_SPEC_REVISION)
             or type(payload["poster_time_ms"]) is not int or payload["poster_time_ms"] < 0
-            or payload["artifact_revision"] != contract.video_face_artifact_revision(payload["poster_time_ms"])):
+            or payload["artifact_revision"] != video_revision):
         raise CatalogError(ARTIFACT_INVALID, "invalid video poster face profile")
     expected_spec = (
-        contract.FACE_DETAIL_SPEC_REVISION if source_detail else contract.FACE_SPEC_REVISION
+        contract.FACE_DETAIL_SPEC_REVISION if source_detail else
+        contract.FACE_VIDEO_HD_SPEC_REVISION if video_hd else contract.FACE_SPEC_REVISION
     )
     expected_artifact = (
         contract.FACE_DETAIL_ARTIFACT_REVISION
@@ -1118,8 +1196,13 @@ def persist_face_document(
             "the asset content changed before the face document could be committed",
             details={"asset_id": asset_id},
         )
-    if str(getattr(job, "task_type", "")).startswith(contract.FACE_VIDEO_TASK_TYPE + "_"):
-        if "poster_time_ms" not in payload or str(job.task_type) != contract.video_face_task_type(payload["poster_time_ms"]):
+    task = str(getattr(job, "task_type", ""))
+    video_hd = task.startswith(contract.FACE_VIDEO_HD_TASK_TYPE + "_")
+    if task.startswith(contract.FACE_VIDEO_TASK_TYPE + "_") or video_hd:
+        expected_task = (f"{contract.FACE_VIDEO_HD_TASK_TYPE}_{payload.get('poster_time_ms')}" if video_hd
+                         else contract.video_face_task_type(payload.get("poster_time_ms", 0)))
+        if ("poster_time_ms" not in payload or task != expected_task or
+                (spec_revision == contract.FACE_VIDEO_HD_SPEC_REVISION) != video_hd):
             raise CatalogError(ARTIFACT_INVALID, "video job requires a poster face document")
         poster = connection.execute(
             "SELECT poster_time_ms FROM asset_video_metadata WHERE asset_id=? AND input_revision=? "
@@ -1130,7 +1213,8 @@ def persist_face_document(
             raise CatalogError(STALE_INPUT_REVISION, "the video poster changed before publication")
         connection.execute(
             "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (f"video_face_current:{asset_id}", f"{result.input_revision}:video-poster@1:{payload['poster_time_ms']}"),
+            (f"video_face_current:{asset_id}",
+             f"{result.input_revision}:{'video-face@2' if video_hd else 'video-poster@1'}:{payload['poster_time_ms']}"),
         )
     elif "poster_time_ms" in payload:
         raise CatalogError(ARTIFACT_INVALID, "poster document requires a video job")
@@ -1144,6 +1228,13 @@ def persist_face_document(
         connection, now_ms=int(now_ms), spec_revision=spec_revision
     )
     faces = list(payload["faces"])
+    if video_hd and not faces:
+        connection.execute(
+            "UPDATE face_index_generations SET state='READY',updated_at=? "
+            "WHERE generation_id=? AND state='PENDING' AND NOT EXISTS "
+            "(SELECT 1 FROM face_index_outbox WHERE generation_id=? AND state<>'CONFIRMED')",
+            (int(now_ms), generation_id, generation_id),
+        )
     connection.execute(
         "INSERT OR IGNORE INTO face_detail_coordinate_frames(artifact_id,input_revision,width,height) "
         "VALUES(?,?,?,?)",
@@ -1151,15 +1242,16 @@ def persist_face_document(
     )
     new_ids = {str(face["face_id"]) for face in faces}
     protected = human_controlled_face_ids(connection, asset_id=asset_id)
-    _retire_stale_faces(
-        connection,
-        asset_id=asset_id,
-        keep=new_ids,
-        protected=protected,
-        generation_id=generation_id,
-        spec_revision=spec_revision,
-        now_ms=int(now_ms),
-    )
+    if not video_hd:
+        _retire_stale_faces(
+            connection,
+            asset_id=asset_id,
+            keep=new_ids,
+            protected=protected,
+            generation_id=generation_id,
+            spec_revision=spec_revision,
+            now_ms=int(now_ms),
+        )
     _park_rewritten_ordinals(
         connection, asset_id=asset_id, keep=new_ids, spec_revision=spec_revision, now_ms=int(now_ms)
     )
@@ -1187,13 +1279,14 @@ def persist_face_document(
     # kept alive by the provisional hold.
     from photo_search.persons import mapping as mapping_module
 
-    mapping_module.generate_candidates_for_asset(
-        connection,
-        asset_id=asset_id,
-        new_face_ids=sorted(new_ids),
-        now_ms=int(now_ms),
-        new_spec_revision=spec_revision,
-    )
+    if not video_hd:
+        mapping_module.generate_candidates_for_asset(
+            connection,
+            asset_id=asset_id,
+            new_face_ids=sorted(new_ids),
+            now_ms=int(now_ms),
+            new_spec_revision=spec_revision,
+        )
     if not source_detail:
         connection.execute(
             "INSERT INTO face_association_queue(asset_id, spec_revision, face_revision, queued_at) "

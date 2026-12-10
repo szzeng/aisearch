@@ -17,6 +17,7 @@ from photo_search.media.video import (
     POSTER_PROCESSOR_ID,
     VideoProcessCancelled,
     VideoProcessError,
+    extract_face_frame,
     extract_poster,
     probe_video,
     recorded_capture_time_valid,
@@ -25,6 +26,60 @@ from photo_search.media.video_store import publish_video_facts
 
 POSTER_SPEC = MediaSpec(kind=THUMBNAIL, processor_id=POSTER_PROCESSOR_ID,
                         long_edge=320, jpeg_quality=85)
+
+
+def read_face_frame(
+    catalog: Any, asset_id: int, input_revision: str, poster_time_ms: int, *,
+    cancelled: Callable[[], bool], runtime: Path | None = None,
+    source_ids: Sequence[int | None] | None = None,
+) -> tuple[bytes, int]:
+    """Read an ephemeral HD frame through the same local-source and identity boundary."""
+    from photo_search.api.errors import ApiError
+    from photo_search.api.files import resolve_present_locations, resolve_registered_location
+    from photo_search.catalog.errors import SOURCE_FILE_MISSING
+
+    fact = catalog.read_one(
+        "SELECT v.poster_time_ms FROM asset_video_metadata v JOIN assets a ON a.asset_id=v.asset_id "
+        "AND a.sha256=v.input_revision WHERE v.asset_id=? AND v.input_revision=? "
+        "AND v.processor_id=? AND v.probe_status='READY' AND v.poster_time_ms=?",
+        (int(asset_id), str(input_revision), POSTER_PROCESSOR_ID, int(poster_time_ms)),
+    )
+    if fact is None:
+        raise CatalogError(SOURCE_FILE_MISSING, "video poster identity is no longer available")
+    binary = runtime or runtime_directory()
+    ffmpeg, ffprobe = binary / "ffmpeg.exe", binary / "ffprobe.exe"
+    if not ffmpeg.is_file() or not ffprobe.is_file():
+        raise CatalogError(SOURCE_FILE_MISSING, "video decoding runtime is unavailable")
+    scratch = Path(catalog.data_root) / "cache/video-tmp"
+    allowed_sources = None if source_ids is None or None in source_ids else {int(value) for value in source_ids}
+    for location in resolve_present_locations(catalog, int(asset_id)):
+        if allowed_sources is not None and location.source_id not in allowed_sources:
+            continue
+        if not _is_local_path(location.absolute_path) or not is_supported_video_path(location.relative_path):
+            continue
+        try:
+            facts = probe_video(location.absolute_path, ffprobe=ffprobe, scratch_dir=scratch, cancelled=cancelled)
+            if not facts.supported_codec:
+                continue
+            payload = extract_face_frame(location.absolute_path, ffmpeg=ffmpeg, scratch_dir=scratch,
+                                         poster_time_ms=int(poster_time_ms), stream_index=facts.stream_index,
+                                         cancelled=cancelled)
+            if resolve_registered_location(catalog, int(asset_id), location.location_id) != location:
+                continue
+            current = catalog.read_one(
+                "SELECT 1 FROM asset_video_metadata v JOIN assets a ON a.asset_id=v.asset_id "
+                "AND a.sha256=v.input_revision WHERE v.asset_id=? AND v.input_revision=? "
+                "AND v.processor_id=? AND v.probe_status='READY' AND v.poster_time_ms=?",
+                (int(asset_id), str(input_revision), POSTER_PROCESSOR_ID, int(poster_time_ms)),
+            )
+            if current is None:
+                raise CatalogError(SOURCE_FILE_MISSING, "video poster identity changed during decode")
+            return payload, location.location_id
+        except VideoProcessCancelled:
+            raise
+        except (ApiError, VideoProcessError, OSError):
+            continue
+    raise CatalogError(SOURCE_FILE_MISSING, "no usable video source for face frame")
 
 
 def _is_local_path(path: Path) -> bool:

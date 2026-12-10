@@ -45,6 +45,10 @@ FACE_PROCESSOR_ID = "face-model@1"
 FACE_TASK_TYPE = "image_face"
 FACE_VIDEO_TASK_TYPE = "video_poster_face_v1"
 FACE_VIDEO_ARTIFACT_REVISION = "face-document.video-poster-1.v1"
+# Reserved for the 1280px video frame upgrade. Photo identity and vector space stay fixed.
+FACE_VIDEO_HD_SPEC_REVISION = "face-buffalo-l-video-frame1280-v2"
+FACE_VIDEO_HD_TASK_TYPE = "video_poster_face_v2"
+FACE_VIDEO_HD_ARTIFACT_REVISION = "face-document.video-poster-1.v2"
 
 
 def video_face_task_type(poster_time_ms: int) -> str:

@@ -14,6 +14,345 @@ from photo_search.media.video_processing import POSTER_SPEC
 from photo_search.scheduler.contracts import RuntimeCapabilities
 
 
+def test_video_hd_frame_uses_verified_current_location_and_detects_stale_fact(api_env, monkeypatch):
+    from photo_search.catalog.errors import CatalogError
+    from photo_search.media import video_processing
+
+    (api_env.library / "frame.mp4").write_bytes(b"synthetic video")
+    source = api_env.register_source()
+    api_env.scan(source["source_id"])
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT a.asset_id,a.sha256,l.location_id FROM assets a JOIN file_locations l ON l.asset_id=a.asset_id")
+    with catalog.write() as db:
+        db.execute(
+            "INSERT INTO asset_video_metadata(asset_id,input_revision,location_id,probe_status,time_source,time_confidence,"
+            "geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) "
+            "VALUES(?,?,?,'READY','FILE_MTIME','LOW','ABSENT','ABSENT',?,'geo-hd',1,2000,?,1)",
+            (row["asset_id"], row["sha256"], row["location_id"], "a" * 64, POSTER_SPEC.processor_id),
+        )
+    monkeypatch.setattr(video_processing, "_is_local_path", lambda path: True)
+    monkeypatch.setattr(video_processing, "probe_video", lambda *a, **kw: SimpleNamespace(supported_codec=True, stream_index=3))
+    calls = []
+    def extract(path, **kwargs):
+        calls.append((path, kwargs["poster_time_ms"], kwargs["stream_index"]))
+        return b"ephemeral jpeg"
+    monkeypatch.setattr(video_processing, "extract_face_frame", extract)
+    payload, location_id = video_processing.read_face_frame(
+        catalog, row["asset_id"], row["sha256"], 2000, cancelled=lambda: False,
+    )
+    assert payload == b"ephemeral jpeg" and location_id == row["location_id"]
+    assert calls == [(api_env.library / "frame.mp4", 2000, 3)]
+    with pytest.raises(CatalogError):
+        video_processing.read_face_frame(catalog, row["asset_id"], row["sha256"], 2000,
+                                         cancelled=lambda: False, source_ids=[source["source_id"] + 100])
+    assert len(calls) == 1
+    def stale_during_extract(path, **kwargs):
+        with catalog.write() as db:
+            db.execute("UPDATE asset_video_metadata SET poster_time_ms=1000 WHERE asset_id=?", (row["asset_id"],))
+        return b"stale jpeg"
+    monkeypatch.setattr(video_processing, "extract_face_frame", stale_during_extract)
+    with pytest.raises(CatalogError):
+        video_processing.read_face_frame(catalog, row["asset_id"], row["sha256"], 2000, cancelled=lambda: False)
+    with catalog.write() as db:
+        db.execute("UPDATE asset_video_metadata SET poster_time_ms=1000 WHERE asset_id=?", (row["asset_id"],))
+    with pytest.raises(CatalogError):
+        video_processing.read_face_frame(catalog, row["asset_id"], row["sha256"], 2000, cancelled=lambda: False)
+    assert len(calls) == 1
+
+
+def test_video_hd_detection_builds_all_avatars_from_one_frame(api_env, monkeypatch):
+    from p3_redetection_fixtures import make_record, shifted_bbox, shifted_landmarks
+
+    from photo_search.media import video_processing
+    from photo_search.media.face_crop import crop_key, parse_bbox
+
+    image = Image.new("RGB", (1280, 720), "red")
+    encoded = io.BytesIO()
+    image.save(encoded, format="JPEG")
+    calls = []
+    def read_frame(*args, **kwargs):
+        calls.append(args)
+        return encoded.getvalue(), 1
+    monkeypatch.setattr(video_processing, "read_face_frame", read_frame)
+    records = tuple(make_record(ordinal=i, bbox=shifted_bbox(i * 200),
+                                landmarks=shifted_landmarks(i * 200)) for i in range(2))
+    monkeypatch.setattr(processor, "analyze_image", lambda *args, **kwargs:
+                        FaceDocument((1280, 720), (1280, 720), 1.0, records, 1))
+    digest = "a" * 64
+    payload = processor.extract_for_video_hd(
+        api_env.service.catalog, asset_id=1, input_revision=digest, poster_time_ms=2000,
+        device="cpu", data_root=api_env.data_root, engine_cache=SimpleNamespace(engine=lambda *a, **k: object()),
+    )
+    assert len(calls) == 1 and len(payload["faces"]) == 2
+    cache = MediaCache.open(api_env.data_root)
+    for face in payload["faces"]:
+        path = cache.face_crop_path(key=crop_key(face_id=face["face_id"], box=parse_bbox(face["bbox"]), sha256=digest))
+        with Image.open(path) as crop:
+            assert max(crop.size) <= 256
+    assert not list((api_env.data_root / "previews").rglob("*.jpg"))
+
+
+def test_video_hd_avatar_rebuild_verifies_frame_dimensions(api_env, monkeypatch):
+    from photo_search.api.routes import _crop_from_video_hd
+    from photo_search.catalog.db import Catalog
+    from photo_search.catalog.errors import CatalogError
+    from photo_search.media import video_processing
+    from photo_search.media.face_crop import parse_bbox
+
+    encoded = io.BytesIO()
+    Image.new("RGB", (1280, 720), "red").save(encoded, "JPEG")
+    monkeypatch.setattr(video_processing, "read_face_frame", lambda *a, **kw: (encoded.getvalue(), 1))
+    class Context:
+        def __enter__(self): return object()
+        def __exit__(self, *args): return None
+    monkeypatch.setattr(Catalog, "open", lambda **kw: Context())
+    box = parse_bbox([40, 40, 200, 200])
+    crop = _crop_from_video_hd(api_env.data_root, 1, "a" * 64, 2000, box, (1280, 720))
+    with Image.open(io.BytesIO(crop)) as image:
+        assert max(image.size) <= 256
+    with pytest.raises(CatalogError):
+        _crop_from_video_hd(api_env.data_root, 1, "a" * 64, 2000, box, (720, 1280))
+
+
+def test_video_hd_empty_publication_preserves_old_face_and_rejects_changed_frame(api_env):
+    from p3_persons_page_fixtures import insert_face
+
+    from photo_search.catalog.errors import CatalogError
+
+    (api_env.library / "old.mp4").write_bytes(b"synthetic video")
+    source = api_env.register_source()
+    api_env.scan(source["source_id"])
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT a.asset_id,a.sha256,l.location_id FROM assets a JOIN file_locations l ON l.asset_id=a.asset_id")
+    with catalog.write() as db:
+        db.execute(
+            "INSERT INTO asset_video_metadata(asset_id,input_revision,location_id,probe_status,time_source,time_confidence,"
+            "geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) "
+            "VALUES(?,?,?,'READY','FILE_MTIME','LOW','ABSENT','ABSENT',?,'geo-publish',1,2000,?,1)",
+            (row["asset_id"], row["sha256"], row["location_id"], "a" * 64, POSTER_SPEC.processor_id),
+        )
+    old_face = insert_face(catalog, asset_id=row["asset_id"], sha256=row["sha256"],
+                           bbox=(10, 10, 50, 50), ordinal=0, location_id=row["location_id"])
+    payload = processor.build_payload(input_revision=row["sha256"], location_id=row["location_id"],
+                                      document=FaceDocument((1280, 720), (1280, 720), 1.0, (), 1),
+                                      decode_format="JPEG", video_poster_time=2000, video_hd=True)
+    ref = processor.artifact_ref(payload)
+    prepared = SimpleNamespace(ref=SimpleNamespace(artifact_type="structured", artifact_id=ref["artifact_id"]),
+                               payload=json.dumps(payload).encode())
+    job = SimpleNamespace(subject_id=row["asset_id"], task_type=contract.FACE_VIDEO_HD_TASK_TYPE + "_2000")
+    with catalog.write() as db:
+        db.execute("UPDATE asset_video_metadata SET poster_time_ms=1000 WHERE asset_id=?", (row["asset_id"],))
+    with pytest.raises(CatalogError):
+        with catalog.write() as db:
+            processor.persist_face_document(db, job=job, result=SimpleNamespace(input_revision=row["sha256"]),
+                                            prepared=[prepared], now_ms=1)
+    assert catalog.read_one("SELECT 1 FROM faces WHERE face_id=?", (old_face,))
+    assert catalog.read_one("SELECT 1 FROM metadata WHERE key=?", (f"video_face_current:{row['asset_id']}",)) is None
+    with catalog.write() as db:
+        db.execute("UPDATE asset_video_metadata SET poster_time_ms=2000 WHERE asset_id=?", (row["asset_id"],))
+        assert processor.persist_face_document(db, job=job, result=SimpleNamespace(input_revision=row["sha256"]),
+                                               prepared=[prepared], now_ms=2)
+    assert catalog.read_one("SELECT 1 FROM faces WHERE face_id=?", (old_face,))
+    assert catalog.read_one("SELECT value FROM metadata WHERE key=?", (f"video_face_current:{row['asset_id']}",))[0].endswith(":video-face@2:2000")
+    from photo_search.persons import albums
+    assert old_face in {face["face_id"] for face in albums.asset_faces(catalog, row["asset_id"])["faces"]}
+    with catalog.write() as db:
+        db.execute("DELETE FROM face_association_queue WHERE asset_id=?", (row["asset_id"],))
+    assert old_face not in {face["face_id"] for face in albums.asset_faces(catalog, row["asset_id"])["faces"]}
+
+
+@pytest.mark.parametrize("has_face", [False, True])
+def test_video_hd_scheduler_is_idempotent_and_recovers_avatar(api_env, monkeypatch, has_face):
+    from p3_redetection_fixtures import make_record, shifted_bbox, shifted_landmarks
+
+    from photo_search.media import video_processing
+
+    (api_env.library / "zero.mp4").write_bytes(b"synthetic video")
+    source = api_env.register_source()
+    api_env.scan(source["source_id"])
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT a.asset_id,a.sha256,l.location_id FROM assets a JOIN file_locations l ON l.asset_id=a.asset_id")
+    with catalog.write() as db:
+        db.execute(
+            "INSERT INTO asset_video_metadata(asset_id,input_revision,location_id,probe_status,time_source,time_confidence,"
+            "geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) "
+            "VALUES(?,?,?,'READY','FILE_MTIME','LOW','ABSENT','ABSENT',?,'geo-zero',1,2000,?,1)",
+            (row["asset_id"], row["sha256"], row["location_id"], "a" * 64, POSTER_SPEC.processor_id),
+        )
+    cache = MediaCache.open(catalog.data_root)
+    image = io.BytesIO()
+    Image.new("RGB", (1280, 720), "white").save(image, "JPEG")
+    cache.publish(cache.artifact_path(spec=POSTER_SPEC, sha256=row["sha256"]), image.getvalue())
+    calls = []
+    monkeypatch.setattr(video_processing, "read_face_frame", lambda *a, **k: (calls.append(1) or image.getvalue(), row["location_id"]))
+    records = ((make_record(ordinal=0, bbox=shifted_bbox(0), landmarks=shifted_landmarks(0)),)
+               if has_face else ())
+    monkeypatch.setattr(processor, "analyze_image", lambda engine, image, **kw: FaceDocument(image.size, image.size, 1.0, records, 1))
+    monkeypatch.setattr(service, "record_runtime_evidence", synthetic_runtime)
+    engine_cache = SimpleNamespace(engine=lambda *a, **kw: object())
+    options = dict(data_root=catalog.data_root, asset_ids=[row["asset_id"]], video_poster=True,
+                   video_hd=True, engine_cache=engine_cache, device="cpu")
+    first = service.detect(catalog, **options)
+    second = service.detect(catalog, **options)
+    assert first["run"]["steps"] == 1 and second["run"]["steps"] == 0
+    assert len(calls) == 1
+    job = catalog.read_one("SELECT state FROM jobs WHERE task_type=?", (contract.FACE_VIDEO_HD_TASK_TYPE + "_2000",))
+    assert job["state"] == "SUCCEEDED"
+    assert catalog.read_one("SELECT value FROM metadata WHERE key=?", (f"video_face_current:{row['asset_id']}",))[0].endswith(":video-face@2:2000")
+    if has_face:
+        from photo_search.api import routes
+        from photo_search.media.face_crop import crop_key, parse_bbox
+        from photo_search.persons import albums
+
+        face = catalog.read_one("SELECT face_id,bbox_json FROM faces WHERE asset_id=? AND spec_revision=?",
+                                (row["asset_id"], contract.FACE_VIDEO_HD_SPEC_REVISION))
+        assert face["face_id"] in {item["face_id"] for item in albums.asset_faces(catalog, row["asset_id"])["faces"]}
+        path = cache.face_crop_path(key=crop_key(face_id=face["face_id"], box=parse_bbox(face["bbox_json"]), sha256=row["sha256"]))
+        original = path.read_bytes()
+        path.unlink()
+        restored = []
+        monkeypatch.setattr(routes, "_crop_from_video_hd", lambda *args: restored.append(args) or original)
+        async def scenario(client):
+            await api_env.authenticate(client)
+            return await client.get(f"/api/v1/faces/{face['face_id']}/thumbnail")
+        response = api_env.scenario(scenario)
+        assert response.status_code == 200, response.text
+        assert response.content == original and len(restored) == 1
+        assert restored[0][4:] == (parse_bbox(face["bbox_json"]), (1280, 720))
+        cache.artifact_path(spec=POSTER_SPEC, sha256=row["sha256"]).unlink()
+        assert api_env.scenario(scenario).status_code == 200
+        with catalog.write() as db:
+            db.execute("DELETE FROM asset_video_metadata WHERE asset_id=?", (row["asset_id"],))
+        assert api_env.scenario(scenario).status_code == 200
+
+
+@pytest.mark.parametrize("new_has_face", [True, False])
+def test_hd_frame_change_keeps_old_until_new_association_completes(api_env, monkeypatch, new_has_face):
+    from p3_redetection_fixtures import make_record, shifted_bbox, shifted_landmarks
+
+    from photo_search.media import video_processing
+    from photo_search.persons import albums
+
+    (api_env.library / "change.mp4").write_bytes(b"synthetic video")
+    source = api_env.register_source()
+    api_env.scan(source["source_id"])
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT a.asset_id,a.sha256,l.location_id FROM assets a JOIN file_locations l ON l.asset_id=a.asset_id")
+    with catalog.write() as db:
+        db.execute(
+            "INSERT INTO asset_video_metadata(asset_id,input_revision,location_id,probe_status,time_source,time_confidence,"
+            "geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) "
+            "VALUES(?,?,?,'READY','FILE_MTIME','LOW','ABSENT','ABSENT',?,'geo-change',1,1000,?,1)",
+            (row["asset_id"], row["sha256"], row["location_id"], "a" * 64, POSTER_SPEC.processor_id),
+        )
+    data = io.BytesIO()
+    Image.new("RGB", (1280, 720), "red").save(data, "JPEG")
+    cache = MediaCache.open(catalog.data_root)
+    cache.publish(cache.artifact_path(spec=POSTER_SPEC, sha256=row["sha256"]), data.getvalue())
+    record = make_record(ordinal=0, bbox=shifted_bbox(0), landmarks=shifted_landmarks(0))
+    detections = []
+    def analyze(engine, image, **kwargs):
+        detections.append(True)
+        records = (record,) if len(detections) == 1 or new_has_face else ()
+        return FaceDocument(image.size, image.size, 1.0, records, 1)
+    monkeypatch.setattr(processor, "analyze_image", analyze)
+    monkeypatch.setattr(service, "record_runtime_evidence", synthetic_runtime)
+    monkeypatch.setattr(video_processing, "read_face_frame", lambda *a, **kw: (data.getvalue(), row["location_id"]))
+    options = dict(data_root=catalog.data_root, asset_ids=[row["asset_id"]], video_poster=True,
+                   video_hd=True, engine_cache=SimpleNamespace(engine=lambda *a, **kw: object()), device="cpu")
+    service.detect(catalog, **options)
+    old = catalog.read_one("SELECT face_id FROM faces WHERE asset_id=?", (row["asset_id"],))[0]
+    with catalog.write() as db:
+        db.execute("UPDATE face_person_links SET assignment_kind='MANUAL' WHERE face_id=?", (old,))
+        db.execute("INSERT INTO face_assignment_controls(face_id,mode,revision,updated_at) VALUES(?,'MANUAL_ASSIGNED',1,1)", (old,))
+        db.execute("UPDATE asset_video_metadata SET poster_time_ms=2000 WHERE asset_id=?", (row["asset_id"],))
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(service, "catch_up_index", lambda *a, **kw: {})
+        interrupted.setattr(service, "reconcile", lambda *a, **kw: {"processed": 0})
+        service.detect(catalog, **options)
+    assert catalog.read_one("SELECT 1 FROM faces WHERE face_id=?", (old,))
+    assert catalog.read_one("SELECT 1 FROM face_association_queue WHERE asset_id=?", (row["asset_id"],))
+    assert old in {item["face_id"] for item in albums.asset_faces(catalog, row["asset_id"])["faces"]}
+
+    async def cached_avatar(client):
+        await api_env.authenticate(client)
+        return await client.get(f"/api/v1/faces/{old}/thumbnail")
+    assert api_env.scenario(cached_avatar).status_code == 200
+    service.detect(catalog, **options)
+    visible = {item["face_id"] for item in albums.asset_faces(catalog, row["asset_id"])["faces"]}
+    assert old not in visible and len(visible) == int(new_has_face)
+    assert catalog.read_one("SELECT 1 FROM faces WHERE face_id=?", (old,))
+
+
+@pytest.mark.parametrize("first_error", ["SOURCE_FILE_MISSING", "DECODE_FAILED"])
+def test_daily_backfill_replaces_old_video_results_after_success(api_env, monkeypatch, first_error):
+    from p3_redetection_fixtures import make_record, shifted_bbox, shifted_landmarks
+
+    from photo_search.media import video_processing
+    from photo_search.persons import albums
+    from photo_search.refresh.pipeline import _face_stage, _video_face_backlog
+    from photo_search.refresh.progress import source_progress
+
+    (api_env.library / "upgrade.mp4").write_bytes(b"synthetic video")
+    source = api_env.register_source()
+    api_env.scan(source["source_id"])
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT a.asset_id,a.sha256,l.location_id FROM assets a JOIN file_locations l ON l.asset_id=a.asset_id")
+    with catalog.write() as db:
+        db.execute(
+            "INSERT INTO asset_video_metadata(asset_id,input_revision,location_id,probe_status,time_source,time_confidence,"
+            "geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) "
+            "VALUES(?,?,?,'READY','FILE_MTIME','LOW','ABSENT','ABSENT',?,'geo-upgrade',1,2000,?,1)",
+            (row["asset_id"], row["sha256"], row["location_id"], "a" * 64, POSTER_SPEC.processor_id),
+        )
+    cache = MediaCache.open(catalog.data_root)
+    old_image, hd_image = io.BytesIO(), io.BytesIO()
+    Image.new("RGB", (320, 180), "white").save(old_image, "JPEG")
+    Image.new("RGB", (1280, 720), "white").save(hd_image, "JPEG")
+    cache.publish(cache.artifact_path(spec=POSTER_SPEC, sha256=row["sha256"]), old_image.getvalue())
+    old_record = make_record(ordinal=0, bbox=shifted_bbox(0), landmarks=shifted_landmarks(0))
+    hd_record = make_record(ordinal=0, bbox=[x * 4 for x in shifted_bbox(0)],
+                            landmarks=[[x * 4, y * 4] for x, y in shifted_landmarks(0)])
+    monkeypatch.setattr(processor, "analyze_image", lambda engine, image, **kw:
+                        FaceDocument(image.size, image.size, 1.0, (hd_record if image.width == 1280 else old_record,), 1))
+    monkeypatch.setattr(service, "record_runtime_evidence", synthetic_runtime)
+    from photo_search.catalog.errors import CatalogError
+    attempts = []
+    def read_frame(*args, **kwargs):
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise CatalogError(first_error, "synthetic transient failure")
+        return hd_image.getvalue(), row["location_id"]
+    monkeypatch.setattr(video_processing, "read_face_frame", read_frame)
+    engine = SimpleNamespace(engine=lambda *a, **kw: object(), verified_weights=lambda *a: None)
+    service.detect(catalog, data_root=catalog.data_root, asset_ids=[row["asset_id"]],
+                   video_poster=True, engine_cache=engine, device="cpu")
+    old = catalog.read_one("SELECT face_id FROM faces WHERE asset_id=?", (row["asset_id"],))[0]
+    person = catalog.read_one("SELECT person_id FROM face_person_links WHERE face_id=? AND decision='CONFIRMED'", (old,))[0]
+    with catalog.write() as db:
+        db.execute("UPDATE face_person_links SET assignment_kind='MANUAL' WHERE face_id=?", (old,))
+        db.execute("INSERT INTO face_assignment_controls(face_id,mode,revision,updated_at) VALUES(?,'MANUAL_ASSIGNED',1,1)", (old,))
+    assert row["asset_id"] in _video_face_backlog(catalog, scopes=[source["source_id"]], limit=10)
+    failed = _face_stage(catalog, catalog.data_root, set(), source_detail=False, engine_cache=engine,
+                         source_ids=[source["source_id"]], resume_pending=True)
+    assert failed["steps"] == 1
+    assert catalog.read_one("SELECT state FROM jobs WHERE task_type=?", (contract.FACE_VIDEO_HD_TASK_TYPE + "_2000",))[0] == ("BLOCKED" if first_error == "SOURCE_FILE_MISSING" else "FAILED")
+    assert catalog.read_one("SELECT 1 FROM face_person_links WHERE face_id=? AND assignment_kind='MANUAL'", (old,))
+    assert source_progress(catalog, source_id=source["source_id"], binding=None, available={"face": True})["stages"]["face"]["handled"] == 0
+    assert row["asset_id"] in _video_face_backlog(catalog, scopes=[source["source_id"]], limit=10)
+    result = _face_stage(catalog, catalog.data_root, set(), source_detail=False, engine_cache=engine,
+                         source_ids=[source["source_id"]], resume_pending=True)
+    assert result["steps"] == 1
+    new = catalog.read_one("SELECT face_id FROM faces WHERE asset_id=? AND spec_revision=?",
+                           (row["asset_id"], contract.FACE_VIDEO_HD_SPEC_REVISION))[0]
+    new_person = catalog.read_one("SELECT person_id FROM face_person_links WHERE face_id=? AND decision='CONFIRMED'", (new,))[0]
+    assert catalog.read_one("SELECT person_id FROM face_person_links WHERE face_id=? AND assignment_kind='MANUAL'", (old,))[0] == person
+    page = albums.photo_page(catalog, cache, person_id=new_person, limit=10, cursor=None)
+    assert [entry["asset_id"] for entry in page["assets"]] == [row["asset_id"]]
+    assert source_progress(catalog, source_id=source["source_id"], binding=None, available={"face": True})["stages"]["face"]["handled"] == 1
+    assert _video_face_backlog(catalog, scopes=[source["source_id"]], limit=10) == set()
+
+
 def synthetic_runtime(scheduler, spec, cache, *, now_ms, **kwargs):
     provider = {
         "name": "CPUExecutionProvider",
@@ -92,21 +431,23 @@ def test_video_poster_face_job_is_idempotent_for_empty_result(api_env, monkeypat
     assert first["run"]["steps"] == 1
     assert second["run"]["steps"] == 0
     assert calls == [(320, 240)]
-    assert _video_face_backlog(catalog, scopes=[source["source_id"]], limit=1) == set()
+    assert _video_face_backlog(catalog, scopes=[source["source_id"]], limit=1) == {asset}
     from photo_search.refresh.progress import source_progress
     progress = source_progress(catalog, source_id=source["source_id"], binding=None, available={"face": True})["stages"]["face"]
-    assert progress["total"] == 1 and progress["handled"] == 1
+    assert progress["total"] == 1 and progress["handled"] == 0
     job = catalog.read_one("SELECT task_type,state FROM jobs WHERE subject_id=? AND task_type=?", (str(asset), contract.video_face_task_type(1000)))
     assert (job["task_type"], job["state"]) == (contract.video_face_task_type(1000), "SUCCEEDED")
     assert catalog.read_one("SELECT artifact_revision FROM artifacts WHERE input_revision=?", (digest,))[0] == contract.video_face_artifact_revision(1000)
     # Durable pending video work resumes even when the next refresh has no content delta.
+    from photo_search.media import video_processing
     from photo_search.refresh.pipeline import _face_stage
-    with catalog.write() as db:
-        db.execute("UPDATE jobs SET state='QUEUED' WHERE task_type=? AND subject_id=?", (contract.video_face_task_type(1000), str(asset)))
+    monkeypatch.setattr(video_processing, "read_face_frame", lambda *a, **kw: (payload.getvalue(), location))
     fake_cache.verified_weights = lambda root: None
     resumed = _face_stage(catalog, catalog.data_root, set(), source_detail=False, engine_cache=fake_cache,
                           source_ids=[source["source_id"]], resume_pending=True)
     assert resumed["steps"] == 1
+    assert catalog.read_one("SELECT state FROM jobs WHERE task_type=?", (contract.FACE_VIDEO_HD_TASK_TYPE + "_1000",))[0] == "SUCCEEDED"
+    assert _video_face_backlog(catalog, scopes=[source["source_id"]], limit=1) == set()
     # A late result for a changed poster must roll back without replacing facts.
     document = FaceDocument((320, 240), (320, 240), 1.0, (), 1)
     stale = processor.build_payload(input_revision=digest, location_id=location, document=document,
@@ -146,8 +487,6 @@ def test_video_poster_face_job_is_idempotent_for_empty_result(api_env, monkeypat
     service.detect(catalog, data_root=catalog.data_root, asset_ids=[asset], video_poster=True, engine_cache=fake_cache, device="cpu")
     blocked = catalog.read_one("SELECT state,last_error_code FROM jobs WHERE task_type=? AND subject_id=?", (contract.video_face_task_type(2000), str(asset)))
     assert tuple(blocked) == ("BLOCKED", "ARTIFACT_MISSING")
-    failed_stage = _face_stage(catalog, catalog.data_root, {asset}, source_detail=False, engine_cache=fake_cache)
-    assert failed_stage["state"] == "FAILED" and failed_stage["reason"] == "ARTIFACT_MISSING"
     progress = source_progress(catalog, source_id=source["source_id"], binding=None, available={"face": True})["stages"]["face"]
     assert progress["handled"] == 0
     path.write_bytes(original)
@@ -211,12 +550,11 @@ def test_poster_matches_photo_and_preserves_human_assignment(api_env, monkeypatc
     monkeypatch.setattr(processor, "analyze_image", lambda engine, image, **kw: document)
     from photo_search.refresh.pipeline import _face_stage
     fake_cache.verified_weights = lambda root: None
-    result = _face_stage(catalog, catalog.data_root, set(), source_detail=True, engine_cache=fake_cache,
-                         source_ids=[source["source_id"]], resume_pending=True)
-    assert result["steps"] == 0
+    result = service.detect(catalog, asset_ids=[video["asset_id"]], video_poster=True, **opts)
+    assert result["run"]["steps"] == 0
     assert catalog.read_one("SELECT 1 FROM face_association_queue WHERE asset_id=?", (video["asset_id"],)) is None
-    result = _face_stage(catalog, catalog.data_root, {video["asset_id"]}, source_detail=True, engine_cache=fake_cache)
-    assert result["steps"] == 0
+    result = service.detect(catalog, asset_ids=[video["asset_id"]], video_poster=True, **opts)
+    assert result["run"]["steps"] == 0
     links = catalog.read_all("SELECT f.asset_id,l.person_id FROM faces f JOIN face_person_links l ON l.face_id=f.face_id WHERE l.decision='CONFIRMED'")
     assert len(links) == 2 and links[0]["person_id"] == links[1]["person_id"]
     page = albums.photo_page(catalog, cache, person_id=links[0]["person_id"], limit=10, cursor=None)
@@ -254,8 +592,16 @@ def test_poster_matches_photo_and_preserves_human_assignment(api_env, monkeypatc
         async with api_env.client() as client:
             await api_env.authenticate(client)
             response = await client.get(f"/api/v1/faces/{face_id}/thumbnail")
-            assert response.status_code == 409
+            assert response.status_code == 200
     asyncio.run(stale_crop())
+    from photo_search.media.face_crop import crop_key
+    crop_path = cache.face_crop_path(key=crop_key(face_id=face_id, box=parse_bbox(video_row["bbox_json"]), sha256=video["sha256"]))
+    crop_path.unlink()
+    async def missing_stale_crop():
+        async with api_env.client() as client:
+            await api_env.authenticate(client)
+            return await client.get(f"/api/v1/faces/{face_id}/thumbnail")
+    assert asyncio.run(missing_stale_crop()).status_code == 409
     from photo_search.refresh.pipeline import _video_face_backlog
     from photo_search.refresh.progress import source_progress
     progress = source_progress(catalog, source_id=source["source_id"], binding=None, available={"face": True})["stages"]["face"]
@@ -287,19 +633,21 @@ def test_poster_matches_photo_and_preserves_human_assignment(api_env, monkeypatc
     calls = []
     def pause_after_inference(engine, image, **kw):
         calls.append(True)
-        pause.pending = True
+        if len(calls) == 1:
+            pause.pending = True
         return document
     monkeypatch.setattr(processor, "analyze_image", pause_after_inference)
+    from photo_search.media import video_processing
+    monkeypatch.setattr(video_processing, "read_face_frame", lambda *a, **kw: (data.getvalue(), video["location_id"]))
     with catalog.write() as db:
         db.execute("UPDATE asset_video_metadata SET poster_time_ms=3000 WHERE asset_id=?", (video["asset_id"],))
     paused = _face_stage(catalog, catalog.data_root, {video["asset_id"]}, source_detail=True,
                          engine_cache=fake_cache, pause_control=pause)
-    assert pause.waits == 1 and len(calls) == 1 and paused["steps"] == 1
-    # The queue stays pending while an older frame carries unresolved human controls.
-    assert catalog.read_one("SELECT 1 FROM face_association_queue WHERE asset_id=?", (video["asset_id"],))
+    assert pause.waits == 1 and len(calls) == 2 and paused["steps"] == 2
+    # User chose to replace old video results; new HD grouping may complete independently.
+    assert catalog.read_one("SELECT 1 FROM face_association_queue WHERE asset_id=?", (video["asset_id"],)) is None
     current = catalog.read_one("SELECT face_id FROM faces WHERE asset_id=? AND artifact_id LIKE '%:3000'", (video["asset_id"],))[0]
-    assert current in hold_face_ids(catalog.connection, asset_id=video["asset_id"])
-    assert catalog.read_one("SELECT 1 FROM face_person_links WHERE face_id=? AND decision='CONFIRMED'", (current,)) is None
+    assert catalog.read_one("SELECT 1 FROM face_person_links WHERE face_id=? AND decision='CONFIRMED'", (current,)) is not None
 
     # Returning to an earlier frame restores its immutable document without inference.
     with catalog.write() as db:

@@ -47,7 +47,10 @@ const detail=id=>({asset_id:id,sha256:"sha-"+id,byte_size:2048,width:1200,height
   {location_id:15,source_id:4,source_display_name:"绝对位置",relative_path:"\\rooted.jpg",availability:"PRESENT"},
   {location_id:16,source_id:4,source_display_name:"盘符相对位置",relative_path:"E:drive-relative.jpg",availability:"PRESENT"}]});
 const postCalls=[]; let deferLocal=false,releaseLocal;
-const context={document,window,setTimeout:()=>0,BMap,BMAP_NORMAL_MAP:"normal",BMAP_SATELLITE_MAP:"satellite",BMAP_HYBRID_MAP:"hybrid",navigator:{clipboard:{writeText:()=>Promise.reject(new Error("clipboard denied"))}},ResizeObserver:FakeResizeObserver,URL,fetch:async (url,options)=>{
+class FakeURL extends URL {}
+FakeURL.createObjectURL=()=>"blob:synthetic"; FakeURL.revokeObjectURL=()=>{};
+const context={document,window,setTimeout:()=>0,BMap,BMAP_NORMAL_MAP:"normal",BMAP_SATELLITE_MAP:"satellite",BMAP_HYBRID_MAP:"hybrid",navigator:{clipboard:{writeText:()=>Promise.reject(new Error("clipboard denied"))}},ResizeObserver:FakeResizeObserver,URL:FakeURL,AbortController,fetch:async (url,options)=>{
+  if (/\/assets\/\d+\/preview/.test(url)) return {ok:true,headers:{get:()=>"original"},blob:async()=>({})};
   if(url.includes("/favorites/states")) {
     if(url.includes("asset_ids=701")) return new Promise(resolve=>{releaseFavoriteState=()=>resolve(ok({favorite_asset_ids:[701],favorites_revision:1}));});
     return ok({favorite_asset_ids:[],favorites_revision:0});
@@ -405,6 +408,8 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   const viewerImage=all(dialog,n=>n.tagName==="img")[0];
   const stage=all(dialog,n=>n.className==="photo-viewer-stage")[0]; stage.clientWidth=800; stage.clientHeight=600;
   viewerImage.naturalWidth=1600; viewerImage.naturalHeight=1200;
+  viewerImage.onerror();
+  await flush(); await flush();
   viewerImage.onerror();
   assert.match(viewerImage.src,/assets\/101\/thumbnail$/,"a missing preview falls back to the available thumbnail");
   viewerImage.onload();

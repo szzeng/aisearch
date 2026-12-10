@@ -29,7 +29,7 @@ from photo_search.catalog.video import (
     media_filter_sql,
 )
 from photo_search.media.cache import MediaCache
-from photo_search.media.contract import PREVIEW_SPEC, THUMBNAIL_SPEC
+from photo_search.media.contract import PREVIEW_SPEC, RAW_PREVIEW_SPEC, THUMBNAIL_SPEC
 from photo_search.media.status import asset_media_states
 from photo_search.persons.collection_sql import collection_condition
 from photo_search.places import revision as revision_module
@@ -222,7 +222,9 @@ def summarize_asset(
         "location_count": len(locations),
         "availability": "present" if present else "missing",
         "thumbnail_ready": poster_ready if is_video else _published(cache, THUMBNAIL_SPEC, sha256),
-        "preview_ready": poster_ready if is_video else _published(cache, PREVIEW_SPEC, sha256),
+        "preview_ready": poster_ready if is_video else (
+            _published(cache, PREVIEW_SPEC, sha256) or _published(cache, RAW_PREVIEW_SPEC, sha256)
+        ),
         "media_type": "video" if is_video else "photo",
         "duration_ms": video["duration_ms"] if video is not None else None,
         "current_location": (

@@ -13,13 +13,13 @@
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-video-media-a-1" />
     <script src="/web/favorites-ui.js?v=p4-map-memory-guard-a-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-album-media-time-ux-a-2" defer></script>
+    <script src="/web/photo-info.js?v=p4-media-optimize-a-1" defer></script>
     <script src="/web/memories.js?v=p4-photo-memories-a-2" defer></script>
     <script src="/web/photo-timeline.js?v=p4-album-media-time-ux-a-2" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-source-management-cleanup-a" defer></script>
+    <script src="/web/app.js?v=p4-media-optimize-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -154,7 +154,7 @@
                     <div class="storage-operation-grid">
                       <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:artifacts"><span><strong>清理孤立产物</strong><small>只处理已确认无关联记录的文件。</small></span></label>
                       <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:media-cache"><span><strong>清理旧媒体缓存</strong><small>清理可重新生成的媒体转换缓存。</small></span></label>
-                      <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:previews"><span><strong>清理预览缓存</strong><small>缩略图等可由照片重新生成。</small></span><span class="storage-operation-badge">可重建</span></label>
+                      <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:previews"><span><strong>清理预览缓存</strong><small>保留 CR2、ARW 预览；离线照片可能失去已有高清预览。</small></span><span class="storage-operation-badge">可重建</span></label>
                       <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:face-crops"><span><strong>清理人脸裁剪缓存</strong><small>保留识别记录，可按需重新生成。</small></span><span class="storage-operation-badge">可重建</span></label>
                     </div>
                   </section>

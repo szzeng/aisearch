@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
 import ipaddress
 import json
 import secrets
@@ -208,9 +209,13 @@ from photo_search.geo import resolver as geo_resolver
 from photo_search.ingestion.service import CatalogService
 from photo_search.media.cache import MediaCache
 from photo_search.media.contract import (
+    DETAIL_CONVERSION_LONG_EDGE,
+    DETAIL_ORIGINAL_MAX_EDGE,
+    DETAIL_ORIGINAL_MAX_PIXELS,
     FACE_CROP_PROCESSOR_ID,
     PREVIEW,
     PREVIEW_SPEC,
+    RAW_PREVIEW_SPEC,
     SPECS,
     THUMBNAIL,
     spec_for,
@@ -298,6 +303,7 @@ ORIGINAL_CACHE_CONTROL = "no-store"
 router = APIRouter(prefix="/api/v1", tags=["photo-search"])
 _OCR_ARTIFACT_READ_SLOTS = asyncio.Semaphore(2)
 _LIVE_IDENTITY_READ_SLOTS = asyncio.Semaphore(2)
+_FACE_CROP_DECODE_SLOTS = asyncio.Semaphore(2)
 _embedding_provider_check_tasks: dict[tuple[int, str, str], asyncio.Task[dict[str, Any]]] = {}
 
 
@@ -2516,6 +2522,8 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
         headers["Content-Length"] = str(len(payload))
         return Response(content=b"" if request.method.upper() == "HEAD" else payload,
                         headers=headers, media_type="image/jpeg")
+    if kind == PREVIEW:
+        return await _photo_preview_response(request, asset_id)
     state = media_state(service.catalog, cache, asset_id, kind)
     spec = spec_for(kind)
     row = service.catalog.read_one("SELECT sha256 FROM assets WHERE asset_id = ?", (asset_id,))
@@ -2567,6 +2575,114 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
     if request.method.upper() == "HEAD":
         return Response(status_code=200, headers=headers, media_type="image/jpeg")
     return Response(content=payload, status_code=200, headers=headers, media_type="image/jpeg")
+
+
+def _photo_preview_work(location: Any, *, force: bool) -> tuple[str, str, bytes | None]:
+    """Inspect real source dimensions, and decode only when conversion is required."""
+    from PIL import Image
+
+    from photo_search.media import heif, raw_cr2
+    from photo_search.media.decode import load_normalized, render_jpeg
+
+    path = location.absolute_path
+    observed = {"location_id": location.location_id, "size": location.size, "mtime_ns": location.mtime_ns}
+    require_unchanged(path, observed)
+    special_raw = path.suffix.lower() == ".arw" or raw_cr2.is_cr2(path)
+    source_format = "RAW"
+    original = False
+    if not special_raw:
+        heif.ensure_heif_support()
+        try:
+            with Image.open(path) as image:
+                source_format = str(image.format or "").upper()
+                width, height = image.size  # Before JPEG draft: actual file dimensions.
+                original = (not force and source_format in {"JPEG", "PNG", "WEBP", "GIF", "BMP"}
+                            and width * height <= DETAIL_ORIGINAL_MAX_PIXELS
+                            and max(width, height) <= DETAIL_ORIGINAL_MAX_EDGE)
+        except Image.DecompressionBombError as error:
+            raise CatalogError("DECODE_FAILED", "image exceeds the pixel safety limit") from error
+    if original:
+        require_unchanged(path, observed)
+        return "original", source_format, None
+    decoded = load_normalized(path, long_edge=DETAIL_CONVERSION_LONG_EDGE)
+    try:
+        payload = render_jpeg(decoded.image, long_edge=DETAIL_CONVERSION_LONG_EDGE,
+                              quality=PREVIEW_SPEC.jpeg_quality)
+    finally:
+        decoded.image.close()
+    require_unchanged(path, observed)
+    return "scaled", source_format, payload
+
+
+async def _photo_preview_response(request: Request, asset_id: int) -> Response:
+    service = service_of(request)
+    catalog, cache = service.catalog, service.media_cache()
+    row = catalog.read_one("SELECT sha256 FROM assets WHERE asset_id=?", (asset_id,))
+    if row is None:
+        raise ApiError("ASSET_NOT_FOUND", "asset does not exist", details={"asset_id": asset_id})
+    digest = str(row["sha256"])
+    raw_path = cache.artifact_path(spec=RAW_PREVIEW_SPEC, sha256=digest)
+    old_path = cache.artifact_path(spec=PREVIEW_SPEC, sha256=digest)
+    thumb_path = cache.artifact_path(spec=spec_for(THUMBNAIL), sha256=digest)
+    location = resolve_optional_location(catalog, asset_id)
+    raw_location = bool(location and Path(location.relative_path).suffix.lower() in {".cr2", ".arw"})
+    force = request.query_params.get("converted") == "1"
+    cached = None
+    conversion_error = None
+    if not force and (raw_location or cache.is_published(raw_path)):
+        cached = raw_path if cache.is_published(raw_path) else old_path if cache.is_published(old_path) else None
+    if location is not None and cached is None:
+        try:
+            async with _FACE_CROP_DECODE_SLOTS:
+                work = asyncio.create_task(asyncio.to_thread(_photo_preview_work, location, force=force))
+                try:
+                    display, source_format, payload = await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    try:
+                        await work
+                    finally:
+                        raise
+            current = resolve_registered_location(catalog, asset_id, location.location_id)
+            if current != location:
+                raise ApiError("INPUT_UNSTABLE", "source location changed during preview")
+            headers = {"Cache-Control": "no-store", "X-Original-Available": "true", "X-Photo-Display": display}
+            if display == "original":
+                headers["ETag"] = original_etag(digest, location.size, location.mtime_ns)
+                if _not_modified(request, headers["ETag"]):
+                    return Response(status_code=304, headers=headers)
+                mime = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp",
+                        "GIF": "image/gif", "BMP": "image/bmp"}[source_format]
+                headers["Content-Length"] = str(location.size)
+                if request.method.upper() == "HEAD":
+                    return Response(status_code=200, headers=headers, media_type=mime)
+                return StreamingResponse(stream_file(location.absolute_path, length=location.size),
+                                         headers=headers, media_type=mime)
+            headers["Content-Length"] = str(len(payload))
+            headers["ETag"] = artifact_etag("temporary-preview@1", digest)
+            if _not_modified(request, headers["ETag"]):
+                return Response(status_code=304, headers=headers)
+            return Response(content=b"" if request.method.upper() == "HEAD" else payload,
+                            headers=headers, media_type="image/jpeg")
+        except (ApiError, CatalogError, OSError, ValueError) as error:
+            conversion_error = error
+    if cached is None:
+        cached = old_path if cache.is_published(old_path) else thumb_path if cache.is_published(thumb_path) else None
+    if cached is None:
+        if isinstance(conversion_error, (ApiError, CatalogError)):
+            raise ApiError(conversion_error.code, "photo preview cannot be decoded", status=409) from conversion_error
+        if conversion_error is not None:
+            raise ApiError("DECODE_FAILED", "photo preview cannot be decoded", status=409) from conversion_error
+        raise ApiError(MEDIA_NOT_READY, "no usable photo or cached preview is available", status=404)
+    payload = await asyncio.to_thread(cached.read_bytes)
+    display = "thumbnail" if cached == thumb_path else "cached"
+    headers = {"Cache-Control": "no-store", "X-Original-Available": "true" if location else "false",
+               "X-Photo-Display": display, "Content-Length": str(len(payload))}
+    spec = RAW_PREVIEW_SPEC if cached == raw_path else PREVIEW_SPEC if cached == old_path else spec_for(THUMBNAIL)
+    headers["ETag"] = artifact_etag(spec.processor_id, digest)
+    if _not_modified(request, headers["ETag"]):
+        return Response(status_code=304, headers=headers)
+    return Response(content=b"" if request.method.upper() == "HEAD" else payload,
+                    headers=headers, media_type="image/jpeg")
 
 
 def _generate_one(service: CatalogService, asset_id: int, kind: str) -> None:
@@ -3669,28 +3785,73 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
             (asset_id, sha256, POSTER_SPEC.processor_id),
         )
         preview = cache.artifact_path(spec=POSTER_SPEC, sha256=sha256)
-        if poster_fact is None or not cache.is_published(preview):
+        if (poster_fact is None or not cache.is_published(preview)) and not cache.is_published(path):
             raise ApiError("SOURCE_FILE_MISSING", "视频封面尚未就绪", status=404)
         artifact = catalog.read_one("SELECT * FROM artifacts WHERE artifact_id = ?", (str(row["artifact_id"]),))
+        face_poster_time = None if poster_fact is None else int(poster_fact["poster_time_ms"])
+        if artifact is not None and str(artifact["artifact_revision"]).startswith(
+                ("face-document.video-poster-1.v1:", "face-document.video-poster-1.v2:")):
+            try:
+                face_poster_time = int(str(artifact["artifact_revision"]).rsplit(":", 1)[1])
+            except ValueError as error:
+                raise ApiError("FACE_STATE_CONFLICT", "视频人脸帧身份不可验证", status=409) from error
         source_size = await asyncio.to_thread(
             recorded_face_frame, catalog.data_root, dict(row),
             None if artifact is None else dict(artifact), box=box, sha256=sha256,
-            poster_time_ms=int(poster_fact["poster_time_ms"]),
+            poster_time_ms=face_poster_time,
         )
         if source_size is None:
             raise ApiError("FACE_STATE_CONFLICT", "视频人脸坐标不可验证", status=409)
     if not cache.is_published(path):
+        if video and (poster_fact is None or face_poster_time != int(poster_fact["poster_time_ms"])):
+            raise ApiError("FACE_STATE_CONFLICT", "旧视频头像缓存不可用", status=409)
         if not video:
-            location = resolve_present_location(catalog, asset_id)
-            preview = _ensure_preview(service, asset_id, sha256)
+            preview = cache.artifact_path(spec=PREVIEW_SPEC, sha256=sha256)
+            raw_preview = cache.artifact_path(spec=RAW_PREVIEW_SPEC, sha256=sha256)
+            if cache.is_published(raw_preview):
+                preview = raw_preview
             artifact = catalog.read_one("SELECT * FROM artifacts WHERE artifact_id = ?", (str(row["artifact_id"]),))
             source_size = await asyncio.to_thread(
                 recorded_face_frame, catalog.data_root, dict(row),
                 None if artifact is None else dict(artifact), box=box, sha256=sha256,
             )
+            location = None
+            if not cache.is_published(preview) or source_size is None:
+                location = resolve_present_location(catalog, asset_id)
             if source_size is None:
                 source_size = await asyncio.to_thread(probe_original_frame, location.absolute_path)
-        payload = await asyncio.to_thread(render_crop, preview, box=box, source_size=source_size)
+            if not cache.is_published(preview):
+                async with _FACE_CROP_DECODE_SLOTS:
+                    operation = asyncio.create_task(asyncio.to_thread(
+                        _crop_from_original, location, box=box, source_size=source_size,
+                    ))
+                    try:
+                        payload = await asyncio.shield(operation)
+                    except asyncio.CancelledError:
+                        try:
+                            await operation
+                        finally:
+                            raise
+                current = resolve_registered_location(catalog, asset_id, location.location_id)
+                if current != location:
+                    raise ApiError("INPUT_UNSTABLE", "source location changed during face crop")
+            else:
+                payload = await asyncio.to_thread(render_crop, preview, box=box, source_size=source_size)
+        elif artifact is not None and str(artifact["artifact_revision"]).startswith("face-document.video-poster-1.v2:"):
+            async with _FACE_CROP_DECODE_SLOTS:
+                operation = asyncio.create_task(asyncio.to_thread(
+                    _crop_from_video_hd, catalog.data_root, asset_id, sha256,
+                    face_poster_time, box, source_size,
+                ))
+                try:
+                    payload = await asyncio.shield(operation)
+                except asyncio.CancelledError:
+                    try:
+                        await operation
+                    finally:
+                        raise
+        else:
+            payload = await asyncio.to_thread(render_crop, preview, box=box, source_size=source_size)
         cache.publish(path, payload)
     if _not_modified(request, etag):
         return Response(status_code=304, headers=headers)
@@ -3699,6 +3860,36 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
     if request.method.upper() == "HEAD":
         return Response(status_code=200, headers=headers, media_type="image/jpeg")
     return Response(content=payload, status_code=200, headers=headers, media_type="image/jpeg")
+
+
+def _crop_from_original(location: Any, *, box: Any, source_size: tuple[int, int]) -> bytes:
+    """Render the frozen 1600px working image in memory and publish only its crop."""
+    from photo_search.media.decode import load_normalized, render_jpeg
+
+    observed = {"location_id": location.location_id, "size": location.size, "mtime_ns": location.mtime_ns}
+    require_unchanged(location.absolute_path, observed)
+    decoded = load_normalized(location.absolute_path, long_edge=PREVIEW_SPEC.long_edge)
+    try:
+        preview = render_jpeg(decoded.image, long_edge=PREVIEW_SPEC.long_edge, quality=PREVIEW_SPEC.jpeg_quality)
+    finally:
+        decoded.image.close()
+    require_unchanged(location.absolute_path, observed)
+    return render_crop(io.BytesIO(preview), box=box, source_size=source_size)
+
+
+def _crop_from_video_hd(data_root: Any, asset_id: int, sha256: str, poster_time_ms: int,
+                        box: Any, source_size: tuple[int, int]) -> bytes:
+    from PIL import Image
+
+    from photo_search.catalog.db import Catalog
+    from photo_search.media.video_processing import read_face_frame
+
+    with Catalog.open(data_root=data_root) as catalog:
+        encoded, _ = read_face_frame(catalog, asset_id, sha256, poster_time_ms, cancelled=lambda: False)
+    with Image.open(io.BytesIO(encoded)) as image:
+        if image.size != source_size:
+            raise CatalogError("FACE_STATE_CONFLICT", "video face frame dimensions changed")
+    return render_crop(io.BytesIO(encoded), box=box, source_size=source_size)
 
 
 def _ensure_preview(service: CatalogService, asset_id: int, sha256: str) -> Path:
@@ -5502,12 +5693,9 @@ def _search_by_asset_worker(
     filename = safe_display_filename(relative_path, f"asset-{asset_id}")
     cache = MediaCache.open(catalog.data_root)
     thumb_state = media_state(catalog, cache, asset_id, THUMBNAIL)
-    preview_state = media_state(catalog, cache, asset_id, PREVIEW)
     thumbnail_url = None
     if thumb_state.get("state") == MEDIA_STATE_READY:
         thumbnail_url = f"/api/v1/assets/{asset_id}/thumbnail"
-    elif preview_state.get("state") == MEDIA_STATE_READY:
-        thumbnail_url = f"/api/v1/assets/{asset_id}/preview"
     result["asset_query"] = {
         "asset_id": asset_id,
         "filename": filename,

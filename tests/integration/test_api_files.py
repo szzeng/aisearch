@@ -128,7 +128,7 @@ def _asset_ids_by_name(api_env) -> dict[str, int]:
     return {str(row["relative_path"]): int(row["asset_id"]) for row in rows}
 
 
-def test_thumbnail_and_preview_are_generated_once_and_cached(api_env) -> None:
+def test_thumbnail_cached_and_preview_serves_original(api_env) -> None:
     api_env.add_photo("big.jpg", size=(2400, 1800), color=(30, 120, 200))
     api_env.scan(api_env.register_source()["source_id"])
     asset_id = api_env.first_asset_id()
@@ -174,18 +174,20 @@ def test_thumbnail_and_preview_are_generated_once_and_cached(api_env) -> None:
 
     preview = result["preview"]
     assert preview.status_code == 200
-    assert preview.headers["ETag"] == f'"catalog-preview@1:{sha256}"'
-    assert _image_size(preview.content) == (1600, 1200)
+    assert preview.headers["X-Photo-Display"] == "original"
+    assert _image_size(preview.content) == (2400, 1800)
+    assert preview.content == (api_env.library / "big.jpg").read_bytes()
 
     media = result["detail"]["media"]
     assert media["thumbnail"]["state"] == "ready"
-    assert media["preview"]["state"] == "ready"
+    assert media["preview"]["state"] == "pending"
     assert media["thumbnail"]["long_edge"] == 320
     assert media["preview"]["long_edge"] == 1600
 
     # Exactly one thumbnail artifact exists: a repeated request never recomputes.
     published = sorted(path.name for path in (api_env.data_root / "thumbnails").rglob("*.jpg"))
     assert published == [f"{sha256}.jpg"]
+    assert not list((api_env.data_root / "previews").rglob("*.jpg"))
 
 
 def test_webp_scans_and_serves_jpeg_despite_corrupt_neighbour(api_env) -> None:
@@ -210,17 +212,94 @@ def test_webp_scans_and_serves_jpeg_despite_corrupt_neighbour(api_env) -> None:
     broken, thumb, preview, again = api_env.scenario(scenario)
     assert broken.status_code != 200
     assert thumb.status_code == preview.status_code == again.status_code == 200
-    assert thumb.headers["Content-Type"] == preview.headers["Content-Type"] == "image/jpeg"
+    assert thumb.headers["Content-Type"] == "image/jpeg"
+    assert preview.headers["Content-Type"] == "image/webp"
+    assert preview.headers["X-Photo-Display"] == "original"
     assert _image_size(thumb.content) == (320, 160)
     assert _image_size(preview.content) == (1200, 600)
     assert thumb.content == again.content
+
+
+def test_photo_preview_thresholds_conversion_and_offline_fallback(api_env) -> None:
+    from photo_search.media.contract import PREVIEW_SPEC
+
+    sizes = {"12mp.jpg": (4000, 3000), "24mp.jpg": (6000, 4000),
+             "large.jpg": (8200, 1000), "pixels.jpg": (7000, 4600)}
+    for name, size in sizes.items():
+        Image.new("RGB", size, "red").save(api_env.library / name, "JPEG")
+        _stamp_old(api_env.library / name)
+    api_env.scan(api_env.register_source()["source_id"])
+    ids = _asset_ids_by_name(api_env)
+
+    async def scenario(client: AsyncClient):
+        await api_env.authenticate(client)
+        results = {}
+        for name, asset_id in ids.items():
+            results[name] = await client.get(f"/api/v1/assets/{asset_id}/preview")
+        results["forced"] = await client.get(f"/api/v1/assets/{ids['12mp.jpg']}/preview?converted=1")
+        return results
+
+    results = api_env.scenario(scenario)
+    for name in ("12mp.jpg", "24mp.jpg"):
+        assert results[name].headers["X-Photo-Display"] == "original"
+        assert _image_size(results[name].content) == sizes[name]
+    for name in ("large.jpg", "pixels.jpg", "forced"):
+        assert results[name].headers["X-Photo-Display"] == "scaled"
+        assert max(_image_size(results[name].content)) == 3200
+    assert not list((api_env.data_root / "previews").rglob("*.jpg"))
+    asset_id = ids["12mp.jpg"]
+    digest = _asset_sha(api_env, asset_id)
+    cache = api_env.service.media_cache()
+    old = cache.artifact_path(spec=PREVIEW_SPEC, sha256=digest)
+    cache.publish(old, results["forced"].content)
+    (api_env.library / "12mp.jpg").unlink()
+
+    async def offline(client: AsyncClient):
+        await api_env.authenticate(client)
+        return await client.get(f"/api/v1/assets/{asset_id}/preview")
+
+    response = api_env.scenario(offline)
+    assert response.status_code == 200
+    assert response.headers["X-Photo-Display"] == "cached"
+    assert response.headers["X-Original-Available"] == "false"
+
+
+def test_photo_converted_rotation_and_thumbnail_fallback(api_env) -> None:
+    path = api_env.library / "rotated.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (400, 200), "red").save(path, "JPEG", exif=exif)
+    _stamp_old(path)
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+
+    async def prepare(client: AsyncClient):
+        await api_env.authenticate(client)
+        converted = await client.get(f"/api/v1/assets/{asset_id}/preview?converted=1")
+        thumb = await client.get(f"/api/v1/assets/{asset_id}/thumbnail")
+        return converted, thumb
+
+    converted, thumb = api_env.scenario(prepare)
+    assert converted.headers["X-Photo-Display"] == "scaled"
+    assert _image_size(converted.content) == (200, 400)
+    assert thumb.status_code == 200
+    path.unlink()
+
+    async def offline(client: AsyncClient):
+        await api_env.authenticate(client)
+        return await client.get(f"/api/v1/assets/{asset_id}/preview")
+
+    response = api_env.scenario(offline)
+    assert response.content == thumb.content
+    assert response.headers["X-Photo-Display"] == "thumbnail"
 
 
 def test_arw_retry_is_recorded_before_interruption_and_not_repeated(api_env, monkeypatch) -> None:
     from photo_search.catalog.errors import FORMAT_UNSUPPORTED
     from photo_search.media import pipeline as media_pipeline
     from photo_search.media import raw_arw
-    from photo_search.media.contract import PREVIEW_SPEC, THUMBNAIL_SPEC
+    from photo_search.media.contract import RAW_PREVIEW_SPEC as PREVIEW_SPEC
+    from photo_search.media.contract import THUMBNAIL_SPEC
     from photo_search.refresh.pipeline import _thumbnail_stage
 
     source = api_env.library / "old.arw"
@@ -270,14 +349,15 @@ def test_arw_retry_is_recorded_before_interruption_and_not_repeated(api_env, mon
         assert record["cr2_format_retry"]["prior_failure"]["message"] == "old format failure"
     _thumbnail_stage(api_env.service, {asset_id}, None, retry_cr2_failures=True,
                      source_ids=[source_id])
-    assert calls == [1600]
+    assert calls == [3200]
 
 
 def test_arw_retry_success_preserves_evidence_and_reuses_both_outputs(api_env, monkeypatch) -> None:
     from photo_search.catalog.errors import FORMAT_UNSUPPORTED
     from photo_search.media import pipeline as media_pipeline
     from photo_search.media import raw_arw
-    from photo_search.media.contract import PREVIEW_SPEC, THUMBNAIL_SPEC
+    from photo_search.media.contract import RAW_PREVIEW_SPEC as PREVIEW_SPEC
+    from photo_search.media.contract import THUMBNAIL_SPEC
     from photo_search.media.decode import DecodedImage
     from photo_search.refresh.pipeline import _thumbnail_stage
 
@@ -308,7 +388,7 @@ def test_arw_retry_success_preserves_evidence_and_reuses_both_outputs(api_env, m
     for _ in range(2):
         _thumbnail_stage(api_env.service, {asset_id}, None, retry_cr2_failures=True,
                          source_ids=[source_id])
-    assert calls == [1600]
+    assert calls == [3200]
     for spec in (THUMBNAIL_SPEC, PREVIEW_SPEC):
         assert cache.is_published(cache.artifact_path(spec=spec, sha256=str(row["sha256"])))
         record = cache.read_failure(spec=spec, sha256=str(row["sha256"]))
@@ -317,7 +397,7 @@ def test_arw_retry_success_preserves_evidence_and_reuses_both_outputs(api_env, m
     cache.artifact_path(spec=PREVIEW_SPEC, sha256=str(row["sha256"])).unlink()
     _thumbnail_stage(api_env.service, {asset_id}, None, retry_cr2_failures=True,
                      source_ids=[source_id])
-    assert calls == [1600, 1600]
+    assert calls == [3200, 3200]
     assert cache.is_published(cache.artifact_path(spec=PREVIEW_SPEC, sha256=str(row["sha256"])))
     cache.artifact_path(spec=PREVIEW_SPEC, sha256=str(row["sha256"])).unlink()
 
@@ -331,7 +411,7 @@ def test_arw_retry_success_preserves_evidence_and_reuses_both_outputs(api_env, m
     for _ in range(2):
         _thumbnail_stage(api_env.service, {asset_id}, None, retry_cr2_failures=True,
                          source_ids=[source_id])
-    assert calls == [1600, 1600, 1600]
+    assert calls == [3200, 3200, 3200]
     failure = cache.read_failure(spec=PREVIEW_SPEC, sha256=str(row["sha256"]))
     assert failure["cr2_format_retry"]["succeeded"] is False
     assert failure["cr2_format_retry"]["prior_failure"]["message"] == "old failure"
@@ -378,7 +458,7 @@ def test_arw_unknown_decode_failure_is_not_retried_after_mtime_change(api_env, m
     from photo_search.catalog.errors import DECODE_FAILED
     from photo_search.media import pipeline as media_pipeline
     from photo_search.media import raw_arw
-    from photo_search.media.contract import PREVIEW_SPEC
+    from photo_search.media.contract import RAW_PREVIEW_SPEC as PREVIEW_SPEC
     from photo_search.media.decode import DecodedImage
     from photo_search.refresh.pipeline import _thumbnail_stage
 
@@ -406,7 +486,7 @@ def test_arw_unknown_decode_failure_is_not_retried_after_mtime_change(api_env, m
     monkeypatch.setattr(media_pipeline, "load_normalized", decoded)
     _thumbnail_stage(api_env.service, {asset_id}, None, retry_cr2_failures=True,
                      source_ids=[source_id])
-    assert calls == [1600]
+    assert calls == [3200]
     assert not cache.is_published(cache.artifact_path(spec=THUMBNAIL_SPEC, sha256=str(row["sha256"])))
     assert cache.is_published(cache.artifact_path(spec=PREVIEW_SPEC, sha256=str(row["sha256"])))
 
@@ -414,11 +494,12 @@ def test_arw_unknown_decode_failure_is_not_retried_after_mtime_change(api_env, m
 def test_continue_build_backfills_cr2_preview_and_open_does_not_decode_raw(
     api_env, monkeypatch
 ) -> None:
-    """The build page warms the 1600px cache; the detail request only reads it."""
+    """The build page warms the 3200px RAW cache; the detail request only reads it."""
     from types import SimpleNamespace
 
     from photo_search.media import pipeline as media_pipeline
-    from photo_search.media.contract import PREVIEW_SPEC, THUMBNAIL_SPEC
+    from photo_search.media.contract import RAW_PREVIEW_SPEC as PREVIEW_SPEC
+    from photo_search.media.contract import THUMBNAIL_SPEC
     from photo_search.media.decode import render_jpeg
     from photo_search.refresh.pipeline import _thumbnail_stage
 
@@ -456,7 +537,7 @@ def test_continue_build_backfills_cr2_preview_and_open_does_not_decode_raw(
     cold_ms = (time.perf_counter() - started) * 1000
     assert built["generated"] == 1
     assert built["cr2_previews_generated"] == 1
-    assert calls == [1600]
+    assert calls == [3200]
     cache = api_env.service.media_cache()
     asset = api_env.service.catalog.read_one(
         "SELECT sha256 FROM assets WHERE asset_id=?", (asset_id,)
@@ -471,7 +552,7 @@ def test_continue_build_backfills_cr2_preview_and_open_does_not_decode_raw(
     warm_ms = (time.perf_counter() - started) * 1000
     assert second["generated"] == 0
     assert second["cr2_previews_generated"] == 0
-    assert calls == [1600]
+    assert calls == [3200]
     print(
         "CR2 paired-cache synthetic evidence:",
         {"cold_ms": round(cold_ms, 2), "warm_ms": round(warm_ms, 2),
@@ -489,7 +570,9 @@ def test_continue_build_backfills_cr2_preview_and_open_does_not_decode_raw(
         await api_env.authenticate(client)
         response = await client.get(f"/api/v1/assets/{asset_id}/preview")
         assert response.status_code == 200, response.text
-        assert _image_size(response.content) == (1600, 1067)
+        assert _image_size(response.content) == (3200, 2133)
+        assets = await client.get("/api/v1/assets")
+        assert next(item for item in assets.json()["assets"] if item["asset_id"] == asset_id)["preview_ready"] is True
 
     api_env.scenario(scenario)
 
@@ -497,7 +580,8 @@ def test_continue_build_backfills_cr2_preview_and_open_does_not_decode_raw(
 def test_continue_build_spends_old_cr2_format_retry_once(api_env, monkeypatch) -> None:
     from photo_search.catalog.errors import FORMAT_UNSUPPORTED, CatalogError
     from photo_search.media import pipeline as media_pipeline
-    from photo_search.media.contract import PREVIEW_SPEC, THUMBNAIL_SPEC
+    from photo_search.media.contract import RAW_PREVIEW_SPEC as PREVIEW_SPEC
+    from photo_search.media.contract import THUMBNAIL_SPEC
     from photo_search.refresh.pipeline import _thumbnail_stage
 
     source = api_env.library / "old-failure.cr2"
@@ -535,7 +619,7 @@ def test_continue_build_spends_old_cr2_format_retry_once(api_env, monkeypatch) -
 
     monkeypatch.setattr(media_pipeline, "load_normalized", refused)
     first = _thumbnail_stage(api_env.service, {asset_id}, None, retry_cr2_failures=True)
-    assert calls == [1600]
+    assert calls == [3200]
     for spec in (THUMBNAIL_SPEC, PREVIEW_SPEC):
         failure = cache.read_failure(spec=spec, sha256=str(asset["sha256"]))
         assert failure["code"] == FORMAT_UNSUPPORTED
@@ -545,9 +629,75 @@ def test_continue_build_spends_old_cr2_format_retry_once(api_env, monkeypatch) -
         )
 
     second = _thumbnail_stage(api_env.service, {asset_id}, None, retry_cr2_failures=True)
-    assert calls == [1600]
+    assert calls == [3200]
     assert second["cr2_retry_assets"] == 0
     assert first["cr2_retry_assets"] == 1
+
+
+def test_raw_legacy_preview_is_reused_without_regeneration(api_env, monkeypatch) -> None:
+    import pytest
+
+    from photo_search.media import pipeline as media_pipeline
+    from photo_search.media.contract import PREVIEW_SPEC, RAW_PREVIEW_SPEC, THUMBNAIL_SPEC
+    from photo_search.refresh.pipeline import _thumbnail_stage
+
+    source = api_env.library / "legacy.cr2"
+    source.write_bytes(b"II*\x00\x08\x00\x00\x00CR\x02\x00" + bytes(16))
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+    digest = str(api_env.service.catalog.read_one("SELECT sha256 FROM assets WHERE asset_id=?", (asset_id,))[0])
+    cache = api_env.service.media_cache()
+    for spec in (THUMBNAIL_SPEC, PREVIEW_SPEC):
+        cache.publish(cache.artifact_path(spec=spec, sha256=digest), b"existing cache")
+    monkeypatch.setattr(media_pipeline, "load_normalized", lambda *a, **k: pytest.fail("unexpected RAW decode"))
+    result = _thumbnail_stage(api_env.service, {asset_id}, None, retry_cr2_failures=True)
+    assert result["cr2_previews_generated"] == 0
+    assert cache.artifact_path(spec=PREVIEW_SPEC, sha256=digest).read_bytes() == b"existing cache"
+    assert not cache.is_published(cache.artifact_path(spec=RAW_PREVIEW_SPEC, sha256=digest))
+
+
+def test_jpeg_named_cr2_does_not_create_raw_preview(api_env) -> None:
+    from photo_search.media.contract import RAW_PREVIEW_SPEC, THUMBNAIL_SPEC
+    from photo_search.refresh.pipeline import _thumbnail_stage
+
+    source = api_env.library / "ordinary.cr2"
+    Image.new("RGB", (64, 48), "red").save(source, format="JPEG")
+    _stamp_old(source)
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+    digest = str(api_env.service.catalog.read_one("SELECT sha256 FROM assets WHERE asset_id=?", (asset_id,))[0])
+    cache = api_env.service.media_cache()
+    _thumbnail_stage(api_env.service, {asset_id}, None, retry_cr2_failures=True)
+    assert cache.is_published(cache.artifact_path(spec=THUMBNAIL_SPEC, sha256=digest))
+    assert not cache.is_published(cache.artifact_path(spec=RAW_PREVIEW_SPEC, sha256=digest))
+
+
+def test_daily_refresh_prepares_raw_preview_in_one_decode(api_env, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from photo_search.media import pipeline as media_pipeline
+    from photo_search.media.contract import RAW_PREVIEW_SPEC, THUMBNAIL_SPEC
+    from photo_search.refresh.pipeline import _thumbnail_stage
+
+    source = api_env.library / "daily.cr2"
+    source.write_bytes(b"II*\x00\x08\x00\x00\x00CR\x02\x00" + bytes(16))
+    source_id = api_env.register_source()["source_id"]
+    api_env.scan(source_id)
+    asset_id = api_env.first_asset_id()
+    digest = str(api_env.service.catalog.read_one("SELECT sha256 FROM assets WHERE asset_id=?", (asset_id,))[0])
+    calls = []
+
+    def decode(path, *, long_edge):
+        calls.append((path, long_edge))
+        image = Image.new("RGB", (200, 100), "red")
+        return SimpleNamespace(image=image, width=200, height=100, orientation=1, source_format="CR2")
+
+    monkeypatch.setattr(media_pipeline, "load_normalized", decode)
+    _thumbnail_stage(api_env.service, {asset_id}, None, source_ids=[source_id])
+    cache = api_env.service.media_cache()
+    assert calls == [(source, 3200)]
+    assert cache.is_published(cache.artifact_path(spec=THUMBNAIL_SPEC, sha256=digest))
+    assert cache.is_published(cache.artifact_path(spec=RAW_PREVIEW_SPEC, sha256=digest))
 
 
 def test_cold_thumbnail_generation_does_not_block_other_async_requests(api_env, monkeypatch) -> None:
@@ -925,7 +1075,7 @@ def test_corrupt_and_unsupported_inputs_report_recorded_codes(api_env) -> None:
     states = result["detail"]["media"]
     assert states["thumbnail"]["state"] == "failed"
     assert states["thumbnail"]["code"] == "DECODE_FAILED"
-    assert states["preview"]["state"] == "failed"
+    assert states["preview"]["state"] == "pending"
     assert result["stats"]["media"]["thumbnail"]["failed"] == 1
     assert result["stats"]["media"]["thumbnail"]["unsupported"] == 1
     # No blank image is ever served in place of a failed decode.

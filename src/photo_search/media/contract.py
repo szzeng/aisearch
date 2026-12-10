@@ -31,6 +31,9 @@ FACE_CROP_PROCESSOR_ID = "face-crop@2"
 
 THUMBNAIL_LONG_EDGE = 320
 PREVIEW_LONG_EDGE = 1600
+DETAIL_CONVERSION_LONG_EDGE = 3200
+DETAIL_ORIGINAL_MAX_PIXELS = 32_000_000
+DETAIL_ORIGINAL_MAX_EDGE = 8000
 THUMBNAIL_JPEG_QUALITY = 85
 PREVIEW_JPEG_QUALITY = 88
 #: A square-ish avatar bound: at most 256 px on the long edge, never enlarged, JPEG q85.
@@ -129,6 +132,13 @@ PREVIEW_SPEC = MediaSpec(
     kind=PREVIEW,
     processor_id=PREVIEW_PROCESSOR_ID,
     long_edge=PREVIEW_LONG_EDGE,
+    jpeg_quality=PREVIEW_JPEG_QUALITY,
+)
+# RAW previews use a separate identity so legacy 1600px files remain reusable.
+RAW_PREVIEW_SPEC = MediaSpec(
+    kind=PREVIEW,
+    processor_id="catalog-preview@2",
+    long_edge=3200,
     jpeg_quality=PREVIEW_JPEG_QUALITY,
 )
 SPECS = {THUMBNAIL: THUMBNAIL_SPEC, PREVIEW: PREVIEW_SPEC}

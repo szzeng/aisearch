@@ -279,6 +279,7 @@ def test_non_cr2_pair_fallback_stays_within_selected_source(tmp_path, monkeypatc
         source_ids=[7],
     )
     assert result["thumbnail"]["generated"] == 1
-    assert result["preview"]["generated"] == 1
-    assert decoded_paths == [selected, selected]
-    assert len(catalog.queries) == 3  # CR2 classification plus one scoped fallback per kind
+    assert result["preview"]["generated"] == 0
+    assert result["preview"]["unsupported"] == 1
+    assert decoded_paths == [selected]
+    assert len(catalog.queries) == 2  # Classification and scoped thumbnail fallback.

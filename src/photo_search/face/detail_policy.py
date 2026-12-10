@@ -36,7 +36,7 @@ COMPATIBLE_SPECS = (
 
 def superseded_machine_sql(face: str = "f") -> str:
     """Keep history and human facts; exclude only a completed older machine projection."""
-    return (
+    detail = (
         f"({face}.spec_revision <> '{contract.FACE_DETAIL_SPEC_REVISION}' "
         f"AND EXISTS (SELECT 1 FROM face_detail_auto_assets d WHERE d.asset_id={face}.asset_id "
         f"AND d.input_revision={face}.input_revision AND d.ready=1 "
@@ -49,6 +49,19 @@ def superseded_machine_sql(face: str = "f") -> str:
         f"AND NOT EXISTS (SELECT 1 FROM face_redetection_groups g WHERE g.old_face_id={face}.face_id "
         "AND g.state='OPEN'))"
     )
+    video = (
+        f"(EXISTS (SELECT 1 FROM asset_video_metadata v JOIN metadata m "
+        f"ON m.key='video_face_current:' || CAST(v.asset_id AS TEXT) "
+        f"AND m.value=v.input_revision || ':video-face@2:' || CAST(v.poster_time_ms AS TEXT) "
+        f"WHERE v.asset_id={face}.asset_id AND v.input_revision={face}.input_revision "
+        "AND v.probe_status='READY' AND v.processor_id='video-poster@1' "
+        f"AND ({face}.spec_revision<>'{contract.FACE_VIDEO_HD_SPEC_REVISION}' "
+        f"OR {face}.artifact_id NOT LIKE '%:video-poster-2:' || CAST(v.poster_time_ms AS TEXT))) "
+        f"AND NOT EXISTS (SELECT 1 FROM face_association_queue q WHERE q.asset_id={face}.asset_id "
+        f"AND q.spec_revision='{contract.FACE_VIDEO_HD_SPEC_REVISION}') "
+        ")"
+    )
+    return f"({detail} OR {video})"
 
 
 def authorize(

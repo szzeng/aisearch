@@ -99,7 +99,7 @@ ENRICHMENT_STAGES: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...]
     ("taken_time", "taken_time_extract", "taken-time-exif@1", "asset_metadata"),
     ("gps", "geo_extract", "geo-exif-gps@1", None),
     ("place", "place_resolve", "geo-nearby-city@1", None),
-    ("face", ("image_face", "image_face_detail_auto", "video_poster_face_v1"), "face-model@1", None),
+    ("face", ("image_face", "image_face_detail_auto", "video_poster_face_v2"), "face-model@1", None),
     ("ocr", ocr_contract.OCR_TASK_TYPE, ocr_contract.OCR_ACTIVE_PROCESSOR_IDS, None),
 )
 
@@ -328,11 +328,11 @@ def enrichment_counts(
     # Each subset therefore keeps its own DISTINCT; attempted deliberately also
     # includes older revisions. Job-derived counts share one statement snapshot.
     current_revision = "j.input_revision = a.sha256"
-    if "video_poster_face_v1" in task_types:
-        current_revision += (" AND (j.task_type NOT GLOB 'video_poster_face_v1_*' OR EXISTS ("
+    if "video_poster_face_v2" in task_types:
+        current_revision += (" AND (j.task_type NOT GLOB 'video_poster_face_v2_*' OR EXISTS ("
                              "SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
                              "AND v.input_revision=a.sha256 AND v.processor_id='video-poster@1' "
-                             "AND j.task_type='video_poster_face_v1_' || CAST(v.poster_time_ms AS TEXT)))")
+                             "AND j.task_type='video_poster_face_v2_' || CAST(v.poster_time_ms AS TEXT)))")
     if "place_resolve" in task_types:
         current_revision = (
             "((j.input_revision = a.sha256 AND (j.task_type <> 'place_resolve' OR NOT EXISTS ("
@@ -347,12 +347,12 @@ def enrichment_counts(
             "AND pr.input_revision=v.input_revision AND pr.dataset_id=(SELECT dataset_id FROM active_geo_dataset WHERE singleton=1)))))))"
         )
     handled_revision = current_revision
-    if "video_poster_face_v1" in task_types:
-        handled_revision += (" AND (j.task_type NOT GLOB 'video_poster_face_v1_*' OR (j.state='SUCCEEDED' "
+    if "video_poster_face_v2" in task_types:
+        handled_revision += (" AND (j.task_type NOT GLOB 'video_poster_face_v2_*' OR (j.state='SUCCEEDED' "
                              "AND EXISTS (SELECT 1 FROM metadata m JOIN asset_video_metadata v "
                              "ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
                              "WHERE m.key='video_face_current:' || CAST(a.asset_id AS TEXT) "
-                             "AND m.value=a.sha256 || ':video-poster@1:' || CAST(v.poster_time_ms AS TEXT))))")
+                             "AND m.value=a.sha256 || ':video-face@2:' || CAST(v.poster_time_ms AS TEXT))))")
     handled_sql = (
         f"COUNT(DISTINCT CASE WHEN {handled_revision} "
         f"AND j.state IN ({_placeholders(_TERMINAL_JOB_STATES)}) "
@@ -366,7 +366,7 @@ def enrichment_counts(
         "THEN a.asset_id END) AS pending, COUNT(DISTINCT a.asset_id) AS attempted "
         "FROM jobs AS j JOIN assets AS a ON a.asset_id = CAST(j.subject_id AS INTEGER) "
         f"WHERE j.subject_type = 'asset' AND (j.task_type IN ({task_placeholders}) "
-        + ("OR j.task_type GLOB 'video_poster_face_v1_*' " if "video_poster_face_v1" in task_types else "")
+        + ("OR j.task_type GLOB 'video_poster_face_v2_*' " if "video_poster_face_v2" in task_types else "")
         + ") "
         f"AND j.processor_id IN ({processor_placeholders}) "
         f"AND a.asset_id IN ({clause})",

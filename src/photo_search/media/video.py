@@ -120,10 +120,13 @@ def extract_poster(
     path: Path, *, ffmpeg: Path, scratch_dir: Path,
     cancelled: Callable[[], bool] = lambda: False, timeout_seconds: float = 30,
     stream_index: int | None = None, preferred_time_ms: int | None = None,
+    long_edge: int = 320,
 ) -> tuple[bytes, int]:
     """Extract one recorded frame on recovery, or try the initial three positions."""
     if preferred_time_ms is not None and preferred_time_ms not in (1000, 2000, 3000):
         raise VideoProcessError("recorded poster time is not supported")
+    if long_edge not in (320, 1280):
+        raise ValueError("unsupported video frame size")
     positions = (preferred_time_ms // 1000,) if preferred_time_ms is not None else (1, 2, 3)
     for seconds in positions:
         try:
@@ -132,13 +135,13 @@ def extract_poster(
                  "-ss", str(seconds), "-i", str(path.resolve()),
                  *( ["-map", f"0:{stream_index}"] if stream_index is not None else [] ),
                  "-frames:v", "1", "-vf",
-                 "scale=w='min(320,iw)':h='min(320,ih)':force_original_aspect_ratio=decrease",
+                 f"scale=w='min({long_edge},iw)':h='min({long_edge},ih)':force_original_aspect_ratio=decrease",
                  "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"],
                 scratch_dir=scratch_dir, timeout_seconds=timeout_seconds,
                 max_output_bytes=4_194_304, cancelled=cancelled,
             )
             with Image.open(io.BytesIO(result)) as frame:
-                if frame.format != "JPEG" or max(frame.size) > 320:
+                if frame.format != "JPEG" or max(frame.size) > long_edge:
                     continue
                 if max(ImageStat.Stat(frame.convert("RGB")).mean) < 12:
                     continue
@@ -148,6 +151,20 @@ def extract_poster(
         except (VideoProcessError, OSError, ValueError):
             continue
     raise VideoProcessError("no usable poster frame")
+
+
+def extract_face_frame(
+    path: Path, *, ffmpeg: Path, scratch_dir: Path, poster_time_ms: int,
+    stream_index: int | None = None, cancelled: Callable[[], bool] = lambda: False,
+    timeout_seconds: float = 30,
+) -> bytes:
+    """Decode the recorded poster frame at up to 1280px, without persisting it."""
+    payload, _ = extract_poster(
+        path, ffmpeg=ffmpeg, scratch_dir=scratch_dir, cancelled=cancelled,
+        timeout_seconds=timeout_seconds, stream_index=stream_index,
+        preferred_time_ms=poster_time_ms, long_edge=1280,
+    )
+    return payload
 
 
 @dataclass(frozen=True)

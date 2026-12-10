@@ -155,6 +155,10 @@ def test_a3_physical_and_logical_accounting_and_media_cache_scopes(tmp_path: Pat
         path.write_bytes(b"cache-content")
     _catalog(root)
     with sqlite3.connect(catalog_db_path(root)) as connection:
+        connection.execute("CREATE TABLE assets(asset_id INTEGER PRIMARY KEY, sha256 TEXT)")
+        connection.execute("CREATE TABLE file_locations(asset_id INTEGER, relative_path TEXT)")
+        connection.executemany("INSERT INTO assets VALUES (?,?)", ((1, "a" * 64), (2, "c" * 64)))
+        connection.executemany("INSERT INTO file_locations VALUES (?,?)", ((1, "current.jpg"), (2, "old.jpg")))
         connection.execute("CREATE TABLE face_embeddings(vector_blob BLOB)")
         connection.execute("CREATE TABLE face_candidates(vector_blob BLOB)")
         connection.execute("INSERT INTO face_embeddings VALUES (?)", (b"x" * 128,))
@@ -183,6 +187,45 @@ def test_a3_physical_and_logical_accounting_and_media_cache_scopes(tmp_path: Pat
         return response.json()
 
     assert api_env.scenario(read_summary)["status"] == "ok"
+
+
+def test_preview_cleanup_preserves_raw_versions_and_counts_only_removable(tmp_path: Path) -> None:
+    from photo_search.media.contract import RAW_PREVIEW_SPEC
+
+    root = tmp_path / "data"
+    cache = MediaCache.open(root)
+    raw_digest, photo_digest = "a" * 64, "b" * 64
+    old_raw = cache.artifact_path(spec=PREVIEW_SPEC, sha256=raw_digest)
+    new_raw = cache.artifact_path(spec=RAW_PREVIEW_SPEC, sha256=raw_digest)
+    photo = cache.artifact_path(spec=PREVIEW_SPEC, sha256=photo_digest)
+    for path in (old_raw, new_raw, photo):
+        cache.publish(path, b"preview-content")
+    _catalog(root)
+    with sqlite3.connect(catalog_db_path(root)) as connection:
+        connection.execute("CREATE TABLE assets(asset_id INTEGER PRIMARY KEY, sha256 TEXT)")
+        connection.execute("CREATE TABLE file_locations(asset_id INTEGER, relative_path TEXT)")
+        connection.executemany("INSERT INTO assets VALUES (?,?)", ((1, raw_digest), (2, photo_digest)))
+        connection.executemany("INSERT INTO file_locations VALUES (?,?)", ((1, "offline.CR2"), (2, "photo.jpg")))
+    preview = storage_clean(root, scopes=("previews", "media-cache"))
+    assert preview["eligible_files"] == 1
+    result = storage_clean(root, scopes=("previews", "media-cache"), apply=True, stopped=True)
+    assert result["deleted_files"] == 1
+    assert old_raw.exists() and new_raw.exists() and not photo.exists()
+
+
+def test_preview_cleanup_preserves_unidentified_legacy_cache(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    cache = MediaCache.open(root)
+    missing = cache.artifact_path(spec=PREVIEW_SPEC, sha256="f" * 64)
+    cache.publish(missing, b"unknown historical preview")
+    _catalog(root)
+    with sqlite3.connect(catalog_db_path(root)) as connection:
+        connection.execute("CREATE TABLE assets(asset_id INTEGER PRIMARY KEY, sha256 TEXT)")
+        connection.execute("CREATE TABLE file_locations(asset_id INTEGER, relative_path TEXT)")
+        connection.execute("INSERT INTO assets VALUES(1,?)", ("f" * 64,))
+    assert storage_clean(root, scopes=("previews",))["eligible_files"] == 0
+    assert storage_clean(root, scopes=("previews",), apply=True, stopped=True)["deleted_files"] == 0
+    assert missing.exists()
 
 
 def test_retention_media_gc_deletes_only_persisted_cache_identities_and_records_bytes(tmp_path: Path) -> None:

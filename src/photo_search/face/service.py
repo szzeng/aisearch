@@ -59,6 +59,7 @@ def _report_face_slot_errors(function: Callable[..., dict[str, Any]]) -> Callabl
             task_type = (
                 contract.FACE_DETAIL_AUTO_TASK_TYPE if kwargs.get("automatic_detail")
                 else contract.FACE_DETAIL_TASK_TYPE if kwargs.get("source_detail")
+                else f"{contract.FACE_VIDEO_HD_TASK_TYPE}_{int(kwargs['video_poster_time'])}" if kwargs.get("video_hd") and kwargs.get("video_poster_time") is not None
                 else contract.video_face_task_type(int(kwargs["video_poster_time"])) if kwargs.get("video_poster") and kwargs.get("video_poster_time") is not None
                 else contract.FACE_TASK_TYPE
             )
@@ -443,6 +444,8 @@ def run_queue(
     automatic_detail: bool = False,
     video_poster: bool = False,
     video_poster_time: int | None = None,
+    video_hd: bool = False,
+    video_source_ids: Sequence[int | None] | None = None,
     job_ids: Sequence[int] | None = None,
     claim_check: Callable[[], bool] | None = None,
     release_semantic_worker: Callable[[], None] | None = None,
@@ -451,7 +454,7 @@ def run_queue(
     """Drain the runnable face jobs; bounded, single-threaded, no sleeping."""
     spec = face_processor_spec(
         source_detail=source_detail, automatic_detail=automatic_detail, video_poster=video_poster,
-        video_poster_time=video_poster_time
+        video_poster_time=video_poster_time, video_hd=video_hd
     )
     scheduler = build_scheduler(catalog, spec)
     scheduler.job_ids = None if job_ids is None else tuple(int(value) for value in job_ids)
@@ -484,10 +487,11 @@ def run_queue(
         catalog,
         data_root=data_root,
         engine_cache=cache,
-        cancel=cancel,
+        cancel=stopped if video_hd else cancel,
         deadline_ms=deadline_ms,
         clock=clock,
         preserve_source_detail=source_detail,
+        video_source_ids=video_source_ids,
     )
     steps = 0
 
@@ -534,6 +538,7 @@ def run_queue(
                 if automatic_detail
                 else contract.FACE_DETAIL_TASK_TYPE
                 if source_detail
+                else f"{contract.FACE_VIDEO_HD_TASK_TYPE}_{int(video_poster_time)}" if video_hd
                 else contract.video_face_task_type(int(video_poster_time)) if video_poster and video_poster_time is not None
                 else contract.FACE_TASK_TYPE
             ),
@@ -678,6 +683,8 @@ def detect(
     source_detail: bool = False,
     video_poster: bool = False,
     video_poster_time: int | None = None,
+    video_hd: bool = False,
+    video_source_ids: Sequence[int | None] | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     claim_check: Callable[[], bool] | None = None,
     include_decisions: bool = True,
@@ -707,7 +714,8 @@ def detect(
                     progress_callback({**update, "steps": completed + int(update.get("steps", 0))})
             result = detect(catalog, data_root=data_root, device=device, force=force, limit=limit,
                             asset_ids=ids, engine_cache=engine_cache, video_poster=True,
-                            video_poster_time=frame, progress_callback=report_group if progress_callback is not None else None,
+                            video_poster_time=frame, video_hd=video_hd, video_source_ids=video_source_ids,
+                            progress_callback=report_group if progress_callback is not None else None,
                             claim_check=claim_check, include_decisions=include_decisions,
                             release_semantic_worker=release_semantic_worker)
             for key in combined["enqueue"]:
@@ -749,7 +757,8 @@ def detect(
             ):
                 eligible.append(target)
         targets = eligible
-    task_type = (contract.video_face_task_type(int(video_poster_time)) if video_poster and video_poster_time is not None else
+    task_type = (f"{contract.FACE_VIDEO_HD_TASK_TYPE}_{int(video_poster_time)}" if video_hd else
+                 contract.video_face_task_type(int(video_poster_time)) if video_poster and video_poster_time is not None else
                  contract.FACE_DETAIL_AUTO_TASK_TYPE if source_detail else contract.FACE_TASK_TYPE)
     queued = enqueue_targets(
         catalog, targets, now_ms=catalog.now_ms(), force=bool(force), device=str(device),
@@ -776,7 +785,9 @@ def detect(
                 continue
             artifact = catalog.read_one(
                 "SELECT * FROM artifacts WHERE processor_id=? AND input_revision=? AND artifact_revision=? AND lifecycle_state='PUBLISHED'",
-                (contract.FACE_PROCESSOR_ID, blocked["input_revision"], contract.video_face_artifact_revision(int(video_poster_time))),
+                (contract.FACE_PROCESSOR_ID, blocked["input_revision"],
+                 f"{contract.FACE_VIDEO_HD_ARTIFACT_REVISION}:{int(video_poster_time)}" if video_hd
+                 else contract.video_face_artifact_revision(int(video_poster_time))),
             )
             if artifact is not None:
                 try:
@@ -793,13 +804,21 @@ def detect(
                     (catalog.now_ms(), catalog.now_ms(), job_id),
                 )
             for job_id in selected_jobs:
+                if video_hd:
+                    connection.execute(
+                        "UPDATE jobs SET state='QUEUED',attempts=0,run_after=?,updated_at=?, "
+                        "last_error_code=NULL,last_error_message=NULL,blocking_reason=NULL "
+                        "WHERE job_id=? AND state IN ('FAILED','CANCELLED')",
+                        (catalog.now_ms(), catalog.now_ms(), job_id),
+                    )
                 connection.execute(
                     "UPDATE jobs SET state='QUEUED',attempts=0,run_after=?,updated_at=?, "
                     "last_error_code=NULL,last_error_message=NULL,blocking_reason=NULL "
                     "WHERE job_id=? AND state='SUCCEEDED' AND NOT EXISTS (SELECT 1 FROM metadata m "
                     "JOIN jobs j ON j.job_id=? WHERE m.key='video_face_current:' || j.subject_id "
-                    "AND m.value=j.input_revision || ':video-poster@1:' || ?)",
-                    (catalog.now_ms(), catalog.now_ms(), job_id, job_id, str(video_poster_time)),
+                    "AND m.value=j.input_revision || ? || ?)",
+                    (catalog.now_ms(), catalog.now_ms(), job_id, job_id,
+                     ':video-face@2:' if video_hd else ':video-poster@1:', str(video_poster_time)),
                 )
                 connection.execute(
                     "UPDATE jobs SET state='QUEUED',attempts=0,run_after=?,updated_at=?, "
@@ -826,6 +845,8 @@ def detect(
         automatic_detail=bool(source_detail),
         video_poster=video_poster,
         video_poster_time=video_poster_time,
+        video_hd=video_hd,
+        video_source_ids=video_source_ids,
         job_ids=selected_jobs,
         progress_callback=progress_callback,
         claim_check=claim_check,
@@ -844,7 +865,8 @@ def detect(
             "jobs": job_counts(catalog),
         }
     spec_revision = (
-        contract.FACE_DETAIL_SPEC_REVISION if source_detail else contract.FACE_SPEC_REVISION
+        contract.FACE_DETAIL_SPEC_REVISION if source_detail else
+        contract.FACE_VIDEO_HD_SPEC_REVISION if video_hd else contract.FACE_SPEC_REVISION
     )
     index = FaceIndexCoordinator(catalog, spec_revision=spec_revision)
     gate = {"claim_check": claim_check} if claim_check is not None else {}
