@@ -1,3 +1,7 @@
+## 当前任务：P4-PHOTO-TIMELINE-RETURN-OPTIMIZE-A（2026-12-10）
+
+**IMPLEMENTED / USER ACCEPTED**：时间轴保留有界逐页定位描述，支持已回收页面局部恢复和返回补偿；独立 Terra High 发现的恢复/续页并发问题已修并复看，定向及独立复跑 JUnit 47/47，Node 与 diff-check 通过。用户反馈检查没有问题，具体入口及 16px 精度未逐项量化；未跑全仓。[任务卡](tasks/P4-PHOTO-TIMELINE-RETURN-OPTIMIZE-A.md) · [报告](reports/P4-PHOTO-TIMELINE-RETURN-OPTIMIZE-A.md)。
+
 ## 短视频封面修复（2026-12-10）
 
 **IMPLEMENTED / USER VALIDATION PENDING**：不足一秒的视频按时长内位置取帧并复用该位置识别人脸，既有补齐可重试；定向 JUnit 63/63 和合成 600ms FFmpeg 解码通过，用户实际 HEVC 待验。[任务卡](tasks/P4-VIDEO-MEDIA-A.md) · [报告](reports/P4-VIDEO-MEDIA-A.md)。

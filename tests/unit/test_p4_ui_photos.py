@@ -109,7 +109,7 @@ const storage=new Map([["photo-timeline.preferences.v1",JSON.stringify({timeBasi
 const requests=[];
 const opened=[];
 let catalogRevision=1;
-const window={innerHeight:900,localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},
+const window={AIPhotoTime:{format:value=>String(value||"")},innerHeight:900,localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},
   addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
 const document={cookie:"",createElement:tag=>new Element(tag)};
 const pageItem=(id,anchor,key,state="trusted")=>({asset_id:id,anchor,group_key:key,date_state:state,
@@ -300,7 +300,7 @@ class Element {
   querySelector(s){return this.querySelectorAll(s)[0]||null;}
 }
 let page=0;
-const window={innerHeight:800,localStorage:{getItem(){return null;},setItem(){}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
+const window={AIPhotoTime:{format:value=>String(value||"")},innerHeight:800,localStorage:{getItem(){return null;},setItem(){}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
 const document={cookie:"",activeElement:null,createElement:t=>new Element(t)};
 const fetch=async path=>({ok:true,json:async()=>String(path).includes("/periods")?{years:[],months:[],counts:{effective_total:31,trusted:31,unknown:0,pending:0},catalog_filter_revision:1}:{assets:[],catalog_filter_revision:1}});
 const context={window,document,fetch,URLSearchParams,AbortController,URL,Promise,console,CSS:{escape:String},setTimeout,clearTimeout};
@@ -339,7 +339,7 @@ class Element {
   querySelectorAll(selector){const cls=selector.startsWith(".")?selector.slice(1):null,out=[];const visit=n=>{for(const c of n.children){if(cls&&c.classList.contains(cls))out.push(c);visit(c);}};visit(this);return out;}
   querySelector(s){return this.querySelectorAll(s)[0]||null;}
 }
-const window={innerHeight:800,localStorage:{getItem(){return null;}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
+const window={AIPhotoTime:{format:value=>String(value||"")},innerHeight:800,localStorage:{getItem(){return null;}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
 const document={cookie:"",createElement:()=>new Element()};
 const fetch=async()=>({ok:true,json:async()=>({years:[],months:[],counts:{effective_total:1,trusted:1,unknown:0,pending:0},catalog_filter_revision:1})});
 const context={window,document,fetch,URLSearchParams,AbortController,URL,Promise,console,CSS:{escape:String},setTimeout,clearTimeout};
@@ -376,7 +376,7 @@ class Element {
   querySelector(s){return this.querySelectorAll(s)[0]||null;}
 }
 let summaryCalls=0;
-const window={innerHeight:800,localStorage:{getItem(){return null;}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
+const window={AIPhotoTime:{format:value=>String(value||"")},innerHeight:800,localStorage:{getItem(){return null;}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
 const document={cookie:"",createElement:()=>new Element()};
 const fetch=async path=>{if(String(path).includes("/periods")){summaryCalls++;return{ok:false,json:async()=>({message:"offline"})};}return{ok:true,json:async()=>({assets:[],next_cursor:null,catalog_filter_revision:1})};};
 const context={window,document,fetch,URLSearchParams,AbortController,URL,Promise,console,CSS:{escape:String},setTimeout,clearTimeout};
@@ -411,7 +411,7 @@ class Element {
   querySelector(s){return this.querySelectorAll(s)[0]||null;}
 }
 let periodCalls=0;
-const window={innerHeight:800,localStorage:{getItem(){return null;}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
+const window={AIPhotoTime:{format:value=>String(value||"")},innerHeight:800,localStorage:{getItem(){return null;}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
 const document={cookie:"",createElement:()=>new Element()};
 const fetch=async path=>{if(String(path).includes("/periods")){periodCalls++;return{ok:true,json:async()=>({years:[{year:2022,count:1}],months:[],counts:{effective_total:1,trusted:1,unknown:0,pending:0},catalog_filter_revision:1})};}return{ok:false,json:async()=>({message:"page offline"})};};
 const context={window,document,fetch,URLSearchParams,AbortController,URL,Promise,console,CSS:{escape:String},setTimeout,clearTimeout};
@@ -446,7 +446,7 @@ class Element {
   querySelectorAll(selector){const cls=selector.startsWith(".")?selector.slice(1):null,out=[];const visit=n=>{for(const c of n.children){if(cls&&c.classList.contains(cls))out.push(c);visit(c);}};visit(this);return out;}
   querySelector(s){return this.querySelectorAll(s)[0]||null;}
 }
-const window={innerHeight:800,localStorage:{getItem(){return null;}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
+const window={AIPhotoTime:{format:value=>String(value||"")},innerHeight:800,localStorage:{getItem(){return null;}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
 const document={cookie:"",createElement:()=>new Element()};
 let releaseSummary,periodCalls=0,pageCalls=0,pageRevision=1,periodRevision=2,total=1;const paths=[];const fetch=async path=>(paths.push(String(path)),String(path).includes("/periods"))
   ? {ok:true,json:()=>{periodCalls++;return periodCalls===1
@@ -502,7 +502,7 @@ class Element {
   querySelectorAll(selector){const cls=selector.startsWith(".")?selector.slice(1):null,out=[];const visit=n=>{for(const c of n.children){if(cls&&c.classList.contains(cls))out.push(c);visit(c);}};visit(this);return out;}
   querySelector(s){return this.querySelectorAll(s)[0]||null;}
 }
-const window={innerHeight:800,localStorage:{getItem(){return null;}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
+const window={AIPhotoTime:{format:value=>String(value||"")},innerHeight:800,localStorage:{getItem(){return null;}},addEventListener(){},removeEventListener(){},scrollBy(){},requestAnimationFrame:fn=>fn()};
 const document={cookie:"",createElement:()=>new Element()};
 const fetch=async()=>({ok:true,json:async()=>({years:[],months:[],counts:{effective_total:1,trusted:1,unknown:0,pending:0},catalog_filter_revision:2})});
 const context={window,document,fetch,URLSearchParams,AbortController,URL,Promise,console,CSS:{escape:String},setTimeout,clearTimeout};
@@ -519,5 +519,15 @@ const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();await new Pro
 """
     result = subprocess.run(
         [node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_timeline_locally_restores_a_middle_recycled_page() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    result = subprocess.run(
+        [node, "tests/unit/photo_timeline_local_restore.js"], cwd=ROOT,
+        capture_output=True, text=True, encoding="utf-8", timeout=10,
     )
     assert result.returncode == 0, result.stderr

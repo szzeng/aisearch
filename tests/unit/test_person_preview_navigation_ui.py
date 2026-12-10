@@ -43,11 +43,12 @@ let timelineOptions, timelineResets=0, timelineRefreshes=0, timelineNavCalls=[];
 const faceId = id => id.toString(16).padStart(64,"0");
 const result = data => ({ok:true,json:async () => data});
 const context = {
-  URLSearchParams, crypto:{randomUUID:() => "synthetic-request"}, setTimeout:() => 1, clearTimeout() {},
+  URLSearchParams, URL:{createObjectURL:blob=>blob.url,revokeObjectURL(){}}, crypto:{randomUUID:() => "synthetic-request"}, setTimeout:() => 1, clearTimeout() {},
   document:{readyState:"loading",cookie:"ps_csrf=synthetic-csrf",addEventListener() {},
     getElementById:get,createElement:tag => new Element(tag)},
   fetch:async (url,options) => {
     requests.push({url,options});
+    if (/^\/api\/v1\/assets\/\d+\/preview/.test(url)) return {ok:true,headers:{get:()=>"cached"},blob:async()=>({url})};
     if(url==="/api/v1/persons/7") {
       const {thumbnail_url,...record}=person;
       return result({...record,avatar_face_id:null}); // The detail contract has no display-avatar URL.
@@ -95,7 +96,7 @@ let code = fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");
 code = code.replace('  if (document.readyState === "loading")',
   '  globalThis.ui = {state, boot, openAlbum, openPersonById, preview, loadPhotos, showTimeline};\n  if (document.readyState === "loading")');
 const deepLink=process.argv[1].startsWith("deep_link");
-if (!context.window) context.window={AIPhotoTime:{format:value=>String(value)},location:{search:deepLink?"?person_id=8&from_photo=photo":"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(key,value){changeTokens.push({key,value});}}};
+if (!context.window) context.window={AIPhotoTime:{format:value=>String(value),showCachedVersion:()=>false,versionLabel:()=>"test"},location:{search:deepLink?"?person_id=8&from_photo=photo":"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(key,value){changeTokens.push({key,value});}}};
 if(process.argv[1].startsWith("shared_write")) context.window.AIPhotoInfo={open(id,options){
   sharedOptions=options; sharedHandle={dialog:{open:true},assetId:id,setAsset(id){this.assetId=id;},setPosition(value){this.position=value;},setNavigationEnabled(previous,next){this.previous=previous;this.next=next;},close(){this.dialog.open=false;options.onClose();}};
   return sharedHandle;
@@ -110,6 +111,7 @@ let deepTimelineOptions;
 if(deepLink) context.window.PhotoTimeline={mount(options){deepTimelineOptions=options;return {reset(){},refresh(){},setScope(){},append:async()=>null};}};
 const viewerDom=require("./tests/unit/fixtures/shared_photo_viewer_dom.js");
 viewerDom.install(context,Element);
+context.AbortController = AbortController;
 vm.createContext(context);
 if(!process.argv[1].startsWith("shared_write")) vm.runInContext(fs.readFileSync("src/photo_search/web/photo-info.js","utf8"),context);
 vm.runInContext(code,context);
