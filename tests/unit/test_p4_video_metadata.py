@@ -139,6 +139,24 @@ def test_poster_cancellation_is_not_retried(tmp_path, monkeypatch):
                              scratch_dir=tmp_path)
 
 
+def test_short_video_poster_and_face_share_recorded_frame(tmp_path, monkeypatch):
+    output = io.BytesIO()
+    Image.new("RGB", (16, 16), "white").save(output, format="JPEG")
+    calls = []
+
+    def run(arguments, **kwargs):
+        calls.append(arguments)
+        return output.getvalue()
+
+    monkeypatch.setattr(video, "_run_bounded", run)
+    _, position = video.extract_poster(tmp_path / "file.mp4", ffmpeg=tmp_path / "ffmpeg.exe",
+                                       scratch_dir=tmp_path, duration_ms=598)
+    assert position == 299
+    video.extract_face_frame(tmp_path / "file.mp4", ffmpeg=tmp_path / "ffmpeg.exe",
+                             scratch_dir=tmp_path, poster_time_ms=position)
+    assert [call[call.index("-ss") + 1] for call in calls] == ["0.299", "0.299"]
+
+
 def test_face_frame_reuses_recorded_poster_time_and_single_stream(tmp_path, monkeypatch):
     output = io.BytesIO()
     Image.new("RGB", (1280, 720), "white").save(output, format="JPEG")

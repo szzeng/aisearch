@@ -1,3 +1,7 @@
+## 短视频封面修复（2026-12-10）
+
+**IMPLEMENTED / USER VALIDATION PENDING**：不足一秒的视频按时长内位置取帧并复用该位置识别人脸，既有补齐可重试；定向 JUnit 63/63 和合成 600ms FFmpeg 解码通过，用户实际 HEVC 待验。[任务卡](tasks/P4-VIDEO-MEDIA-A.md) · [报告](reports/P4-VIDEO-MEDIA-A.md)。
+
 ## 地点相册查看后返回（2026-12-10）
 
 **IMPLEMENTED / 独立复核待完成**：查看器关闭的同地点历史事件不再重建时间轴；定向 JUnit 18/18，用户反馈验证可以，具体覆盖未逐项说明；独立有界复核待完成。[任务卡](tasks/P4-PLACE-VIEWER-RETURN-A.md) · [报告](reports/P4-PLACE-VIEWER-RETURN-A.md)。

@@ -169,6 +169,7 @@ def prepare_asset(
                         payload, poster_time = extract_poster(
                             path, ffmpeg=ffmpeg, scratch_dir=catalog.data_root / "cache/video-tmp",
                             cancelled=cancelled, stream_index=facts.stream_index, preferred_time_ms=preferred_time,
+                            duration_ms=facts.duration_ms,
                         )
                     except VideoProcessCancelled:
                         raise

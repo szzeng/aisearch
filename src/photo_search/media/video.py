@@ -120,19 +120,24 @@ def extract_poster(
     path: Path, *, ffmpeg: Path, scratch_dir: Path,
     cancelled: Callable[[], bool] = lambda: False, timeout_seconds: float = 30,
     stream_index: int | None = None, preferred_time_ms: int | None = None,
-    long_edge: int = 320,
+    long_edge: int = 320, duration_ms: int | None = None,
 ) -> tuple[bytes, int]:
     """Extract one recorded frame on recovery, or try the initial three positions."""
-    if preferred_time_ms is not None and preferred_time_ms not in (1000, 2000, 3000):
+    if preferred_time_ms is not None and preferred_time_ms not in (1000, 2000, 3000) and not 0 <= preferred_time_ms < 1000:
         raise VideoProcessError("recorded poster time is not supported")
     if long_edge not in (320, 1280):
         raise ValueError("unsupported video frame size")
-    positions = (preferred_time_ms // 1000,) if preferred_time_ms is not None else (1, 2, 3)
-    for seconds in positions:
+    if preferred_time_ms is not None:
+        positions = (preferred_time_ms,)
+    elif duration_ms is not None and 0 < duration_ms < 1000:
+        positions = tuple(dict.fromkeys((duration_ms // 2, 0, duration_ms // 4)))
+    else:
+        positions = (1000, 2000, 3000)
+    for position in positions:
         try:
             result = _run_bounded(
                 [str(ffmpeg), "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
-                 "-ss", str(seconds), "-i", str(path.resolve()),
+                 "-ss", f"{position / 1000:g}", "-i", str(path.resolve()),
                  *( ["-map", f"0:{stream_index}"] if stream_index is not None else [] ),
                  "-frames:v", "1", "-vf",
                  f"scale=w='min({long_edge},iw)':h='min({long_edge},ih)':force_original_aspect_ratio=decrease",
@@ -145,7 +150,7 @@ def extract_poster(
                     continue
                 if max(ImageStat.Stat(frame.convert("RGB")).mean) < 12:
                     continue
-            return result, seconds * 1000
+            return result, position
         except VideoProcessCancelled:
             raise
         except (VideoProcessError, OSError, ValueError):
