@@ -351,8 +351,9 @@
         onOpenFullDetails: function (id) { window.AIPhotoInfo.navigateToDetails(id, "places"); },
         onClose: function () {
           var last = navigation && navigation.current(), valid = navigation && navigation.valid();
+          var moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(assetId));
           if (navigation) navigation.dispose();
-          if (valid && last && timeline === owner && String(last.asset_id) !== String(assetId)) (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
+          if (valid && last && moved && timeline === owner) (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
         } });
       if (navigation) navigation.bind(viewer);
       return;

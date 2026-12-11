@@ -137,7 +137,7 @@ const find=(selector)=>host.querySelector(selector);
   const viewerHost=new Element("div"), rows=Array.from({length:160},(_,i)=>pageItem(i+1,String(i+1),"2022-02-28"));
   const calls=[]; let holdRecovery=false, releaseRecovery, holdPrefetch=false, releasePrefetch;
   const viewerMount=context.window.PhotoTimeline.mount({host:viewerHost,scope:{kind:"all"},adapter:{
-    fetchPage:async params=>{calls.push(params);if(params.anchor && holdRecovery) await new Promise(resolve=>{releaseRecovery=resolve;});if(params.cursor && holdPrefetch) await new Promise(resolve=>{releasePrefetch=resolve;});let assets=rows.slice(0,50), previous_cursor=null,next_cursor="50";
+    fetchPage:async params=>{calls.push(params);if((params.anchor || params.cursor) && holdRecovery) await new Promise(resolve=>{releaseRecovery=resolve;});if(params.cursor && holdPrefetch) await new Promise(resolve=>{releasePrefetch=resolve;});let assets=rows.slice(0,50), previous_cursor=null,next_cursor="50";
       if(params.before_cursor){const at=Number(params.before_cursor)-1;assets=rows.slice(Math.max(0,at-50),at);previous_cursor=at>50?assets[0].anchor:null;next_cursor=null;}
       else if(params.cursor){const at=Number(params.cursor);assets=rows.slice(at,at+50);next_cursor=at+50<rows.length?assets.at(-1).anchor:null;}
       return {assets,next_cursor,previous_cursor,catalog_filter_revision:1};},

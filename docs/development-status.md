@@ -1,3 +1,7 @@
+## 当前任务：P4-PHOTO-TIMELINE-LAST-VIEWED-RETURN-A（2026-12-11）
+
+**IMPLEMENTED / USER ACCEPTED**：用户反馈返回后历史消失，向前翻出已加载范围时改为沿原 cursor 续页而非重置，单次最多 64 页；合成回归及定向 JUnit 47/47、Node 和 diff-check 通过。用户指定 Terra High 复核发现的并发和 Forward 问题已修并复看；扩大检查 4 项旧测试失败在基线复现。用户复测反馈没有问题（未逐项说明覆盖范围）；逆向未知范围仍可能回退重置，未访问真实图库。[任务卡](tasks/P4-PHOTO-TIMELINE-LAST-VIEWED-RETURN-A.md) · [报告](reports/P4-PHOTO-TIMELINE-LAST-VIEWED-RETURN-A.md)。
+
 ## 当前任务：P4-PHOTO-TIMELINE-RETURN-OPTIMIZE-A（2026-12-10）
 
 **IMPLEMENTED / USER ACCEPTED**：时间轴保留有界逐页定位描述，支持已回收页面局部恢复和返回补偿；独立 Terra High 发现的恢复/续页并发问题已修并复看，定向及独立复跑 JUnit 47/47，Node 与 diff-check 通过。用户反馈检查没有问题，具体入口及 16px 精度未逐项量化；未跑全仓。[任务卡](tasks/P4-PHOTO-TIMELINE-RETURN-OPTIMIZE-A.md) · [报告](reports/P4-PHOTO-TIMELINE-RETURN-OPTIMIZE-A.md)。

@@ -2345,9 +2345,10 @@
       onClose: () => {
         const navigation = state.previewTimelineNavigation, owner = state.previewTimelineOwner;
         const last = navigation && navigation.current(), valid = navigation && navigation.valid();
+        const moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(assetId));
         if (navigation) navigation.dispose();
         state.previewTimelineNavigation = null; state.previewTimelineOwner = null;
-        if (valid && last && state.timeline === owner && owner.setReturnAnchor && String(last.asset_id) !== String(assetId)) (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
+        if (valid && last && moved && state.timeline === owner && owner.setReturnAnchor) (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
         state.previewSeq++; state.previewAssetId = null; state.previewHandle = null; state.previewUI = null;
         updatePreviewNavigation();
       }

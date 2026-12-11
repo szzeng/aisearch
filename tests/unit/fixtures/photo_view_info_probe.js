@@ -148,7 +148,8 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
     next: () => nav.select(String(Number(currentNav) + 1)),
   };
   const returnTarget = new Element("button"); document.body.append(returnTarget);
-  navViewer = context.window.AIPhotoInfo.open(20, {history:false, navigation:nav, returnFocus:id => {
+  let navClosed=[];
+  navViewer = context.window.AIPhotoInfo.open(20, {history:false, navigation:nav, onClose:id=>navClosed.push(id), returnFocus:id => {
     assert.equal(id,"26"); return returnTarget;
   }});
   navViewer.setNavigationEnabled(true, true);
@@ -171,8 +172,22 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   navViewer.image.naturalWidth=800; navViewer.image.naturalHeight=600; navViewer.image.onload();
   navStage.fire("wheel",{target:navViewer.image,deltaY:-1,ctrlKey:true,clientX:0,clientY:0,preventDefault(){}});
   assert.equal(currentNav,"26","Ctrl wheel only zooms");
-  navViewer.close(); assert.equal(strip.children.length,0,"closing releases thumbnails");
+  await flush();
+  navViewer.dialog.fire("keydown",{key:"ArrowLeft",target:navViewer.dialog,preventDefault(){}});
+  assert.equal(currentNav,"25","left arrow selects the previous photo");await flush();
+  navViewer.dialog.fire("keydown",{key:"ArrowRight",target:navViewer.dialog,preventDefault(){}});
+  assert.equal(currentNav,"26","right arrow selects the next photo");await flush();
+  navViewer.close(); assert.deepEqual(navClosed,["26"],"normal close reports the last navigated identity once");
+  assert.equal(strip.children.length,0,"closing releases thumbnails");
   assert.equal(returnTarget.focused,true,"focus is resolved for the last displayed photo"); returnTarget.remove();
+  for (const how of ["button","escape","backdrop"]) {
+    const closed=[];const probe=context.window.AIPhotoInfo.open(100,{history:false,onClose:id=>closed.push(id)});
+    probe.setAsset(135);
+    if(how==="button") all(probe.dialog,n=>n.className==="photo-viewer-close")[0].fire("click");
+    else if(how==="escape") probe.dialog.fire("keydown",{key:"Escape",target:probe.dialog,preventDefault(){}});
+    else probe.dialog.fire("click",{target:probe.dialog});
+    assert.deepEqual(closed,["135"],how+" closes once with the final viewed asset");
+  }
   const host=new Element("aside"); document.body.append(host); let chosen=0;
   let first=context.window.AIPhotoInfo.render(host,101,{onPerson:id=>{chosen=id;}});
   await flush(); await flush();
@@ -501,12 +516,15 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   blocked.dialog.close(); await flush();
   assert.equal(historyBacks,1,"ordinary close keeps the viewer's existing history behavior");
   historyStack[historyIndex].state={searchHistoryEntry:true,searchHistoryEntryId:"search-entry-test",searchSnapshotToken:"search-snapshot-test"};
-  const backForwardViewer=context.window.AIPhotoInfo.open(105);
+  const historyClosed=[];
+  const backForwardViewer=context.window.AIPhotoInfo.open(105,{onClose:id=>historyClosed.push(id)});
+  backForwardViewer.setAsset(135);
   assert.equal(window.history.state.searchHistoryEntryId,"search-entry-test","the viewer marker preserves the owning search history entry");
   assert.equal(window.history.state.searchSnapshotToken,"search-snapshot-test","the viewer marker preserves the owning search snapshot");
   assert.equal(popstateListeners.size,1,"opening a new viewer releases the closed viewer listener whose Forward entry was replaced");
   window.history.back();
   assert.equal(backForwardViewer.dialog.open,false,"Back closes the viewer and returns to its prior page state");
+  assert.deepEqual(historyClosed,["135"],"Back closes once with the last viewed asset");
   window.history.forward();
   assert.equal(backForwardViewer.dialog.open,true,"Forward reopens the viewer state without adding another history entry");
   assert.equal(historyPushes,2,"restoring a viewer through Forward reuses its existing history entry");

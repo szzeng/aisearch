@@ -3672,9 +3672,11 @@
       onClose: function () {
         var lastTimelineItem = timelineNavigation && timelineNavigation.current();
         var timelineStillValid = timelineNavigation && timelineNavigation.valid();
+        var timelineMoved = timelineNavigation && (timelineNavigation.needsRestore ? timelineNavigation.needsRestore() :
+          lastTimelineItem && String(lastTimelineItem.asset_id) !== String(assetId));
         if (timelineNavigation) timelineNavigation.dispose();
         state.detailViewer = null;
-        if (timelineStillValid && lastTimelineItem && String(lastTimelineItem.asset_id) !== String(assetId) &&
+        if (timelineStillValid && lastTimelineItem && timelineMoved &&
             state.browse.timelineMount === timelineMount && state.browse.mode === "timeline") {
           (timelineMount.restoreViewerAsset || timelineMount.setReturnAnchor)(lastTimelineItem.asset_id, lastTimelineItem.anchor);
         }
@@ -5625,8 +5627,9 @@
               title:"查看合集照片", alt:"照片 #" + item.asset_id, navigation:navigation || undefined,
               returnFocus:function (id) { return owner && owner.viewerFocusTarget ? owner.viewerFocusTarget(id) : null; },
               onClose:function () { var last = navigation && navigation.current(), valid = navigation && navigation.valid();
+                var moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(item.asset_id));
                 if (navigation) navigation.dispose();
-                if (valid && last && state.photoCollections.timelineMount === owner && String(last.asset_id) !== String(item.asset_id)) (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
+                if (valid && last && moved && state.photoCollections.timelineMount === owner) (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
               }
             });
             if (navigation) navigation.bind(viewer);
