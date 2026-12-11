@@ -28,7 +28,7 @@ def test_photos_default_to_timeline_and_keep_list_and_management_actions() -> No
     assert "时间轴使用独立的年月定位与时间分组" in html
     assert 'if (els.browseTimePolicy) els.browseTimePolicy.hidden = favorites || state.browse.mode === "random";' in app
     assert ".browse-controls #browse-list-filters[hidden] {\n  display: none;\n}" in timeline_styles
-    assert 'photo-timeline.css?v=p4-photo-collection-a-1' in html
+    assert 'photo-timeline.css?v=p4-auto-restore-a-1' in html
     assert 'class="view gallery-management-page"' in html
     assert '查看完整校验扫描' not in html  # Management stays in the per-source details.
     assert 'mode: "timeline"' in app
@@ -528,6 +528,16 @@ def test_timeline_locally_restores_a_middle_recycled_page() -> None:
     assert node is not None
     result = subprocess.run(
         [node, "tests/unit/photo_timeline_local_restore.js"], cwd=ROOT,
+        capture_output=True, text=True, encoding="utf-8", timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_timeline_automatically_restores_recycled_pages() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    result = subprocess.run(
+        [node, "tests/unit/photo_timeline_auto_restore.js"], cwd=ROOT,
         capture_output=True, text=True, encoding="utf-8", timeout=10,
     )
     assert result.returncode == 0, result.stderr

@@ -311,8 +311,12 @@
       var button = element("button", "photo-timeline__restore", "重新定位此时间段");
       button.type = "button";
       button.addEventListener("click", function () {
-        var part = spacer.parts.find(function (value) { return value.firstAnchor; });
-        reset(part ? part.firstAnchor : null);
+        var part = spacer.parts.find(function (value) { return value.restoreFailed && value.firstAnchor; }) ||
+          spacer.parts.find(function (value) { return value.firstAnchor; });
+        if (part && part.ids && part.ids.length) {
+          part.restoreFailed = false;
+          timelineApi.restoreViewerAsset(part.ids[0].id, part.ids[0].anchor, "manual");
+        } else setMessage("此时间段的定位信息已过期，请使用日期筛选定位。", true);
       });
       spacer.append(button);
       return spacer;
@@ -320,9 +324,10 @@
 
     function releasePage(page) {
       if (!page || page.released) return;
-      page.height = Math.ceil(Math.max(page.section.getBoundingClientRect().height, page.height || 1));
+      page.height = Math.max(page.section.getBoundingClientRect().height, 1);
       var next = page.section.nextElementSibling;
       var followingPage = state.active.find(function (candidate) { return candidate.section === next; });
+      var followingHeight = followingPage ? followingPage.section.getBoundingClientRect().height : 0;
       if (followingPage) {
         Array.prototype.slice.call(page.section.querySelectorAll(".photo-timeline__heading")).forEach(function (heading) {
           var token = heading.dataset.group;
@@ -333,6 +338,7 @@
           followingPage.headingTokens.push(token);
         });
       }
+      if (followingPage) page.height = Math.max(1, page.height - (followingPage.section.getBoundingClientRect().height - followingHeight));
       var descriptor = page.descriptor;
       descriptor.height = page.height;
       groups.replaceChild(spacerFor([descriptor]), page.section);
@@ -620,12 +626,57 @@
       }, { root: options.scrollRoot || null, rootMargin: "900px 0px" });
       state.observer.observe(sentinel);
     }
-    window.addEventListener("resize", preserveVisibleAssetOnResize, { passive: true });
-    var onHostScroll = function () {
-      if (state.disposed || state.busy || typeof adapter.onScroll !== "function") return;
-      adapter.onScroll({ host: host, state: state, reset: reset });
-    };
-    host.addEventListener("scroll", onHostScroll, { passive: true });
+    var scrollRoot = options.scrollRoot || window;
+    var scrollFrame = null, direction = 0, lastScroll = scrollPosition(), attempted = new Set();
+    function scrollPosition() { return scrollRoot === window ? (window.scrollY || window.pageYOffset || 0) : scrollRoot.scrollTop; }
+    function viewport() {
+      if (scrollRoot === window) return { top: 0, bottom: window.innerHeight };
+      var rect = scrollRoot.getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom };
+    }
+    function scrollByAmount(delta) {
+      if (scrollRoot === window) window.scrollBy(0, delta);
+      else scrollRoot.scrollTop += delta;
+      lastScroll = scrollPosition();
+    }
+    function candidate() {
+      if (!direction) return null;
+      var view = viewport(), edge = direction < 0 ? view.top : view.bottom;
+      var distance = Math.max(900, view.bottom - view.top), best = null;
+      Array.prototype.slice.call(groups.querySelectorAll(".photo-timeline__spacer")).forEach(function (block) {
+        var rect = block.getBoundingClientRect(), offset = 0;
+        block.parts.forEach(function (part) {
+          var top = rect.top + offset, bottom = top + part.height; offset += part.height;
+          if (!part.firstAnchor || !part.ids || !part.ids.length || part.restoreFailed || attempted.has(part)) return;
+          if (direction < 0 && top > view.bottom || direction > 0 && bottom < view.top) return;
+          var gap = edge < top ? top - edge : edge > bottom ? edge - bottom : 0;
+          if (gap <= distance && (!best || gap < best.gap)) best = { part: part, gap: gap };
+        });
+      });
+      return best && best.part;
+    }
+    function scheduleCheck() {
+      if (state.disposed || scrollFrame !== null) return;
+      scrollFrame = window.requestAnimationFrame(function () {
+        scrollFrame = null;
+        if (state.disposed || state.localRecovery || viewerRecovery || state.stalePaused || state.protectedId) return;
+        var part = candidate();
+        if (part && attempted.size < ACTIVE_PAGES) {
+          attempted.add(part);
+          timelineApi.restoreViewerAsset(part.ids[0].id, part.ids[0].anchor, true);
+        }
+      });
+    }
+    function onScroll() {
+      var current = scrollPosition();
+      if (current !== lastScroll) { direction = current > lastScroll ? 1 : -1; attempted.clear(); }
+      lastScroll = current;
+      if (!state.busy && typeof adapter.onScroll === "function") adapter.onScroll({ host: host, state: state, reset: reset });
+      scheduleCheck();
+    }
+    function onResize() { preserveVisibleAssetOnResize(); scheduleCheck(); }
+    window.addEventListener("resize", onResize, { passive: true });
+    scrollRoot.addEventListener("scroll", onScroll, { passive: true });
     reset(options.returnAnchor || restore.anchor || null);
     loadPeriods(null).then(function () {
       if (state.year !== null) return loadPeriods(state.year);
@@ -764,7 +815,7 @@
       };
     }
 
-    return {
+    var timelineApi = {
       viewerNavigation: viewerNavigation,
       render: reset,
       append: fetchNext,
@@ -802,16 +853,25 @@
       },
       setReturnAnchor: function (assetId, anchor) { state.viewerRestore = false; state.restoredAssetId = assetId || null; return reset(anchor); },
       viewerFocusTarget: viewerFocusTarget,
-      restoreViewerAsset: function restoreViewerAsset(assetId, anchor) {
+      restoreViewerAsset: function restoreViewerAsset(assetId, anchor, automatic) {
         var id = String(assetId || "");
         if (!/^\d+$/.test(id)) return Promise.resolve(null);
         var previousRecovery = viewerRecovery;
+        if (automatic && (previousRecovery || state.localRecovery)) return Promise.resolve(null);
+        if (!automatic && state.localRecovery && !previousRecovery) {
+          var waitingGeneration = state.generation, waitingEpoch = ++state.returnEpoch;
+          return state.localRecovery.promise.then(function () {
+            if (state.disposed || waitingGeneration !== state.generation || waitingEpoch !== state.returnEpoch) return null;
+            return restoreViewerAsset(assetId, anchor);
+          });
+        }
         if (previousRecovery && previousRecovery.generation === state.generation && previousRecovery.id === id &&
             previousRecovery.epoch === state.returnEpoch) return previousRecovery.promise;
-        var restoreEpoch = ++state.returnEpoch;
+        var restoreEpoch = automatic ? state.returnEpoch : ++state.returnEpoch;
         var position = state.returnPosition;
         function positionCard(card) {
           if (!card || restoreEpoch !== state.returnEpoch || state.disposed) return null;
+          if (automatic) return card;
           if (position && position.generation === state.generation && String(position.revision) === String(state.assetsRevision) &&
               position.id === id && Number.isFinite(position.top) && position.width === window.innerWidth && position.height === window.innerHeight &&
               typeof card.getBoundingClientRect === "function") {
@@ -859,6 +919,20 @@
             var currentBlocks = Array.prototype.slice.call(groups.querySelectorAll(".photo-timeline__spacer"));
             block = currentBlocks.find(function (node) { return node.parts.indexOf(descriptor) >= 0; });
             if (!block) return null;
+            if (automatic === true) {
+              attempted.delete(descriptor);
+              var stillCandidate = candidate() === descriptor;
+              attempted.add(descriptor);
+              if (!stillCandidate) return null;
+            }
+            var view = viewport(), oldRect = block.getBoundingClientRect();
+            var stable = Array.prototype.slice.call(host.querySelectorAll(".photo-timeline__card")).find(function (card) {
+              var rect = card.getBoundingClientRect(); return rect.bottom > view.top && rect.top < view.bottom;
+            });
+            var stableTop = stable && stable.getBoundingClientRect().top;
+            var targetBottom = oldRect.top;
+            for (var partIndex = 0; partIndex <= block.parts.indexOf(descriptor); partIndex += 1) targetBottom += block.parts[partIndex].height;
+            var oldHeight = descriptor.height, beforeScroll = scrollPosition();
             var page = renderPage(body, descriptor.number, descriptor.previousGroup, descriptor);
             var index = block.parts.indexOf(descriptor), before = block.parts.slice(0, index), after = block.parts.slice(index + 1);
             // A restored run needs a heading when its predecessor is still a spacer.
@@ -882,6 +956,16 @@
             }
             state.pages.push(page); state.active.push(page); state.detailCache.push(page);
             trimPages(page);
+            if (automatic) {
+              var newHeight = page.section.getBoundingClientRect().height;
+              descriptor.height = Math.max(newHeight, 1);
+              window.requestAnimationFrame(function () {
+                if (state.disposed || generation !== state.generation || restoreEpoch !== state.returnEpoch || scrollPosition() !== beforeScroll) return;
+                var delta = stable && stable.isConnected !== false ? stable.getBoundingClientRect().top - stableTop :
+                  (targetBottom <= view.top ? newHeight - oldHeight : 0);
+                if (Math.abs(delta) > 1) scrollByAmount(delta);
+              });
+            }
             if (window.PhotoFavorites) window.PhotoFavorites.mount(host);
             var found = page.section.querySelector('.photo-timeline__item[data-asset-id="' + id + '"]');
             return positionCard(found && (found.firstElementChild || found));
@@ -891,14 +975,17 @@
                 state.stalePaused = true; state.hasMore = false; next.hidden = true; retry.hidden = false;
                 state.staleAnchor = anchor; retry.textContent = "重新定位时间轴";
               }
+              if (automatic) { descriptor.restoreFailed = true; local.failed = true; }
               setMessage("恢复照片失败：" + error.message, true);
             }
             return null;
-          }).finally(function () { if (state.localRecovery === local) state.localRecovery = null; });
+          }).finally(function () { if (state.localRecovery === local) state.localRecovery = null; if (automatic && !local.failed) scheduleCheck(); });
+          if (automatic) return local.promise;
           var recovery = { promise: local.promise, generation: generation, epoch: restoreEpoch, id: id }; viewerRecovery = recovery;
           recovery.promise.finally(function () { if (viewerRecovery === recovery) viewerRecovery = null; });
           return local.promise;
         }
+        if (automatic) return Promise.resolve(null);
         if (position && position.id === id && position.forward && anchor && !state.stalePaused &&
             position.generation === state.generation && String(position.revision) === String(state.assetsRevision)) {
           var bridgeGeneration = state.generation;
@@ -934,8 +1021,9 @@
         if (state.localRecovery && state.localRecovery.controller) state.localRecovery.controller.abort();
         if (state.request && state.request.controller) state.request.controller.abort();
         if (state.observer) state.observer.disconnect();
-        window.removeEventListener("resize", preserveVisibleAssetOnResize);
-        host.removeEventListener("scroll", onHostScroll);
+        window.removeEventListener("resize", onResize);
+        scrollRoot.removeEventListener("scroll", onScroll);
+        if (scrollFrame !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(scrollFrame);
         state.pages.forEach(releasePage); state.pages = []; state.active = [];
         host.replaceChildren(); host.classList.remove("photo-timeline");
       },
@@ -947,6 +1035,7 @@
         activePages: state.active.length, detailPages: state.detailCache.length,
         anchorPages: state.anchorCache.length, loadedPages: state.pageNumber }; },
     };
+    return timelineApi;
   }
 
   root.PhotoTimeline = { mount: create, PAGE_SIZE: PAGE_SIZE,

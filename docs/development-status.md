@@ -1,3 +1,7 @@
+## 当前任务：P4-PHOTO-TIMELINE-AUTO-RESTORE-A（2026-12-11）
+
+**IMPLEMENTED / VALIDATION PENDING**：公共时间轴按窗口或指定容器滚动方向局部恢复回收页，保留资源上限；定向 JUnit 39/39、Node 语法与 diff-check 通过。Terra High 独立复核发现的三项问题已修并复看；用户接受 Terra High 作为独立审查，浏览器验收待完成；用户授权提交并推送。[任务卡](tasks/P4-PHOTO-TIMELINE-AUTO-RESTORE-A.md) · [报告](reports/P4-PHOTO-TIMELINE-AUTO-RESTORE-A.md)。
+
 ## 当前任务：P4-PHOTO-TIMELINE-LAST-VIEWED-RETURN-A（2026-12-11）
 
 **IMPLEMENTED / USER ACCEPTED**：用户反馈返回后历史消失，向前翻出已加载范围时改为沿原 cursor 续页而非重置，单次最多 64 页；合成回归及定向 JUnit 47/47、Node 和 diff-check 通过。用户指定 Terra High 复核发现的并发和 Forward 问题已修并复看；扩大检查 4 项旧测试失败在基线复现。用户复测反馈没有问题（未逐项说明覆盖范围）；逆向未知范围仍可能回退重置，未访问真实图库。[任务卡](tasks/P4-PHOTO-TIMELINE-LAST-VIEWED-RETURN-A.md) · [报告](reports/P4-PHOTO-TIMELINE-LAST-VIEWED-RETURN-A.md)。
