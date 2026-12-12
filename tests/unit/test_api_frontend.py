@@ -1078,9 +1078,9 @@ def test_the_browse_page_binds_the_capture_order_and_the_two_bounds() -> None:
 def test_the_browse_page_labels_file_time_and_never_invents_a_timezone() -> None:
     _, script, _ = _web_documents()
 
-    # The per-tile sentence comes from the closed detail object of that same asset.
-    assert 'request("/assets/" + encodeURIComponent(key))' in script
-    assert 'var view = (result.body || {}).taken_time || null;' in script
+    # Ordinary list tiles use the optional batch projection of the same closed time object.
+    assert 'params.set("include_taken_time", "true")' in script
+    assert 'captureLine(asset.taken_time || null)' in script
     assert "function captureLine(view)" in script
     assert "拍摄时间 " in script and "文件时间" in script
     assert "拍摄时间未抽取" in script

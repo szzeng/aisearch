@@ -2288,21 +2288,28 @@
     state.photoWindow = owner; syncDirectoryPagers(); return owner.reset();
   }
 
-  function loadPersonSearchWindow(page, seq, personId) {
+  function loadPersonSearchWindow(page, seq, personId, order, saved) {
     const session = page.search_session_id, albumSeq = state.albumViewSeq;
-    let owner = null, revision = Number(page.catalog_filter_revision);
+    const timeMode = order === "time";
+    let owner = null, revision = Number(page.catalog_filter_revision), rulesVersion = null;
     state.searchSession = session; state.photoIds = []; state.photoCursor = null; state.photoHasMore = false;
     $("photos").classList.remove("pa-photo-grid");
     owner = window.PhotoWindow.create({host:$("photos"), pageClass:"pa-photo-grid",
+      groupFor:timeMode ? window.PhotoWindow.captureDateGroup : null,
       isActive:() => state.photoWindow === owner && state.albumViewSeq === albumSeq && state.searching &&
         state.searchSession === session && !state.photoWindowViewerTile && !state.writing,
       protectedNode:() => state.photoWindowViewerTile,
-      fetchPage:(values, signal) => api("/search/sessions/" + encodeURIComponent(session) + "/rank-window" +
-        params({...values, include_locations:true}), undefined, undefined, signal),
-      validate:body => seq === state.photoSeq && state.albumViewSeq === albumSeq && state.person &&
-        Number(state.person.person_id) === Number(personId) && state.searching && state.searchSession === session &&
-        body.search_session_id === session && Number(body.catalog_filter_revision) === revision,
-      renderAsset:item => buildPersonPhotoCard(item, true),
+      fetchPage:(values, signal) => api("/search/sessions/" + encodeURIComponent(session) + (timeMode ? "/time" : "/rank-window") +
+        params({...values, include_locations:true, ...(timeMode ? {windowed:true} : {})}), undefined, undefined, signal),
+      validate:body => {
+        if (!(seq === state.photoSeq && state.albumViewSeq === albumSeq && state.person &&
+          Number(state.person.person_id) === Number(personId) && state.searching && state.searchSession === session &&
+          body.search_session_id === session && Number(body.catalog_filter_revision) === revision)) return false;
+        if (timeMode && rulesVersion === null) rulesVersion = body.taken_time_rules_version;
+        return !timeMode || rulesVersion === body.taken_time_rules_version;
+      },
+      renderAsset:item => { const card = buildPersonPhotoCard(timeMode ? {...item, taken_time:item.capture_time} : item, true);
+        card.searchHit = item; return card; },
       onChanged:() => { if (state.photoWindow === owner) state.photoIds = owner.tiles().map(item => Number(item.dataset.assetId)); },
       onUpdate:body => { if (state.photoWindow !== owner) return;
         state.photoCursor = body.next_cursor || null; state.photoHasMore = Boolean(body.has_more);
@@ -2313,10 +2320,29 @@
       onError:error => { if (state.photoWindow !== owner) return; $("photo-note").textContent = errorText(error);
         $("photos-more").textContent = "重新搜索"; $("photos-more").hidden = false; }
     });
-    state.photoWindow = owner; syncDirectoryPagers(); return owner.reset();
+    state.photoWindow = owner; state.personSearchPage = page; state.personSearchOrder = timeMode ? "time" : "rank";
+    $("search-time").hidden = false; $("search-time").textContent = timeMode ? "返回相关度排序" : "按时间查看";
+    syncDirectoryPagers();
+    if (!saved) return owner.reset();
+    const live = saved.entries.filter(entry => entry.assets);
+    return live.reduce((prior, entry) => prior.then(async () => {
+      if (state.photoWindow !== owner || seq !== state.photoSeq) throw new Error("搜索范围已变化");
+      const body = await api("/search/sessions/" + encodeURIComponent(session) + (timeMode ? "/time" : "/rank-window") +
+        params({anchor:entry.start, limit:entry.assets.length, include_locations:true, ...(timeMode ? {windowed:true} : {})}));
+      if (state.photoWindow !== owner || Number(body.catalog_filter_revision) !== revision ||
+          body.start_cursor !== entry.start || body.end_cursor !== entry.end || body.assets.length !== entry.assets.length ||
+          body.assets.some((item, index) => String(item.asset_id) !== String(entry.assets[index].asset_id))) throw new Error("搜索结果已变化，请重新搜索");
+      if (timeMode && rulesVersion !== null && rulesVersion !== body.taken_time_rules_version) throw new Error("照片时间已变化，请重新搜索");
+      if (timeMode) rulesVersion = body.taken_time_rules_version;
+      entry.assets = body.assets;
+    }), Promise.resolve()).then(() => {
+      if (state.photoWindow !== owner || !owner.restore(saved)) throw new Error("搜索窗口无法恢复，请重新搜索");
+      owner.schedule(); updatePreviewNavigation();
+    }).catch(error => { if (state.photoWindow === owner) { $("photo-note").textContent = errorText(error); $("photos-more").textContent = "重新搜索"; $("photos-more").hidden = false; } });
   }
 
   async function loadPhotos(more, faceRefresh) {
+    if (!more) { $("search-time").hidden = true; state.personSearchSnapshots = {}; state.personSearchPage = null; }
     if (!more && state.photoWindow) { state.photoWindow.dispose(); state.photoWindow = null; state.photoWindowViewerTile = null; }
     if (!more && $("photos").classList) $("photos").classList.add("pa-photo-grid");
     if ((!state.person && !(state.collection && state.collectionMode === "photos")) || (more && state.busy.has("photos"))) return false;
@@ -2350,7 +2376,7 @@
       if (state.searching) state.searchSession = page.search_session_id;
       if (!more && state.searching && state.person && window.PhotoWindow && page.query && page.search_session_id && (page.hits || []).length) {
         state.busy.delete("photos"); $("photos-more").disabled = false;
-        return await loadPersonSearchWindow(page, seq, personId);
+        return await loadPersonSearchWindow(page, seq, personId, "rank", null);
       }
       if (page.person) { state.person = page.person; albumHeading(); }
       if (page.collection) { state.collection = { ...state.collection, ...page.collection }; collectionHeading(); }
@@ -3105,6 +3131,24 @@
       state.searching = true; state.searchBody = { contract_version: "p2-contracts.v1", request_id: requestId(), text, person_ids: [state.person.person_id], person_match: "any", page_size: 60, top_k: 5000 }; loadPhotos(false);
     });
     $("all-photos").addEventListener("click", () => { state.searching = false; $("photo-query").value = ""; loadPhotos(false); });
+    $("search-time").addEventListener("click", async () => {
+      const owner = state.photoWindow, page = state.personSearchPage;
+      if (!owner || !page || !state.searching || !state.person || state.previewHandle) return;
+      const snapshot = owner.serialize(tile => tile.searchHit, {maxLive:2});
+      if (!snapshot || !snapshot.entries.some(entry => entry.assets && entry.assets.length)) return;
+      const order = state.personSearchOrder || "rank", next = order === "rank" ? "time" : "rank";
+      const snapshots = state.personSearchSnapshots || (state.personSearchSnapshots = {});
+      snapshots[order] = {window:snapshot, scrollY:window.scrollY || 0};
+      const saved = snapshots[next]; delete snapshots[next];
+      owner.dispose(); state.photoWindow = null;
+      $("photos").querySelectorAll("img").forEach(image => image.removeAttribute("src"));
+      $("photos").replaceChildren();
+      $("search-time").disabled = true;
+      try {
+        await loadPersonSearchWindow(page, state.photoSeq, Number(state.person.person_id), next, saved && saved.window);
+        if (saved) window.requestAnimationFrame(() => { window.scrollTo(0, saved.scrollY); if (state.photoWindow) state.photoWindow.schedule(); });
+      } finally { $("search-time").disabled = false; }
+    });
     closeOnBackdrop($("preview"));
     window.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing) return;

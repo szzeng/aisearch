@@ -9,7 +9,7 @@ class Element {
   replaceChildren(){this.children.forEach(n=>{n.parentNode=null;n.isConnected=false;});this.children=[];}
   remove(){if(this.parentNode){const p=this.parentNode;p.children.splice(p.children.indexOf(this),1);this.parentNode=null;this.isConnected=false;}}
   setAttribute(){} removeAttribute(){} contains(node){return node===this||this.children.some(child=>child.contains(node));}
-  querySelectorAll(selector){let out=[];for(const child of this.children){if(selector==='[data-asset-id]'&&child.dataset.assetId)out.push(child);out.push(...child.querySelectorAll(selector));}return out;}
+  querySelectorAll(selector){let out=[];for(const child of this.children){if((selector==='[data-asset-id]'&&child.dataset.assetId)||(selector==='.photo-window-heading'&&child.className==='photo-window-heading'))out.push(child);out.push(...child.querySelectorAll(selector));}return out;}
   getBoundingClientRect(){if(!this.parentNode){let h=this.children.reduce((n,c)=>n+c.height(),0);return {top:-scrollY,bottom:h-scrollY,height:h};}let top=-scrollY;for(const sibling of this.parentNode.children){if(sibling===this)break;top+=sibling.height();}let h=this.height();return {top,bottom:top+h,height:h};}
   height(){return this.className==='photo-window-spacer'?Number.parseFloat(this.style.height):100;}
 }
@@ -58,6 +58,18 @@ const grid=window.PhotoWindow.create({host,protectedNode:()=>protectedTile,rende
  const restoredTile=restored.tiles()[0];assert.equal(restored.positionOf(restoredTile),Number(restoredTile.dataset.assetId));
  const brokenSnapshot={...saved,entries:saved.entries.map((entry,i)=>i?entry:{...entry,count:-1})};assert.equal(restored.restore(brokenSnapshot),false);
  restored.dispose();grid.dispose();
+ const groupedHost=new Element();let groupedCalls=[];
+ const grouped=window.PhotoWindow.create({host:groupedHost,groupFor:()=>({key:'2024-01-01',label:'2024-01-01'}),
+  renderAsset:item=>{let tile=new Element();tile.dataset.assetId=String(item.asset_id);return tile;},
+  fetchPage:async params=>{groupedCalls.push(params);let start=params.anchor?decode(params.anchor):params.before_anchor?decode(params.before_anchor)-49:params.cursor?decode(params.cursor)+1:1;
+   let end=start+49;return {assets:Array.from({length:50},(_,i)=>({asset_id:start+i})),start_cursor:'a'+start,end_cursor:'a'+end,next_cursor:'a'+end,has_more:true};}});
+ await grouped.reset();await grouped.loadMore();
+ assert.equal(groupedHost.querySelectorAll('.photo-window-heading').filter(n=>!n.hidden).length,1,'adjacent pages share their date heading');
+ for(let i=2;i<10;i++)await grouped.loadMore();
+ const last=grouped.tiles()[0];await grouped.neighbor(last,-1);
+ const live=groupedHost.children.filter(node=>node.className==='photo-window-page grid');
+ for(let i=1;i<live.length;i++)if(live[i-1].nextSibling===live[i])assert(live[i].querySelectorAll('.photo-window-heading')[0].hidden,'recovered adjacent page does not duplicate its heading');
+ grouped.dispose();
  const deepHost=new Element(),deepCalls=[];let deepInFlight=0,deepMaxInFlight=0;scrollY=0;callbacks=[];
  const deep=window.PhotoWindow.create({host:deepHost,renderAsset:item=>{let tile=new Element();tile.dataset.assetId=String(item.asset_id);return tile;},
   fetchPage:async params=>{deepCalls.push(params);deepInFlight++;deepMaxInFlight=Math.max(deepMaxInFlight,deepInFlight);await Promise.resolve();

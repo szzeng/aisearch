@@ -294,6 +294,7 @@ class AssetSummary(BaseModel):
     current_location: LocationRef | None = None
     media_type: Literal["photo", "video"] = "photo"
     duration_ms: int | None = None
+    taken_time: AssetTakenTime | None = None
 
 
 class TakenTimeBlock(BaseModel):
@@ -382,6 +383,8 @@ class AssetListResponse(BaseModel):
     assets: list[AssetSummary]
     limit: int
     next_cursor: str | None = None
+    start_cursor: str | None = None
+    end_cursor: str | None = None
     has_more: bool
     availability: AvailabilityFilter
     has_thumbnail: ReadyFilter
@@ -416,6 +419,7 @@ class FavoriteLocationRef(LocationRef):
 class FavoriteAssetSummary(AssetSummary):
     current_location: FavoriteLocationRef | None = None
     favorited_at_ms: int
+    time_pending: bool = False
 
 
 class FavoriteListResponse(BaseModel):

@@ -34,8 +34,34 @@
         contents = document.createElement("ol"); contents.className = "grid photo-window-items";
         node.appendChild(contents);
       } else node.className += " " + (options.pageClass || "grid");
-      (body.assets || []).forEach(function (asset) { contents.appendChild(options.renderAsset(asset)); });
+      var lastGroup = null;
+      (body.assets || []).forEach(function (asset) {
+        if (options.groupFor) {
+          var group = options.groupFor(asset);
+          if (group && group.key !== lastGroup) {
+            var heading = document.createElement(options.itemTag === "li" ? "li" : "div");
+            heading.className = "photo-window-heading"; heading.style.gridColumn = "1 / -1";
+            heading.style.fontWeight = "600"; heading.style.margin = "0.5rem 0 0.25rem";
+            heading.textContent = group.label; heading.dataset.group = group.key;
+            contents.appendChild(heading);
+            if (entry.firstGroup === undefined) entry.firstGroup = group.key;
+            lastGroup = group.key;
+          }
+          if (group) entry.lastGroup = group.key;
+        }
+        contents.appendChild(options.renderAsset(asset));
+      });
       entry.node = node; entry.contents = contents; entry.live = true; return node;
+    }
+    function syncGroups() {
+      if (!options.groupFor) return;
+      entries.forEach(function (entry, index) {
+        if (!entry.live) return;
+        var headings = entry.contents.querySelectorAll(".photo-window-heading");
+        if (!headings.length) return;
+        var previous = index > 0 ? entries[index - 1] : null;
+        headings[0].hidden = Boolean(previous && previous.live && previous.lastGroup === entry.firstGroup);
+      });
     }
     function release(entry) {
       if (!entry.live) return;
@@ -44,6 +70,7 @@
       Array.prototype.forEach.call(entry.node.querySelectorAll("img"), function (image) { image.removeAttribute("src"); });
       var replacement = placeholder(entry); host.replaceChild(replacement, entry.node);
       entry.node = replacement; entry.contents = null; entry.live = false;
+      syncGroups();
     }
     function compact() {
       while (entries.length > maxDescriptors + maxActive) {
@@ -119,7 +146,7 @@
         host.appendChild(makePage(body, entry)); entries.push(entry);
         if (options.onPage) options.onPage(body, entry.node);
         nextCursor = body.next_cursor || null; hasMore = Boolean(body.has_more);
-        trim(entry); if (options.onChanged) options.onChanged();
+        trim(entry); syncGroups(); if (options.onChanged) options.onChanged();
         if (options.onUpdate) options.onUpdate(body); return true;
       });
     }
@@ -154,7 +181,7 @@
             entry.node.style.height = entry.height + "px"; host.insertBefore(node, entry.node); entries.splice(index, 0, page); }
         } else { host.replaceChild(node, entry.node); entries.splice(index, 1, page); }
         if (options.onPage) options.onPage(body, page.node);
-        trim(page); if (options.onChanged) options.onChanged();
+        trim(page); syncGroups(); if (options.onChanged) options.onChanged();
         root.requestAnimationFrame(function () {
           if (disposed || requestGeneration !== generation || position() !== oldPosition) return;
           var delta = reference && reference.isConnected ? reference.getBoundingClientRect().top - refTop :
@@ -349,6 +376,7 @@
         host.appendChild(node); entries.push(entry);
         if (entry.live && options.onPage) options.onPage({assets:saved.assets}, node);
       });
+      syncGroups();
       if (options.onChanged) options.onChanged();
       return true;
     }
@@ -379,5 +407,18 @@
         root.removeEventListener("scroll", onScroll); if (scrollContainer) scrollContainer.removeEventListener("scroll", onScroll); if (frame !== null && root.cancelAnimationFrame) root.cancelAnimationFrame(frame); }
     };
   }
-  root.PhotoWindow = { create: create };
+  function captureDateGroup(item) {
+    var time = item.capture_time || item.taken_time;
+    if (item.time_pending) return {key:"pending", label:"日期待就绪"};
+    if (!time || time.label !== "capture" || !time.taken_at) return {key:"unknown", label:"日期未知"};
+    var day = String(time.taken_at).slice(0, 10);
+    return {key:day, label:day};
+  }
+  function favoriteDateGroup(item) {
+    var date = new Date(Number(item.favorited_at_ms));
+    if (!Number.isFinite(date.getTime())) return {key:"unknown", label:"日期未知"};
+    var day = date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
+    return {key:day, label:day};
+  }
+  root.PhotoWindow = { create: create, captureDateGroup: captureDateGroup, favoriteDateGroup: favoriteDateGroup };
 })(window);

@@ -1,3 +1,7 @@
+## 当前任务：P4-UI-PHOTO-BROWSE-UNIFIED-FOLLOWUP-A（2026-12-12）
+
+**IMPLEMENTED / USER CHECKED / VALIDATION PARTIAL**：用户反馈浏览器检查基本 OK，未逐项说明覆盖；Terra High 审出的三项问题已修并独立复看通过。定向 JUnit 83/83、增量 4/4、独立复跑 51/51（有重叠）；原基线失败及未逐项验证的边界保留。[任务卡](tasks/P4-UI-PHOTO-BROWSE-UNIFIED-FOLLOWUP-A.md) · [报告](reports/P4-UI-PHOTO-BROWSE-UNIFIED-FOLLOWUP-A.md)。
+
 ## 当前设计：P4-UI-PHOTO-BROWSE-CAPABILITY-UNIFY-A（2026-12-11）
 
 **IMPLEMENTED / VALIDATION PENDING**：用户确认时间轴及查看器返回场景正常；临时诊断已清理。位置摘要已按页接入时间轴、普通列表、收藏、搜索、普通/智能合集及排除列表、地图、回忆精选和人物可选投影；时间轴、搜索、智能合集、回忆、地图范围、cell 和 cluster 及部分列表已显示相对位置；随机浏览保持原状。定向证据中两项清理预览失败已在 HEAD 基线复现，旧保护逻辑未改；时间轴 100 页合成区间恢复及普通合集、收藏和智能合集有界双向窗口已接线，缩略图时间显示到秒；人物封面、人物内冻结搜索及全局文字搜索冻结候选的相关度/时间窗口及图片搜索排名窗口、纯条件搜索双向窗口、搜索/地图查看器返回及地图范围、cell 和 MapLibre 聚合双向窗口已接线；深区间定位按进度分批继续，单批最多 8 页、同一时刻最多 1 个自动恢复请求；用户授权 Terra High 独立复核，发现两项问题已修并定向复看；静态复核主要路径，未确认完整 diff 覆盖，用户浏览器和全受影响面独立审查仍待完成。最新受影响 JUnit 169/169。[任务卡](tasks/P4-UI-PHOTO-BROWSE-CAPABILITY-UNIFY-A.md) · [设计报告](reports/P4-UI-PHOTO-BROWSE-CAPABILITY-UNIFY-A.md)。

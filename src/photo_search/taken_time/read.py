@@ -134,6 +134,10 @@ def asset_view(connection: sqlite3.Connection, asset_id: int) -> dict[str, Any] 
     ).fetchone()
     if row is None:
         return None
+    return _row_view(row)
+
+
+def _row_view(row: sqlite3.Row) -> dict[str, Any]:
     sort_key = None if row["taken_at_sort"] is None else int(row["taken_at_sort"])
     source = str(row["time_source"])
     return {
@@ -147,6 +151,18 @@ def asset_view(connection: sqlite3.Connection, asset_id: int) -> dict[str, Any] 
         "label": contract.label_for(source),
         "camera": None if row["camera"] is None else str(row["camera"]),
     }
+
+
+def asset_views(connection: sqlite3.Connection, asset_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Project one bounded page with the same trust gate as the detail endpoint."""
+    if not asset_ids or not rules_version_matches(connection):
+        return {}
+    marks = ", ".join("?" for _ in asset_ids)
+    rows = connection.execute(
+        f"SELECT asset_id, {', '.join(COLUMNS)} FROM asset_media_time_facts "
+        f"WHERE asset_id IN ({marks})", tuple(int(value) for value in asset_ids),
+    ).fetchall()
+    return {int(row["asset_id"]): _row_view(row) for row in rows}
 
 
 def asset_label(connection: sqlite3.Connection, asset_id: int) -> str | None:

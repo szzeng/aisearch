@@ -1,6 +1,7 @@
 """Browse SQL equivalence, snapshot publication and authenticated concurrency."""
 import asyncio
 import threading
+import time
 
 import pytest
 
@@ -45,6 +46,104 @@ def seed(catalog, count=420):
                     db.execute("INSERT INTO file_locations(asset_id,source_id,relative_path,path_key,size,mtime_ns,availability) "
                                "VALUES(?,2,?,?,1,1,'PRESENT')", (asset_id, name, name))
     return facts
+
+
+@pytest.mark.parametrize("order", ["asset_id", "time_desc", "capture_desc"])
+@pytest.mark.parametrize("source_id", [None, 2])
+def test_asset_window_over_500_rows_recovers_every_page(api_env, order, source_id):
+    catalog = api_env.service.catalog
+    facts = seed(catalog, 560)
+    expected = list(facts)
+    if source_id is not None:
+        expected = [n for n in expected if n != 560 and n % 7 == 0]
+    if order == "time_desc":
+        expected.sort(reverse=True)  # All synthetic insertion times tie.
+    elif order == "capture_desc":
+        expected.sort(key=lambda n: (facts[n] is not None, facts[n] or 0, n), reverse=True)
+    pages, cursor = [], None
+    while True:
+        page = queries.asset_page(catalog, Cache(), limit=50, order=order, windowed=True, cursor=cursor,
+                                  source_id=source_id)
+        if page["assets"]:
+            pages.append(page)
+        if not page["has_more"]:
+            break
+        cursor = page["next_cursor"]
+    assert [row["asset_id"] for page in pages for row in page["assets"]] == expected
+    for page in reversed(pages):
+        actual = queries.asset_page(catalog, Cache(), limit=len(page["assets"]), order=order,
+                                    windowed=True, before_anchor=page["end_cursor"], source_id=source_id)
+        assert [row["asset_id"] for row in actual["assets"]] == [row["asset_id"] for row in page["assets"]]
+    with catalog.write() as db:
+        db.execute("UPDATE catalog_filter_revision SET revision = revision + 1")
+    with pytest.raises(ApiError):
+        queries.asset_page(catalog, Cache(), limit=50, order=order, windowed=True,
+                           anchor=pages[0]["start_cursor"], source_id=source_id)
+
+
+@pytest.mark.parametrize("order", ["asset_id", "time_desc", "capture_desc"])
+def test_window_continuation_plan_and_small_paired_observation(api_env, order):
+    catalog = api_env.service.catalog
+    seed(catalog, 560)
+    old = queries.asset_page(catalog, Cache(), limit=50, order=order)
+    new = queries.asset_page(catalog, Cache(), limit=50, order=order, windowed=True)
+    statements = []
+    catalog.connection.set_trace_callback(statements.append)
+    timings = []
+    try:
+        for _ in range(3):
+            start = time.perf_counter()
+            old_next = queries.asset_page(catalog, Cache(), limit=50, order=order, cursor=old["next_cursor"])
+            middle = time.perf_counter()
+            new_next = queries.asset_page(catalog, Cache(), limit=50, order=order,
+                                          cursor=new["next_cursor"], windowed=True)
+            end = time.perf_counter()
+            assert [item["asset_id"] for item in old_next["assets"]] == [item["asset_id"] for item in new_next["assets"]]
+            timings.append((round((middle - start) * 1000, 2), round((end - middle) * 1000, 2)))
+        reverse = queries.asset_page(catalog, Cache(), limit=50, order=order, windowed=True,
+                                    before_anchor=new_next["end_cursor"])
+        assert [item["asset_id"] for item in reverse["assets"]] == [item["asset_id"] for item in new_next["assets"]]
+    finally:
+        catalog.connection.set_trace_callback(None)
+    page_queries = [statement for statement in statements if statement.lstrip().upper().startswith("SELECT")
+                    and ("FROM assets AS a" in statement or "FROM asset_metadata AS m" in statement)
+                    and "ORDER BY" in statement]
+    plans = [[row["detail"] for row in catalog.connection.execute("EXPLAIN QUERY PLAN " + sql)]
+             for sql in (page_queries[0], page_queries[-1])]
+    assert all(plans)
+    print(f"{order}: old/new continuation ms {timings}; forward/reverse plans={plans}")
+
+
+def test_filter_time_window_is_not_limited_by_semantic_top_k(api_env):
+    catalog = api_env.service.catalog
+    facts = seed(catalog, 560)
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        body = {"request_id": "filter-time-bounded", "original_query": "", "page_size": 50, "top_k": 3}
+        cursor = None
+        seen = []
+        while True:
+            params = {"order": "capture_desc", "limit": 50}
+            if cursor:
+                params["cursor"] = cursor
+            response = await client.post("/api/v1/search/filter-window", params=params, json=body,
+                                         headers=api_env.post_headers(csrf))
+            assert response.status_code == 200, response.text
+            result = response.json()
+            seen.extend(item["asset_id"] for item in result["assets"])
+            cursor = result["next_cursor"]
+            if not result["has_more"]:
+                break
+            assert cursor
+        # Search's authoritative scope requires a registered location; asset 560 has none.
+        assert len(seen) == 559 and set(seen) == set(facts) - {560}
+        assert len(seen) == len(set(seen))
+    api_env.scenario(scenario)
+    plan = [row["detail"] for row in catalog.connection.execute(
+        "EXPLAIN QUERY PLAN SELECT asset_id,time_source,taken_at_sort FROM asset_media_time_facts "
+        "WHERE asset_id IN (1,2,3)")]
+    assert any("INTEGER PRIMARY KEY" in detail for detail in plan)
+    print("time projection plan:", plan)
 
 
 @pytest.mark.parametrize("source_id", [None, 1, 2])

@@ -865,7 +865,18 @@ def _render_page(
     start = max(0, int(offset))
     window = session.entries[start : start + int(page_size)]
     verified = _verified_ids(catalog, scope, [entry.asset_id for entry in window])
-    page_ids = [int(entry.asset_id) for entry in window]
+    hits = _render_frozen_hits(catalog, [(start + position + 1, entry)
+                                         for position, entry in enumerate(window)
+                                         if entry.asset_id in verified])
+    next_offset = start + int(page_size)
+    has_more = next_offset < len(session.entries)
+    token = sessions.cursor_for_offset(session, next_offset) if has_more else None
+    return hits, next_offset, has_more, token
+
+
+def _render_frozen_hits(catalog: Any, ranked_entries: list[tuple[int, Any]]) -> tuple[SearchHit, ...]:
+    """Project a bounded set of frozen entries without changing their original ranks."""
+    page_ids = [int(entry.asset_id) for _, entry in ranked_entries]
     video_facts: dict[int, Any] = {}
     if page_ids:
         marks = ",".join("?" for _ in page_ids)
@@ -879,7 +890,7 @@ def _render_page(
     hits = tuple(
         SearchHit(
             asset_id=entry.asset_id,
-            rank=start + position + 1,
+            rank=rank,
             score=entry.score,
             matched_by=dict(entry.matched_by),
             hit_reason=entry.hit_reason,
@@ -891,13 +902,9 @@ def _render_page(
             duration_ms=(video_facts[int(entry.asset_id)]["duration_ms"]
                          if int(entry.asset_id) in video_facts else None),
         )
-        for position, entry in enumerate(window)
-        if entry.asset_id in verified
+        for rank, entry in ranked_entries
     )
-    next_offset = start + int(page_size)
-    has_more = next_offset < len(session.entries)
-    token = sessions.cursor_for_offset(session, next_offset) if has_more else None
-    return hits, next_offset, has_more, token
+    return hits
 
 
 def _validate_search_session(

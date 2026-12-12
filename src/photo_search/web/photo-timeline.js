@@ -322,6 +322,7 @@
       spacer.setAttribute("aria-label", "较早的照片已暂时移除，原照片没有删除");
       var button = element("button", "photo-timeline__restore", "重新定位此时间段");
       button.type = "button";
+      button.hidden = !parts.some(function (part) { return part.restoreFailed; });
       button.addEventListener("click", function () {
         var part = spacer.parts.find(function (value) { return value.restoreFailed && (value.firstAnchor || value.coarse); }) ||
           spacer.parts.find(function (value) { return value.firstAnchor || value.coarse; });
@@ -388,6 +389,8 @@
           compact.splice(index + 1, 1);
         }
         current.parts = compact;
+        var button = current.querySelector(".photo-timeline__restore");
+        if (button) button.hidden = !compact.some(function (part) { return part.restoreFailed; });
         current.style.height = compact.reduce(function (sum, part) { return sum + part.height; }, 0) + "px";
         previous = current;
       });
@@ -466,7 +469,7 @@
       state.cursor = body.next_cursor || null; state.hasMore = Boolean(body.next_cursor);
       state.assetsRevision = responseRevision(body); updateRevisionStatus();
       state.seekYear = null; state.seekMonth = null; state.lastGroupToken = page.lastGroup;
-      state.failed = false; retry.hidden = true; next.hidden = !state.hasMore;
+      state.failed = false; retry.hidden = true; next.hidden = true;
       trimPages(page);
       if (window.PhotoFavorites) window.PhotoFavorites.mount(host);
       return page;
@@ -826,10 +829,26 @@
         else { part.start = rows[rows.length - 1].anchor; part.startExclusive = true; part.firstNumber += 1; }
         if (part.count) (backwards ? before : after)[backwards ? "push" : "unshift"](part);
         var page = renderPage(body, descriptor.number, null, descriptor);
+        var previousPage = !before.length && state.active.find(function (value) { return value.section === block.previousElementSibling; });
+        if (previousPage && previousPage.lastGroup === page.firstGroupToken) {
+          Array.prototype.slice.call(page.section.querySelectorAll(".photo-timeline__heading")).forEach(function (heading) {
+            if (heading.dataset.group === page.firstGroupToken) {
+              heading.remove(); page.headingTokens = page.headingTokens.filter(function (token) { return token !== page.firstGroupToken; });
+            }
+          });
+        }
         if (before.length) groups.insertBefore(spacerFor(before), block);
         groups.insertBefore(page.section, block);
         if (after.length) groups.insertBefore(spacerFor(after), block);
         block.remove();
+        var nextPage = state.active.find(function (value) { return value.section === page.section.nextElementSibling; });
+        if (nextPage && page.lastGroup === nextPage.firstGroupToken) {
+          Array.prototype.slice.call(nextPage.section.querySelectorAll(".photo-timeline__heading")).forEach(function (heading) {
+            if (heading.dataset.group === page.lastGroup) {
+              heading.remove(); nextPage.headingTokens = nextPage.headingTokens.filter(function (token) { return token !== page.lastGroup; });
+            }
+          });
+        }
         state.pages.push(page); state.active.push(page); state.detailCache.push(page); state.anchorCache.push(descriptor);
         trimPages(page);
         var newHeight = page.section.getBoundingClientRect().height; descriptor.height = Math.max(newHeight, 1);
@@ -1143,7 +1162,7 @@
             var nextPage = state.active.find(function (value) { return value.section === page.section.nextElementSibling; });
             if (nextPage && page.lastGroup === nextPage.firstGroupToken) {
               Array.prototype.slice.call(nextPage.section.querySelectorAll(".photo-timeline__heading")).forEach(function (heading) {
-                if (heading.dataset.transferred === "true" && heading.dataset.group === page.lastGroup) {
+                if (heading.dataset.group === page.lastGroup) {
                   heading.remove(); nextPage.headingTokens = nextPage.headingTokens.filter(function (token) { return token !== page.lastGroup; });
                 }
               });
@@ -1169,7 +1188,7 @@
                 state.stalePaused = true; state.hasMore = false; next.hidden = true; retry.hidden = false;
                 state.staleAnchor = anchor; retry.textContent = "重新定位时间轴";
               }
-              if (automatic) { descriptor.restoreFailed = true; local.failed = true; }
+              if (automatic) { descriptor.restoreFailed = true; local.failed = true; coalesceSpacers(); }
               setMessage("恢复照片失败：" + error.message, true);
             }
             return null;

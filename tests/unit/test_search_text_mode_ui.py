@@ -185,7 +185,7 @@ function assertLiteral(request){
   ordinary.get("search-form").fire("submit");await flush();
   assert.match(ordinary.get("result-grid").textContent,/第 33 名/,
     "ordinary semantic results retain the overall ranking");
-  assert.match(ordinary.get("result-grid").textContent,/匹配位置：图片文字/);
+  assert.doesNotMatch(ordinary.get("result-grid").textContent,/匹配位置/);
   assert.doesNotMatch(ordinary.get("result-grid").textContent,/语义就绪|通道名次|向量通道名次/);
   assert.doesNotMatch(ordinary.get("result-grid").textContent,/查看详情/,
     "result cards no longer render a separate detail button");
@@ -476,7 +476,7 @@ function assertLiteral(request){
   assert.match(h.get("result-notices").textContent,/本次按文字找/);
   assert.doesNotMatch(h.get("result-grid").textContent,/语义就绪/,
     "literal-text results must not imply they need semantic vectors");
-  assert.match(h.get("result-grid").textContent,/匹配位置：文件名、图片文字/);
+  assert.doesNotMatch(h.get("result-grid").textContent,/匹配位置/);
   assert.doesNotMatch(h.get("result-grid").textContent,/filename_text|ocr_text|通道名次/);
   await h.ui.sendSearch(true);
   assertLiteral(h.searchCalls()[2].body);assert.equal(h.searchCalls()[2].body.cursor,"text-next");

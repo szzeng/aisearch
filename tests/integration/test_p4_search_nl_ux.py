@@ -203,9 +203,20 @@ def test_filter_window_bidirectional_and_scope_bound(tmp_path: Any) -> None:
             before_anchor = await page({"limit": 1, "before_anchor": second.json()["start_cursor"]})
             other_scope = await page({"limit": 1, "cursor": first.json()["end_cursor"]}, {**body, "availability": "present"})
             conflict = await page({"limit": 1, "cursor": first.json()["end_cursor"], "anchor": first.json()["end_cursor"]})
+            time_first = await page({"limit": 1, "order": "capture_desc"})
+            assert time_first.status_code == 200, time_first.text
+            time_second = await page({"limit": 1, "order": "capture_desc", "cursor": time_first.json()["next_cursor"]})
+            assert time_second.status_code == 200, time_second.text
+            time_prior = await page({"limit": 1, "order": "capture_desc", "before_cursor": time_second.json()["start_cursor"]})
+            assert time_prior.status_code == 200, time_prior.text
+            assert time_prior.json()["assets"] == time_first.json()["assets"]
+            wrong_time_scope = await page({"limit": 1, "order": "capture_desc", "cursor": time_first.json()["next_cursor"]}, {**body, "availability": "present"})
+            assert wrong_time_scope.status_code == 409
             with env.catalog.write() as connection:
                 connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
             stale = await page({"limit": 1, "cursor": first.json()["end_cursor"]})
+            time_stale = await page({"limit": 1, "order": "capture_desc", "cursor": time_first.json()["next_cursor"]})
+            assert time_stale.status_code == 409
             return first, second, reverse, anchor, before_anchor, other_scope, conflict, stale
         first, second, reverse, anchor, before_anchor, other_scope, conflict, stale = env.scenario(scenario)
         assert reverse.status_code == anchor.status_code == before_anchor.status_code == 200

@@ -2,8 +2,102 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from photo_search.search.retrieval import SearchScope
 from photo_search.search.sessions import SessionEntry
+
+
+def test_time_window_preserves_video_projection_and_original_rank(api_env):
+    api_env.add_photo("video-projection.jpg", size=(24, 16))
+    source = api_env.register_source()
+    api_env.scan(source["source_id"])
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT asset_id,sha256 FROM assets")
+    asset_id = int(row["asset_id"])
+    with catalog.write() as conn:
+        conn.execute(
+            "INSERT INTO asset_video_metadata(asset_id,input_revision,probe_status,duration_ms,"
+            "capture_time_sort,time_source,time_confidence,timezone_offset,geo_status,datum_status,"
+            "raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) "
+            "VALUES(?,?,'READY',12500,63850161600000,'VIDEO_CONTAINER','HIGH',0,'ABSENT','ABSENT',?,'g',1,1500,'test',1)",
+            (asset_id, row["sha256"], "0" * 64),
+        )
+        revision = int(conn.execute("SELECT revision FROM catalog_filter_revision WHERE revision_id=1").fetchone()[0])
+        suggestion = int(conn.execute("SELECT revision FROM place_suggestion_revision WHERE revision_id=1").fetchone()[0])
+    session = api_env.context.search_sessions.create(
+        query_hash="video-time", entries=[SessionEntry(asset_id, score=0.8, matched_by={"vector": 1},
+                  hit_reason="SEMANTIC", matched_text=("filename",), semantic_ready=True)],
+        profile_id=None, image_generation_id=None, space_id=None, dimension=None,
+        catalog_filter_revision=revision, suggestion_revision=suggestion, fusion_config={},
+        query={"text": "test"}, filters={"availability": "present"}, channels={}, pending_semantic=None,
+        search_projection={}, state="OK", extra={"search_scope": SearchScope.build(availability="present"),
+                                                    "requested_profile_id": None})
+    async def scenario(client):
+        await api_env.authenticate(client)
+        rank = await client.get(f"/api/v1/search/sessions/{session.session_id}/rank-window", params={"include_locations": "true"})
+        time = await client.get(f"/api/v1/search/sessions/{session.session_id}/time", params={"windowed": "true", "include_locations": "true"})
+        assert rank.status_code == time.status_code == 200
+        ranked, timed = rank.json()["assets"][0], time.json()["assets"][0]
+        for key in ("asset_id", "rank", "score", "matched_by", "hit_reason", "matched_text",
+                    "media_type", "duration_ms", "match_time_ms"):
+            assert timed[key] == ranked[key]
+        assert timed["semantic_rank"] == 1
+        assert (timed["media_type"], timed["duration_ms"], timed["match_time_ms"]) == ("video", 12500, 1500)
+        assert timed["capture_time"]["time_source"] == "VIDEO_CONTAINER"
+        assert timed["display_time"]["source"] == "capture"
+        assert timed["current_location"]["relative_path"] == "video-projection.jpg"
+        assert timed["display_time"] == ranked["display_time"]
+    api_env.scenario(scenario)
+
+
+def test_filter_search_card_time_and_path_use_batched_database_facts(api_env):
+    for index in range(3):
+        api_env.add_photo(f"folder/item-{index}.jpg", color=(index * 60, 10, 20))
+    source = api_env.register_source()
+    api_env.scan(source["source_id"])
+    catalog = api_env.service.catalog
+    rows = catalog.read_all("SELECT l.asset_id,l.location_id,l.relative_path FROM file_locations l ORDER BY l.relative_path")
+    with catalog.write() as conn:
+        conn.execute("INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) "
+                     "VALUES (?,63850161600000,'EXIF_ORIGINAL','HIGH')", (rows[0]["asset_id"],))
+        conn.execute("INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) "
+                     "VALUES (?,NULL,'FILE_MTIME','LOW')", (rows[1]["asset_id"],))
+        conn.execute("INSERT OR REPLACE INTO file_location_creation_times(location_id,created_ns) VALUES (?,?)",
+                     (rows[1]["location_id"], 1700000000000000000))
+        copy = conn.execute(
+            "INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) "
+            "VALUES(?,?,?,?,1,1,'PRESENT')",
+            (source["source_id"], "copy/item-1.jpg", "copy/item-1.jpg", rows[1]["asset_id"]),
+        ).lastrowid
+        conn.execute("INSERT INTO file_location_creation_times(location_id,created_ns) VALUES (?,?)",
+                     (copy, 1600000000000000000))
+        conn.execute("DELETE FROM file_location_creation_times WHERE location_id=?", (rows[2]["location_id"],))
+    from photo_search.api.queries import search_card_metadata
+    statements: list[str] = []
+    catalog.connection.set_trace_callback(statements.append)
+    try:
+        search_card_metadata(catalog, [int(row["asset_id"]) for row in rows])
+    finally:
+        catalog.connection.set_trace_callback(None)
+    assert sum("FROM file_locations AS l" in sql for sql in statements) == 1
+    assert sum("FROM asset_media_time_facts" in sql for sql in statements) == 1
+    assert sum("FROM file_location_creation_times" in sql for sql in statements) == 1
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        body = {"request_id":"display-metadata", "original_query":"", "page_size":10}
+        for order in ("asset_id", "capture_desc"):
+            response = await client.post("/api/v1/search/filter-window", params={"order":order},
+                                         headers=api_env.post_headers(csrf), json=body)
+            assert response.status_code == 200, response.text
+            hits = {int(hit["asset_id"]): hit for hit in response.json()["assets"]}
+            assert hits[rows[0]["asset_id"]]["display_time"]["source"] == "capture"
+            fallback = hits[rows[1]["asset_id"]]
+            assert fallback["display_time"] == {"source":"creation", "value":datetime.fromtimestamp(1700000000).isoformat(timespec="seconds")}
+            assert fallback["current_location"]["relative_path"].replace("\\", "/") == "folder/item-1.jpg"
+            assert fallback["location_count"] == 2
+            assert hits[rows[2]["asset_id"]]["display_time"] == {"source":"unknown", "value":None}
+    api_env.scenario(scenario)
 
 
 def test_semantic_time_browse_sorts_only_frozen_candidates_and_rejects_stale_revision(api_env) -> None:

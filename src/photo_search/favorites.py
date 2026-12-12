@@ -287,6 +287,9 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
                 f"WHERE v.asset_id IN ({marks})", ids
             )}
         assets = []
+        from photo_search.taken_time import read as time_read
+        time_views = time_read.asset_views(connection, ids)
+        time_pending = not time_read.rules_version_matches(connection)
         for row in page:
             item = summarize_asset(
                 cache,
@@ -299,6 +302,8 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
             )
             item.update(summarize_registered_locations(locations.get(int(row["asset_id"]), [])))
             item["favorited_at_ms"] = int(row["added_at_ms"])
+            item["taken_time"] = time_views.get(int(row["asset_id"]))
+            item["time_pending"] = time_pending
             assets.append(item)
         first = page[0] if page else None
         last = page[-1] if page else None

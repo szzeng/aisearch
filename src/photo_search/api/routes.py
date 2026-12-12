@@ -1660,11 +1660,15 @@ def _photo_smart_summaries(service: Any, asset_ids: list[int]) -> list[dict[str,
         f"SELECT asset_id,sha256,byte_size,created_at FROM assets WHERE asset_id IN ({marks})", tuple(asset_ids))
     by_id = {int(row["asset_id"]): row for row in rows}
     locations = locations_by_asset(service.catalog, asset_ids)
+    time_views = taken_time_read.asset_views(service.catalog.connection, asset_ids)
+    time_pending = not taken_time_read.rules_version_matches(service.catalog.connection)
     result = [summarize_asset(service.media_cache(), asset_id=asset_id, sha256=str(by_id[asset_id]["sha256"]),
         byte_size=int(by_id[asset_id]["byte_size"]), created_at=int(by_id[asset_id]["created_at"]),
         locations=locations.get(asset_id, [])) for asset_id in asset_ids if asset_id in by_id]
     for asset in result:
         asset.update(summarize_registered_locations(locations.get(int(asset["asset_id"]), [])))
+        asset["taken_time"] = time_views.get(int(asset["asset_id"]))
+        asset["time_pending"] = time_pending
     return result
 
 
@@ -1974,6 +1978,11 @@ async def list_assets(
     limit: int | None = None,
     cursor: str | None = None,
     include_locations: bool = False,
+    include_taken_time: bool = False,
+    windowed: bool = False,
+    before_cursor: str | None = Query(default=None, max_length=2048),
+    anchor: str | None = Query(default=None, max_length=2048),
+    before_anchor: str | None = Query(default=None, max_length=2048),
 ) -> dict[str, Any]:
     service = service_of(request)
     parameters = dict(
@@ -1993,6 +2002,8 @@ async def list_assets(
         media_type=media_type, video_codec=video_codec, duration_min_ms=duration_min_ms,
         duration_max_ms=duration_max_ms, resolution=resolution,
         include_locations=include_locations,
+        include_taken_time=include_taken_time,
+        windowed=windowed, before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
     )
     projection = None
     if text is not None:
@@ -3000,8 +3011,8 @@ async def undo_place_operation(
 # ------------------------------------------------------------------------------ search
 
 def _search_page_locations(catalog: Any, result: dict[str, Any]) -> dict[str, Any]:
-    """Attach a bounded location projection only to an already-qualified search page."""
-    from photo_search.api.queries import location_summaries_by_asset
+    """Attach bounded database-backed card facts to an already-qualified search page."""
+    from photo_search.api.queries import search_card_metadata
 
     hits = result.get("hits")
     if not hits:
@@ -3013,9 +3024,21 @@ def _search_page_locations(catalog: Any, result: dict[str, Any]) -> dict[str, An
     with catalog.read_snapshot() as connection:
         if place_revision.read_filter_revision(connection) != int(expected_revision):
             raise ApiError(CATALOG_FILTER_REVISION_STALE, "图库已变化，请重新搜索", status=409)
-        locations = location_summaries_by_asset(catalog, ids)
-        page_hits = [{**hit, **locations[int(hit["asset_id"])]} for hit in hits]
+        metadata = search_card_metadata(catalog, ids)
+        page_hits = [{**hit, **metadata[int(hit["asset_id"])]} for hit in hits]
     return {**result, "hits": page_hits}
+
+
+def _search_page_capture_times(catalog: Any, result: dict[str, Any]) -> dict[str, Any]:
+    hits = result.get("hits") or []
+    with catalog.read_snapshot() as conn:
+        if place_revision.read_filter_revision(conn) != int(result["catalog_filter_revision"]):
+            raise ApiError(CATALOG_FILTER_REVISION_STALE, "图库已变化，请重新搜索", status=409)
+        rules = taken_time_read.rules_version(conn)
+        pending = not taken_time_read.rules_version_matches(conn)
+    return {**result, "taken_time_rules_version": rules,
+            "hits": [{**hit, "semantic_rank": hit["rank"], "time_pending": pending}
+                     for hit in hits]}
 
 @router.get(
     "/persons",
@@ -4053,11 +4076,32 @@ async def search_session_time_page(
     context = context_of(request)
     service = context.service()
     return await run_catalog_read(
-        service.catalog, _search_session_time_worker, session_id,
-        sessions=context.search_sessions, data_root=service.data_root, limit=limit, cursor=cursor,
+        service.catalog, _search_session_time_validated_worker, session_id,
+        context=context, limit=limit, cursor=cursor,
         include_locations=include_locations, time_boundary=(before_cursor, anchor, before_anchor),
         time_windowed=windowed,
     )
+
+
+def _validate_asset_session_query(catalog: Any, session_id: str, context: ApiContext) -> bool:
+    session = context.search_sessions.get(session_id)
+    asset_query_id = None if session is None else session.extra.get("asset_query_id")
+    if asset_query_id is None:
+        return False
+    top_k, page_size = session.extra.get("asset_query_top_k"), session.extra.get("asset_query_page_size")
+    if not isinstance(top_k, int) or not isinstance(page_size, int):
+        raise ApiError(INVALID_CURSOR, "查询照片的旧会话需要重新搜索", status=409)
+    _search_by_asset_worker(catalog, {"request_id": "window-validation", "asset_id": asset_query_id,
+        "top_k": top_k, "page_size": page_size, "search_session_id": session_id},
+        context=context, validate_only=True)
+    return True
+
+
+def _search_session_time_validated_worker(catalog: Any, session_id: str, *, context: ApiContext,
+                                          **parameters: Any) -> dict[str, Any]:
+    validated = _validate_asset_session_query(catalog, session_id, context)
+    return _search_session_time_worker(catalog, session_id, sessions=context.search_sessions,
+        data_root=context.service().data_root, asset_query_validated=validated, **parameters)
 
 
 @router.get("/search/sessions/{session_id}/rank-window")
@@ -4079,18 +4123,10 @@ def _search_session_rank_worker(
     catalog: Any, session_id: str, *, context: ApiContext, limit: int, include_locations: bool,
     rank_window: tuple[str | None, str | None, str | None, str | None],
 ) -> dict[str, Any]:
-    session = context.search_sessions.get(session_id)
-    asset_query_id = None if session is None else session.extra.get("asset_query_id")
-    if asset_query_id is not None:
-        top_k, page_size = session.extra.get("asset_query_top_k"), session.extra.get("asset_query_page_size")
-        if not isinstance(top_k, int) or not isinstance(page_size, int):
-            raise ApiError(INVALID_CURSOR, "查询照片的旧会话需要重新搜索", status=409)
-        _search_by_asset_worker(catalog, {"request_id": "rank-window-validation",
-            "asset_id": asset_query_id, "top_k": top_k, "page_size": page_size,
-            "search_session_id": session_id}, context=context, validate_only=True)
+    validated = _validate_asset_session_query(catalog, session_id, context)
     return _search_session_time_worker(catalog, session_id, sessions=context.search_sessions,
         data_root=context.service().data_root, limit=limit, cursor=None,
-        include_locations=include_locations, rank_window=rank_window, asset_query_validated=asset_query_id is not None)
+        include_locations=include_locations, rank_window=rank_window, asset_query_validated=validated)
 
 
 def _search_session_time_worker(
@@ -4119,9 +4155,9 @@ def _search_session_time_worker(
                          "favorites_revision": int(favorites_revision),
                          "current_favorites_revision": current_revision},
             )
-    if not session.entries or (
-        session.query is None
-        and (rank_window is None or (session.extra.get("asset_query_id") is not None and not asset_query_validated))
+    image_candidate = bool((session.channels.get("vector") or {}).get("engaged"))
+    if not session.entries or (session.extra.get("asset_query_id") is not None and not asset_query_validated) or (
+        session.query is None and rank_window is None and not image_candidate
     ):
         raise CatalogError(
             INVALID_CURSOR,
@@ -4282,9 +4318,9 @@ def _search_session_time_worker(
             if len(assets) != size:
                 raise ApiError(CATALOG_FILTER_REVISION_STALE, "搜索结果范围已变化，请重新搜索", status=409)
             if include_locations:
-                from photo_search.api.queries import location_summaries_by_asset
-                locations = location_summaries_by_asset(catalog, [int(item["asset_id"]) for item in assets])
-                assets = [{**item, **locations[int(item["asset_id"])]} for item in assets]
+                from photo_search.api.queries import search_card_metadata
+                metadata = search_card_metadata(catalog, [int(item["asset_id"]) for item in assets])
+                assets = [{**item, **metadata[int(item["asset_id"])]} for item in assets]
             end = start + size
             def encode(index: int) -> str:
                 return sessions.encode_cursor(session.session_id, index)
@@ -4324,7 +4360,7 @@ def _search_session_time_worker(
         metadata = {
             int(row[0]): (str(row[1]), None if row[2] is None else int(row[2]))
             for row in conn.execute(
-                f"SELECT asset_id,time_source,taken_at_sort FROM asset_metadata WHERE asset_id IN ({placeholders})",
+                f"SELECT asset_id,time_source,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN ({placeholders})",
                 ids,
             ).fetchall()
         }
@@ -4335,13 +4371,13 @@ def _search_session_time_worker(
                 0
                 if trusted
                 and metadata.get(pair[1].asset_id, ("", None))[0]
-                in {"EXIF_ORIGINAL", "EXIF_DIGITIZED"}
+                in {"EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER"}
                 and metadata.get(pair[1].asset_id, ("", None))[1] is not None
                 else 1,
                 -int(metadata[pair[1].asset_id][1])
                 if trusted
                 and pair[1].asset_id in metadata
-                and metadata[pair[1].asset_id][0] in {"EXIF_ORIGINAL", "EXIF_DIGITIZED"}
+                and metadata[pair[1].asset_id][0] in {"EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER"}
                 and metadata[pair[1].asset_id][1] is not None
                 else 0,
                 -int(pair[1].asset_id),
@@ -4362,31 +4398,23 @@ def _search_session_time_worker(
                 f"SELECT a.asset_id FROM assets AS a WHERE ({where}) AND a.asset_id IN ({page_placeholders})",
                 [*scope_parameters, *page_ids],
             ).fetchall()}
-        assets = []
-        for relevance_rank, entry in page:
-            if entry.asset_id not in qualified_ids:
-                continue
-            assets.append(
-                {
-                    "asset_id": int(entry.asset_id),
-                    "semantic_rank": int(relevance_rank),
-                    "score": entry.score,
-                    "matched_by": dict(entry.matched_by),
-                    "hit_reason": entry.hit_reason,
-                    "matched_text": list(entry.matched_text),
-                    "semantic_ready": bool(entry.semantic_ready),
-                    "capture_time": taken_time_read.asset_view(conn, entry.asset_id),
-                    "thumbnail": f"/api/v1/assets/{int(entry.asset_id)}/thumbnail",
-                    "detail": f"/#/asset/{int(entry.asset_id)}",
-                }
-            )
+        from photo_search.search.service import _render_frozen_hits
+        hits = _render_frozen_hits(catalog, [(rank, entry) for rank, entry in page if entry.asset_id in qualified_ids])
+        if include_locations:
+            from photo_search.api.queries import search_card_metadata
+            metadata = search_card_metadata(catalog, [int(hit.asset_id) for hit in hits])
+            time_views = {asset_id: item["capture_time"] for asset_id, item in metadata.items()}
+        else:
+            metadata = {}
+            time_views = taken_time_read.asset_views(conn, [int(hit.asset_id) for hit in hits])
+        assets = [{**hit.to_envelope(), "semantic_rank": int(hit.rank), "time_pending": not trusted,
+                   "capture_time": time_views.get(int(hit.asset_id)),
+                   "thumbnail": f"/api/v1/assets/{int(hit.asset_id)}/thumbnail",
+                   "detail": f"/#/asset/{int(hit.asset_id)}"} for hit in hits]
         if time_windowed and len(assets) != len(page):
             raise ApiError(CATALOG_FILTER_REVISION_STALE, "搜索结果范围已变化，请重新搜索", status=409)
         if include_locations and assets:
-            from photo_search.api.queries import location_summaries_by_asset
-
-            locations = location_summaries_by_asset(catalog, [int(item["asset_id"]) for item in assets])
-            assets = [{**item, **locations[int(item["asset_id"])]} for item in assets]
+            assets = [{**item, **metadata[int(item["asset_id"])]} for item in assets]
         next_cursor = None
         if has_more:
             next_cursor = base64.urlsafe_b64encode(
@@ -4496,6 +4524,7 @@ async def post_filter_search_window(
     before_cursor: str | None = Query(default=None, max_length=4096),
     anchor: str | None = Query(default=None, max_length=4096),
     before_anchor: str | None = Query(default=None, max_length=4096),
+    order: Literal["asset_id", "capture_desc"] = "asset_id",
 ) -> dict[str, Any]:
     if payload.cursor is not None or payload.search_session_id is not None:
         raise ApiError(INVALID_CURSOR, "窗口请求不能包含旧分页游标", status=409)
@@ -4506,9 +4535,25 @@ async def post_filter_search_window(
         raise ApiError(INVALID_CURSOR, "需要已确认的搜索计划，请重新搜索", status=409)
     context = context_of(request)
     service = context.service()
-    result = await run_catalog_search(service.catalog, _place_aware_search_worker, payload,
-        context=context, data_root=service.data_root, filter_statistics=False,
-        filter_asset_window=(cursor, before_cursor, anchor, before_anchor, limit))
+    if order == "capture_desc":
+        position = photo_smart_collections._cursor_decode(supplied[0] if supplied else None, "fw1", [order])
+        result = await run_catalog_search(service.catalog, _place_aware_search_worker, payload,
+            context=context, data_root=service.data_root, filter_statistics=False,
+            filter_time_window=True,
+            filter_order=order, filter_capture_position=position,
+            filter_capture_reverse=before_cursor is not None or before_anchor is not None,
+            filter_capture_inclusive=anchor is not None or before_anchor is not None, filter_capture_limit=limit)
+        for target, source in (("start_cursor", "smart_capture_start"), ("end_cursor", "smart_capture_end"),
+                               ("next_cursor", "smart_capture_position")):
+            value = result.get(source)
+            result[target] = photo_smart_collections._cursor_encode("fw1", [order], value) if value else None
+        if isinstance(result.get("channels"), dict) and isinstance(result["channels"].get("authoritative"), dict):
+            result["channels"]["authoritative"]["order"] = order
+        result = await run_catalog_read(service.catalog, _search_page_capture_times, result)
+    else:
+        result = await run_catalog_search(service.catalog, _place_aware_search_worker, payload,
+            context=context, data_root=service.data_root, filter_statistics=False,
+            filter_asset_window=(cursor, before_cursor, anchor, before_anchor, limit))
     if not isinstance(result.get("hits"), list) or result.get("query") is not None:
         raise ApiError(INVALID_CURSOR, "搜索条件已变化，请重新搜索", status=409)
     result = await run_catalog_read(service.catalog, _search_page_locations, result)
@@ -4526,6 +4571,7 @@ def _place_aware_search_worker(
     filter_capture_reverse: bool = False,
     filter_capture_inclusive: bool = False,
     filter_capture_limit: int | None = None,
+    filter_time_window: bool = False,
     filter_asset_window: tuple[str | None, str | None, str | None, str | None, int] | None = None,
     ranked_candidate_build: tuple[int, str] | None = None,
     filter_authoritative_all: int | None = None,
@@ -5086,7 +5132,7 @@ def _place_aware_search_worker(
         place_scope=kind is not None and key is not None,
         content_query=envelope.text,
     )
-    if filter_asset_window is not None and execution_path not in {"place_album", "filter_only"}:
+    if (filter_asset_window is not None or filter_time_window) and execution_path not in {"place_album", "filter_only"}:
         raise ApiError(INVALID_CURSOR, "当前搜索不是纯条件结果，请重新搜索", status=409)
     if ranked_candidate_build is not None or filter_authoritative_all is not None:
         # Revalidate the bounded published candidate set against the exact saved,
@@ -5388,7 +5434,7 @@ def _filter_capture_desc_rows(catalog: Any, where: str, parameters: tuple[Any, .
     """Read bounded capture streams and the unknown tail in the requested direction."""
     def known_rows(boundary: list[int] | None, size: int) -> list[Any]:
         known: list[Any] = []
-        for source in ("EXIF_ORIGINAL", "EXIF_DIGITIZED"):
+        for source in ("EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER"):
             clauses = ["m.time_source=?", "m.taken_at_sort IS NOT NULL", f"({where})"]
             values: list[Any] = [source, *parameters]
             if boundary is not None:
@@ -5396,9 +5442,17 @@ def _filter_capture_desc_rows(catalog: Any, where: str, parameters: tuple[Any, .
                 clauses.append(f"(m.taken_at_sort,m.asset_id) {operator} (?,?)")
                 values.extend((int(boundary[1]), int(boundary[2])))
             direction = "ASC" if reverse else "DESC"
+            if source == "VIDEO_CONTAINER":
+                table = ("(SELECT asset_id,input_revision,capture_time_sort AS taken_at_sort,time_source "
+                         "FROM asset_video_metadata WHERE probe_status IN ('READY','UNSUPPORTED')) AS m")
+                clauses.append("m.input_revision=a.sha256")
+            else:
+                table = "asset_metadata AS m INDEXED BY idx_asset_metadata_capture"
+                clauses.append("NOT EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
+                               "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED'))")
             known.extend(catalog.read_all(
-                "SELECT a.asset_id,m.taken_at_sort AS capture_sort FROM asset_metadata AS m "
-                "INDEXED BY idx_asset_metadata_capture CROSS JOIN assets AS a ON a.asset_id=m.asset_id "
+                f"SELECT a.asset_id,m.taken_at_sort AS capture_sort FROM {table} "
+                "CROSS JOIN assets AS a ON a.asset_id=m.asset_id "
                 f"WHERE {' AND '.join(clauses)} "
                 f"ORDER BY m.taken_at_sort {direction},m.asset_id {direction} LIMIT ?",
                 (*values, size),
@@ -5407,8 +5461,10 @@ def _filter_capture_desc_rows(catalog: Any, where: str, parameters: tuple[Any, .
         return known[:size]
 
     def unknown_rows(boundary: list[int] | None, size: int) -> list[Any]:
+        time_source = "CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END"
+        time_sort = "CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END"
         clauses = [f"({where})",
-            "NOT (m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') AND m.taken_at_sort IS NOT NULL)"]
+            f"NOT COALESCE(({time_source}) IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') AND ({time_sort}) IS NOT NULL, 0)"]
         values = list(parameters)
         if boundary is not None:
             operator = (">=" if inclusive else ">") if reverse else ("<=" if inclusive else "<")
@@ -5418,6 +5474,8 @@ def _filter_capture_desc_rows(catalog: Any, where: str, parameters: tuple[Any, .
         return catalog.read_all(
             "SELECT a.asset_id,NULL AS capture_sort FROM assets AS a "
             "LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id "
+            "LEFT JOIN asset_video_metadata AS v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+            "AND v.probe_status IN ('READY','UNSUPPORTED') "
             f"WHERE {' AND '.join(clauses)} ORDER BY a.asset_id {direction} LIMIT ?",
             (*values, size),
         )

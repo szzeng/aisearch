@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import binascii
 import datetime as dt
+import hashlib
 import json
 from os import name as OS_NAME
 from typing import Any
@@ -165,6 +166,23 @@ def clamp_limit(limit: int | None, *, default: int = DEFAULT_PAGE_LIMIT) -> int:
     return min(int(limit), MAX_PAGE_LIMIT)
 
 
+def _window_token(position: str, binding: str, revision: int) -> str:
+    payload = json.dumps(["aw1", binding, revision, position], separators=(",", ":"))
+    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+
+
+def _window_position(token: str, binding: str, revision: int) -> str:
+    try:
+        value = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+        if not isinstance(value, list) or len(value) != 4 or value[0] != "aw1":
+            raise ValueError("invalid token")
+        if value[1] != binding or value[2] != revision or not isinstance(value[3], str):
+            raise ValueError("stale token")
+        return value[3]
+    except (ValueError, TypeError, binascii.Error, UnicodeDecodeError) as error:
+        raise ApiError(INVALID_CURSOR, "照片范围已变化，请重新加载", status=409) from error
+
+
 def locations_by_asset(catalog: Any, asset_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
     """Every location of a bounded set of assets, grouped by asset."""
     if not asset_ids:
@@ -206,6 +224,42 @@ def location_summaries_by_asset(catalog: Any, asset_ids: list[int]) -> dict[int,
     """Project registered locations for a bounded page without probing source files."""
     grouped = locations_by_asset(catalog, asset_ids)
     return {asset_id: summarize_registered_locations(locations) for asset_id, locations in grouped.items()}
+
+
+def search_card_metadata(catalog: Any, asset_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Read bounded search-card facts; creation time belongs to the displayed location."""
+    if not asset_ids:
+        return {}
+    grouped = locations_by_asset(catalog, asset_ids)
+    selected = {asset_id: min(locations, key=lambda item: (item["availability"] != "PRESENT", item["location_id"]))
+                for asset_id, locations in grouped.items() if locations}
+    views = time_read.asset_views(catalog.connection, asset_ids)
+    location_ids = [int(location["location_id"]) for location in selected.values()]
+    created: dict[int, str] = {}
+    if location_ids:
+        marks = ",".join("?" for _ in location_ids)
+        for row in catalog.read_all(
+            f"SELECT location_id,created_ns FROM file_location_creation_times WHERE location_id IN ({marks})",
+            tuple(location_ids),
+        ):
+            try:
+                created[int(row["location_id"])] = dt.datetime.fromtimestamp(
+                    int(row["created_ns"]) / 1_000_000_000).isoformat(timespec="seconds")
+            except (OverflowError, OSError, ValueError):
+                continue
+    result = {}
+    for asset_id in asset_ids:
+        view = views.get(int(asset_id))
+        capture = view and view.get("label") == "capture" and view.get("taken_at")
+        location = selected.get(int(asset_id))
+        creation = created.get(int(location["location_id"])) if location else None
+        result[int(asset_id)] = {
+            **summarize_registered_locations(grouped.get(int(asset_id), [])),
+            "capture_time": view,
+            "display_time": {"source": "capture" if capture else "creation" if creation else "unknown",
+                             "value": capture or creation},
+        }
+    return result
 
 
 def _collection_condition(collection_id: int) -> tuple[str, tuple[int]]:
@@ -411,6 +465,11 @@ def _asset_page(
     person_ids: tuple[int, ...] = (),
     collection_id: int | None = None,
     include_locations: bool = False,
+    include_taken_time: bool = False,
+    windowed: bool = False,
+    before_cursor: str | None = None,
+    anchor: str | None = None,
+    before_anchor: str | None = None,
     capture_reverse: bool = False,
     capture_inclusive: bool = False,
     _prepare_only: bool = False,
@@ -462,7 +521,7 @@ def _asset_page(
             status=422,
             details={"order": str(order)},
         )
-    if (capture_reverse or capture_inclusive) and (order != ORDER_CAPTURE_DESC or not (person_ids or collection_id is not None)):
+    if (capture_reverse or capture_inclusive) and not windowed and (order != ORDER_CAPTURE_DESC or not (person_ids or collection_id is not None)):
         raise ApiError(VALIDATION_ERROR, "reverse capture seek requires a person or collection scope", status=422)
     # ADR-0011 §6.2/§6.3: both bounds are parsed once, up front, so a malformed bound, a
     # timezone suffix or a non-ascending interval is the frozen 422 and nothing is written.
@@ -471,6 +530,26 @@ def _asset_page(
     # for ``capture_desc`` - bound into the cursor, so the echo and the cursor can never
     # disagree about which version answered the page.
     filter_revision = int(revision_module.read_filter_revision(catalog.connection))
+    window_binding = ""
+    window_reverse = False
+    window_inclusive = False
+    if windowed:
+        tokens = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
+        if len(tokens) > 1 or any(not value for value in tokens):
+            raise ApiError(INVALID_CURSOR, "不能同时使用多个游标", status=409)
+        if int(limit) > 50 or person_ids or collection_id is not None:
+            raise ApiError(VALIDATION_ERROR, "窗口范围无效", status=422)
+        binding_values = [source_id, availability, has_thumbnail, order, place_ids,
+                          include_descendants, place_state, suggestion_revision, text,
+                          capture_from, capture_to_exclusive, media_type, video_codec,
+                          duration_min_ms, duration_max_ms, resolution]
+        window_binding = hashlib.sha256(json.dumps(binding_values, ensure_ascii=False,
+                                        separators=(",", ":")).encode()).hexdigest()
+        window_reverse = before_cursor is not None or before_anchor is not None
+        window_inclusive = anchor is not None or before_anchor is not None
+        cursor = _window_position(tokens[0], window_binding, filter_revision) if tokens else None
+    elif any(value is not None for value in (before_cursor, anchor, before_anchor)):
+        raise ApiError(INVALID_CURSOR, "该游标需要窗口模式", status=409)
     capture_sql, capture_parameters = time_read.capture_predicate(
         catalog.connection, capture
     )
@@ -546,6 +625,7 @@ def _asset_page(
     page_limit = int(limit)
     chunk_size = max(ASSET_CHUNK_SIZE, page_limit)
     matched: list[dict[str, Any]] = []
+    matched_positions: list[Any] = []
     examined_last: Any = start
     exhausted = False
     while len(matched) < page_limit:
@@ -564,9 +644,11 @@ def _asset_page(
             capture_parameters=capture_parameters,
             prefer_member_scan=bool(person_ids) or collection_id is not None,
             capture_reverse=capture_reverse, capture_inclusive=capture_inclusive,
+            window_reverse=window_reverse, window_inclusive=window_inclusive,
             media_sql=None if media_sql == "1" else media_sql, media_parameters=media_parameters,
         )
         capture_inclusive = False  # Only the first chunk may include the anchor itself.
+        window_inclusive = False
         if not rows:
             exhausted = True
             break
@@ -595,6 +677,7 @@ def _asset_page(
             if has_thumbnail == "false" and summary["thumbnail_ready"]:
                 continue
             matched.append(summary)
+            matched_positions.append(examined_last)
             if len(matched) >= page_limit:
                 break
         else:
@@ -602,6 +685,13 @@ def _asset_page(
                 exhausted = True
                 break
     has_more = not exhausted
+    if window_reverse:
+        matched.reverse()
+        matched_positions.reverse()
+    if include_taken_time:
+        views = time_read.asset_views(catalog.connection, [int(item["asset_id"]) for item in matched])
+        for item in matched:
+            item["taken_time"] = views.get(int(item["asset_id"]))
     payload: dict[str, Any] = {
         "assets": matched,
         "limit": page_limit,
@@ -625,6 +715,13 @@ def _asset_page(
         # accompanies a page that really carried a time condition.
         **time_contract.capture_echo(capture),
     }
+    if windowed:
+        def token_for(position: Any) -> str:
+            return _window_token(_encode_position(position, order, revision=filter_revision),
+                                 window_binding, filter_revision)
+        payload["start_cursor"] = token_for(matched_positions[0]) if matched_positions else None
+        payload["end_cursor"] = token_for(matched_positions[-1]) if matched_positions else None
+        payload["next_cursor"] = token_for(examined_last) if has_more and not window_reverse else None
     if capture is not None:
         payload["taken_time"] = time_read.state_block(catalog.connection)
     return payload
@@ -672,6 +769,8 @@ def _asset_chunk(
     prefer_member_scan: bool = False,
     capture_reverse: bool = False,
     capture_inclusive: bool = False,
+    window_reverse: bool = False,
+    window_inclusive: bool = False,
     media_sql: str | None = None,
     media_parameters: list[Any] | None = None,
 ) -> list[Any]:
@@ -714,15 +813,17 @@ def _asset_chunk(
     elif order == ORDER_TIME_DESC:
         if after is not None:
             created_at, asset_id = after
-            conditions.append(
-                "(a.created_at < ? OR (a.created_at = ? AND a.asset_id < ?))"
-            )
-            parameters.extend([int(created_at), int(created_at), int(asset_id)])
-        ordering = "a.created_at DESC, a.asset_id DESC"
+            operator = (">=" if window_inclusive else ">") if window_reverse else ("<=" if window_inclusive else "<")
+            conditions.append(f"(a.created_at,a.asset_id) {operator} (?,?)")
+            parameters.extend([int(created_at), int(asset_id)])
+        direction = "ASC" if window_reverse else "DESC"
+        ordering = f"a.created_at {direction}, a.asset_id {direction}"
     else:
-        conditions.append("a.asset_id > ?")
-        parameters.append(0 if after is None else int(after))
-        ordering = "a.asset_id"
+        if after is not None and (not window_reverse or int(after) > 0):
+            operator = ("<=" if window_inclusive else "<") if window_reverse else (">=" if window_inclusive else ">")
+            conditions.append(f"a.asset_id {operator} ?")
+            parameters.append(int(after))
+        ordering = "a.asset_id DESC" if window_reverse else "a.asset_id"
     photo_sql, photo_parameters = media_asset_sql(source_id=source_id)
     conditions.append(photo_sql)
     parameters.extend(photo_parameters)
@@ -749,7 +850,8 @@ def _asset_chunk(
         conditions.append(capture_sql)
         parameters.extend(capture_parameters or [])
     if order == ORDER_CAPTURE_DESC and not prefer_member_scan:
-        return _capture_chunk(catalog, conditions, parameters, after=after, size=size)
+        return _capture_chunk(catalog, conditions, parameters, after=after, size=size,
+                              reverse=window_reverse, inclusive=window_inclusive)
     parameters.append(int(size))
     where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
     return list(
@@ -762,7 +864,8 @@ def _asset_chunk(
 
 
 def _capture_chunk(catalog: Any, conditions: list[str], parameters: list[Any], *,
-                   after: Any, size: int) -> list[Any]:
+                   after: Any, size: int, reverse: bool = False,
+                   inclusive: bool = False) -> list[Any]:
     """Exact c1 ordering with at most three bounded source pages plus a tail.
 
     EXIF_ROOT is ordered too (unlike the timeline's capture-only bucket).
@@ -770,12 +873,33 @@ def _capture_chunk(catalog: Any, conditions: list[str], parameters: list[Any], *
     """
     selection = "a.asset_id,a.sha256,a.byte_size,a.created_at,m.taken_at_sort AS capture_sort"
     candidates: list[Any] = []
-    if after is None or int(after[0]) == 1:
+    # Reverse order visits the unknown tail before the known-time buckets.
+    def tail(limit: int) -> list[Any]:
+        sort_value = "CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END"
+        pieces = [*conditions, f"({sort_value}) IS NULL"]
+        values = list(parameters)
+        if after is not None and int(after[0]) == 0:
+            op = (">=" if inclusive else ">") if reverse else ("<=" if inclusive else "<")
+            pieces.append(f"a.asset_id {op} ?")
+            values.append(int(after[2]))
+        return list(catalog.read_all(
+            f"SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,({sort_value}) AS capture_sort FROM assets AS a "
+            "LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id "
+            "LEFT JOIN asset_video_metadata AS v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+            "AND v.probe_status IN ('READY','UNSUPPORTED') "
+            f"WHERE {' AND '.join(f'({p})' for p in pieces)} "
+            f"ORDER BY a.asset_id {'ASC' if reverse else 'DESC'} LIMIT ?", (*values, limit),
+        ))
+    if reverse and (after is None or int(after[0]) == 0):
+        candidates.extend(tail(size))
+    if (not reverse and (after is None or int(after[0]) == 1)) or (reverse and len(candidates) < size):
+        known_rows: list[Any] = []
         for source in ("EXIF_ORIGINAL", "EXIF_DIGITIZED", "EXIF_ROOT", "VIDEO_CONTAINER"):
             pieces = [*conditions, "m.time_source=?", "m.taken_at_sort IS NOT NULL"]
             values = [*parameters, source]
-            if after is not None:
-                pieces.append("(m.taken_at_sort,m.asset_id) < (?,?)")
+            if after is not None and int(after[0]) == 1:
+                op = (">=" if inclusive else ">") if reverse else ("<=" if inclusive else "<")
+                pieces.append(f"(m.taken_at_sort,m.asset_id) {op} (?,?)")
                 values.extend((int(after[1]), int(after[2])))
             table = "asset_metadata AS m INDEXED BY idx_asset_metadata_capture"
             if source == "VIDEO_CONTAINER":
@@ -785,31 +909,18 @@ def _capture_chunk(catalog: Any, conditions: list[str], parameters: list[Any], *
             else:
                 pieces.append("NOT EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
                               "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED'))")
-            candidates.extend(catalog.read_all(
+            known_rows.extend(catalog.read_all(
                 f"SELECT {selection} FROM {table} "
                 "CROSS JOIN assets AS a ON a.asset_id=m.asset_id "
                 f"WHERE {' AND '.join(f'({p})' for p in pieces)} "
-                "ORDER BY m.taken_at_sort DESC,m.asset_id DESC LIMIT ?",
+                f"ORDER BY m.taken_at_sort {'ASC' if reverse else 'DESC'},m.asset_id {'ASC' if reverse else 'DESC'} LIMIT ?",
                 (*values, int(size)),
             ))
-        candidates.sort(key=lambda row: (row["capture_sort"], row["asset_id"]), reverse=True)
-        candidates = candidates[:size]
+        known_rows.sort(key=lambda row: (row["capture_sort"], row["asset_id"]), reverse=not reverse)
+        candidates.extend(known_rows[:size - len(candidates)])
     remaining = size - len(candidates)
-    if remaining:
-        sort_value = "CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END"
-        pieces = [*conditions, f"({sort_value}) IS NULL"]
-        values = list(parameters)
-        if after is not None and int(after[0]) == 0:
-            pieces.append("a.asset_id < ?")
-            values.append(int(after[2]))
-        candidates.extend(catalog.read_all(
-            f"SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,({sort_value}) AS capture_sort FROM assets AS a "
-            "LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id "
-            "LEFT JOIN asset_video_metadata AS v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
-            "AND v.probe_status IN ('READY','UNSUPPORTED') "
-            f"WHERE {' AND '.join(f'({p})' for p in pieces)} "
-            "ORDER BY a.asset_id DESC LIMIT ?", (*values, remaining),
-        ))
+    if remaining and not reverse:
+        candidates.extend(tail(remaining))
     return candidates
 
 

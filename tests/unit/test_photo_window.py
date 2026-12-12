@@ -13,6 +13,15 @@ def test_bounded_window_and_viewer_neighbor_recovery() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_search_time_return_validates_filter_and_image_snapshots() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    result = subprocess.run([node, "tests/unit/search_snapshot_return_probe.js"],
+                            cwd=Path(__file__).resolve().parents[2], capture_output=True,
+                            text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
 def test_thumbnail_time_displays_seconds_without_offset() -> None:
     node = shutil.which("node")
     assert node is not None
@@ -24,11 +33,65 @@ for(const input of ["2026-12-08T07:12:57.123+00:00", "2026-12-08T07:12:57.123+08
  assert.equal(window.AIPhotoTime.format(input,true),"2026-12-08 07:12:57");
 const source=fs.readFileSync("src/photo_search/web/app.js","utf8");
 context.TIME_SOURCE_TEXT={EXIF_ORIGINAL:"原始时间"};
-vm.runInContext(source.slice(source.indexOf("  function captureLine(view)"),source.indexOf("  function paintCaptureTime(")),context);
+vm.runInContext(source.slice(source.indexOf("  function captureLine(view)"),source.indexOf("  function buildTile(")),context);
 const result=context.captureLine({label:"capture",taken_at:"2026-12-08T07:12:57.123+00:00",timezone_offset_minutes:0,time_source:"EXIF_ORIGINAL",time_confidence:"HIGH"});
 assert.match(result,/2026-12-08 07:12:57/);assert.doesNotMatch(result,/\+00:00|\.123/);
 '''
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_person_search_time_window_uses_frozen_session() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    script = r'''
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const source=fs.readFileSync("src/photo_search/web/persons-albums.js","utf8"), calls=[];
+const elements={};const $=id=>elements[id]||(elements[id]={hidden:false,textContent:"",classList:{remove(){}}});
+const state={albumViewSeq:2,photoSeq:3,person:{person_id:7},searching:true,searchSession:null,writing:false};
+const body={search_session_id:"frozen",catalog_filter_revision:4,taken_time_rules_version:2,
+ assets:[{asset_id:9,semantic_rank:2,capture_time:{label:"capture",taken_at:"2024-01-01"}}],has_more:false};
+const window={PhotoWindow:{captureDateGroup(){},create(options){return {reset:async()=>{let page=await options.fetchPage({limit:50});
+ assert(options.validate(page));let card=options.renderAsset(page.assets[0]);assert.equal(card.item.taken_time.taken_at,"2024-01-01");
+ options.onUpdate(page);return true;},tiles:()=>[],schedule(){}}}}};
+const ctx={state,window,$,Number,String,Object,Promise,Error,params:obj=>"?"+new URLSearchParams(obj),
+ api:async url=>{calls.push(url);return body},buildPersonPhotoCard:item=>({dataset:{assetId:item.asset_id},item}),
+ syncDirectoryPagers(){},updatePreviewNavigation(){},emptySearchNote(){return "empty"},errorText:e=>String(e)};
+vm.createContext(ctx);vm.runInContext(source.slice(source.indexOf("  function loadPersonSearchWindow("),source.indexOf("  async function loadPhotos(")),ctx);
+(async()=>{await ctx.loadPersonSearchWindow({search_session_id:"frozen",catalog_filter_revision:4},3,7,"time",null);
+ assert.equal(calls.length,1);assert.match(calls[0],/\/search\/sessions\/frozen\/time\?/);assert.match(calls[0],/windowed=true/);
+ assert.equal(elements["search-time"].textContent,"返回相关度排序");})().catch(e=>{console.error(e);process.exitCode=1});
+'''
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_search_card_shows_time_and_path_without_frame_caption() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    script = r'''
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+function element(tag,cls,text){return {tag,className:cls,textContent:text||"",children:[],dataset:{},
+ appendChild(x){this.children.push(x)},setAttribute(){},addEventListener(){}}}
+const window={AIPhotoTime:{format:value=>value},PhotoTimeline:{locationLabel:hit=>hit.current_location.relative_path}};
+const ctx={element,window,observeThumbnail(){},openSearchPreview(){},number:x=>String(x),HIT_REASON_TEXT:{},perfDiag:{active:null}};
+const source=fs.readFileSync("src/photo_search/web/search.js","utf8");vm.createContext(ctx);
+vm.runInContext(source.slice(source.indexOf("  function buildHit(hit)"),source.indexOf("  function invalidateSearchPreview()")),ctx);
+for(const [display,label] of [[{source:"capture",value:"2024-01-01"},"拍摄时间：2024-01-01"],
+ [{source:"creation",value:"2023-02-01"},"文件创建时间：2023-02-01"],[{source:"unknown",value:null},"时间未知"]]){
+ const card=ctx.buildHit({asset_id:1,rank:1,hit_reason:"X",display_time:display,match_time_ms:1000,matched_text:["ocr_text"],
+ current_location:{relative_path:"照片/样本.jpg"}});
+ const caption=card.children.at(-1), text=caption.children.map(x=>x.textContent).join("|");
+ assert(text.includes(label));assert(text.includes("照片/样本.jpg"));assert(!text.includes("代表帧位置"));assert(!text.includes("匹配位置"));
+}
+const filter=ctx.buildHit({asset_id:2,rank:1,hit_reason:"FILTER_ONLY",display_time:{source:"unknown"}});
+assert.equal(filter.children.at(-1).children[0].children.some(x=>x.className==="rank"),false,"filter-only cards do not invent a rank");
+const ranked=ctx.buildHit({asset_id:3,rank:42,hit_reason:"TEXT",display_time:{source:"unknown"}});
+assert.equal(ranked.children.at(-1).children[0].children[0].textContent,"第 42 名","ranked search still displays its original rank");
+'''
+    result = subprocess.run([node, "-",], input=script, cwd=Path(__file__).resolve().parents[2],
                             capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr
 
@@ -354,6 +417,9 @@ const source=fs.readFileSync("src/photo_search/web/search.js","utf8");vm.createC
 vm.runInContext(source.slice(source.indexOf("  function snapshotStorageKey("),source.indexOf("  function restoreSearchSnapshot(")),ctx);
 assert.equal(ctx.saveSearchSnapshot(),true);assert.equal(stored.timeBrowsePrevious.cursor,"next");
 assert.equal("rankWindow" in stored.timeBrowsePrevious,false);assert.equal("rankNodes" in stored.timeBrowsePrevious,false);
+state.search.mode="image";state.search.imageFile=circular;
+assert.equal(ctx.saveSearchSnapshot(),true);assert.equal(stored.mode,"image");
+assert.equal("imageFile" in stored,false,"uploaded bytes are not stored in the snapshot");
 '''
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
                             capture_output=True, text=True, encoding="utf-8", timeout=10)
@@ -541,7 +607,12 @@ vm.runInContext(source.slice(source.indexOf("  function validateSavedRankWindow(
  await ctx.validateSavedRankWindow(saved);assert(calls.at(-1).path.includes("/search/filter-window?"));assert.equal(calls.at(-1).opts.method,"POST");
  saved.search_session_id="session";saved.timeBrowseActive=true;saved.timeBrowseRulesVersion=5;
  saved.timeWindowState={entries:[page]};saved.timeBrowsePrevious={rankWindowState:{entries:[{...page}]}};calls=[];
- await ctx.validateSavedRankWindow(saved);assert.equal(calls.length,2);assert(calls.some(call=>call.path.includes("/time?")));assert(calls.some(call=>call.path.includes("/rank-window?")));})().catch(e=>{console.error(e);process.exitCode=1});
+ await ctx.validateSavedRankWindow(saved);assert.equal(calls.length,2);assert(calls.some(call=>call.path.includes("/time?")));assert(calls.some(call=>call.path.includes("/rank-window?")));
+ saved.search_session_id="filter-only";saved.lastRequestBody={original_query:""};calls=[];
+ await ctx.validateSavedRankWindow(saved);assert.equal(calls.length,2);
+ assert(calls.some(call=>call.path.includes("order=capture_desc") && call.opts.method==="POST"));
+ assert(calls.some(call=>!call.path.includes("order=capture_desc") && call.opts.method==="POST"));
+})().catch(e=>{console.error(e);process.exitCode=1});
 '''
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
                             capture_output=True, text=True, encoding="utf-8", timeout=10)

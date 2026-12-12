@@ -675,9 +675,18 @@ def test_uploaded_image_rank_window_preserves_frozen_results(image_env: SearchEn
         first_window = await client.get(url, params={"limit": 1})
         next_window = await client.get(url, params={"limit": 1, "cursor": first_window.json()["next_cursor"]})
         reverse = await client.get(url, params={"limit": 1, "before_cursor": next_window.json()["start_cursor"]})
+        time_url = url.replace("rank-window", "time")
+        time_first = await client.get(time_url, params={"limit": 1, "windowed": "true"})
+        assert time_first.status_code == 200, time_first.text
+        time_second = await client.get(time_url, params={"limit": 1, "windowed": "true", "cursor": time_first.json()["next_cursor"]})
+        assert time_second.status_code == 200, time_second.text
+        assert {time_first.json()["assets"][0]["asset_id"], time_second.json()["assets"][0]["asset_id"]}.issubset(
+            {item.asset_id for item in image_env.context.search_sessions.get(body["search_session_id"]).entries})
         with image_env.catalog.write() as conn:
             conn.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
         stale = await client.get(url, params={"limit": 1, "cursor": first_window.json()["next_cursor"]})
+        stale_time = await client.get(time_url, params={"limit": 1, "windowed": "true"})
+        assert stale_time.status_code == 409
         return first, first_window, next_window, reverse, stale
 
     first, first_window, next_window, reverse, stale = image_env.scenario(scenario)

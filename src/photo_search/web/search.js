@@ -39,10 +39,6 @@
     "TEXT+SEMANTIC": "文本 + 图文向量命中",
     FILTER_ONLY: "按筛选条件匹配（本次没有搜索词，不按相关性排序）",
   };
-  var TEXT_FIELD_LABELS = {
-    filename_text: "文件名", place_text: "地点名称", ocr_text: "图片文字",
-    user_text: "备注", tag_text: "标签", caption_text: "图片描述",
-  };
   var PROJECTION_STATE_TEXT = { SYNCED: "已同步", LAGGING: "仍在追赶" };
   //: P4-00B: the honest reading of the capture-time block (ADR-0011 §8.1). A capture search
   //: that returns nothing must say *why*: "the extraction has not run yet" is a different
@@ -1447,6 +1443,8 @@
   }
 
   function candidateTimeLabel() {
+    if (state.search.mode === "image" || state.search.mode === "asset_image") return "按时间查看相似照片";
+    if (state.search.statusFilterOnly) return "按时间查看条件结果";
     return state.search.lastBody && state.search.lastBody.retrieval_mode === "text"
       ? "按时间查看文字结果" : "按时间查看当前语义候选";
   }
@@ -1843,7 +1841,7 @@
           return validateSavedRankWindow({search_session_id:sessionId, lastBody:state.search.lastBody,
             lastRequestBody:state.search.lastRequestBody, rankWindowState:previous.rankWindowState}, currentReturn).then(function () {
               if (!currentReturn()) return;
-              var restored = mountRankWindow(false, previous.rankWindowState);
+              var restored = mountRankWindow(Boolean(state.search.statusFilterOnly), previous.rankWindowState);
               if (!restored) throw {code:"SNAPSHOT_UNVERIFIABLE"};
               state.search.count = previous.count; state.search.cursor = previous.cursor;
               els.loadMore.hidden = true;
@@ -1874,7 +1872,7 @@
       if (state.search.rankWindow) state.search.rankWindow.schedule();
       return;
     }
-    if (!state.search.sessionId || !state.search.confirmedSearch || !state.search.confirmedSearch.query) return;
+    if (!state.search.sessionId || !state.search.confirmedSearch) return;
     browse.previous = { hits: state.search.hits.slice(), cursor: state.search.cursor,
       count: state.search.count, total: state.search.total, windowOffset: state.search.windowOffset,
       recycledCount: state.search.recycledCount,
@@ -1912,7 +1910,7 @@
     if (state.search.pager) state.search.pager.reset();
     clear(els.resultGrid);
     invalidateSearchPreview();
-    els.candidateTimeToggle.textContent = "返回相关度排序";
+    els.candidateTimeToggle.textContent = state.search.mode === "image" || state.search.mode === "asset_image" ? "返回相似度排序" : "返回相关度排序";
     renderSearchStatus();
     loadCandidateTimeBrowse(false);
   }
@@ -1974,12 +1972,18 @@
     var browse = state.search.timeBrowse, sessionId = state.search.sessionId;
     var generation = state.search.requestGeneration, revision = state.search.lastBody && state.search.lastBody.catalog_filter_revision;
     var owner = null, rules = savedWindow ? browse.rulesVersion : null;
+    var filterOnly = state.search.statusFilterOnly, filterRequest = filterOnly && state.search.lastRequestBody ? Object.assign({}, state.search.lastRequestBody) : null;
+    if (filterRequest && state.search.lastBody && state.search.lastBody.intent_plan) filterRequest.intent_plan = state.search.lastBody.intent_plan;
     els.resultGrid.classList.remove("grid"); els.resultGrid.classList.add("photo-window-list");
     owner = window.PhotoWindow.create({host:els.resultGrid, itemTag:"li",
+      groupFor:window.PhotoWindow.captureDateGroup,
       isActive:function () { return browse.active && browse.window === owner && state.search.sessionId === sessionId &&
         state.search.requestGeneration === generation && !(state.search.preview.handle && state.search.preview.handle.dialog.open); },
       protectedNode:function () { return owner.viewerFocusTarget(state.search.preview.assetId); },
-      fetchPage:function (values, signal) { var query = new URLSearchParams(values); query.set("include_locations", "true"); query.set("windowed", "true");
+      fetchPage:function (values, signal) { var query = new URLSearchParams(values);
+        if (filterOnly) { query.set("order", "capture_desc"); return request("/search/filter-window?" + query.toString(),
+          {method:"POST", body:filterRequest, signal:signal}).then(function (result) { return result.body; }); }
+        query.set("include_locations", "true"); query.set("windowed", "true");
         return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal})
           .then(function (result) { return result.body; }); },
       validate:function (body) {
@@ -1992,6 +1996,8 @@
         var hit = {asset_id:asset.asset_id, rank:asset.semantic_rank, score:asset.score,
           matched_by:asset.matched_by, hit_reason:asset.hit_reason, matched_text:asset.matched_text,
           semantic_ready:asset.semantic_ready, capture_time:asset.capture_time,
+          display_time:asset.display_time,
+          media_type:asset.media_type, duration_ms:asset.duration_ms, match_time_ms:asset.match_time_ms,
           current_location:asset.current_location, location_count:asset.location_count};
         var tile = buildHit(hit); tile.searchHit = hit; tile.windowAsset = asset; return tile;
       },
@@ -2048,7 +2054,7 @@
         asset_id: asset.asset_id, rank: asset.semantic_rank, score: asset.score,
         matched_by: asset.matched_by, hit_reason: asset.hit_reason,
         matched_text: asset.matched_text, semantic_ready: asset.semantic_ready,
-        capture_time: asset.capture_time, current_location: asset.current_location,
+        capture_time: asset.capture_time, display_time:asset.display_time, current_location: asset.current_location,
         location_count: asset.location_count,
       }; });
       hits.forEach(function (hit) { els.resultGrid.appendChild(buildHit(hit)); });
@@ -2902,7 +2908,7 @@
     state.search.cursor = body.next_cursor || null;
     updateSearchPreviewNavigation();
     if (!continuation) state.search.total = body.total_candidates;
-    if (!continuation && body.search_session_id && (body.query || body.photo_collection_source_token) && !windowRestore) {
+    if (!continuation && body.search_session_id && (body.query || body.photo_collection_source_token || filterOnly || state.search.mode === "image" || state.search.mode === "asset_image") && !windowRestore) {
       var vector = (body.channels || {}).vector || {};
       state.search.confirmedSearch = {
         sessionId: body.search_session_id,
@@ -2926,10 +2932,11 @@
     var hasMore = state.search.timeBrowse.active
       ? Boolean(state.search.timeBrowse.cursor || state.search.timeBrowse.retryCursor)
       : Boolean(body.has_more);
+    state.search.statusFilterOnly = filterOnly;
     els.loadMore.hidden = !hasMore;
     if (els.gridSentinel) els.gridSentinel.hidden = !hasMore;
     els.candidateTimeToggle.hidden = !(
-      body.query && body.search_session_id && hits.length && state.search.mode === "text"
+      body.search_session_id && hits.length && ((state.search.mode === "text" && (body.query || filterOnly)) || state.search.mode === "image" || state.search.mode === "asset_image")
     );
     els.candidateTimeToggle.disabled = false;
     if (!state.search.timeBrowse.active) {
@@ -2937,7 +2944,7 @@
       state.search.timeBrowse.previous = null;
       els.candidateTimeToggle.textContent = candidateTimeLabel();
     } else {
-      els.candidateTimeToggle.textContent = "返回相关度排序";
+      els.candidateTimeToggle.textContent = state.search.mode === "image" || state.search.mode === "asset_image" ? "返回相似度排序" : "返回相关度排序";
     }
     els.queryActions.hidden = true;
     var notices = successNotices(body);
@@ -3280,7 +3287,7 @@
   }
 
   function saveSearchSnapshot(keyOverride, formOverride, selectedScopeOverride) {
-    if (!state.search.lastBody || (state.search.mode !== "text" && state.search.mode !== "asset_image")) {
+    if (!state.search.lastBody || (state.search.mode !== "text" && state.search.mode !== "asset_image" && state.search.mode !== "image")) {
       return false;
     }
     var key = snapshotStorageKey(keyOverride);
@@ -3367,7 +3374,7 @@
       return prior.then(function () {
       if (isCurrent && !isCurrent()) throw {code:"SNAPSHOT_SUPERSEDED"};
       var entry = entryInfo.entry, query = new URLSearchParams({anchor:entry.start, limit:String(entry.assets.length)}), path;
-      if (filterOnly) path = "/search/filter-window?" + query.toString();
+      if (filterOnly) { if (entryInfo.time) query.set("order", "capture_desc"); path = "/search/filter-window?" + query.toString(); }
       else if (entryInfo.time) path = "/search/sessions/" + encodeURIComponent(saved.search_session_id) + "/time?" + query.toString() + "&include_locations=true&windowed=true";
       else path = "/search/sessions/" + encodeURIComponent(saved.search_session_id) + "/rank-window?" + query.toString() + "&include_locations=true";
       return request(path, filterOnly ? {method:"POST", body:filterRequest} : undefined).then(function (result) {
@@ -3491,7 +3498,7 @@
       }
     });
     updatePersonSelection();
-    state.search.mode = "text";
+    state.search.mode = saved.mode === "image" ? "image" : "text";
     state.search.assetQueryId = null;
     state.search.assetQuery = null;
     setSimilarQueryControls(false);
@@ -3546,11 +3553,14 @@
       String(saved.search_session_id || "").indexOf("place-album:") === 0;
     var canRefreshFilterOnly = filterOnlySnapshot && saved.lastRequestBody &&
       typeof saved.lastRequestBody === "object";
-    var canValidate = !filterOnlySnapshot && saved.search_session_id && saved.lastBody.query;
+    var hasWindowSnapshot = saved.timeBrowseActive ? Boolean(saved.timeWindowState && saved.timeBrowsePrevious &&
+      saved.timeBrowsePrevious.rankWindowState) : Boolean(saved.rankWindowState);
+    var canValidate = !filterOnlySnapshot && saved.search_session_id &&
+      (saved.lastBody.query || (saved.mode === "image" && hasWindowSnapshot));
     var validation;
-    if (canRefreshFilterOnly && saved.rankWindowState && !saved.timeBrowseActive) {
+    if (canRefreshFilterOnly && hasWindowSnapshot) {
       validation = validateSavedRankWindow(saved, restoreIsCurrent).then(function () { return {refreshed:false, rankValidated:true}; });
-    } else if (canRefreshFilterOnly) {
+    } else if (canRefreshFilterOnly && !saved.timeBrowseActive) {
       var refreshBody = JSON.parse(JSON.stringify(saved.lastRequestBody));
       refreshBody.request_id = newRequestId("return");
       delete refreshBody.search_session_id;
@@ -3567,7 +3577,7 @@
     validation.then(function (result) {
       if (restoreGeneration !== state.search.requestGeneration) return;
       var currentRulesVersion = result && result.body && result.body.taken_time_rules_version;
-      if (!result.refreshed && saved.timeBrowseActive && currentRulesVersion !== saved.timeBrowseRulesVersion) {
+      if (!result.refreshed && !result.rankValidated && saved.timeBrowseActive && currentRulesVersion !== saved.timeBrowseRulesVersion) {
         throw { code: "TIME_RULES_VERSION_STALE" };
       }
       if (result.refreshed) {
@@ -3688,7 +3698,8 @@
     tile.dataset.assetId = String(hit.asset_id);
     var frame = element("button", "thumb-frame");
     frame.type = "button";
-    frame.setAttribute("aria-label", "查看照片，搜索结果第 " + number(hit.rank) + " 名");
+    var ranked = hit.hit_reason !== "FILTER_ONLY";
+    frame.setAttribute("aria-label", ranked ? "查看照片，搜索结果第 " + number(hit.rank) + " 名" : "查看照片");
     frame.addEventListener("click", function () { openSearchPreview(hit.asset_id, frame); });
     frame.dataset.assetId = String(hit.asset_id);
     if (perfDiag.active) frame.dataset.perfRequestId = perfDiag.active.request_id;
@@ -3700,7 +3711,7 @@
     if (hit.media_type === "video") caption.appendChild(element("span", "video-badge", "▶ " + (hit.duration_ms != null ? (Number(hit.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
     if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && hit.media_type !== "video") window.AIPhotoInfo.liveBadge(hit.asset_id, caption);
     var head = element("p", "hit-head");
-    head.appendChild(element("span", "rank", "第 " + number(hit.rank) + " 名"));
+    if (ranked) head.appendChild(element("span", "rank", "第 " + number(hit.rank) + " 名"));
     head.appendChild(element("span", "chip", "资产 #" + hit.asset_id));
     caption.appendChild(head);
     caption.appendChild(
@@ -3709,20 +3720,9 @@
     if (window.PhotoTimeline && window.PhotoTimeline.locationLabel && Object.prototype.hasOwnProperty.call(hit, "current_location")) {
       caption.appendChild(element("span", "hit-evidence location-label", window.PhotoTimeline.locationLabel(hit)));
     }
-    if (hit.capture_time && hit.capture_time.taken_at) {
-      caption.appendChild(element("span", "hit-evidence",
-        "拍摄时间：" + window.AIPhotoTime.format(hit.capture_time.taken_at, true)));
-    }
-    if (hit.match_time_ms != null) {
-      caption.appendChild(element("span", "hit-evidence", "代表帧位置：" + (Number(hit.match_time_ms) / 1000).toFixed(1) + " 秒"));
-    }
-    if (hit.matched_text && hit.matched_text.length) {
-      caption.appendChild(
-        element("span", "hit-evidence", "匹配位置：" + hit.matched_text.map(function (field) {
-          return TEXT_FIELD_LABELS[field] || field;
-        }).join("、"))
-      );
-    }
+    var display = hit.display_time || {};
+    var timeLabel = display.source === "capture" ? "拍摄时间：" : display.source === "creation" ? "文件创建时间：" : "时间未知";
+    caption.appendChild(element("span", "hit-evidence", display.value ? timeLabel + window.AIPhotoTime.format(display.value, true) : "时间未知"));
     tile.appendChild(caption);
     return tile;
   }

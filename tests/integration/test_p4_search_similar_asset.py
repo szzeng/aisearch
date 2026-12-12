@@ -253,9 +253,18 @@ def test_asset_rank_window_revalidates_source_identity(
         first_window = await client.get(url, params={"limit": 1})
         next_window = await client.get(url, params={"limit": 1, "cursor": first_window.json()["next_cursor"]})
         reverse = await client.get(url, params={"limit": 1, "before_cursor": next_window.json()["start_cursor"]})
+        time_url = url.replace("rank-window", "time")
+        time_first = await client.get(time_url, params={"limit": 1, "windowed": "true"})
+        assert time_first.status_code == 200, time_first.text
+        time_second = await client.get(time_url, params={"limit": 1, "windowed": "true", "cursor": time_first.json()["next_cursor"]})
+        assert time_second.status_code == 200, time_second.text
+        assert {time_first.json()["assets"][0]["asset_id"], time_second.json()["assets"][0]["asset_id"]} == {
+            first_window.json()["assets"][0]["asset_id"], next_window.json()["assets"][0]["asset_id"]}
         with asset_search_env.catalog.write() as connection:
             connection.execute("UPDATE index_entries SET state='STALE',confirmed_at=NULL WHERE asset_id=?", (reference,))
         stale = await client.get(url, params={"limit": 1})
+        stale_time = await client.get(time_url, params={"limit": 1, "windowed": "true"})
+        assert stale_time.status_code in (404, 409)
         return first, first_window, next_window, reverse, stale
 
     first, first_window, next_window, reverse, stale = asset_search_env.scenario(scenario)

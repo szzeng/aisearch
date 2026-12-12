@@ -734,6 +734,8 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
                 params.extend(eligible)
             else:
                 where.append("0")
+        time_source = "CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END"
+        time_sort = "CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END"
         if order == "rank":
             if after is not None:
                 operator = ("<=" if inclusive else "<") if reverse else (">=" if inclusive else ">")
@@ -743,32 +745,34 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             selected = "e.rank AS smart_rank,NULL AS capture_sort"
         else:
             trusted_capture = (
-                "(m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
-                "AND m.taken_at_sort IS NOT NULL)"
+                f"COALESCE((({time_source}) IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') "
+                f"AND ({time_sort}) IS NOT NULL), 0)"
             )
             if after is not None:
                 known, sort_key, asset_id, _rank = after
                 operator = (">=" if inclusive else ">") if reverse else ("<=" if inclusive else "<")
                 if reverse and known:
-                    where.append(f"{trusted_capture} AND (m.taken_at_sort,a.asset_id){operator}(?,?)")
+                    where.append(f"{trusted_capture} AND (({time_sort}),a.asset_id){operator}(?,?)")
                     params.extend([sort_key, asset_id])
                 elif reverse:
                     where.append(f"({trusted_capture} OR (NOT {trusted_capture} AND a.asset_id{operator}?))")
                     params.append(asset_id)
                 elif known:
-                    where.append(f"(({trusted_capture} AND (m.taken_at_sort,a.asset_id){operator}(?,?)) OR NOT {trusted_capture})")
+                    where.append(f"(({trusted_capture} AND (({time_sort}),a.asset_id){operator}(?,?)) OR NOT {trusted_capture})")
                     params.extend([sort_key, asset_id])
                 else:
                     where.append(f"NOT {trusted_capture} AND a.asset_id{operator}?")
                     params.append(asset_id)
             direction = "ASC" if reverse else "DESC"
             sort = (f"({trusted_capture}) {direction}, "
-                    f"CASE WHEN {trusted_capture} THEN m.taken_at_sort END {direction}, a.asset_id {direction}")
-            selected = "e.rank AS smart_rank,m.taken_at_sort AS capture_sort"
+                    f"CASE WHEN {trusted_capture} THEN ({time_sort}) END {direction}, a.asset_id {direction}")
+            selected = f"e.rank AS smart_rank,({time_sort}) AS capture_sort"
         rows = catalog.read_all(
-            "SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,e.rank,m.taken_at_sort,m.time_source,"
+            f"SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,e.rank,({time_sort}) AS taken_at_sort,({time_source}) AS time_source,"
             + selected + " FROM photo_smart_cache_entries e JOIN assets a ON a.asset_id=e.asset_id "
-            "LEFT JOIN asset_metadata m ON m.asset_id=a.asset_id WHERE " + " AND ".join(where) +
+            "LEFT JOIN asset_metadata m ON m.asset_id=a.asset_id "
+            "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+            "AND v.probe_status IN ('READY','UNSUPPORTED') WHERE " + " AND ".join(where) +
             " ORDER BY " + sort + " LIMIT ?", (*params, limit + 1))
         more = len(rows) > limit
         rows = rows[:limit]
@@ -779,8 +783,13 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
         assets = [summarize_asset(cache, asset_id=int(row["asset_id"]), sha256=str(row["sha256"]),
             byte_size=int(row["byte_size"]), created_at=int(row["created_at"]),
             locations=locations.get(int(row["asset_id"]), [])) for row in rows]
+        from photo_search.taken_time import read as time_read
+        time_views = time_read.asset_views(catalog.connection, ids)
+        time_pending = not time_read.rules_version_matches(catalog.connection)
         for asset in assets:
             asset.update(summarize_registered_locations(locations.get(int(asset["asset_id"]), [])))
+            asset["taken_time"] = time_views.get(int(asset["asset_id"]))
+            asset["time_pending"] = time_pending
         for asset, row in zip(assets, rows, strict=True):
             asset["smart_rank"] = int(row["rank"])
         first = rows[0] if rows else None
@@ -789,7 +798,7 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             if row is None:
                 return None
             position = ([int(row["rank"]), int(row["asset_id"])] if order == "rank" else
-                        [int(row["time_source"] in {"EXIF_ORIGINAL", "EXIF_DIGITIZED"}
+                        [int(row["time_source"] in {"EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER"}
                              and row["taken_at_sort"] is not None), int(row["taken_at_sort"] or 0),
                          int(row["asset_id"]), int(row["rank"])])
             return _cursor_encode("psr1", binding, position)

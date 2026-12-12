@@ -370,6 +370,15 @@ body.search-page #result-grid {
   margin: 0.75rem 0 1rem;
 }
 
+body.search-page #result-grid.photo-window-list {
+  display: block;
+}
+
+body.search-page #result-grid .photo-window-items {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  gap: 0.9rem;
+}
+
 body.search-page .card-tile {
   min-width: 0;
   gap: 0.55rem;
@@ -381,6 +390,11 @@ body.search-page .card-tile {
 body.search-page .card-tile:hover {
   border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
   box-shadow: var(--shadow-soft);
+}
+
+body.search-page .location-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 body.search-page .thumb-frame {
@@ -500,6 +514,7 @@ body.search-page .search-preview-person img { width: 3rem; height: 3rem; border-
   body.search-page .app-workspace > main { padding-top: 0.65rem; }
   body.search-page .panel { padding: 0.8rem; }
   body.search-page #result-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); gap: 0.6rem; }
+  body.search-page #result-grid .photo-window-items { grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); gap: 0.6rem; }
   body.search-page .thumb-frame { min-height: 7rem; }
   body.search-page .search-preview-layout { grid-template-columns: minmax(0, 1fr); }
   body.search-page .search-preview-layout > img { max-height: 50dvh; }

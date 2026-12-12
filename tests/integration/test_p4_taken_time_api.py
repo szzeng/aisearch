@@ -8,6 +8,7 @@ object. Everything here runs against the real application over a synthetic libra
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from httpx import AsyncClient
@@ -19,7 +20,8 @@ from p4_time_fixtures import (
     write_plain_jpeg,
 )
 
-from photo_search.taken_time.contract import RULES_VERSION_KEY
+from photo_search.taken_time.contract import RULES_VERSION, RULES_VERSION_KEY
+from photo_search.taken_time.read import asset_views
 
 #: The P1-05 listing keys plus the two the ADR adds; ``taken_time`` is deliberately absent
 #: unless the request carried a capture bound.
@@ -71,6 +73,23 @@ FILTERS_V2_KEYS = {
 }
 
 
+def test_batch_time_projection_uses_one_fact_query():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute("CREATE TABLE metadata (key TEXT, value TEXT)")
+    connection.execute("INSERT INTO metadata VALUES (?, ?)", (RULES_VERSION_KEY, str(RULES_VERSION)))
+    connection.execute("CREATE TABLE asset_media_time_facts (asset_id INTEGER, taken_at_raw TEXT, "
+                       "taken_at_sort INTEGER, time_source TEXT, time_confidence TEXT, "
+                       "timezone_offset INTEGER, camera TEXT)")
+    connection.executemany("INSERT INTO asset_media_time_facts VALUES (?, NULL, NULL, 'FILE_MTIME', "
+                           "'LOW', NULL, NULL)", [(i,) for i in range(1, 51)])
+    statements: list[str] = []
+    connection.set_trace_callback(statements.append)
+    assert len(asset_views(connection, list(range(1, 51)))) == 50
+    assert sum("FROM asset_media_time_facts" in query for query in statements) == 1
+    connection.close()
+
+
 def prepare(api_env) -> dict[str, int]:
     """Five photos covering the whole source chain, scanned and extracted."""
     write_exif_jpeg(
@@ -96,6 +115,45 @@ async def get_json(client: AsyncClient, path: str, **kwargs: Any) -> dict[str, A
     response = await client.get(path, **kwargs)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def test_optional_batch_time_projection_matches_details(api_env):
+    prepare(api_env)
+    async def scenario(client: AsyncClient) -> None:
+        await api_env.authenticate(client)
+        legacy = await get_json(client, "/api/v1/assets")
+        assert all("taken_time" not in item for item in legacy["assets"])
+        batch = await get_json(client, "/api/v1/assets", params={"include_taken_time": "true"})
+        assert "taken_time" not in batch
+        for item in batch["assets"]:
+            detail = await get_json(client, f"/api/v1/assets/{item['asset_id']}")
+            assert item["taken_time"] == detail["taken_time"]
+        api_env.service.catalog.connection.execute(
+            "UPDATE metadata SET value = '0' WHERE key = ?", (RULES_VERSION_KEY,)
+        )
+        api_env.service.catalog.connection.commit()
+        stale = await get_json(client, "/api/v1/assets", params={"include_taken_time": "true"})
+        assert all(item["taken_time"] is None for item in stale["assets"])
+    api_env.scenario(scenario)
+
+
+def test_asset_window_reverses_and_recovers_all_orderings(api_env):
+    prepare(api_env)
+    async def scenario(client: AsyncClient) -> None:
+        await api_env.authenticate(client)
+        for order in ("asset_id", "time_desc", "capture_desc"):
+            base = {"windowed": "true", "order": order, "limit": 2}
+            first = await get_json(client, "/api/v1/assets", params=base)
+            second = await get_json(client, "/api/v1/assets", params={**base, "cursor": first["next_cursor"]})
+            recovered = await get_json(client, "/api/v1/assets", params={**base, "before_anchor": first["end_cursor"]})
+            assert [x["asset_id"] for x in recovered["assets"]] == [x["asset_id"] for x in first["assets"]]
+            recovered_second = await get_json(client, "/api/v1/assets", params={**base, "anchor": second["start_cursor"]})
+            assert [x["asset_id"] for x in recovered_second["assets"]] == [x["asset_id"] for x in second["assets"]]
+            backwards = await get_json(client, "/api/v1/assets", params={**base, "before_cursor": second["start_cursor"]})
+            assert [x["asset_id"] for x in backwards["assets"]] == [x["asset_id"] for x in first["assets"]]
+            refused = await client.get("/api/v1/assets", params={**base, "cursor": first["next_cursor"], "media_type": "video"})
+            assert refused.status_code == 409
+    api_env.scenario(scenario)
 
 
 def test_the_listing_adds_only_the_two_echo_keys_and_a_conditional_block(api_env) -> None:

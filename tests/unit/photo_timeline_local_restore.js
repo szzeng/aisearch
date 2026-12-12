@@ -160,6 +160,13 @@ const watchdog=setTimeout(()=>{console.error("async scenario timed out");process
   const coarseEnd=parts.find(part=>part.coarse).end;
   const coarseStart=calls.length;window.scrollY=99;events.scroll();await settle();
   assert.ok(calls.some(call=>call.before_anchor === coarseEnd), "old compressed interval is recovered from its end");
+  for (const page of host.querySelectorAll(".photo-timeline__page")) {
+    const next = page.nextElementSibling;
+    if (next && next.classList.contains("photo-timeline__page")) {
+      assert.equal(next.querySelectorAll(".photo-timeline__heading").length, 0,
+        "same-day coarse recovery does not duplicate the adjacent heading");
+    }
+  }
   assert.ok(calls.length-coarseStart<=8, "one scroll does not start an unbounded recovery cascade");
   const rendered=host.querySelectorAll(".photo-timeline__item");
   assert.ok(rendered.length <= 400, "rendered pages stay bounded");
