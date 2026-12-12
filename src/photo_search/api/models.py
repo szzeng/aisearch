@@ -258,6 +258,8 @@ class LocationRef(BaseModel):
 
     source_id: int
     relative_path: str
+    source_display_name: str | None = None
+    availability: str | None = None
 
 
 class AssetLocation(BaseModel):
@@ -406,13 +408,22 @@ class AssetListResponse(BaseModel):
     search: SearchProjectionSummary | None = None
 
 
+class FavoriteLocationRef(LocationRef):
+    source_display_name: str
+    availability: str
+
+
 class FavoriteAssetSummary(AssetSummary):
+    current_location: FavoriteLocationRef | None = None
     favorited_at_ms: int
 
 
 class FavoriteListResponse(BaseModel):
     assets: list[FavoriteAssetSummary]
     next_cursor: str | None = None
+    previous_cursor: str | None = None
+    start_cursor: str | None = None
+    end_cursor: str | None = None
     has_more: bool
     favorites_revision: int
     order: Literal["recent", "capture_desc"] = "recent"
@@ -1638,6 +1649,8 @@ class SearchHitModel(BaseModel):
     matched_text: list[str] = Field(default_factory=list)
     semantic_ready: bool = False
     match_time_ms: int | None = None
+    location_count: int | None = None
+    current_location: LocationRef | None = None
     media_type: Literal["photo", "video"] | None = None
     duration_ms: int | None = None
 

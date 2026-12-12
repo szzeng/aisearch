@@ -685,21 +685,31 @@ def _collection_photo_faces(connection: Any, collection_id: int, asset_ids: list
 
 
 def photo_page(
-    catalog: Any, cache: Any, collection_id: int, *, instance_token: str, limit: int = 60, cursor: str | None = None
+    catalog: Any, cache: Any, collection_id: int, *, instance_token: str, limit: int = 60,
+    cursor: str | None = None, include_locations: bool = False, before_cursor: str | None = None,
+    anchor: str | None = None, before_anchor: str | None = None,
 ) -> dict[str, Any]:
     with catalog.read_snapshot():
-        return _photo_page(catalog, cache, collection_id, instance_token=instance_token, limit=limit, cursor=cursor)
+        return _photo_page(catalog, cache, collection_id, instance_token=instance_token, limit=limit,
+                           cursor=cursor, include_locations=include_locations, before_cursor=before_cursor,
+                           anchor=anchor, before_anchor=before_anchor)
 
 
 def _photo_page(
-    catalog: Any, cache: Any, collection_id: int, *, instance_token: str, limit: int = 60, cursor: str | None = None
+    catalog: Any, cache: Any, collection_id: int, *, instance_token: str, limit: int = 60,
+    cursor: str | None = None, include_locations: bool = False, before_cursor: str | None = None,
+    anchor: str | None = None, before_anchor: str | None = None,
 ) -> dict[str, Any]:
     limit = max(1, min(int(limit), 100))
     connection = catalog.connection
     collection = _require_collection_instance(connection, collection_id, instance_token)
     filter_revision = read_filter_revision(connection)
     binding = [int(collection_id), str(collection["instance_token"]), int(collection["revision"]), int(filter_revision)]
-    inner = _decode(cursor, _PHOTOS_CURSOR_PREFIX, binding)
+    supplied = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
+    if len(supplied) > 1 or (supplied and not supplied[0]):
+        raise ApiError(INVALID_CURSOR, "合集照片游标无效", status=409)
+    reverse = before_cursor is not None or before_anchor is not None
+    inner = _decode(supplied[0] if supplied else None, _PHOTOS_CURSOR_PREFIX, binding)
     if inner is not None and not isinstance(inner, str):
         raise ApiError(INVALID_CURSOR, "合集照片游标无效", status=409)
     condition, condition_parameters = collection_condition(int(collection_id))
@@ -711,25 +721,46 @@ def _photo_page(
         )["total"]
     )
     page = read_asset_page_in_snapshot(
-        catalog, cache, limit=limit + 1, cursor=inner, order="capture_desc", collection_id=int(collection_id)
+        catalog, cache, limit=limit + 1, cursor=inner, order="capture_desc", collection_id=int(collection_id),
+        capture_reverse=reverse, capture_inclusive=anchor is not None or before_anchor is not None,
     )
     if int(page["catalog_filter_revision"]) != int(filter_revision):
         raise ApiError(CATALOG_FILTER_REVISION_STALE, "图库人物关系已变化，请刷新合集", status=409)
-    page["has_more"] = len(page["assets"]) > limit
+    more = len(page["assets"]) > limit
     page["assets"] = page["assets"][:limit]
+    if reverse:
+        page["assets"].reverse()
+    page["has_more"] = bool(page["assets"]) if reverse else more
     page["limit"] = limit
-    page["next_cursor"] = None
-    if page["has_more"]:
-        last_id = int(page["assets"][-1]["asset_id"])
-        metadata = catalog.read_one("SELECT taken_at_sort FROM asset_media_time_facts WHERE asset_id = ?", (last_id,))
-        sort_key = None if metadata is None else metadata["taken_at_sort"]
-        next_inner = encode_capture_cursor(int(sort_key is not None), int(sort_key or 0), last_id, page["catalog_filter_revision"])
-        page["next_cursor"] = _encode(_PHOTOS_CURSOR_PREFIX, binding, next_inner)
+    boundary_ids = [int(item["asset_id"]) for item in (page["assets"][:1] + page["assets"][-1:])]
+    facts = {}
+    if boundary_ids:
+        facts = {int(row["asset_id"]): row["taken_at_sort"] for row in catalog.read_all(
+            "SELECT asset_id,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN (" +
+            ",".join("?" for _ in boundary_ids) + ")", tuple(boundary_ids))}
+    def cursor_for(item: dict[str, Any] | None) -> str | None:
+        if item is None:
+            return None
+        asset_id = int(item["asset_id"])
+        sort_key = facts.get(asset_id)
+        inner_cursor = encode_capture_cursor(int(sort_key is not None), int(sort_key or 0),
+                                             asset_id, page["catalog_filter_revision"])
+        return _encode(_PHOTOS_CURSOR_PREFIX, binding, inner_cursor)
+    first = page["assets"][0] if page["assets"] else None
+    last = page["assets"][-1] if page["assets"] else None
+    page["start_cursor"], page["end_cursor"] = cursor_for(first), cursor_for(last)
+    page["next_cursor"] = page["end_cursor"] if last and (reverse or more) else None
     ids = [int(item["asset_id"]) for item in page["assets"]]
     time_views, _ = albums._photo_page_facts(connection, asset_ids=ids, person_id=-1)
     faces = _collection_photo_faces(connection, collection_id, ids)
+    location_summaries = {}
+    if include_locations:
+        from photo_search.api.queries import location_summaries_by_asset
+        location_summaries = location_summaries_by_asset(catalog, ids)
     for item in page["assets"]:
         item.pop("current_location", None)
+        if include_locations:
+            item.update(location_summaries[int(item["asset_id"])])
         asset_id = int(item["asset_id"])
         item["taken_time"] = time_views.get(asset_id)
         item.update(faces.get(asset_id, {"person_faces": [], "person_faces_has_more": False, "archived_faces": [], "archived_faces_has_more": False}))

@@ -186,6 +186,7 @@ textarea {
 #panel-datasets[hidden],#panel-directory[hidden],#panel-create[hidden],#panel-edit[hidden],#panel-suggestions[hidden],#panel-operations[hidden],#panel-limits[hidden],#place-intro[hidden] { display:none !important; }
 .album-photo { position:relative; display:flex; flex-direction:column; gap:.35rem; min-width:0; padding:.4rem; border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--panel); }
 .album-photo__date { min-height:1.25em; color:var(--fg-muted); font-size:.78rem; }
+.album-photo__location { display:block; min-width:0; overflow:hidden; color:var(--fg-muted); font-size:.78rem; white-space:nowrap; text-overflow:ellipsis; }
 .place-choice-list { display:grid; gap:.35rem; }
 .album-manage-entry { margin:1.25rem 0 0; }
 .album-manage-entry button,.place-management__header button,.place-management__nav button { min-height:2.5rem; padding:.5rem .8rem; }

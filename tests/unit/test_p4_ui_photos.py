@@ -36,7 +36,7 @@ def test_photos_default_to_timeline_and_keep_list_and_management_actions() -> No
     assert 'id="browse-show-list"' in html and "browseCaptureFrom" in app
     assert 'id="favorites-reload"' in html
     assert 'data-shell-page="favorites" href="/?view=favorites"' in html
-    assert 'request("/favorites?" + params.toString())' in app
+    assert 'request("/favorites?" + query.toString(), {signal:signal})' in app
     assert 'params.get("view") === "favorites"' in app
     assert 'state.browse.scope === "favorites"' in app
     assert "source-primary-actions" in app and "source-primary" in app
@@ -44,7 +44,9 @@ def test_photos_default_to_timeline_and_keep_list_and_management_actions() -> No
     assert 'request("/library/refresh"' in app
     assert 'request("/sources/" + encodeURIComponent(sourceId) + "/scan", { method: "POST" })' in app
     assert 'item.filename || "文件信息不可用"' in app
-    assert 'card.title = directory + filename' in app
+    assert 'var directory = window.PhotoTimeline.locationLabel(item)' in app
+    assert 'card.title = directory' in app
+    assert 'item.directory_path' not in app.split('function timelineRenderAsset', 1)[1].split('function ', 1)[0]
     assert ".photo-timeline__filename" in timeline_styles and "text-overflow: ellipsis" in timeline_styles
     assert ".photos-page .browse-mode-controls" in styles
     assert ".gallery-management-page" in styles
@@ -540,4 +542,22 @@ def test_timeline_automatically_restores_recycled_pages() -> None:
         [node, "tests/unit/photo_timeline_auto_restore.js"], cwd=ROOT,
         capture_output=True, text=True, encoding="utf-8", timeout=10,
     )
+    assert result.returncode == 0, result.stderr
+
+
+def test_timeline_location_labels_are_relative_and_show_status() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const window={};vm.runInNewContext(fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8"),{window});
+const label=window.PhotoTimeline.locationLabel;
+assert.equal(label({current_location:{source_display_name:"家庭照片",relative_path:"2024/春节/图.jpg",availability:"PRESENT"},location_count:3}),"家庭照片 · 2024/春节/图.jpg · 另有 2 个位置");
+assert.equal(label({current_location:{source_display_name:"备份",relative_path:"旧/图.jpg",availability:"MISSING"},location_count:1}),"备份 · 旧/图.jpg · 不可用");
+assert.equal(label({current_location:null,location_count:0}),"位置不可用");
+for(const path of ["C:\\private\\image.jpg", "/private/image.jpg", "../private/image.jpg", "a/../private.jpg"])
+  assert.equal(label({current_location:{source_display_name:"库",relative_path:path}}),"位置不可用");
+assert.equal(label({current_location:{source_display_name:"库",relative_path:"2024\\春节\\图.jpg",availability:"PRESENT"},location_count:1}),"库 · 2024\\春节\\图.jpg");
+"""
+    result = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr

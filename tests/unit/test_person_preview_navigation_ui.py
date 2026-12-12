@@ -76,7 +76,7 @@ const context = {
       return result({faces:[{face_id:faceId(id),assigned_person_id:7,assigned_person_name:"爸爸",
         thumbnail_url:"/api/v1/faces/"+faceId(id)+"/thumbnail"}],has_more:false});
     }
-    if (url === "/api/v1/search") {
+    if (url === "/api/v1/search?include_locations=true") {
       const body = JSON.parse(options.body);
       const next = !!body.cursor;
       return result({hits:(next ? [50] : [80,10]).map(asset_id => ({asset_id})),
@@ -102,13 +102,13 @@ if(process.argv[1].startsWith("shared_write")) context.window.AIPhotoInfo={open(
   return sharedHandle;
 }};
 function emitTimeline(){timelineOptions.adapter.onPage({assets:(removedFromAlbum?[]:[30,10]).map(asset_id=>({asset_id})),next_cursor:null},null,{kind:"person",person_id:7});}
-if(["shared_write_timeline","shared_write_avatar","shared_write_context"].includes(process.argv[1])) context.window.PhotoTimeline={mount(options){
+if(["shared_write_timeline","shared_write_avatar","shared_write_context"].includes(process.argv[1])) context.window.PhotoTimeline={locationLabel(){return "位置不可用";},mount(options){
   timelineOptions=options; Promise.resolve().then(emitTimeline);
   return {reset(){timelineResets++;},refresh(){timelineRefreshes++;return Promise.resolve({});},setScope(){},append:async()=>null,
     viewerNavigation(item){timelineNavCalls.push(item);return {bind(){},refresh(){},dispose(){},valid(){return false;},current(){return item;},previous(){},next(){}};}};
 }};
 let deepTimelineOptions;
-if(deepLink) context.window.PhotoTimeline={mount(options){deepTimelineOptions=options;return {reset(){},refresh(){},setScope(){},append:async()=>null};}};
+if(deepLink) context.window.PhotoTimeline={locationLabel(){return "位置不可用";},mount(options){deepTimelineOptions=options;return {reset(){},refresh(){},setScope(){},append:async()=>null};}};
 const viewerDom=require("./tests/unit/fixtures/shared_photo_viewer_dom.js");
 viewerDom.install(context,Element);
 context.AbortController = AbortController;
@@ -294,7 +294,7 @@ const pages = () => requests.filter(r => r.url.includes("/photos") && r.url.incl
     get("pa-photo-query").value="海边"; get("pa-search-photos").fire("submit"); await flush();
     assert.deepEqual(Array.from(ui.state.photoIds),[80,10]);
     await ui.preview(10); await flush(); control("next").fire("click"); await flush(); current(50);
-    const query = requests.filter(r => r.url === "/api/v1/search");
+    const query = requests.filter(r => r.url === "/api/v1/search?include_locations=true");
     assert.equal(query.length,2);
     const body = JSON.parse(query[1].options.body);
     assert.deepEqual(body.person_ids,[7]); assert.equal(body.text,"海边");

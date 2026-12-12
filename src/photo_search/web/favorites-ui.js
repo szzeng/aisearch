@@ -163,7 +163,14 @@
   function createBatchSelection(root, controls, onSuccess) {
     var state = { root: root, controls: controls, ids: new Set(), anchor: null, active: false, busy: false, observer: null, message: "" };
     selectionRoots.set(root, state);
-    function currentItems() { return Array.from(root.children || []).filter(function (item) { return item.dataset && item.dataset.assetId; }); }
+    function currentItems() {
+      return Array.from(root.children || []).flatMap(function (item) {
+        if (item.classList && typeof item.classList.contains === "function" && item.classList.contains("photo-window-page")) {
+          var list = item.querySelector(".photo-window-items"); return Array.from(list ? list.children : item.children || []);
+        }
+        return [item];
+      }).filter(function (item) { return item.dataset && item.dataset.assetId; });
+    }
     function sync() {
       currentItems().forEach(function (item) {
         var id = String(item.dataset.assetId), box = item.querySelector(".photo-select-checkbox");
@@ -216,7 +223,9 @@
       if (event.target.closest && event.target.closest(".favorite-star, .photo-select-checkbox")) return;
       var item = event.target.closest ? event.target.closest("[data-asset-id]") : null;
       if (!item || !root.contains(item)) return;
-      while (item.parentNode && item.parentNode !== root) item = item.parentNode;
+      while (item.parentNode && item.parentNode !== root &&
+          !(item.parentNode.classList && typeof item.parentNode.classList.contains === "function" && (item.parentNode.classList.contains("photo-window-page") ||
+            item.parentNode.classList.contains("photo-window-items")))) item = item.parentNode;
       if (event.target.closest && event.target.closest("button:not(.thumb-frame)")) return;
       event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation();
       toggle(item.dataset.assetId, event.shiftKey);

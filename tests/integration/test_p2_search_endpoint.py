@@ -182,9 +182,11 @@ def test_combined_search_freezes_server_only_strong_match_session_evidence(
             "request_id":"smart-strong-search", "retrieval_mode":"combined",
             "original_query":"sunset", "text":"sunset", **search_env.explicit_binding(),
         }
-        response = await client.post("/api/v1/search/place-aware", json=request_body, headers=headers)
+        response = await client.post("/api/v1/search/place-aware?include_locations=true", json=request_body, headers=headers)
         assert response.status_code == 200, response.text
         body = response.json()
+        assert all(hit["location_count"] >= 1 and hit["current_location"]["availability"] == "PRESENT"
+                   for hit in body["hits"])
         session = search_env.context.search_sessions.get(body["search_session_id"])
         assert session is not None
         evidence = session.extra["strong_match_evidence"]
@@ -1043,3 +1045,39 @@ def test_an_interrupted_activation_rolls_back_both_writes(search_env: SearchEnv)
     response = search_env.scenario(scenario)
     assert response.status_code == 200
     assert response.json()["profile_id"] == "profile-1"
+
+
+def test_search_location_opt_in_preserves_rank_and_default_response(search_env: SearchEnv) -> None:
+    async def scenario(client: Any):
+        csrf = await search_env.authenticate(client)
+        headers = SearchEnv.post_headers(csrf)
+        body = search_body(search_env)
+        plain = await client.post("/api/v1/search", json=body, headers=headers)
+        located = await client.post("/api/v1/search?include_locations=true", json=body, headers=headers)
+        assert plain.status_code == 200, plain.text
+        assert located.status_code == 200, located.text
+        default_hits, projected_hits = plain.json()["hits"], located.json()["hits"]
+        assert [hit["asset_id"] for hit in projected_hits] == [hit["asset_id"] for hit in default_hits]
+        assert [hit["rank"] for hit in projected_hits] == [hit["rank"] for hit in default_hits]
+        assert all("current_location" not in hit for hit in default_hits)
+        assert all(hit["location_count"] >= 1 and hit["current_location"]["availability"] == "PRESENT"
+                   for hit in projected_hits)
+    search_env.scenario(scenario)
+
+
+def test_place_aware_filter_location_projection_preserves_authoritative_members(search_env: SearchEnv) -> None:
+    async def scenario(client: Any):
+        csrf = await search_env.authenticate(client)
+        headers = SearchEnv.post_headers(csrf)
+        body = {"request_id": "filter-locations", "retrieval_mode": "text", "original_query": "", "page_size": 2}
+        plain = await client.post("/api/v1/search/place-aware", json=body, headers=headers)
+        located = await client.post("/api/v1/search/place-aware?include_locations=true", json=body, headers=headers)
+        assert plain.status_code == 200, plain.text
+        assert located.status_code == 200, located.text
+        plain_body, located_body = plain.json(), located.json()
+        assert [hit["asset_id"] for hit in located_body["hits"]] == [hit["asset_id"] for hit in plain_body["hits"]]
+        assert all("current_location" not in hit for hit in plain_body["hits"])
+        assert all(hit["location_count"] >= 1 and hit["current_location"]["availability"] == "PRESENT"
+                   for hit in located_body["hits"])
+        assert located_body["total_candidates"] == plain_body["total_candidates"]
+    search_env.scenario(scenario)

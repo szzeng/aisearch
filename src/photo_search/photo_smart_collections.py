@@ -592,35 +592,52 @@ def publish_candidates(catalog: Any, smart_id: int, asset_ids: list[int], *, sig
 
 
 def exclusions_page(catalog: Any, smart_id: int, *, instance_token: str, limit: int = 50,
-                    cursor: str | None = None) -> dict[str, Any]:
+                    cursor: str | None = None, before_cursor: str | None = None,
+                    anchor: str | None = None, before_anchor: str | None = None) -> dict[str, Any]:
     limit = max(1, min(int(limit), MAX_PAGE))
     with catalog.read_snapshot():
         row = _get(catalog, smart_id, instance_token)
         revision = int(row["exclusions_revision"])
         binding = [int(smart_id), str(instance_token), revision]
-        after = _cursor_decode(cursor, "pse1", binding)
-        if after is not None and (not isinstance(after, list) or len(after) != 2):
+        supplied = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
+        if len(supplied) > 1:
+            raise _fail("不能同时使用多个游标", status=409, code=INVALID_CURSOR)
+        reverse = before_cursor is not None or before_anchor is not None
+        position = _cursor_decode(supplied[0] if supplied else None, "pse1", binding)
+        if position is not None and (not isinstance(position, list) or len(position) != 2 or
+                any(not isinstance(value, int) or isinstance(value, bool) or value < 0 or value > 9223372036854775807
+                    for value in position)):
             raise _fail("已排除游标无效", status=409, code=INVALID_CURSOR)
         where = "WHERE e.smart_id=?"
         params: list[Any] = [int(smart_id)]
-        if after:
-            where += " AND (e.created_at_ms<? OR (e.created_at_ms=? AND e.asset_id<?))"
-            params.extend([int(after[0]), int(after[0]), int(after[1])])
+        if position is not None:
+            operator = (">=" if before_anchor is not None else ">") if reverse else ("<=" if anchor is not None else "<")
+            where += f" AND (e.created_at_ms,e.asset_id){operator}(?,?)"
+            params.extend(position)
         params.append(limit + 1)
         rows = catalog.read_all(
             "SELECT e.asset_id,e.created_at_ms,a.sha256,a.state,"
             "(SELECT l.relative_path FROM file_locations l WHERE l.asset_id=e.asset_id ORDER BY l.availability='PRESENT' DESC,l.location_id LIMIT 1) display_name,"
             "EXISTS(SELECT 1 FROM file_locations lp WHERE lp.asset_id=e.asset_id AND lp.availability='PRESENT') has_present_location "
             "FROM photo_smart_exclusions e LEFT JOIN assets a ON a.asset_id=e.asset_id " + where +
-            " ORDER BY e.created_at_ms DESC,e.asset_id DESC LIMIT ?", tuple(params))
+            (" ORDER BY e.created_at_ms ASC,e.asset_id ASC LIMIT ?" if reverse else
+             " ORDER BY e.created_at_ms DESC,e.asset_id DESC LIMIT ?"), tuple(params))
         more = len(rows) > limit
         rows = rows[:limit]
-        return {"assets": [{"asset_id": int(x["asset_id"]), "created_at_ms": int(x["created_at_ms"]),
+        if reverse:
+            rows.reverse()
+        from photo_search.api.queries import location_summaries_by_asset
+
+        locations = location_summaries_by_asset(catalog, [int(x["asset_id"]) for x in rows])
+        return {"assets": [{"asset_id": int(x["asset_id"]), **locations[int(x["asset_id"])],
+                            "created_at_ms": int(x["created_at_ms"]),
                             "available": bool(x["has_present_location"]), "filename": x["display_name"] or "照片当前不可用",
                             # The web shell prefixes API to this endpoint-relative path.
                             "thumbnail_url": f"/assets/{int(x['asset_id'])}/thumbnail" if x["has_present_location"] else None}
-                           for x in rows], "has_more": more,
-                "next_cursor": _cursor_encode("pse1", binding, [int(rows[-1]["created_at_ms"]), int(rows[-1]["asset_id"])]) if more and rows else None,
+                           for x in rows], "has_more": (bool(rows) if reverse else more),
+                "next_cursor": _cursor_encode("pse1", binding, [int(rows[-1]["created_at_ms"]), int(rows[-1]["asset_id"])]) if rows and (reverse or more) else None,
+                "start_cursor": _cursor_encode("pse1", binding, [int(rows[0]["created_at_ms"]), int(rows[0]["asset_id"])]) if rows else None,
+                "end_cursor": _cursor_encode("pse1", binding, [int(rows[-1]["created_at_ms"]), int(rows[-1]["asset_id"])]) if rows else None,
                 "exclusions_revision": revision}
 
 
@@ -657,8 +674,14 @@ def set_exclusion(catalog: Any, smart_id: int, asset_id: int, *, instance_token:
 
 def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_token: str,
                          limit: int, cursor: str | None, order: str,
-                         eligible_asset_ids: list[int] | None, limit_ceiling: int) -> dict[str, Any]:
-    from photo_search.api.queries import locations_by_asset, summarize_asset
+                         eligible_asset_ids: list[int] | None, limit_ceiling: int,
+                         before_cursor: str | None = None, anchor: str | None = None,
+                         before_anchor: str | None = None) -> dict[str, Any]:
+    from photo_search.api.queries import (
+        locations_by_asset,
+        summarize_asset,
+        summarize_registered_locations,
+    )
     from photo_search.catalog.video import photo_asset_sql
 
     limit = max(1, min(int(limit), int(limit_ceiling)))
@@ -690,8 +713,16 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
         ).hexdigest()
         binding = [int(smart_id), str(instance_token), int(collection["rule_revision"]),
                    int(collection["exclusions_revision"]), build_id, signature, order, eligible_hash]
-        after = _cursor_decode(cursor, "psr1", binding)
-        if after is not None and (not isinstance(after, list) or len(after) != (2 if order == "rank" else 4)):
+        supplied = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
+        if len(supplied) > 1:
+            raise _fail("不能同时使用多个游标", status=409, code=INVALID_CURSOR)
+        reverse = before_cursor is not None or before_anchor is not None
+        inclusive = anchor is not None or before_anchor is not None
+        after = _cursor_decode(supplied[0] if supplied else None, "psr1", binding)
+        if after is not None and (not isinstance(after, list) or len(after) != (2 if order == "rank" else 4) or
+                any(not isinstance(value, int) or isinstance(value, bool) or
+                    value < -9223372036854775808 or value > 9223372036854775807 for value in after) or
+                (order == "capture_desc" and after[0] not in (0, 1))):
             raise _fail("智能合集游标无效，请刷新", status=409, code=INVALID_CURSOR)
         photo_sql, photo_params = photo_asset_sql(asset_alias="a")
         where = ["e.smart_id=?", "e.build_id=?", "a.state='ACTIVE'", photo_sql,
@@ -704,30 +735,35 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             else:
                 where.append("0")
         if order == "rank":
-            if after:
-                where.append("(e.rank>? OR (e.rank=? AND e.asset_id>?))")
-                params.extend([int(after[0]), int(after[0]), int(after[1])])
-            sort = "e.rank,e.asset_id"
+            if after is not None:
+                operator = ("<=" if inclusive else "<") if reverse else (">=" if inclusive else ">")
+                where.append(f"e.rank{operator}?")
+                params.append(after[0])
+            sort = "e.rank DESC" if reverse else "e.rank ASC"
             selected = "e.rank AS smart_rank,NULL AS capture_sort"
         else:
             trusted_capture = (
                 "(m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
                 "AND m.taken_at_sort IS NOT NULL)"
             )
-            if after:
+            if after is not None:
                 known, sort_key, asset_id, _rank = after
-                if int(known):
-                    where.append(
-                        f"(({trusted_capture} AND (m.taken_at_sort<? OR "
-                        "(m.taken_at_sort=? AND a.asset_id<?))) OR NOT "
-                        f"{trusted_capture})"
-                    )
-                    params.extend([int(sort_key), int(sort_key), int(asset_id)])
+                operator = (">=" if inclusive else ">") if reverse else ("<=" if inclusive else "<")
+                if reverse and known:
+                    where.append(f"{trusted_capture} AND (m.taken_at_sort,a.asset_id){operator}(?,?)")
+                    params.extend([sort_key, asset_id])
+                elif reverse:
+                    where.append(f"({trusted_capture} OR (NOT {trusted_capture} AND a.asset_id{operator}?))")
+                    params.append(asset_id)
+                elif known:
+                    where.append(f"(({trusted_capture} AND (m.taken_at_sort,a.asset_id){operator}(?,?)) OR NOT {trusted_capture})")
+                    params.extend([sort_key, asset_id])
                 else:
-                    where.append(f"NOT {trusted_capture} AND a.asset_id<?")
-                    params.append(int(asset_id))
-            sort = (f"({trusted_capture}) DESC, "
-                    f"CASE WHEN {trusted_capture} THEN m.taken_at_sort END DESC, a.asset_id DESC")
+                    where.append(f"NOT {trusted_capture} AND a.asset_id{operator}?")
+                    params.append(asset_id)
+            direction = "ASC" if reverse else "DESC"
+            sort = (f"({trusted_capture}) {direction}, "
+                    f"CASE WHEN {trusted_capture} THEN m.taken_at_sort END {direction}, a.asset_id {direction}")
             selected = "e.rank AS smart_rank,m.taken_at_sort AS capture_sort"
         rows = catalog.read_all(
             "SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,e.rank,m.taken_at_sort,m.time_source,"
@@ -736,35 +772,45 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             " ORDER BY " + sort + " LIMIT ?", (*params, limit + 1))
         more = len(rows) > limit
         rows = rows[:limit]
+        if reverse:
+            rows.reverse()
         ids = [int(row["asset_id"]) for row in rows]
         locations = locations_by_asset(catalog, ids)
         assets = [summarize_asset(cache, asset_id=int(row["asset_id"]), sha256=str(row["sha256"]),
             byte_size=int(row["byte_size"]), created_at=int(row["created_at"]),
             locations=locations.get(int(row["asset_id"]), [])) for row in rows]
+        for asset in assets:
+            asset.update(summarize_registered_locations(locations.get(int(asset["asset_id"]), [])))
         for asset, row in zip(assets, rows, strict=True):
             asset["smart_rank"] = int(row["rank"])
+        first = rows[0] if rows else None
         last = rows[-1] if rows else None
-        if more and last:
-            position = ([int(last["rank"]), int(last["asset_id"])] if order == "rank" else
-                        [int(last["time_source"] in {"EXIF_ORIGINAL", "EXIF_DIGITIZED"}
-                             and last["taken_at_sort"] is not None), int(last["taken_at_sort"] or 0),
-                         int(last["asset_id"]), int(last["rank"])])
-            next_cursor = _cursor_encode("psr1", binding, position)
-        else:
-            next_cursor = None
+        def row_cursor(row: Any) -> str | None:
+            if row is None:
+                return None
+            position = ([int(row["rank"]), int(row["asset_id"])] if order == "rank" else
+                        [int(row["time_source"] in {"EXIF_ORIGINAL", "EXIF_DIGITIZED"}
+                             and row["taken_at_sort"] is not None), int(row["taken_at_sort"] or 0),
+                         int(row["asset_id"]), int(row["rank"])])
+            return _cursor_encode("psr1", binding, position)
         return {"collection": _summary(collection, state, signature), "assets": assets,
-                "has_more": more, "next_cursor": next_cursor,
+                "has_more": bool(last) if reverse else more,
+                "next_cursor": row_cursor(last) if last and (reverse or more) else None,
+                "start_cursor": row_cursor(first), "end_cursor": row_cursor(last),
                 "freshness": freshness,
                 "coverage": "INDEXING" if indexing else ("TRUNCATED" if state["truncated"] else "BOUNDED")}
 
 
+
 def ranked_assets_page(catalog: Any, cache: Any, smart_id: int, *, instance_token: str,
                        limit: int = 50, cursor: str | None = None,
-                       order: str = "rank", eligible_asset_ids: list[int] | None = None) -> dict[str, Any]:
+                       order: str = "rank", eligible_asset_ids: list[int] | None = None,
+                       before_cursor: str | None = None, anchor: str | None = None,
+                       before_anchor: str | None = None) -> dict[str, Any]:
     """Read one UI page; the public browsing contract is capped at 50 assets."""
     return _ranked_assets_query(catalog, cache, smart_id, instance_token=instance_token,
         limit=limit, cursor=cursor, order=order, eligible_asset_ids=eligible_asset_ids,
-        limit_ceiling=MAX_PAGE)
+        limit_ceiling=MAX_PAGE, before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor)
 
 
 def ranked_assets_for_static_save(catalog: Any, cache: Any, smart_id: int, *, instance_token: str,

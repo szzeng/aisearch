@@ -9,7 +9,11 @@ import sqlite3
 from typing import Any
 
 from photo_search.api.errors import FAVORITES_REVISION_STALE, ApiError
-from photo_search.api.queries import locations_by_asset, summarize_asset
+from photo_search.api.queries import (
+    locations_by_asset,
+    summarize_asset,
+    summarize_registered_locations,
+)
 from photo_search.catalog.errors import ASSET_NOT_FOUND, CATALOG_UNREADABLE, CatalogError
 from photo_search.catalog.video import media_asset_sql
 
@@ -76,13 +80,16 @@ def _capture_known_query(
     photo_params: list[int],
     limit: int,
     after: tuple[int, int] | None,
+    reverse: bool = False,
+    inclusive: bool = False,
 ) -> tuple[str, tuple[Any, ...]]:
     if source == "VIDEO_CONTAINER":
         conditions = ["v.time_source=?", "v.capture_time_sort IS NOT NULL", "v.input_revision=a.sha256",
                       "v.probe_status IN ('READY','UNSUPPORTED')", "a.state='ACTIVE'", photo_sql]
         params: list[Any] = [source, *photo_params]
         if after is not None:
-            conditions.append("(v.capture_time_sort,v.asset_id) < (?,?)")
+            operator = (">=" if inclusive else ">") if reverse else ("<=" if inclusive else "<")
+            conditions.append(f"(v.capture_time_sort,v.asset_id) {operator} (?,?)")
             params.extend(after)
         sql = ("SELECT f.asset_id,f.added_at_ms,a.sha256,a.byte_size,a.created_at,"
                "v.capture_time_sort AS capture_sort "
@@ -90,7 +97,8 @@ def _capture_known_query(
                "CROSS JOIN asset_favorites AS f ON f.asset_id=v.asset_id "
                "CROSS JOIN assets AS a ON a.asset_id=f.asset_id WHERE "
                + " AND ".join(conditions)
-               + " ORDER BY v.capture_time_sort DESC,v.asset_id DESC LIMIT ?")
+               + (" ORDER BY v.capture_time_sort ASC,v.asset_id ASC LIMIT ?" if reverse else
+                  " ORDER BY v.capture_time_sort DESC,v.asset_id DESC LIMIT ?"))
         return sql, (*params, limit)
     conditions = [
         "NOT EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id "
@@ -102,7 +110,8 @@ def _capture_known_query(
     ]
     params: list[Any] = [source, *photo_params]
     if after is not None:
-        conditions.append("(m.taken_at_sort,m.asset_id) < (?,?)")
+        operator = (">=" if inclusive else ">") if reverse else ("<=" if inclusive else "<")
+        conditions.append(f"(m.taken_at_sort,m.asset_id) {operator} (?,?)")
         params.extend(after)
     sql = (
         "SELECT f.asset_id,f.added_at_ms,a.sha256,a.byte_size,a.created_at,"
@@ -111,7 +120,8 @@ def _capture_known_query(
         "CROSS JOIN asset_favorites AS f ON f.asset_id=m.asset_id "
         "CROSS JOIN assets AS a ON a.asset_id=f.asset_id WHERE "
         + " AND ".join(conditions)
-        + " ORDER BY m.taken_at_sort DESC,m.asset_id DESC LIMIT ?"
+        + (" ORDER BY m.taken_at_sort ASC,m.asset_id ASC LIMIT ?" if reverse else
+           " ORDER BY m.taken_at_sort DESC,m.asset_id DESC LIMIT ?")
     )
     return sql, (*params, limit)
 
@@ -122,6 +132,8 @@ def _capture_unknown_query(
     photo_params: list[int],
     limit: int,
     after_asset_id: int | None,
+    reverse: bool = False,
+    inclusive: bool = False,
 ) -> tuple[str, tuple[Any, ...]]:
     conditions = [
         "a.state='ACTIVE'",
@@ -130,7 +142,8 @@ def _capture_unknown_query(
     ]
     params: list[Any] = list(photo_params)
     if after_asset_id is not None:
-        conditions.append("f.asset_id < ?")
+        operator = (">=" if inclusive else ">") if reverse else ("<=" if inclusive else "<")
+        conditions.append(f"f.asset_id {operator} ?")
         params.append(after_asset_id)
     sql = (
         "SELECT f.asset_id,f.added_at_ms,a.sha256,a.byte_size,a.created_at,"
@@ -140,7 +153,7 @@ def _capture_unknown_query(
         "LEFT JOIN asset_video_metadata AS v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
         "AND v.probe_status IN ('READY','UNSUPPORTED') WHERE "
         + " AND ".join(conditions)
-        + " ORDER BY f.asset_id DESC LIMIT ?"
+        + (" ORDER BY f.asset_id ASC LIMIT ?" if reverse else " ORDER BY f.asset_id DESC LIMIT ?")
     )
     return sql, (*params, limit)
 
@@ -152,6 +165,7 @@ def _capture_favorite_rows(
     photo_sql: str,
     photo_params: list[int],
     position: tuple[int, ...] | None,
+    inclusive: bool = False,
 ) -> list[sqlite3.Row]:
     """Read an ordered page from indexed EXIF streams, then the unknown-time tail."""
     known_cursor = position is None or position[0] == 1
@@ -165,7 +179,7 @@ def _capture_favorite_rows(
                 photo_sql=photo_sql,
                 photo_params=photo_params,
                 limit=page_limit + 1,
-                after=after,
+                after=after, inclusive=inclusive,
             )
             streams.append(connection.execute(sql, params).fetchall())
         known_rows = list(
@@ -183,34 +197,65 @@ def _capture_favorite_rows(
         photo_sql=photo_sql,
         photo_params=photo_params,
         limit=unknown_limit,
-        after_asset_id=unknown_after,
+        after_asset_id=unknown_after, inclusive=inclusive,
     )
     unknown_rows = connection.execute(sql, params).fetchall()
     return known_rows + unknown_rows
 
 
+def _capture_favorite_rows_reverse(
+    connection: sqlite3.Connection, *, page_limit: int, photo_sql: str, photo_params: list[int],
+    position: tuple[int, ...], inclusive: bool,
+) -> list[sqlite3.Row]:
+    """Read the nearest preceding rows, in reverse order, without offset scans."""
+    unknown_rows: list[sqlite3.Row] = []
+    if position[0] == 0:
+        sql, params = _capture_unknown_query(photo_sql=photo_sql, photo_params=photo_params,
+            limit=page_limit + 1, after_asset_id=position[2], reverse=True, inclusive=inclusive)
+        unknown_rows = connection.execute(sql, params).fetchall()
+        if len(unknown_rows) > page_limit:
+            return unknown_rows
+    remaining = page_limit + 1 - len(unknown_rows)
+    after = (position[1], position[2]) if position[0] == 1 else None
+    streams = []
+    for source in ("EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER"):
+        sql, params = _capture_known_query(source, photo_sql=photo_sql, photo_params=photo_params,
+            limit=remaining, after=after, reverse=True, inclusive=inclusive)
+        streams.append(connection.execute(sql, params).fetchall())
+    known_rows = list(heapq.merge(*streams,
+        key=lambda row: (int(row["capture_sort"]), int(row["asset_id"]))))[:remaining]
+    return unknown_rows + known_rows
+
+
 def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, cursor: str | None = None,
-                   order: str = "recent") -> dict[str, Any]:
+                   order: str = "recent", before_cursor: str | None = None,
+                   anchor: str | None = None, before_anchor: str | None = None) -> dict[str, Any]:
     if order not in ("recent", "capture_desc"):
         raise ApiError("VALIDATION_ERROR", "order must be recent or capture_desc", status=422)
     page_limit = max(1, min(int(limit), MAX_LIMIT))
-    position = _decode_cursor(cursor)
+    supplied = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
+    if len(supplied) > 1 or (supplied and not supplied[0].strip()):
+        raise ApiError("INVALID_CURSOR", "the favorites cursor is not valid", status=422)
+    backwards = before_cursor is not None or before_anchor is not None
+    inclusive = anchor is not None or before_anchor is not None
+    position = _decode_cursor(supplied[0] if supplied else None)
     with catalog.read_snapshot() as connection:
         revision = _revision(connection)
         from photo_search.places.revision import read_filter_revision
 
         catalog_revision = read_filter_revision(connection)
         if position is not None and (position[0] != order or position[2] != revision
-                                     or (order == "capture_desc" and position[3] != catalog_revision)):
+                                     or position[3] != catalog_revision):
             raise ApiError(FAVORITES_REVISION_STALE, "收藏或排序依据已变化，请刷新后从第一页重新读取。", status=409)
         photo_sql, photo_params = media_asset_sql(asset_alias="a")
         conditions = ["a.state='ACTIVE'", photo_sql]
         params: list[Any] = list(photo_params)
         if order == "recent":
             if position is not None:
-                conditions.append("(f.added_at_ms, f.asset_id) < (?, ?)")
+                operator = (">=" if inclusive else ">") if backwards else ("<=" if inclusive else "<")
+                conditions.append(f"(f.added_at_ms, f.asset_id) {operator} (?, ?)")
                 params.extend(position[1])
-            order_sql = "f.added_at_ms DESC, f.asset_id DESC"
+            order_sql = "f.added_at_ms ASC, f.asset_id ASC" if backwards else "f.added_at_ms DESC, f.asset_id DESC"
             selection = "f.asset_id, f.added_at_ms, a.sha256, a.byte_size, a.created_at"
             rows = connection.execute(
                 f"SELECT {selection} FROM asset_favorites AS f INDEXED BY idx_asset_favorites_recent "
@@ -220,15 +265,17 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
             ).fetchall()
         else:
             capture_position = None if position is None else position[1]
-            rows = _capture_favorite_rows(
-                connection,
-                page_limit=page_limit,
-                photo_sql=photo_sql,
-                photo_params=photo_params,
-                position=capture_position,
-            )
+            if backwards:
+                rows = _capture_favorite_rows_reverse(connection, page_limit=page_limit, photo_sql=photo_sql,
+                    photo_params=photo_params, position=capture_position, inclusive=inclusive)
+            else:
+                rows = _capture_favorite_rows(connection, page_limit=page_limit, photo_sql=photo_sql,
+                    photo_params=photo_params, position=capture_position, inclusive=inclusive)
+
         has_more = len(rows) > page_limit
         page = rows[:page_limit]
+        if backwards:
+            page.reverse()
         ids = [int(row["asset_id"]) for row in page]
         locations = locations_by_asset(catalog, ids)
         videos = {}
@@ -250,21 +297,25 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
                 locations=locations.get(int(row["asset_id"]), []),
                 video=videos.get(int(row["asset_id"])),
             )
+            item.update(summarize_registered_locations(locations.get(int(row["asset_id"]), [])))
             item["favorited_at_ms"] = int(row["added_at_ms"])
             assets.append(item)
+        first = page[0] if page else None
         last = page[-1] if page else None
+        def row_cursor(row: sqlite3.Row | None) -> str | None:
+            if row is None:
+                return None
+            key = ((int(row["added_at_ms"]), int(row["asset_id"])) if order == "recent" else
+                   (int(row["capture_sort"] is not None), int(row["capture_sort"] or 0), int(row["asset_id"])))
+            return _encode_cursor(order, key, revision, catalog_revision)
         return {
-            "assets": assets,
-            "next_cursor": _encode_cursor(
-                order,
-                (int(last["added_at_ms"]), int(last["asset_id"])) if order == "recent" else
-                (int(last["capture_sort"] is not None), int(last["capture_sort"] or 0), int(last["asset_id"])),
-                revision, catalog_revision if order == "capture_desc" else 0,
-            ) if has_more and last else None,
-            "has_more": has_more,
-            "favorites_revision": revision,
-            "order": order,
+            "assets": assets, "next_cursor": row_cursor(last) if (has_more if not backwards else bool(last)) else None,
+            "has_more": has_more if not backwards else bool(last),
+            "previous_cursor": row_cursor(first) if (has_more if backwards else position is not None) else None,
+            "start_cursor": row_cursor(first), "end_cursor": row_cursor(last),
+            "favorites_revision": revision, "order": order,
         }
+
 
 
 def favorite_states(catalog: Any, asset_ids: list[int]) -> dict[str, Any]:

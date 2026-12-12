@@ -132,6 +132,14 @@ def test_memories_use_only_active_present_images_with_trusted_capture_date(catal
         ready = runner.preview_state(catalog, memory_type="day", year=2025, now=dt.date(2026, 10, 23))
         assert ready["status"] == "READY"
         assert [item["asset_id"] for item in ready["assets"]] == [valid_day]
+        assert ready["assets"][0]["current_location"]["source_display_name"] == "synthetic"
+        assert ready["assets"][0]["location_count"] == 1
+        with catalog.write() as connection:
+            connection.execute("UPDATE source_roots SET display_name='更新图库' WHERE source_id=1")
+        renamed = runner.preview_state(catalog, memory_type="day", year=2025, now=dt.date(2026, 10, 23))
+        assert renamed["status"] == "READY"
+        assert renamed["assets"][0]["current_location"]["source_display_name"] == "更新图库"
+        assert ready["assets"][0]["current_location"]["source_display_name"] == "synthetic"
         assert ready["all_range"] == {"capture_from": "2025-10-23", "capture_to_exclusive": "2025-10-24"}
         month_preview = runner.preview_state(catalog, memory_type="month", year=2025, now=dt.date(2026, 10, 23))
         assert month_preview["status"] in {"QUEUED", "RUNNING"}

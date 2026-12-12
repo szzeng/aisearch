@@ -77,6 +77,24 @@ async function selectionLimitProbe() {
   assert.match(controls.count.textContent, /最多选择 500 张/);
 }
 
+async function nestedWindowSelectionProbe() {
+  const document = { addEventListener() {}, querySelector() { return null; }, createElement: (name) => new FakeNode(name) };
+  const { api } = loadHelper({ document, fetch: async () => { throw new Error("unexpected fetch"); } });
+  const root = new FakeRoot(document), page = new FakeNode("li"), list = new FakeNode("ol");
+  page.classList = { contains: name => name === "photo-window-page", toggle() {} };
+  list.classList = { contains: name => name === "photo-window-items", toggle() {} };
+  page.querySelector = selector => selector === ".photo-window-items" ? list : null;
+  root.appendChild(page); page.appendChild(list);
+  for (let id=1;id<=3;id++) { const item = new FakeNode("li"); item.dataset.assetId=String(id); list.appendChild(item); }
+  root.contains = item => list.children.includes(item) || item === list || item === page;
+  const controls=fakeControls(), selection=api.PhotoBatchSelect.create(root,controls);
+  controls.toggle.handlers.click[0](); controls.all.handlers.click[0]();
+  assert.deepEqual([...selection.selected].sort(), ["1","2","3"]);
+  controls.clear.handlers.click[0]();
+  root.handlers.click[0]({target:list.children[1],shiftKey:false,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}});
+  assert.deepEqual([...selection.selected], ["2"], "selection resolves the tile inside a window page");
+}
+
 async function recycledLateStateProbe() {
   const document = { cookie: "", createElement: (name) => new FakeNode(name) };
   let resolveFirst;
@@ -153,6 +171,7 @@ async function focusablePendingProbe() {
 (async () => {
   await focusablePendingProbe();
   await selectionLimitProbe();
+  await nestedWindowSelectionProbe();
   await recycledLateStateProbe();
   await boundedStatusBatchProbe();
   process.stdout.write("favorites UX B behavior probes passed\n");

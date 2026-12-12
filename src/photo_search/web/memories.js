@@ -33,6 +33,8 @@
     image.addEventListener("error", function () { image.alt = "缩略图当前不可用，照片 #" + asset.asset_id; });
     button.appendChild(image);
     button.appendChild(element("span", "tile-label", asset.is_favorite ? "★ 收藏" : "照片 #" + asset.asset_id));
+    if (window.PhotoTimeline && window.PhotoTimeline.locationLabel)
+      button.appendChild(element("small", "location-label", window.PhotoTimeline.locationLabel(asset)));
     button.addEventListener("click", function () { onOpen(asset); });
     return button;
   }

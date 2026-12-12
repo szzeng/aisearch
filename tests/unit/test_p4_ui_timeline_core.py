@@ -42,6 +42,10 @@ def test_timeline_buckets_keyset_periods_and_direct_year_seek(api_env: ApiEnv) -
     found = [item["asset_id"] for page in (page1, page2, page3) for item in page["assets"]]
     assert found == [ids["同日B.jpg"], ids["同日A.jpg"], ids["已抽取无日期.jpg"], ids["仅根时间.jpg"], ids["待抽取.jpg"]]
     assert len(found) == len(set(found)) == 5
+    reverse_inclusive = timeline_page(catalog, before_anchor=page3["assets"][0]["anchor"], limit=3)
+    assert [item["asset_id"] for item in reverse_inclusive["assets"]] == found[2:5]
+    reverse_exclusive = timeline_page(catalog, before_cursor=reverse_inclusive["assets"][0]["anchor"], limit=2)
+    assert [item["asset_id"] for item in reverse_exclusive["assets"]] == found[:2]
     assert page1["assets"][0]["display_time"] == "2022-02-28T23:59:59.000"
     assert page1["assets"][0]["group_key"] == "2022-02-28"
     assert page2["assets"][0]["date_state"] == "unknown"
@@ -85,6 +89,11 @@ def test_timeline_uses_present_registered_path_and_preserves_pagination(api_env:
     second = timeline_page(catalog, cursor=first["next_cursor"], limit=1)
     item = next(value for page in (first, second) for value in page["assets"] if value["asset_id"] == asset_id)
     expected_root = str(other_root).replace("/", "\\")
+    assert item["current_location"] == {
+        "source_id": other_source["source_id"], "source_display_name": "other",
+        "relative_path": "深圳/IMG_20261014_102530.CR2", "availability": "PRESENT",
+    }
+    assert item["location_count"] == 2
     assert item["filename"] == "IMG_20261014_102530.CR2"
     assert item["directory_path"] == expected_root + "\\深圳\\"
     assert item["directory_path"] + item["filename"] == expected_root + "\\深圳\\IMG_20261014_102530.CR2"
@@ -94,6 +103,15 @@ def test_timeline_uses_present_registered_path_and_preserves_pagination(api_env:
         if value["asset_id"] == missing_path_id
     )
     assert without_location["filename"] == without_location["directory_path"] == ""
+    assert without_location["current_location"] is None
+    assert without_location["location_count"] == 0
+    with catalog.write() as connection:
+        connection.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=?", (asset_id,))
+    missing = next(value for value in timeline_page(catalog, time_basis="library", limit=20)["assets"]
+                   if value["asset_id"] == asset_id)
+    assert missing["location_count"] == 2
+    assert missing["current_location"]["source_id"] == source_id
+    assert missing["current_location"]["availability"] == "MISSING"
 
 
 def test_place_timeline_matches_legacy_members_and_invalidates_changed_cursor(api_env: ApiEnv) -> None:
@@ -193,6 +211,9 @@ def test_timeline_cursor_stales_on_catalog_revision_and_rules_mismatch_is_pendin
         timeline_page(catalog, cursor=page["next_cursor"], limit=1)
     assert stale.value.code == "CATALOG_FILTER_REVISION_STALE"
     assert stale.value.status == 409
+    with pytest.raises(ApiError) as stale_reverse:
+        timeline_page(catalog, before_anchor=page["assets"][0]["anchor"], limit=1)
+    assert stale_reverse.value.code == "CATALOG_FILTER_REVISION_STALE"
     repositioned = timeline_page(catalog, anchor=page["assets"][0]["anchor"], limit=1)
     assert repositioned["assets"][0]["asset_id"] == page["assets"][0]["asset_id"]
 

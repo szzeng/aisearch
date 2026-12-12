@@ -56,7 +56,7 @@ def test_similar_search_excludes_query_and_paginates_without_reloading_or_rerank
 
     async def scenario(client: Any) -> tuple[Any, Any]:
         csrf = await asset_search_env.authenticate(client)
-        first = await client.post("/api/v1/search/by-asset", headers=asset_search_env.post_headers(csrf),
+        first = await client.post("/api/v1/search/by-asset?include_locations=true", headers=asset_search_env.post_headers(csrf),
             json={"request_id": "similar-first", "asset_id": reference, "top_k": 2, "page_size": 1})
         first_body = first.json()
         second = await client.post("/api/v1/search/by-asset", headers=asset_search_env.post_headers(csrf),
@@ -68,6 +68,8 @@ def test_similar_search_excludes_query_and_paginates_without_reloading_or_rerank
     assert first.status_code == 200, first.text
     first_body = first.json()
     assert [hit["asset_id"] for hit in first_body["hits"]] == [expected]
+    assert first_body["hits"][0]["current_location"]["availability"] == "PRESENT"
+    assert first_body["hits"][0]["location_count"] >= 1
     assert first_body["asset_query"]["asset_id"] == reference
     assert first_body["asset_query"]["filename"] == "beach sunset.jpg"
     assert "validation_cursor" not in first_body["asset_query"]
@@ -226,3 +228,57 @@ def test_similar_search_rejects_asset_ids_outside_sqlite_integer_range(
     response = asset_search_env.scenario(scenario)
     assert response.status_code == 422
     assert response.json()["code"] == "VALIDATION_ERROR"
+
+
+
+def test_asset_rank_window_revalidates_source_identity(
+    asset_search_env: SearchEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[int] = []
+    original_read = ArtifactStore.read
+
+    def counted_read(store: ArtifactStore, row: Any) -> bytes:
+        reads.append(1)
+        return original_read(store, row)
+
+    monkeypatch.setattr(ArtifactStore, "read", counted_read)
+    reference = asset_search_env.assets["beach sunset.jpg"]
+
+    async def scenario(client: Any):
+        csrf = await asset_search_env.authenticate(client)
+        first = await client.post("/api/v1/search/by-asset", headers=asset_search_env.post_headers(csrf),
+            json={"request_id": "asset-window-scope", "asset_id": reference, "top_k": 2, "page_size": 1})
+        assert first.status_code == 200, first.text
+        url = "/api/v1/search/sessions/" + first.json()["search_session_id"] + "/rank-window"
+        first_window = await client.get(url, params={"limit": 1})
+        next_window = await client.get(url, params={"limit": 1, "cursor": first_window.json()["next_cursor"]})
+        reverse = await client.get(url, params={"limit": 1, "before_cursor": next_window.json()["start_cursor"]})
+        with asset_search_env.catalog.write() as connection:
+            connection.execute("UPDATE index_entries SET state='STALE',confirmed_at=NULL WHERE asset_id=?", (reference,))
+        stale = await client.get(url, params={"limit": 1})
+        return first, first_window, next_window, reverse, stale
+
+    first, first_window, next_window, reverse, stale = asset_search_env.scenario(scenario)
+    assert first_window.status_code == 200, first_window.text
+    assert next_window.status_code == 200, next_window.text
+    assert reverse.status_code == 200, reverse.text
+    assert first_window.json()["assets"] == first.json()["hits"]
+    assert reverse.json()["assets"] == first_window.json()["assets"]
+    assert stale.status_code in (404, 409), stale.text
+    assert len(reads) == 1  # initial query only; each window revalidates metadata without re-reading the vector
+
+
+def test_legacy_asset_rank_window_requires_new_search(asset_search_env: SearchEnv) -> None:
+    reference = asset_search_env.assets["beach sunset.jpg"]
+
+    async def scenario(client: Any):
+        csrf = await asset_search_env.authenticate(client)
+        first = await client.post("/api/v1/search/by-asset", headers=asset_search_env.post_headers(csrf),
+            json={"request_id": "asset-old-window", "asset_id": reference, "top_k": 2, "page_size": 1})
+        assert first.status_code == 200, first.text
+        session_id = first.json()["search_session_id"]
+        asset_search_env.context.search_sessions.get(session_id).extra.pop("asset_query_page_size")
+        return await client.get("/api/v1/search/sessions/" + session_id + "/rank-window")
+
+    result = asset_search_env.scenario(scenario)
+    assert result.status_code == 409, result.text

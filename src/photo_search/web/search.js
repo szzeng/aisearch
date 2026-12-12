@@ -259,6 +259,7 @@
       credentials: "same-origin",
       cache: "no-store",
     };
+    if (settings.signal) init.signal = settings.signal;
     if (settings.form !== undefined) {
       // The browser owns the multipart boundary; the page never sets Content-Type by hand.
       init.body = settings.form;
@@ -1547,7 +1548,7 @@
     } else {
       state.search.lastRequestBody = JSON.parse(JSON.stringify(body));
     }
-    return request("/search/by-asset", { method: "POST", body: body }).then(function (result) {
+    return request("/search/by-asset?include_locations=true", { method: "POST", body: body }).then(function (result) {
       return result.body || {};
     });
   }
@@ -1706,6 +1707,7 @@
     state.search.intentPlan = null;
     state.search.saveReconfirmRequired = false;
     state.search.favoritesOnly = false;
+    disposeCandidateTimeWindow(); disposeSearchRankWindow();
     state.search.timeBrowse.active = false;
     state.search.timeBrowse.cursor = null;
     state.search.timeBrowse.previous = null;
@@ -1768,15 +1770,42 @@
   }
 
   function continueSearch() {
+    if (browseWindow() && browseWindow().snapshot().blocked) {
+      if (state.search.mode === "image") state.search.pendingImageFile = state.search.imageFile;
+      return sendSearch(false);
+    }
+    if (state.search.rankWindow && !state.search.timeBrowse.active) return state.search.rankWindow.loadMore();
     if (state.search.timeBrowse.active) {
       return loadCandidateTimeBrowse(true);
     }
     return sendSearch(true);
   }
 
+  function disposeSearchRankWindow() {
+    var active = state.search.rankWindow;
+    var saved = state.search.timeBrowse.previous && state.search.timeBrowse.previous.rankWindow;
+    if (active) active.dispose();
+    if (saved && saved !== active) saved.dispose();
+    state.search.rankWindow = null;
+    if (state.search.timeBrowse.previous) state.search.timeBrowse.previous.rankWindow = null;
+    if (!state.search.timeBrowse.window && els.resultGrid && els.resultGrid.classList) {
+      els.resultGrid.classList.add("grid"); els.resultGrid.classList.remove("photo-window-list");
+    }
+  }
+
+  function disposeCandidateTimeWindow() {
+    var browse = state.search.timeBrowse;
+    if (!browse.window) return;
+    browse.window.dispose(); browse.window = null;
+    if (els.resultGrid && els.resultGrid.classList) {
+      els.resultGrid.classList.add("grid"); els.resultGrid.classList.remove("photo-window-list");
+    }
+  }
+
   function toggleCandidateTimeBrowse() {
     var browse = state.search.timeBrowse;
     if (browse.active) {
+      if (browse.window) { invalidateSearchPreview(); disposeCandidateTimeWindow(); }
       browse.active = false;
       browse.cursor = null;
       browse.retryCursor = null;
@@ -1791,21 +1820,58 @@
         state.search.windowOffset = browse.previous.windowOffset || 0;
         state.search.recycledCount = browse.previous.recycledCount || 0;
         clear(els.resultGrid);
-        state.search.hits.forEach(function (hit) { els.resultGrid.appendChild(buildHit(hit)); });
-        if (window.PhotoScrollPager) {
-          window.PhotoScrollPager.setSpacerHeight(els.resultGrid, browse.previous.spacerHeight);
+        if (browse.previous.rankWindow) {
+          state.search.rankWindow = browse.previous.rankWindow;
+          els.resultGrid.classList.remove("grid"); els.resultGrid.classList.add("photo-window-list");
+          els.resultGrid.appendChild(browse.previous.rankNodes);
+          // Detached thumbnails may have had their object URLs revoked while time browsing.
+          state.search.rankWindow.tiles().forEach(function (oldTile) {
+            var replacement = buildHit(oldTile.searchHit); replacement.searchHit = oldTile.searchHit;
+            if (oldTile.parentNode) oldTile.parentNode.replaceChild(replacement, oldTile);
+          });
+          state.search.rankWindow.resume();
+          els.loadMore.hidden = true;
+          if (els.gridSentinel) els.gridSentinel.hidden = true;
+        } else if (browse.previous.rankWindowState && window.PhotoWindow) {
+          var previous = browse.previous, generation = state.search.requestGeneration, sessionId = state.search.sessionId;
+          browse.previous = null; els.candidateTimeToggle.textContent = candidateTimeLabel();
+          els.candidateTimeToggle.disabled = true; els.loadMore.hidden = true;
+          if (els.gridSentinel) els.gridSentinel.hidden = true;
+          if (state.search.pager) state.search.pager.setEnabled(false);
+          state.search.loading = true; setStatus(els.queryStatus, "正在恢复相关度结果…");
+          function currentReturn() { return !browse.active && state.search.requestGeneration === generation && state.search.sessionId === sessionId; }
+          return validateSavedRankWindow({search_session_id:sessionId, lastBody:state.search.lastBody,
+            lastRequestBody:state.search.lastRequestBody, rankWindowState:previous.rankWindowState}, currentReturn).then(function () {
+              if (!currentReturn()) return;
+              var restored = mountRankWindow(false, previous.rankWindowState);
+              if (!restored) throw {code:"SNAPSHOT_UNVERIFIABLE"};
+              state.search.count = previous.count; state.search.cursor = previous.cursor;
+              els.loadMore.hidden = true;
+              updateSearchPreviewNavigation(); renderSearchStatus(); state.search.rankWindow.schedule();
+            }).catch(function (error) {
+              if (!currentReturn()) return;
+              invalidateSearchForScopeChange("搜索结果已变化或暂时无法恢复，请重新搜索。");
+              if (error && error.code) setStatus(els.queryStatus, "无法恢复相关度结果：" + describe(error), "error");
+            }).finally(function () {
+              if (currentReturn()) { state.search.loading = false; els.candidateTimeToggle.disabled = false; }
+            });
+        } else {
+          state.search.hits.forEach(function (hit) { els.resultGrid.appendChild(buildHit(hit)); });
+          if (window.PhotoScrollPager) window.PhotoScrollPager.setSpacerHeight(els.resultGrid, browse.previous.spacerHeight);
+          els.loadMore.hidden = !state.search.cursor;
+          if (els.gridSentinel) els.gridSentinel.hidden = !state.search.cursor;
         }
-        els.loadMore.hidden = !state.search.cursor;
-        if (els.gridSentinel) els.gridSentinel.hidden = !state.search.cursor;
         updateSearchPreviewNavigation();
       }
       browse.previous = null;
       els.candidateTimeToggle.textContent = candidateTimeLabel();
       if (state.search.pager) {
+        state.search.pager.setEnabled(!state.search.rankWindow);
         state.search.pager.reset();
         state.search.pager.update();
       }
       renderSearchStatus();
+      if (state.search.rankWindow) state.search.rankWindow.schedule();
       return;
     }
     if (!state.search.sessionId || !state.search.confirmedSearch || !state.search.confirmedSearch.query) return;
@@ -1813,6 +1879,25 @@
       count: state.search.count, total: state.search.total, windowOffset: state.search.windowOffset,
       recycledCount: state.search.recycledCount,
       spacerHeight: window.PhotoScrollPager ? window.PhotoScrollPager.getSpacerHeight(els.resultGrid) : 0 };
+    if (state.search.rankWindow) {
+      var rankOwner = state.search.rankWindow;
+      var savedRank = typeof rankOwner.serialize === "function" ?
+        rankOwner.serialize(function (tile) { return tile.searchHit; }, {maxLive:2}) : null;
+      if (savedRank && savedRank.entries.some(function (entry) { return entry.assets && entry.assets.length; })) {
+        browse.previous.rankWindowState = savedRank;
+        browse.previous.hits = savedRank.entries.reduce(function (all, entry) { return all.concat(entry.assets || []); }, []);
+        if (state.search.lastBody && Array.isArray(state.search.lastBody.hits))
+          state.search.lastBody = Object.assign({}, state.search.lastBody, {hits:[]});
+        rankOwner.dispose(); state.search.rankWindow = null;
+        Array.prototype.forEach.call(els.resultGrid.querySelectorAll("img"), function (image) { image.removeAttribute("src"); });
+        clear(els.resultGrid);
+      } else {
+        browse.previous.rankWindow = rankOwner;
+        rankOwner.suspend(); state.search.rankWindow = null;
+        browse.previous.rankNodes = document.createDocumentFragment();
+        while (els.resultGrid.firstChild) browse.previous.rankNodes.appendChild(els.resultGrid.firstChild);
+      }
+    }
     browse.active = true;
     browse.cursor = null;
     browse.retryCursor = null;
@@ -1832,14 +1917,122 @@
     loadCandidateTimeBrowse(false);
   }
 
+  function mountRankWindow(filterOnly, savedWindow) {
+    var filterRequest = filterOnly && state.search.lastRequestBody ? Object.assign({}, state.search.lastRequestBody) : null;
+    var filterStartCursor = filterOnly && state.search.lastBody && state.search.lastBody.filter_start_cursor;
+    if (filterRequest && state.search.lastBody && state.search.lastBody.intent_plan) filterRequest.intent_plan = state.search.lastBody.intent_plan;
+    var sessionId = state.search.sessionId, generation = state.search.requestGeneration;
+    var revision = state.search.lastBody && state.search.lastBody.catalog_filter_revision, owner = null;
+    els.resultGrid.classList.remove("grid"); els.resultGrid.classList.add("photo-window-list");
+    state.search.count = 0; state.search.windowOffset = 0; state.search.recycledCount = 0;
+    owner = window.PhotoWindow.create({host:els.resultGrid, itemTag:"li",
+      isActive:function () { return !state.search.timeBrowse.active && state.search.rankWindow === owner &&
+        state.search.sessionId === sessionId && state.search.requestGeneration === generation &&
+        !(state.search.preview.handle && state.search.preview.handle.dialog.open); },
+      protectedNode:function () { return owner.viewerFocusTarget(state.search.preview.assetId); },
+      fetchPage:function (values, signal) { var query = new URLSearchParams(values);
+        if (filterRequest && !query.has("cursor") && !query.has("before_cursor") && !query.has("anchor") && !query.has("before_anchor")) query.set("anchor", filterStartCursor);
+        if (filterRequest) return request("/search/filter-window?" + query.toString(),
+          {method:"POST", body:filterRequest, signal:signal}).then(function (result) { return result.body; });
+        query.set("include_locations", "true");
+        return request("/search/sessions/" + encodeURIComponent(sessionId) + "/rank-window?" + query.toString(), {signal:signal})
+          .then(function (result) { return result.body; }); },
+      validate:function (body) { return state.search.rankWindow === owner && state.search.sessionId === sessionId &&
+        state.search.requestGeneration === generation && body.search_session_id === sessionId &&
+        String(body.catalog_filter_revision) === String(revision); },
+      renderAsset:function (hit) { var tile = buildHit(hit); tile.searchHit = hit; return tile; },
+      onPage:function () { if (window.PhotoFavorites) window.PhotoFavorites.mount(els.resultGrid, function (change) {
+        if (state.search.favoritesOnly && Number(change.changed || 0) > 0)
+          invalidateSearchForScopeChange("收藏已变化，请点击搜索重新搜索；旧收藏结果和分页已失效。");
+      }); },
+      onChanged:function () { if (state.search.rankWindow !== owner) return;
+        state.search.hits = owner.tiles().map(function (tile) { return tile.searchHit; });
+        state.search.windowOffset = state.search.hits.length ? Math.max(0, Number(state.search.hits[0].rank) - 1) : 0; },
+      onUpdate:function (body) { if (state.search.rankWindow !== owner) return;
+        state.search.cursor = body.legacy_next_cursor || null; state.search.count += (body.assets || []).length;
+        els.loadMore.hidden = true; if (els.gridSentinel) els.gridSentinel.hidden = true;
+        renderSearchStatus(); updateSearchPreviewNavigation(); saveSearchSnapshot(); },
+      onError:function (error) { if (state.search.rankWindow !== owner) return;
+        setStatus(els.queryStatus, "恢复搜索结果失败：" + (error.message || "请重新搜索。"), "error");
+        els.loadMore.textContent = "重新搜索"; els.loadMore.hidden = false; }
+    });
+    state.search.rankWindow = owner; if (state.search.pager) state.search.pager.setEnabled(false);
+    if (savedWindow) {
+      var restored = false;
+      try { restored = owner.restore(savedWindow); } catch (_error) { restored = false; }
+      if (!restored) {
+        owner.dispose(); state.search.rankWindow = null;
+        els.resultGrid.classList.add("grid"); els.resultGrid.classList.remove("photo-window-list");
+        if (state.search.pager) state.search.pager.setEnabled(true);
+      }
+      return restored;
+    }
+    return owner.reset();
+  }
+
+  function mountCandidateTimeWindow(savedWindow) {
+    var browse = state.search.timeBrowse, sessionId = state.search.sessionId;
+    var generation = state.search.requestGeneration, revision = state.search.lastBody && state.search.lastBody.catalog_filter_revision;
+    var owner = null, rules = savedWindow ? browse.rulesVersion : null;
+    els.resultGrid.classList.remove("grid"); els.resultGrid.classList.add("photo-window-list");
+    owner = window.PhotoWindow.create({host:els.resultGrid, itemTag:"li",
+      isActive:function () { return browse.active && browse.window === owner && state.search.sessionId === sessionId &&
+        state.search.requestGeneration === generation && !(state.search.preview.handle && state.search.preview.handle.dialog.open); },
+      protectedNode:function () { return owner.viewerFocusTarget(state.search.preview.assetId); },
+      fetchPage:function (values, signal) { var query = new URLSearchParams(values); query.set("include_locations", "true"); query.set("windowed", "true");
+        return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal})
+          .then(function (result) { return result.body; }); },
+      validate:function (body) {
+        if (!browse.active || browse.window !== owner || state.search.sessionId !== sessionId || state.search.requestGeneration !== generation ||
+            (revision !== null && revision !== undefined && String(body.catalog_filter_revision) !== String(revision))) return false;
+        if (rules === null) rules = body.taken_time_rules_version;
+        return rules === body.taken_time_rules_version;
+      },
+      renderAsset:function (asset) {
+        var hit = {asset_id:asset.asset_id, rank:asset.semantic_rank, score:asset.score,
+          matched_by:asset.matched_by, hit_reason:asset.hit_reason, matched_text:asset.matched_text,
+          semantic_ready:asset.semantic_ready, capture_time:asset.capture_time,
+          current_location:asset.current_location, location_count:asset.location_count};
+        var tile = buildHit(hit); tile.searchHit = hit; tile.windowAsset = asset; return tile;
+      },
+      onPage:function () { if (window.PhotoFavorites) window.PhotoFavorites.mount(els.resultGrid, function (change) {
+        if (state.search.favoritesOnly && Number(change.changed || 0) > 0)
+          invalidateSearchForScopeChange("收藏已变化，请点击搜索重新搜索；旧收藏结果和分页已失效。");
+      }); },
+      onChanged:function () { if (browse.window === owner) state.search.hits = owner.tiles().map(function (tile) { return tile.searchHit; }); },
+      onUpdate:function (body) { if (browse.window !== owner) return;
+        browse.cursor = body.next_cursor || null; browse.retryCursor = null; browse.rulesVersion = body.taken_time_rules_version;
+        browse.total = body.total_candidates; browse.truncated = Boolean(body.candidates_truncated);
+        state.search.cursor = browse.cursor; state.search.total = body.total_candidates;
+        state.search.count += (body.assets || []).length; els.loadMore.hidden = true;
+        if (els.gridSentinel) els.gridSentinel.hidden = true;
+        renderSearchStatus(); updateSearchPreviewNavigation(); },
+      onError:function (error) { if (browse.window !== owner) return;
+        setStatus(els.queryStatus, "恢复搜索结果失败：" + (error.message || "请重新搜索。"), "error");
+        els.loadMore.textContent = "重新搜索"; els.loadMore.hidden = false; }
+    });
+    browse.window = owner; if (state.search.pager) state.search.pager.setEnabled(false);
+    if (savedWindow) {
+      var restored = false;
+      try { restored = owner.restore(savedWindow); } catch (_error) { restored = false; }
+      if (!restored) { owner.dispose(); browse.window = null;
+        els.resultGrid.classList.add("grid"); els.resultGrid.classList.remove("photo-window-list");
+        if (state.search.pager) state.search.pager.setEnabled(true); }
+      return restored;
+    }
+    return owner.reset();
+  }
+
   function loadCandidateTimeBrowse(continuation) {
     var browse = state.search.timeBrowse;
+    if (browse.window) return continuation ? browse.window.loadMore() : Promise.resolve(false);
+    if (!continuation && window.PhotoWindow && state.search.sessionId) return mountCandidateTimeWindow();
     if (state.search.loading || !state.search.sessionId || (continuation && !(browse.cursor || browse.retryCursor))) return Promise.resolve(false);
     state.search.loading = true;
     var sessionId = state.search.sessionId;
     var requestCursor = continuation ? (browse.cursor || browse.retryCursor) : null;
     var pageSize = Number(els.queryPageSize.value) || DEFAULT_PAGE_SIZE;
-    var query = new URLSearchParams({ limit: String(Math.max(1, Math.min(100, pageSize))) });
+    var query = new URLSearchParams({ limit: String(Math.max(1, Math.min(100, pageSize))), include_locations: "true" });
     if (requestCursor) query.set("cursor", requestCursor);
     browse.retryCursor = null;
     var generation = state.search.requestGeneration;
@@ -1855,7 +2048,8 @@
         asset_id: asset.asset_id, rank: asset.semantic_rank, score: asset.score,
         matched_by: asset.matched_by, hit_reason: asset.hit_reason,
         matched_text: asset.matched_text, semantic_ready: asset.semantic_ready,
-        capture_time: asset.capture_time,
+        capture_time: asset.capture_time, current_location: asset.current_location,
+        location_count: asset.location_count,
       }; });
       hits.forEach(function (hit) { els.resultGrid.appendChild(buildHit(hit)); });
       if (!continuation) {
@@ -1914,13 +2108,14 @@
       return Promise.resolve(false);
     }
     if (!continuation) {
+      disposeCandidateTimeWindow(); disposeSearchRankWindow();
       state.search.requestGeneration += 1;
       state.search.confirmedSearch = null;
       state.search.saveReconfirmRequired = false;
       renderResultOperations();
       state.search.loading = false;
       els.loadMore.disabled = false;
-      if (state.search.pager) state.search.pager.reset();
+      if (state.search.pager) { state.search.pager.setEnabled(true); state.search.pager.reset(); }
       state.search.timeBrowse.active = false;
       state.search.timeBrowse.cursor = null;
       state.search.timeBrowse.retryCursor = null;
@@ -2125,7 +2320,7 @@
     } else {
       state.search.lastRequestBody = JSON.parse(JSON.stringify(body));
     }
-    return request("/search/place-aware", { method: "POST", body: body, perfDiag: Boolean(perfSample) }).then(function (result) {
+    return request("/search/place-aware?include_locations=true", { method: "POST", body: body, perfDiag: Boolean(perfSample) }).then(function (result) {
       var answer = result.body || {};
       if (perfSample) {
         perfResponse(requestId, result);
@@ -2370,6 +2565,7 @@
         state.search.lastRequestBody = null;
         state.search.count = 0;
         state.search.total = null;
+        disposeCandidateTimeWindow(); disposeSearchRankWindow();
         state.search.timeBrowse.active = false;
         state.search.timeBrowse.cursor = null;
         state.search.timeBrowse.previous = null;
@@ -2477,6 +2673,7 @@
     state.search.confirmedSearch = null;
     renderResultOperations();
     state.search.lastRequestBody = null;
+    disposeCandidateTimeWindow(); disposeSearchRankWindow();
     state.search.timeBrowse.active = false;
     state.search.timeBrowse.cursor = null;
     state.search.timeBrowse.retryCursor = null;
@@ -2594,7 +2791,7 @@
       form.append("cursor", state.search.cursor);
     }
     form.append("image", file, file.name);
-    return request("/search/image", { method: "POST", form: form }).then(function (result) {
+    return request("/search/image?include_locations=true", { method: "POST", form: form }).then(function (result) {
       return result.body || {};
     });
   }
@@ -2769,6 +2966,16 @@
     if (state.search.pager) state.search.pager.update();
     saveSearchSnapshot();
     if (body.__searchPerfRequestId) perfAfterRender(body.__searchPerfRequestId, body);
+    var filterRequest = state.search.lastRequestBody;
+    var filterWindowReady = filterOnly && state.search.mode === "text" && filterRequest && body.filter_start_cursor &&
+      (!String(filterRequest.original_query || "").trim() || filterRequest.retrieval_mode === "text" ||
+       Boolean(body.intent_plan));
+    if (!continuation && !windowRestore && !state.search.timeBrowse.active &&
+        (filterWindowReady || (!filterOnly && ((state.search.mode === "text" && body.query) ||
+         state.search.mode === "image" || state.search.mode === "asset_image"))) &&
+        body.search_session_id && hits.length && window.PhotoWindow) {
+      mountRankWindow(Boolean(filterWindowReady));
+    }
   }
 
   function confirmedSearchCanSave(search) {
@@ -2855,7 +3062,6 @@
       } else if (confirmed && confirmed.strongMatch && confirmed.strongMatch.unavailable) {
         parts.push("高度匹配：未标定");
       }
-      parts.push("已显示 " + number(state.search.count) + " 行");
       parts.push("候选照片 " + number(confirmed ? confirmed.total : state.search.total) + " 张");
       if (confirmed && confirmed.truncated) parts.push("候选可能已截断（最多 " + number(confirmed.candidateLimit) + " 个）");
     }
@@ -3078,6 +3284,12 @@
       return false;
     }
     var key = snapshotStorageKey(keyOverride);
+    var previous = state.search.timeBrowse.previous;
+    var previousSnapshot = previous ? { hits: previous.hits, cursor: previous.cursor, count: previous.count,
+      total: previous.total, windowOffset: previous.windowOffset, recycledCount: previous.recycledCount,
+      spacerHeight: previous.spacerHeight,
+      rankWindowState: previous.rankWindow && typeof previous.rankWindow.serialize === "function" ?
+        previous.rankWindow.serialize(function (tile) { return tile.searchHit; }) : previous.rankWindowState || null } : null;
     var snapshot = JSON.stringify({
       saved_at: Date.now(),
       mode: state.search.mode,
@@ -3101,7 +3313,13 @@
       previewAssetId: state.search.preview.assetId,
       timeBrowseActive: state.search.timeBrowse.active,
       timeBrowseCursor: state.search.timeBrowse.cursor,
-      timeBrowsePrevious: state.search.timeBrowse.previous,
+      timeBrowsePrevious: previousSnapshot,
+      timeWindowState: state.search.timeBrowse.active && state.search.timeBrowse.window &&
+        typeof state.search.timeBrowse.window.serialize === "function" ?
+        state.search.timeBrowse.window.serialize(function (tile) { return tile.windowAsset; }) : null,
+      rankWindowState: !state.search.timeBrowse.active && state.search.rankWindow &&
+        typeof state.search.rankWindow.serialize === "function" ?
+        state.search.rankWindow.serialize(function (tile) { return tile.searchHit; }) : null,
       timeBrowseRulesVersion: state.search.timeBrowse.rulesVersion,
       confirmedSearch: state.search.confirmedSearch,
       saveReconfirmRequired: state.search.saveReconfirmRequired,
@@ -3123,6 +3341,47 @@
         return false;
       }
     }
+  }
+
+  function validateSavedRankWindow(saved, isCurrent) {
+    var previous = saved.timeBrowsePrevious;
+    var snapshots = saved.timeBrowseActive ? [
+      {state:saved.timeWindowState, time:true}, {state:previous && previous.rankWindowState, time:false}
+    ] : [{state:saved.rankWindowState, time:false}];
+    var filterOnly = saved.search_session_id === "filter-only" || String(saved.search_session_id || "").indexOf("place-album:") === 0;
+    var filterRequest = filterOnly && saved.lastRequestBody ? Object.assign({}, saved.lastRequestBody) : null;
+    if (filterOnly && !filterRequest) return Promise.reject({code:"SNAPSHOT_UNVERIFIABLE"});
+    if (filterRequest && saved.lastBody && saved.lastBody.intent_plan) filterRequest.intent_plan = saved.lastBody.intent_plan;
+    var requests = [];
+    for (var index = 0; index < snapshots.length; index += 1) {
+      var item = snapshots[index], snapshot = item.state;
+      if (!snapshot) continue;
+      if (!Array.isArray(snapshot.entries) || snapshot.entries.length > 72) return Promise.reject({code:"SNAPSHOT_UNVERIFIABLE"});
+      var pages = snapshot.entries.filter(function (entry) { return entry && entry.assets !== null; });
+      if (!pages.length || pages.length > 8 || pages.some(function (entry) { return !Array.isArray(entry.assets) || !entry.assets.length ||
+          entry.assets.length > 50 || entry.assets.length !== entry.count || typeof entry.start !== "string" || typeof entry.end !== "string"; }))
+        return Promise.reject({code:"SNAPSHOT_UNVERIFIABLE"});
+      pages.forEach(function (entry) { requests.push({entry:entry, time:item.time}); });
+    }
+    return requests.reduce(function (prior, entryInfo) {
+      return prior.then(function () {
+      if (isCurrent && !isCurrent()) throw {code:"SNAPSHOT_SUPERSEDED"};
+      var entry = entryInfo.entry, query = new URLSearchParams({anchor:entry.start, limit:String(entry.assets.length)}), path;
+      if (filterOnly) path = "/search/filter-window?" + query.toString();
+      else if (entryInfo.time) path = "/search/sessions/" + encodeURIComponent(saved.search_session_id) + "/time?" + query.toString() + "&include_locations=true&windowed=true";
+      else path = "/search/sessions/" + encodeURIComponent(saved.search_session_id) + "/rank-window?" + query.toString() + "&include_locations=true";
+      return request(path, filterOnly ? {method:"POST", body:filterRequest} : undefined).then(function (result) {
+        var body = result.body || {}, assets = body.assets || [];
+        if (body.search_session_id !== saved.search_session_id || body.start_cursor !== entry.start ||
+            body.end_cursor !== entry.end || (entryInfo.time && body.taken_time_rules_version !== saved.timeBrowseRulesVersion) ||
+            assets.length !== entry.assets.length || assets.some(function (asset, i) {
+              return String(asset.asset_id) !== String(entry.assets[i].asset_id);
+            })) throw {code:"SNAPSHOT_UNVERIFIABLE"};
+        if (isCurrent && !isCurrent()) throw {code:"SNAPSHOT_SUPERSEDED"};
+        entry.assets = assets;
+      });
+      });
+    }, Promise.resolve());
   }
 
   function restoreSearchSnapshot(expectedSimilarAssetId) {
@@ -3160,6 +3419,7 @@
       return;
     }
     var restoreGeneration = state.search.requestGeneration;
+    function restoreIsCurrent() { return restoreGeneration === state.search.requestGeneration; }
     if (saved.mode === "asset_image" && Number(saved.assetQueryId) > 0) {
       state.search.mode = "asset_image";
       state.search.assetQueryId = Number(saved.assetQueryId);
@@ -3195,7 +3455,9 @@
             body.search_session_id !== saved.search_session_id) {
           throw { code: "SNAPSHOT_IDENTITY_MISMATCH" };
         }
-        restoreValidatedSearchSnapshot(saved);
+        return validateSavedRankWindow(saved, restoreIsCurrent).then(function () {
+          if (restoreGeneration === state.search.requestGeneration) restoreValidatedSearchSnapshot(saved);
+        });
       }).catch(function (failure) {
         if (restoreGeneration !== state.search.requestGeneration) return;
         clearSearchSnapshot();
@@ -3251,6 +3513,10 @@
     state.search.timeBrowse.active = Boolean(saved.timeBrowseActive);
     state.search.timeBrowse.cursor = saved.timeBrowseCursor || null;
     state.search.timeBrowse.previous = saved.timeBrowsePrevious || null;
+    if (state.search.timeBrowse.previous) {
+      delete state.search.timeBrowse.previous.rankWindow;
+      delete state.search.timeBrowse.previous.rankNodes;
+    }
     state.search.timeBrowse.rulesVersion = saved.timeBrowseRulesVersion;
     state.search.timeBrowse.total = saved.timeBrowseTotal;
     state.search.timeBrowse.truncated = Boolean(saved.timeBrowseTruncated);
@@ -3282,7 +3548,9 @@
       typeof saved.lastRequestBody === "object";
     var canValidate = !filterOnlySnapshot && saved.search_session_id && saved.lastBody.query;
     var validation;
-    if (canRefreshFilterOnly) {
+    if (canRefreshFilterOnly && saved.rankWindowState && !saved.timeBrowseActive) {
+      validation = validateSavedRankWindow(saved, restoreIsCurrent).then(function () { return {refreshed:false, rankValidated:true}; });
+    } else if (canRefreshFilterOnly) {
       var refreshBody = JSON.parse(JSON.stringify(saved.lastRequestBody));
       refreshBody.request_id = newRequestId("return");
       delete refreshBody.search_session_id;
@@ -3305,6 +3573,7 @@
       if (result.refreshed) {
         state.search.lastRequestBody = result.requestBody;
         state.search.saveReconfirmRequired = false;
+        disposeCandidateTimeWindow(); disposeSearchRankWindow();
         state.search.timeBrowse.active = false;
         state.search.timeBrowse.cursor = null;
         state.search.timeBrowse.previous = null;
@@ -3313,8 +3582,11 @@
         seedSearchHistoryEntryFromSnapshot(saved, restoreKey);
         window.requestAnimationFrame(function () { window.scrollTo(0, 0); });
       } else {
-        restoreValidatedSearchSnapshot(saved);
-        seedSearchHistoryEntryFromSnapshot(saved, restoreKey);
+        return (result.rankValidated ? Promise.resolve() : validateSavedRankWindow(saved, restoreIsCurrent)).then(function () {
+          if (restoreGeneration !== state.search.requestGeneration) return;
+          restoreValidatedSearchSnapshot(saved);
+          seedSearchHistoryEntryFromSnapshot(saved, restoreKey);
+        });
       }
     }).catch(function (failure) {
       if (restoreGeneration !== state.search.requestGeneration) return;
@@ -3326,6 +3598,7 @@
       renderResultOperations();
       state.search.lastRequestBody = null;
       state.search.hits = [];
+      disposeCandidateTimeWindow(); disposeSearchRankWindow();
       state.search.timeBrowse.active = false;
       state.search.timeBrowse.cursor = null;
       state.search.timeBrowse.rulesVersion = null;
@@ -3361,8 +3634,18 @@
       recycledCount: saved.recycledCount,
       spacerHeight: saved.spacerHeight,
     });
+    if (saved.timeBrowseActive && saved.timeWindowState && window.PhotoWindow) {
+      mountCandidateTimeWindow(saved.timeWindowState);
+    } else if (!saved.timeBrowseActive && saved.rankWindowState && window.PhotoWindow) {
+      var priorCount = state.search.count, priorCursor = state.search.cursor;
+      var filterOnly = saved.search_session_id === "filter-only" || String(saved.search_session_id || "").indexOf("place-album:") === 0;
+      mountRankWindow(filterOnly, saved.rankWindowState);
+      state.search.count = priorCount; state.search.cursor = priorCursor;
+    }
     window.requestAnimationFrame(function () {
       window.scrollTo(0, Number(saved.scrollY) || 0);
+      var activeWindow = browseWindow();
+      if (activeWindow) { activeWindow.schedule(); saveSearchSnapshot(); }
       if (saved.previewAssetId) openSearchPreview(saved.previewAssetId, findSearchPreviewTrigger(saved.previewAssetId));
     });
   }
@@ -3423,9 +3706,12 @@
     caption.appendChild(
       element("span", "hit-reason", HIT_REASON_TEXT[hit.hit_reason] || String(hit.hit_reason))
     );
+    if (window.PhotoTimeline && window.PhotoTimeline.locationLabel && Object.prototype.hasOwnProperty.call(hit, "current_location")) {
+      caption.appendChild(element("span", "hit-evidence location-label", window.PhotoTimeline.locationLabel(hit)));
+    }
     if (hit.capture_time && hit.capture_time.taken_at) {
       caption.appendChild(element("span", "hit-evidence",
-        "拍摄时间：" + window.AIPhotoTime.format(hit.capture_time.taken_at)));
+        "拍摄时间：" + window.AIPhotoTime.format(hit.capture_time.taken_at, true)));
     }
     if (hit.match_time_ms != null) {
       caption.appendChild(element("span", "hit-evidence", "代表帧位置：" + (Number(hit.match_time_ms) / 1000).toFixed(1) + " 秒"));
@@ -3462,6 +3748,14 @@
     var viewer = state.search.preview.handle;
     if (!viewer) return;
     var index = searchPreviewPosition();
+    var owner = browseWindow();
+    if (owner) {
+      var tile = owner.viewerFocusTarget(state.search.preview.assetId);
+      var enabled = Boolean(tile && viewer.dialog.open && !state.search.preview.moving);
+      viewer.setPosition(enabled ? "搜索结果" : "");
+      viewer.setNavigationEnabled(enabled && owner.canNeighbor(tile, -1), enabled && owner.canNeighbor(tile, 1));
+      return;
+    }
     var active = index >= 0 && viewer.dialog.open;
     viewer.setPosition(active ? "第 " + (state.search.windowOffset + index + 1) + " 张" : "");
     viewer.setNavigationEnabled(active && index > 0 && !state.search.preview.moving,
@@ -3512,10 +3806,18 @@
       },
       navigation: { previous: function () { return moveSearchPreview(-1); }, next: function () { return moveSearchPreview(1); },
         getWindow: function () {
+          var owner = browseWindow(), tile = owner && owner.viewerFocusTarget(preview.assetId);
+          if (tile) return owner.nearby(tile).map(function (item) { return item.searchHit; });
           var index = searchPreviewPosition();
           return index < 0 ? [] : state.search.hits.slice(Math.max(0, index - 10), index + 11);
         },
         select: function (id) {
+          var owner = browseWindow(), tile = owner && owner.viewerFocusTarget(preview.assetId);
+          if (tile) {
+            var nearby = owner.nearby(tile), target = nearby.findIndex(function (item) { return String(item.dataset.assetId) === String(id); });
+            var index = nearby.indexOf(tile); if (target >= 0 && index >= 0) return moveSearchPreview(target - index);
+            return;
+          }
           var index = searchPreviewPosition(), target = state.search.hits.findIndex(function (hit) { return String(hit.asset_id) === id; });
           if (index >= 0 && target >= 0) return moveSearchPreview(target - index);
         } },
@@ -3526,7 +3828,16 @@
         }
       },
       onClose: function () {
-        preview.seq += 1; preview.assetId = null; preview.handle = null;
+        var lastId = preview.assetId, listVersion = preview.listVersion;
+        var target = lastId != null && preview.listSeq === listVersion ? findSearchPreviewTrigger(lastId) : null;
+        preview.seq += 1; var closedSeq = preview.seq; preview.assetId = null; preview.handle = null;
+        if (target && String(lastId) !== String(assetId) && typeof target.scrollIntoView === "function") {
+          target.scrollIntoView({block:"center", inline:"nearest"});
+          if (window.PhotoTimeline && window.PhotoTimeline.recheckReturn) {
+            window.PhotoTimeline.recheckReturn({viewerFocusTarget:function () { return findSearchPreviewTrigger(lastId); }},
+              lastId, target, function () { return preview.seq === closedSeq && preview.listVersion === listVersion && !preview.handle; });
+          }
+        }
         updateSearchPreviewNavigation();
       }
     });
@@ -3602,9 +3913,23 @@
     return amount.toFixed(amount >= 100 ? 0 : amount >= 10 ? 1 : 2) + " " + units[unit];
   }
 
+  function browseWindow() { return state.search.timeBrowse.active ? state.search.timeBrowse.window : state.search.rankWindow; }
+
   function moveSearchPreview(step) {
     var preview = state.search.preview;
     if (preview.moving || !preview.handle || !preview.handle.dialog.open) return;
+    var owner = browseWindow();
+    if (owner) {
+      var tile = owner.viewerFocusTarget(preview.assetId), nearby = tile && owner.nearby(tile);
+      if (!tile) return;
+      var offset = nearby.indexOf(tile), target = nearby[offset + step];
+      preview.moving = true; updateSearchPreviewNavigation();
+      var seq = preview.seq, list = preview.listVersion;
+      return Promise.resolve(target || (Math.abs(step) === 1 ? owner.neighbor(tile, step) : null)).then(function (next) {
+        if (seq !== preview.seq || list !== preview.listVersion || !preview.handle || !preview.handle.dialog.open || browseWindow() !== owner) return;
+        if (next) openSearchPreview(next.dataset.assetId);
+      }).finally(function () { preview.moving = false; updateSearchPreviewNavigation(); });
+    }
     var index = searchPreviewPosition();
     if (index < 0 || index + step < 0) return;
     var listVersion = preview.listVersion;
@@ -4111,7 +4436,8 @@
       assetQueryId: state.search.assetQueryId, assetQuery: state.search.assetQuery,
       hits: state.search.hits, lastBody: state.search.lastBody,
       lastRequestBody: state.search.lastRequestBody,
-      timeBrowse: Object.assign({}, state.search.timeBrowse),
+      timeBrowse: Object.assign({}, state.search.timeBrowse, {window:null,
+        previous:state.search.timeBrowse.previous ? Object.assign({}, state.search.timeBrowse.previous, {rankWindow:null, rankNodes:null}) : null}),
       imageFile: state.search.imageFile,
     };
     clearSimilarAssetUrl();
@@ -4565,6 +4891,9 @@
       },
       load: continueSearch,
     }) : null;
+    els.loadMore.addEventListener("click", function () {
+      if (browseWindow() && browseWindow().snapshot().blocked) continueSearch();
+    });
     els.candidateTimeToggle.addEventListener("click", toggleCandidateTimeBrowse);
     els.personMore.addEventListener("click", function () {
       loadPersons(false);

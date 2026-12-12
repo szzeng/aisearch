@@ -101,6 +101,8 @@ def test_map_membership_bbox_cursor_and_revision(api_env) -> None:
         ).json()
         assert crossing["total"] == 2
         page = (await client.get("/api/v1/map/assets", params={"limit": 7})).json()
+        assert all(asset["location_count"] >= 1 and asset["current_location"]["availability"] == "PRESENT"
+                   and asset["current_location"]["source_display_name"] for asset in page["assets"])
         all_ids = [asset["asset_id"] for asset in page["assets"]]
         while page["next_cursor"]:
             page = (
@@ -552,13 +554,22 @@ def test_baidu_viewport_uses_same_saved_members_for_points_and_pages(api_env):
         second = (await client.get("/api/v1/map/assets", params={**bounds, "limit": 48, "cursor": old_cursor})).json()
         members = {x["asset_id"] for x in page["assets"] + second["assets"]}
         assert len(members) == page["total"]
+        earlier = await client.get("/api/v1/map/assets", params={**bounds, "limit":48, "before_cursor":second["start_cursor"]})
+        assert earlier.status_code == 200, earlier.text
+        assert [x["asset_id"] for x in earlier.json()["assets"]] == [x["asset_id"] for x in page["assets"]]
+        anchored = await client.get("/api/v1/map/assets", params={**bounds, "limit":48, "anchor":page["start_cursor"]})
+        assert [x["asset_id"] for x in anchored.json()["assets"]] == [x["asset_id"] for x in page["assets"]]
+        conflict = await client.get("/api/v1/map/assets", params={**bounds, "limit":48, "cursor":old_cursor, "before_cursor":old_cursor})
+        assert conflict.status_code == 422
         for order, reverse in (("capture_time_desc", True), ("capture_time_asc", False)):
             sorted_assets = []
+            pages = []
             cursor = None
             while True:
                 response = await client.get("/api/v1/map/assets", params={**bounds, "limit": 48, "order": order, **({"cursor": cursor} if cursor else {})})
                 assert response.status_code == 200
                 body = response.json()
+                pages.append(body)
                 sorted_assets.extend(body["assets"])
                 cursor = body["next_cursor"]
                 if not cursor:
@@ -568,6 +579,23 @@ def test_baidu_viewport_uses_same_saved_members_for_points_and_pages(api_env):
             created = {int(row[0]): int(row[1]) for row in catalog.read_all("SELECT asset_id,created_at FROM assets")}
             keys = [(item["capture_time"]["taken_at_sort"] if item["capture_time"] and item["capture_time"]["time_source"] in ("EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER") else created[item["asset_id"]], item["asset_id"]) for item in sorted_assets]
             assert keys == sorted(keys, reverse=reverse)
+            import base64
+            import json
+            raw_cursor = pages[1]["start_cursor"]
+            token = json.loads(base64.urlsafe_b64decode(raw_cursor + "=" * (-len(raw_cursor) % 4)))
+            token["t"] = None
+            invalid_time = base64.urlsafe_b64encode(json.dumps(token).encode()).decode().rstrip("=")
+            invalid = await client.get("/api/v1/map/assets", params={**bounds, "limit":48, "order":order,
+                "before_cursor":invalid_time})
+            assert invalid.status_code == 422
+            earlier = await client.get("/api/v1/map/assets", params={**bounds, "limit":48, "order":order,
+                "before_cursor":pages[1]["start_cursor"]})
+            assert earlier.status_code == 200, earlier.text
+            assert [x["asset_id"] for x in earlier.json()["assets"]] == [x["asset_id"] for x in pages[0]["assets"]]
+            inclusive = await client.get("/api/v1/map/assets", params={**bounds, "limit":48, "order":order,
+                "before_anchor":pages[-1]["end_cursor"]})
+            assert inclusive.status_code == 200, inclusive.text
+            assert [x["asset_id"] for x in inclusive.json()["assets"]] == ids[-48:]
         group_cells = [f["properties"]["cell_id"] for f in points["features"][:2]]
         assert len(group_cells) == 2
         group_body = {**bounds, "grid_zoom": points["grid_zoom"], "cell_ids": group_cells,
@@ -610,6 +638,11 @@ def test_baidu_combined_cells_keep_members_and_cursor_versions(api_env):
         body["cell_ids"].reverse()
         second = (await client.post("/api/v1/map/assets/cells", headers=headers, json=body)).json()
         assert len({x["asset_id"] for x in first["assets"] + second["assets"]}) == first["total"]
+        reverse_body = {**body, "before_cursor": second["start_cursor"]}
+        reverse_body.pop("cursor")
+        previous = await client.post("/api/v1/map/assets/cells", headers=headers, json=reverse_body)
+        assert previous.status_code == 200, previous.text
+        assert [x["asset_id"] for x in previous.json()["assets"]] == [x["asset_id"] for x in first["assets"]]
         assert (await client.post("/api/v1/map/assets/cells", headers=headers,
                 json={**body, "cell_ids": [body["cell_ids"][0]] * 2})).status_code == 422
         assert (await client.post("/api/v1/map/assets/cells", headers=headers,
@@ -743,3 +776,38 @@ def test_creation_time_uses_only_online_present_locations(api_env):
         conn.execute("UPDATE file_locations SET availability='MISSING' WHERE location_id=?", (location,))
     with catalog.read_snapshot() as conn:
         assert _creation_times(conn, [first[1]]) == {}
+
+
+def test_cluster_location_projection_rechecks_membership_and_versions(api_env):
+    from photo_search.api.queries import _LOCATION_SQL
+
+    _seed_map(api_env)
+    plan = api_env.service.catalog.read_all(
+        "EXPLAIN QUERY PLAN " + _LOCATION_SQL.format(placeholders="?, ?"), (1, 2)
+    )
+    assert any("idx_file_locations_asset" in str(row["detail"]) for row in plan)
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        viewport = {"west": 119, "south": 29, "east": 122, "north": 32}
+        page = (await client.get("/api/v1/map/assets", params={**viewport, "limit": 10})).json()
+        selected = [row["asset_id"] for row in page["assets"][:2]]
+        assert len(selected) == 2
+        body = {**viewport, "asset_ids": selected, "member_version": page["member_version"],
+                "catalog_filter_revision": page["catalog_filter_revision"],
+                "time_rules_version": page["time_rules_version"]}
+        response = await client.post("/api/v1/map/assets/location-summaries", json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        assert [row["asset_id"] for row in response.json()["assets"]] == selected
+        assert all(row["current_location"]["availability"] == "PRESENT" for row in response.json()["assets"])
+        assert (await client.post("/api/v1/map/assets/location-summaries", json={**body, "asset_ids": selected + [999999]}, headers=headers)).status_code == 422
+        assert (await client.post("/api/v1/map/assets/location-summaries", json={**body, "asset_ids": selected * 25}, headers=headers)).status_code == 422
+        assert (await client.post("/api/v1/map/assets/location-summaries", json={**body, "member_version": body["member_version"] + 1}, headers=headers)).status_code == 422
+        assert (await client.post("/api/v1/map/assets/location-summaries", json={**body, "asset_ids": [selected[0], selected[0]]}, headers=headers)).status_code == 422
+        assert (await client.post("/api/v1/map/assets/location-summaries", json={**body, "time_rules_version": body["time_rules_version"] + 1}, headers=headers)).status_code == 422
+        assert (await client.post("/api/v1/map/assets/location-summaries", json=body)).status_code == 403
+        assert (await client.post("/api/v1/map/assets/location-summaries", json={**body, "catalog_filter_revision": body["catalog_filter_revision"] + 1}, headers=headers)).status_code == 422
+        outside = {**body, "west": -10, "east": 10, "south": -10, "north": 10}
+        assert (await client.post("/api/v1/map/assets/location-summaries", json=outside, headers=headers)).status_code == 422
+    api_env.scenario(scenario)

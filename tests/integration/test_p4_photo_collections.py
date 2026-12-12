@@ -95,6 +95,8 @@ def test_filter_search_snapshot_and_photo_collection_search_scope(api_env):
         )
         assert assets.status_code == 200, assets.text
         assert {int(item["asset_id"]) for item in assets.json()["assets"]} == expected_ids
+        assert all(item["location_count"] >= 1 and item["current_location"]["availability"] == "PRESENT"
+                   and item["current_location"]["source_display_name"] for item in assets.json()["assets"])
         assert saved.json()["reused"] is False
         return collection
 
@@ -557,5 +559,66 @@ def test_manual_backup_and_retention_keep_photo_collection_members(api_env, tmp_
             ).fetchone()) == (collection["collection_id"], asset_id)
         finally:
             saved.close()
+
+    api_env.scenario(scenario)
+
+
+def test_collection_bidirectional_cursor_respects_order_and_revision(api_env):
+    seeded = seed_library(api_env, {f"reverse-{index}.jpg": [] for index in range(6)})
+    ids = [int(item["asset_id"]) for item in seeded.values()]
+    collection = create_collection(api_env.service.catalog, "Reverse pages", "reverse-pages",
+                                   asset_ids=ids[:5])["collection"]
+    plan = api_env.service.catalog.read_all(
+        "EXPLAIN QUERY PLAN SELECT a.asset_id FROM photo_collection_members m "
+        "JOIN assets a ON a.asset_id=m.asset_id WHERE m.collection_id=? AND m.position<? "
+        "ORDER BY m.position DESC LIMIT ?", (collection["collection_id"], 10, 3))
+    details = " ".join(str(row[3]) for row in plan).upper()
+    assert "POSITION<?" in details and "TEMP B-TREE" not in details
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        url = f"/api/v1/photo-collections/{collection['collection_id']}/assets"
+        params = {"instance_token": collection["instance_token"], "limit": 2}
+        pages = []
+        while True:
+            response = await client.get(url, params=params)
+            assert response.status_code == 200, response.text
+            page = response.json()
+            pages.append(page)
+            if not page["has_more"]:
+                break
+            params["cursor"] = page["next_cursor"]
+        assert [[a["asset_id"] for a in page["assets"]] for page in pages] == [ids[:2], ids[2:4], ids[4:5]]
+        inclusive_forward = await client.get(url, params={"instance_token": collection["instance_token"],
+            "limit": 2, "anchor": pages[1]["start_cursor"]})
+        assert [a["asset_id"] for a in inclusive_forward.json()["assets"]] == ids[2:4]
+        inclusive_reverse = await client.get(url, params={"instance_token": collection["instance_token"],
+            "limit": 2, "before_anchor": pages[1]["end_cursor"]})
+        assert [a["asset_id"] for a in inclusive_reverse.json()["assets"]] == ids[2:4]
+        reverse_params = {"instance_token": collection["instance_token"], "limit": 2,
+                          "before_cursor": pages[-1]["previous_cursor"]}
+        previous = await client.get(url, params=reverse_params)
+        assert previous.status_code == 200, previous.text
+        assert [a["asset_id"] for a in previous.json()["assets"]] == ids[2:4]
+        reverse_params["before_cursor"] = previous.json()["previous_cursor"]
+        first = await client.get(url, params=reverse_params)
+        assert first.status_code == 200, first.text
+        assert [a["asset_id"] for a in first.json()["assets"]] == ids[:2]
+        assert first.json()["has_previous"] is False
+        invalid = await client.get(url, params={**reverse_params, "cursor": pages[0]["next_cursor"]})
+        assert invalid.status_code == 409
+        from photo_search.photo_collections import _cursor_encode
+        binding = [collection["collection_id"], collection["instance_token"], collection["revision"]]
+        for position in ([10**100, 1], [True, 1], ["1", 1]):
+            malformed = await client.get(url, params={**reverse_params,
+                "before_cursor": _cursor_encode("pca1", binding, position)})
+            assert malformed.status_code == 409
+        foreign = create_collection(api_env.service.catalog, "Other scope", "reverse-other", asset_ids=ids[:1])["collection"]
+        wrong_scope = await client.get(url, params={**reverse_params, "instance_token": foreign["instance_token"]})
+        assert wrong_scope.status_code in (404, 409)
+        edit_members(api_env.service.catalog, collection["collection_id"], [ids[5]], action="add",
+                     instance_token=collection["instance_token"], expected_revision=collection["revision"])
+        stale = await client.get(url, params=reverse_params)
+        assert stale.status_code == 409
 
     api_env.scenario(scenario)

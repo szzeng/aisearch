@@ -51,7 +51,7 @@ def test_map_and_collection_copy_explain_what_the_count_means() -> None:
     assert "fallback(++sequence)" in map_source
     assert "app.js?v=p4-source-management-cleanup-a" in (WEB / "index.html").read_text(encoding="utf-8")
     assert "places.js?v=p4-album-media-time-ux-a-2" in (WEB / "places.html").read_text(encoding="utf-8")
-    assert "map.js?v=p4-album-media-time-ux-a-2" in (WEB / "map.html").read_text(encoding="utf-8")
+    assert "map.js?v=p4-location-cluster-a-1" in (WEB / "map.html").read_text(encoding="utf-8")
 
 
 def test_place_management_copy_uses_natural_actions_and_keeps_safety_boundaries() -> None:

@@ -1086,9 +1086,9 @@ def test_the_browse_page_labels_file_time_and_never_invents_a_timezone() -> None
     assert "拍摄时间未抽取" in script
     assert "EXIF 根时间（文件时间）" in script
     assert "文件修改时间" in script
-    # The wall-clock string is rendered verbatim and the offset comes from the recorded
-    # minutes; the page never re-derives either from the browser's clock or timezone.
-    assert 'window.AIPhotoTime.format(view.taken_at)' in script
+    # Thumbnail captions preserve the recorded wall-clock time to seconds without
+    # displaying its offset or deriving another timezone from the browser.
+    assert 'window.AIPhotoTime.format(view.taken_at, true)' in script
     assert "function offsetText(minutes)" in script
     assert "getTimezoneOffset" not in script
     assert "toISOString" not in script

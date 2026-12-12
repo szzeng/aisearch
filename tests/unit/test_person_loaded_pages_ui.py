@@ -53,7 +53,7 @@ function page(items,params,key,cap=1){let index=0;
  const has_more=index+cap<items.length;return {[key]:items.slice(index,index+cap),total:items.length,has_more,
   next_cursor:has_more?revision+':'+(index+cap):null};}
 const context={URLSearchParams,URL,crypto:{randomUUID:()=>String(++uuid)},setTimeout:()=>1,clearTimeout(){},
- window:{scrollY:0,scrollBy(x,y){this.scrollY+=y;},scrollTo(x,y){this.scrollY=y;},addEventListener(){},removeEventListener(){},confirm:()=>true,
+ window:{AIPhotoTime:{showCachedVersion:()=>false,versionLabel:()=>"test",format:value=>String(value||"")},scrollY:0,scrollBy(x,y){this.scrollY+=y;},scrollTo(x,y){this.scrollY=y;},addEventListener(){},removeEventListener(){},confirm:()=>true,
   location:{href:'http://local/persons',search:''},localStorage:{getItem:()=>null,setItem(){}}},
  document:{readyState:'loading',cookie:'ps_csrf=test',addEventListener(){},getElementById:get,createElement:t=>new Element(t)},
  fetch:async(url,options={})=>{calls.push({url,options});const u=new URL(url,'http://local');

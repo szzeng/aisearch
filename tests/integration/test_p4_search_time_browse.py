@@ -70,12 +70,49 @@ def test_semantic_time_browse_sorts_only_frozen_candidates_and_rejects_stale_rev
         assert body["candidates_truncated"] is False
         assert [item["asset_id"] for item in body["assets"]] == [ids[2], ids[1]]
         assert [item["semantic_rank"] for item in body["assets"]] == [3, 2]
+        assert all("current_location" not in item for item in body["assets"])
+        located = await client.get(f"/api/v1/search/sessions/{session.session_id}/time",
+                                   params={"limit": 2, "include_locations": "true"})
+        assert located.status_code == 200, located.text
+        located_body = located.json()
+        assert [item["asset_id"] for item in located_body["assets"]] == [ids[2], ids[1]]
+        assert located_body["next_cursor"] == body["next_cursor"]
+        assert all(item["location_count"] == 1 and item["current_location"]["availability"] == "PRESENT"
+                   for item in located_body["assets"])
         second = await client.get(
             f"/api/v1/search/sessions/{session.session_id}/time",
             params={"limit": 2, "cursor": body["next_cursor"]},
         )
         assert second.status_code == 200, second.text
         assert second.json()["assets"][0]["asset_id"] == ids[0]
+        time_url = f"/api/v1/search/sessions/{session.session_id}/time"
+        reverse_time = await client.get(time_url, params={"limit":2, "before_cursor":second.json()["start_cursor"]})
+        assert reverse_time.status_code == 200, reverse_time.text
+        assert [item["asset_id"] for item in reverse_time.json()["assets"]] == [ids[2], ids[1]]
+        inclusive_time = await client.get(time_url, params={"limit":2, "before_anchor":second.json()["end_cursor"]})
+        assert [item["asset_id"] for item in inclusive_time.json()["assets"]] == [ids[1], ids[0]]
+        anchored_time = await client.get(time_url, params={"limit":2, "anchor":body["start_cursor"]})
+        assert [item["asset_id"] for item in anchored_time.json()["assets"]] == [ids[2], ids[1]]
+        legacy_boundary = await client.get(time_url, params={"limit":2, "before_cursor":body["next_cursor"]})
+        assert legacy_boundary.status_code == 422 and legacy_boundary.json()["code"] == "INVALID_CURSOR"
+        rank_url = f"/api/v1/search/sessions/{session.session_id}/rank-window"
+        rank_first = await client.get(rank_url, params={"limit": 2, "include_locations": "true"})
+        assert rank_first.status_code == 200, rank_first.text
+        assert [item["asset_id"] for item in rank_first.json()["assets"]] == ids[:2]
+        _, legacy_offset = api_env.context.search_sessions.decode_cursor(rank_first.json()["legacy_next_cursor"])
+        assert legacy_offset == 2
+        assert all(item["current_location"]["availability"] == "PRESENT" for item in rank_first.json()["assets"])
+        rank_last = await client.get(rank_url, params={"limit": 2, "cursor": rank_first.json()["next_cursor"]})
+        assert [item["asset_id"] for item in rank_last.json()["assets"]] == ids[2:3]
+        prior = await client.get(rank_url, params={"limit": 2, "before_cursor": rank_last.json()["start_cursor"]})
+        assert [item["asset_id"] for item in prior.json()["assets"]] == ids[:2]
+        included = await client.get(rank_url, params={"limit": 2, "before_anchor": rank_last.json()["end_cursor"]})
+        assert [item["asset_id"] for item in included.json()["assets"]] == ids[1:3]
+        bad = await client.get(rank_url, params={"cursor":rank_first.json()["start_cursor"], "anchor":rank_first.json()["end_cursor"]})
+        assert bad.status_code == 409
+        foreign_token = api_env.context.search_sessions.encode_cursor("foreign", 0)
+        foreign = await client.get(rank_url, params={"anchor":foreign_token})
+        assert foreign.status_code == 409
         with catalog.write() as conn:
             conn.execute(
                 "UPDATE file_locations SET availability='MISSING' WHERE asset_id=?",
@@ -91,6 +128,10 @@ def test_semantic_time_browse_sorts_only_frozen_candidates_and_rejects_stale_rev
         )
         assert ineligible.status_code == 200, ineligible.text
         assert ineligible.json()["assets"] == []
+        window_ineligible = await client.get(time_url, params={"limit":2, "cursor":body["next_cursor"], "windowed":"true"})
+        assert window_ineligible.status_code == 409 and window_ineligible.json()["code"] == "CATALOG_FILTER_REVISION_STALE"
+        rank_ineligible = await client.get(rank_url, params={"limit":1, "anchor":rank_first.json()["start_cursor"]})
+        assert rank_ineligible.status_code == 409 and rank_ineligible.json()["code"] == "CATALOG_FILTER_REVISION_STALE"
         with catalog.write() as conn:
             conn.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
         stale = await client.get(
@@ -99,6 +140,11 @@ def test_semantic_time_browse_sorts_only_frozen_candidates_and_rejects_stale_rev
         )
         assert stale.status_code == 409
         assert stale.json()["code"] == "CATALOG_FILTER_REVISION_STALE"
+        stale_time = await client.get(time_url, params={"before_anchor":second.json()["end_cursor"]})
+        assert stale_time.status_code == 409
+        stale_rank = await client.get(rank_url, params={"before_anchor": rank_last.json()["end_cursor"]})
+        assert stale_rank.status_code == 409
+        assert stale_rank.json()["code"] == "CATALOG_FILTER_REVISION_STALE"
         session.profile_id = "changed-profile"
         stale_binding = await client.get(
             f"/api/v1/search/sessions/{session.session_id}/time",

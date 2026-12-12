@@ -122,6 +122,7 @@ button.pa-person-card[aria-pressed="true"] { border-color: var(--accent); outlin
 .pa-timeline .pa-photo-card .pa-photo { aspect-ratio: 4 / 3; }
 .pa-timeline .pa-photo-card .pa-photo-date { min-height: 2rem; }
 .pa-timeline .pa-photo-source { display: block; padding: 0 0.5rem 0.45rem; color: var(--fg-muted); text-align: left; }
+.pa-timeline .pa-photo-location { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #pa-timeline[data-collection-expired="true"] .photo-timeline__retry,
 #pa-timeline[data-collection-gone="true"] .photo-timeline__retry { display: none; }
 .pa-undo { z-index: 3; }
@@ -463,3 +464,6 @@ button.pa-person-card[aria-pressed="true"] { border-color: var(--accent); outlin
   .pa-view-tabs button,
   .pa-organize-tabs button { flex: 1 1 auto; }
 }
+
+#pa-photos > .photo-window-page.pa-photo-grid { margin: 0; padding-bottom: 0.6rem; }
+#pa-photos > .photo-window-spacer { width: 100%; pointer-events: none; }

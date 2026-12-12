@@ -84,6 +84,7 @@ def upload(
     filename: str = "上传 图片.jpg",
     content_type: str = "image/jpeg",
     headers: dict[str, str] | None = None,
+    include_locations: bool = False,
 ) -> Any:
     """One multipart upload; httpx builds the body, the server parses it without a library."""
     resolved = SearchEnv.post_headers(csrf) if headers is None and csrf else (headers or {})
@@ -93,7 +94,7 @@ def upload(
     if binding and "space_id" not in data:
         data.update(env.explicit_binding())
     return client.post(
-        "/api/v1/search/image",
+        "/api/v1/search/image?include_locations=true" if include_locations else "/api/v1/search/image",
         data=data,
         files={"image": (filename, payload, content_type)},
         headers=resolved,
@@ -177,7 +178,7 @@ def test_an_uploaded_image_reuses_the_frozen_ranking_and_writes_nothing(
     async def scenario(client: AsyncClient) -> dict[str, Any]:
         csrf = await image_env.authenticate(client)
         response = await upload(
-            client, image_env, csrf, payload=payload, fields={"request_id": "img-1"}
+            client, image_env, csrf, payload=payload, fields={"request_id": "img-1"}, include_locations=True
         )
         return {"response": response}
 
@@ -206,6 +207,8 @@ def test_an_uploaded_image_reuses_the_frozen_ranking_and_writes_nothing(
     assert [row["asset_id"] for row in hits][0] == image_env.assets["beach sunset.jpg"]
     assert sorted(row["asset_id"] for row in hits) == sorted(image_env.assets.values())
     for row in hits:
+        assert row["current_location"]["availability"] == "PRESENT"
+        assert row["location_count"] >= 1
         assert row["hit_reason"] == "SEMANTIC"
         assert row["matched_text"] == []
         assert row["semantic_ready"] is True
@@ -658,3 +661,32 @@ def test_the_endpoint_refuses_a_request_it_cannot_serve(image_env: SearchEnv, tm
     assert result["anonymous"].json()["code"] == "SESSION_REQUIRED"
     assert result["no_csrf"].status_code == 403
     assert result["no_csrf"].json()["code"] == "CSRF_INVALID"
+
+
+def test_uploaded_image_rank_window_preserves_frozen_results(image_env: SearchEnv, tmp_path: Path) -> None:
+    payload = jpeg(tmp_path)
+
+    async def scenario(client: AsyncClient):
+        csrf = await image_env.authenticate(client)
+        first = await upload(client, image_env, csrf, payload=payload,
+                             fields={"request_id": "image-window", "page_size": "1"})
+        body = first.json()
+        url = "/api/v1/search/sessions/" + body["search_session_id"] + "/rank-window"
+        first_window = await client.get(url, params={"limit": 1})
+        next_window = await client.get(url, params={"limit": 1, "cursor": first_window.json()["next_cursor"]})
+        reverse = await client.get(url, params={"limit": 1, "before_cursor": next_window.json()["start_cursor"]})
+        with image_env.catalog.write() as conn:
+            conn.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
+        stale = await client.get(url, params={"limit": 1, "cursor": first_window.json()["next_cursor"]})
+        return first, first_window, next_window, reverse, stale
+
+    first, first_window, next_window, reverse, stale = image_env.scenario(scenario)
+    assert first.status_code == 200, first.text
+    assert first_window.status_code == 200, first_window.text
+    assert next_window.status_code == 200, next_window.text
+    assert reverse.status_code == 200, reverse.text
+    assert stale.status_code == 409, stale.text
+    assert first_window.json()["assets"][0] == first.json()["hits"][0]
+    assert reverse.json()["assets"] == first_window.json()["assets"]
+    assert next_window.json()["assets"][0]["asset_id"] != first_window.json()["assets"][0]["asset_id"]
+    assert len(image_env.encoder.image_payloads) == 1

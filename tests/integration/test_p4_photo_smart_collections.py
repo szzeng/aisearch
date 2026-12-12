@@ -45,6 +45,8 @@ def test_filter_search_creates_dynamic_smart_rule_and_exclusion_is_recoverable(a
         )
         assert page.status_code == 200, page.text
         assert len(page.json()["assets"]) == len(seeded)
+        assert all(item["location_count"] == 1 and item["current_location"]["availability"] == "PRESENT"
+                   for item in page.json()["assets"])
         excluded = await client.put(
             f"/api/v1/photo-smart-collections/{collection['smart_id']}/exclusions/{asset_id}",
             headers=headers, json={"instance_token": collection["instance_token"], "expected_revision": 1},
@@ -56,6 +58,8 @@ def test_filter_search_creates_dynamic_smart_rule_and_exclusion_is_recoverable(a
         )
         assert rows.status_code == 200, rows.text
         assert [item["asset_id"] for item in rows.json()["assets"]] == [asset_id]
+        assert rows.json()["assets"][0]["current_location"]["availability"] == "PRESENT"
+        assert rows.json()["assets"][0]["location_count"] == 1
         after_exclusion = await client.get(
             f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets"
             f"?instance_token={collection['instance_token']}&limit=50"
@@ -294,6 +298,7 @@ def test_filter_capture_desc_uses_global_trusted_time_order_and_keyset_pages(api
         assert saved.status_code == 200, saved.text
         collection = saved.json()["collection"]
         seen = []
+        pages = []
         cursor = None
         first_cursor = None
         count_queries = []
@@ -308,6 +313,7 @@ def test_filter_capture_desc_uses_global_trusted_time_order_and_keyset_pages(api
                     f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets", params=params)
                 assert page.status_code == 200, page.text
                 payload = page.json()
+                pages.append(payload)
                 seen.extend(int(item["asset_id"]) for item in payload["assets"])
                 cursor = payload["next_cursor"]
                 if first_cursor is None:
@@ -318,6 +324,18 @@ def test_filter_capture_desc_uses_global_trusted_time_order_and_keyset_pages(api
             api_env.service.catalog.connection.set_trace_callback(None)
         assert sum("select count(*) as value from assets as a where" in item.casefold()
                    for item in count_queries) == 0
+        endpoint = f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets"
+        for index, current in enumerate(pages):
+            rows = [item["asset_id"] for item in current["assets"]]
+            anchored = await client.get(endpoint, params={"instance_token": collection["instance_token"],
+                "order": "capture_desc", "limit": len(rows), "before_anchor": current["end_cursor"]})
+            assert anchored.status_code == 200, anchored.text
+            assert [item["asset_id"] for item in anchored.json()["assets"]] == rows
+            if index:
+                prior = await client.get(endpoint, params={"instance_token": collection["instance_token"],
+                    "order": "capture_desc", "limit": 50, "before_cursor": current["start_cursor"]})
+                assert prior.status_code == 200, prior.text
+                assert [item["asset_id"] for item in prior.json()["assets"]] == [item["asset_id"] for item in pages[index - 1]["assets"]]
         from photo_search.places.revision import bump_filter_revision
 
         with api_env.service.catalog.write() as connection:
@@ -327,6 +345,9 @@ def test_filter_capture_desc_uses_global_trusted_time_order_and_keyset_pages(api
             params={"instance_token": collection["instance_token"], "limit": 50,
                     "order": "capture_desc", "cursor": first_cursor},
         )
+        stale_reverse = await client.get(endpoint, params={"instance_token": collection["instance_token"],
+            "limit": 7, "order": "capture_desc", "before_anchor": pages[-1]["end_cursor"]})
+        assert stale_reverse.status_code == 409
         return seen, stale.status_code
 
     seen, stale_status = api_env.scenario(scenario)
@@ -391,9 +412,10 @@ def test_place_filter_smart_exclusion_capture_desc_continuation(api_env, monkeyp
     catalog_type = type(api_env.service.catalog)
     original_read_one = catalog_type.read_one
 
-    def capture_page(catalog, where, parameters, *, limit, position):
+    def capture_page(catalog, where, parameters, *, limit, position, reverse=False, inclusive=False):
         capture_calls.append((where, tuple(parameters), position, limit))
-        return original_capture_page(catalog, where, parameters, limit=limit, position=position)
+        return original_capture_page(catalog, where, parameters, limit=limit, position=position,
+                                     reverse=reverse, inclusive=inclusive)
 
     def read_one(catalog, sql, parameters=()):
         normalized = sql.casefold()
@@ -427,6 +449,7 @@ def test_place_filter_smart_exclusion_capture_desc_continuation(api_env, monkeyp
         assert excluded.status_code == 200, excluded.text
         count_reads.clear()
         seen = []
+        pages = []
         cursor = None
         while True:
             params = {"instance_token": collection["instance_token"], "limit": 50,
@@ -437,6 +460,7 @@ def test_place_filter_smart_exclusion_capture_desc_continuation(api_env, monkeyp
                 f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets", params=params)
             assert page.status_code == 200, page.text
             body = page.json()
+            pages.append(body)
             seen.extend(int(item["asset_id"]) for item in body["assets"])
             cursor = body["next_cursor"]
             if cursor is None:
@@ -444,6 +468,11 @@ def test_place_filter_smart_exclusion_capture_desc_continuation(api_env, monkeyp
         assert len(capture_calls) == 2
         assert capture_calls[0][2] is None and capture_calls[1][2] is not None
         assert count_reads == []
+        restored = await client.get(f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets",
+            params={"instance_token":collection["instance_token"], "order":"capture_desc", "limit":50,
+                    "before_cursor":pages[1]["start_cursor"]})
+        assert restored.status_code == 200, restored.text
+        assert [item["asset_id"] for item in restored.json()["assets"]] == [item["asset_id"] for item in pages[0]["assets"]]
         assert all("photo_smart_exclusions" in where and "a.asset_id in (" in where.casefold()
                    for where, _, _, _ in capture_calls)
         return seen
@@ -607,6 +636,14 @@ def test_stale_ranked_page_is_sql_qualified_and_requires_confirmation_to_save(ap
         assert body["stale_label"] == "上次结果·待更新"
         assert [int(item["asset_id"]) for item in body["assets"]] == [ids[1]]
         assert body["has_more"] is True
+        endpoint = f"/api/v1/photo-smart-collections/{smart['smart_id']}/assets"
+        tail = await client.get(endpoint, params={"instance_token": smart["instance_token"], "limit": 1,
+                                                  "order": "rank", "cursor": body["next_cursor"]})
+        assert tail.status_code == 200, tail.text
+        restored = await client.get(endpoint, params={"instance_token": smart["instance_token"], "limit": 1,
+                                                      "order": "rank", "before_cursor": tail.json()["start_cursor"]})
+        assert restored.status_code == 200, restored.text
+        assert [item["asset_id"] for item in restored.json()["assets"]] == [ids[1]]
         unconfirmed = await client.post(
             f"/api/v1/photo-smart-collections/{smart['smart_id']}/save-static", headers=headers, json={
                 "instance_token": smart["instance_token"], "expected_revision": 2,
@@ -846,6 +883,13 @@ def test_current_ranked_cache_reopen_does_not_run_search_or_encoder(api_env, mon
         body = response.json()
         assert body["freshness"] == "CURRENT"
         assert [int(item["asset_id"]) for item in body["assets"]] == ids
+        assert all(item["location_count"] == 1 and item["current_location"]["source_display_name"]
+                   for item in body["assets"])
+        reverse = await client.get(f"/api/v1/photo-smart-collections/{smart['smart_id']}/assets",
+            params={"instance_token": smart["instance_token"], "limit": 1,
+                    "before_anchor": body["end_cursor"]})
+        assert reverse.status_code == 200, reverse.text
+        assert [item["asset_id"] for item in reverse.json()["assets"]] == ids[-1:]
 
     api_env.scenario(scenario)
 
@@ -907,3 +951,40 @@ def test_ordinary_members_smart_rule_exclusions_and_favorites_are_isolated(api_e
         "SELECT build_id FROM photo_smart_cache_state WHERE smart_id=?) ORDER BY rank",
         (smart["smart_id"], smart["smart_id"]),
     )] == [ordinary_id, favorite_id]
+
+
+def test_place_filter_window_keeps_membership_and_reverse_boundaries(api_env, monkeypatch):
+    seeded = seed_library(api_env, {f"window-place-{i}.jpg": [] for i in range(4)})
+    ids = sorted(int(value["asset_id"]) for value in seeded.values())
+    from photo_search.api import routes
+    from photo_search.places import revision as place_revision
+
+    choice = {"kind": "city", "key": "42", "name": "杭州", "parent": "浙江省",
+              "origin": None, "source": "synthetic", "aliases": ["杭州"]}
+    monkeypatch.setattr(routes.place_choices, "choices", lambda *args, **kwargs: [choice])
+    revisions = {"catalog_filter_revision": place_revision.read_filter_revision(api_env.service.catalog.connection),
+                 "suggestion_revision": place_revision.read_suggestion_revision(api_env.service.catalog.connection),
+                 "package_revision": routes.place_albums._index(api_env.service.catalog, api_env.data_root)[1]}
+    monkeypatch.setattr(routes.place_albums, "album_member_ids", lambda *args, **kwargs: (
+        [], {"albums": [{"key": "42", "name": "杭州", "parent": "浙江省", "origin": None}], **revisions}))
+    monkeypatch.setattr("photo_search.places.timeline.selected_members_sql", lambda *_a, **_kw: (
+        "a.asset_id IN (" + ",".join("?" for _ in ids[:3]) + ")", tuple(ids[:3]), revisions))
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        body = {"request_id": "place-window", "original_query": "", "page_size": 2,
+                "search_scope": {"kind": "place", "place_kind": "city", "place_key": "42"}}
+        first = await client.post("/api/v1/search/filter-window?limit=1", headers=headers, json=body)
+        assert first.status_code == 200, first.text
+        cursor = first.json()["end_cursor"]
+        second = await client.post("/api/v1/search/filter-window", params={"limit": 1, "cursor": cursor}, headers=headers, json=body)
+        assert second.status_code == 200, second.text
+        prior = await client.post("/api/v1/search/filter-window", params={"limit": 1, "before_cursor": second.json()["start_cursor"]}, headers=headers, json=body)
+        return first, second, prior
+
+    first, second, prior = api_env.scenario(scenario)
+    assert prior.status_code == 200, prior.text
+    assert first.json()["assets"][0]["asset_id"] == ids[0]
+    assert second.json()["assets"][0]["asset_id"] == ids[1]
+    assert prior.json()["assets"] == first.json()["assets"]

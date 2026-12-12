@@ -183,3 +183,78 @@ def test_library_and_capture_status_filters_use_authoritative_sql_only(tmp_path:
     finally:
         env.context.close()
         env.library.close()
+
+
+def test_filter_window_bidirectional_and_scope_bound(tmp_path: Any) -> None:
+    env = build_search_env(tmp_path)
+    try:
+        async def scenario(client: AsyncClient):
+            csrf = await env.authenticate(client)
+            headers = env.post_headers(csrf)
+            body = {"request_id": "filter-window", "original_query": "", "page_size": 2}
+            async def page(params: dict[str, Any], payload: dict[str, Any] = body):
+                return await client.post("/api/v1/search/filter-window", params=params, json=payload, headers=headers)
+            first = await page({"limit": 1})
+            assert first.status_code == 200, first.text
+            second = await page({"limit": 1, "cursor": first.json()["end_cursor"]})
+            assert second.status_code == 200, second.text
+            reverse = await page({"limit": 1, "before_cursor": second.json()["start_cursor"]})
+            anchor = await page({"limit": 1, "anchor": second.json()["start_cursor"]})
+            before_anchor = await page({"limit": 1, "before_anchor": second.json()["start_cursor"]})
+            other_scope = await page({"limit": 1, "cursor": first.json()["end_cursor"]}, {**body, "availability": "present"})
+            conflict = await page({"limit": 1, "cursor": first.json()["end_cursor"], "anchor": first.json()["end_cursor"]})
+            with env.catalog.write() as connection:
+                connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
+            stale = await page({"limit": 1, "cursor": first.json()["end_cursor"]})
+            return first, second, reverse, anchor, before_anchor, other_scope, conflict, stale
+        first, second, reverse, anchor, before_anchor, other_scope, conflict, stale = env.scenario(scenario)
+        assert reverse.status_code == anchor.status_code == before_anchor.status_code == 200
+        assert reverse.json()["assets"] == first.json()["assets"]
+        assert anchor.json()["assets"] == before_anchor.json()["assets"] == second.json()["assets"]
+        assert first.json()["assets"][0]["rank"] == 1
+        assert second.json()["assets"][0]["rank"] == 2
+        assert other_scope.status_code == 409
+        assert conflict.status_code == stale.status_code == 409
+    finally:
+        env.context.close()
+        env.library.close()
+
+
+def test_filter_window_rejects_semantic_query_without_running_encoder(tmp_path: Any) -> None:
+    env = build_search_env(tmp_path)
+    try:
+        def forbidden_encoder() -> Any:
+            raise AssertionError("filter window must not resolve an encoder")
+        env.context.query_encoder = forbidden_encoder
+
+        async def scenario(client: AsyncClient):
+            csrf = await env.authenticate(client)
+            return await client.post("/api/v1/search/filter-window", headers=env.post_headers(csrf), json={
+                "request_id": "wrong-filter-window", "original_query": "sunset", "retrieval_mode": "text",
+                "page_size": 2,
+            })
+        response = env.scenario(scenario)
+        assert response.status_code == 409, response.text
+    finally:
+        env.context.close()
+        env.library.close()
+
+
+def test_filter_window_first_page_rejects_changed_original_scope(tmp_path: Any) -> None:
+    env = build_search_env(tmp_path)
+    try:
+        async def scenario(client: AsyncClient):
+            csrf = await env.authenticate(client)
+            body = {"request_id": "first-window-stale", "original_query": "", "page_size": 2}
+            first = await client.post("/api/v1/search/place-aware", json=body, headers=env.post_headers(csrf))
+            assert first.status_code == 200, first.text
+            anchor = first.json()["filter_start_cursor"]
+            with env.catalog.write() as connection:
+                connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
+            return await client.post("/api/v1/search/filter-window", json=body, headers=env.post_headers(csrf),
+                                     params={"limit": 50, "anchor": anchor})
+        stale = env.scenario(scenario)
+        assert stale.status_code == 409, stale.text
+    finally:
+        env.context.close()
+        env.library.close()

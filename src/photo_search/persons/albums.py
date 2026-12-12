@@ -540,46 +540,70 @@ def _people_page(
 
 
 def photo_page(
-    catalog: Any, cache: Any, *, person_id: int, limit: int, cursor: str | None
+    catalog: Any, cache: Any, *, person_id: int, limit: int, cursor: str | None,
+    include_locations: bool = False, before_cursor: str | None = None,
+    anchor: str | None = None, before_anchor: str | None = None,
 ) -> dict[str, Any]:
     """Resolve the person, page and its display facts in one read snapshot."""
     with catalog.read_snapshot():
-        return _photo_page(catalog, cache, person_id=person_id, limit=limit, cursor=cursor)
+        return _photo_page(catalog, cache, person_id=person_id, limit=limit, cursor=cursor,
+                           include_locations=include_locations, before_cursor=before_cursor,
+                           anchor=anchor, before_anchor=before_anchor)
 
 
 def _photo_page(
-    catalog: Any, cache: Any, *, person_id: int, limit: int, cursor: str | None
+    catalog: Any, cache: Any, *, person_id: int, limit: int, cursor: str | None,
+    include_locations: bool = False, before_cursor: str | None = None,
+    anchor: str | None = None, before_anchor: str | None = None,
 ) -> dict[str, Any]:
     canonical = resolve_canonical_person_id(catalog.connection, person_id)
     binding = ["personphotos1", canonical]
-    inner = _position(cursor, binding, None)
+    supplied = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
+    if len(supplied) > 1 or (supplied and not supplied[0]):
+        raise ApiError(INVALID_CURSOR, "invalid photo position", status=422)
+    reverse = before_cursor is not None or before_anchor is not None
+    inner = _position(supplied[0] if supplied else None, binding, None)
     if inner is not None and not isinstance(inner, str):
         raise ApiError(INVALID_CURSOR, "invalid photo position", status=422)
     page = read_asset_page_in_snapshot(
-        catalog, cache, limit=limit + 1, cursor=inner, person_ids=(canonical,), order="capture_desc"
+        catalog, cache, limit=limit + 1, cursor=inner, person_ids=(canonical,), order="capture_desc",
+        capture_reverse=reverse, capture_inclusive=anchor is not None or before_anchor is not None,
     )
-    # The legacy assets endpoint permits a final empty continuation. A personal album
-    # reads one bounded lookahead instead, so "more photos" always means a real next photo.
-    page["has_more"] = len(page["assets"]) > limit
+    more = len(page["assets"]) > limit
     page["assets"] = page["assets"][:limit]
+    if reverse:
+        page["assets"].reverse()
+    page["has_more"] = bool(page["assets"]) if reverse else more
     page["limit"] = limit
-    page["next_cursor"] = None
-    if page["has_more"]:
-        last_id = int(page["assets"][-1]["asset_id"])
-        metadata = catalog.read_one(
-            "SELECT taken_at_sort FROM asset_media_time_facts WHERE asset_id = ?", (last_id,)
-        )
-        sort_key = None if metadata is None else metadata["taken_at_sort"]
-        continuation = encode_capture_cursor(
-            int(sort_key is not None), int(sort_key or 0), last_id, page["catalog_filter_revision"]
-        )
-        page["next_cursor"] = _encode(binding, continuation)
+    boundary_ids = [int(item["asset_id"]) for item in (page["assets"][:1] + page["assets"][-1:])]
+    facts = {}
+    if boundary_ids:
+        facts = {int(row["asset_id"]): row["taken_at_sort"] for row in catalog.read_all(
+            "SELECT asset_id,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN (" +
+            ",".join("?" for _ in boundary_ids) + ")", tuple(boundary_ids))}
+    def cursor_for(item: dict[str, Any] | None) -> str | None:
+        if item is None:
+            return None
+        asset_id = int(item["asset_id"])
+        sort_key = facts.get(asset_id)
+        return _encode(binding, encode_capture_cursor(int(sort_key is not None), int(sort_key or 0),
+                                                       asset_id, page["catalog_filter_revision"]))
+    first = page["assets"][0] if page["assets"] else None
+    last = page["assets"][-1] if page["assets"] else None
+    page["start_cursor"], page["end_cursor"] = cursor_for(first), cursor_for(last)
+    page["next_cursor"] = page["end_cursor"] if last and (reverse or more) else None
     asset_ids = [int(item["asset_id"]) for item in page["assets"]]
     time_views, person_faces = _photo_page_facts(
         catalog.connection, asset_ids=asset_ids, person_id=canonical
     )
+    location_summaries = {}
+    if include_locations:
+        from photo_search.api.queries import location_summaries_by_asset
+        location_summaries = location_summaries_by_asset(catalog, asset_ids)
     for item in page["assets"]:
         item.pop("current_location", None)
+        if include_locations:
+            item.update(location_summaries[int(item["asset_id"])])
         item_id = int(item["asset_id"])
         item["taken_time"] = time_views.get(item_id)
         item.update(

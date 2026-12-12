@@ -42,7 +42,7 @@ assert.match(submit.textContent,/结束相似搜索/);
 ui.getState().search.assetQueryId=42;let sent=null;
 ui.setRequest((path,options)=>{sent={path,body:options.body};return Promise.resolve({body:{ok:true}});});
 ui.sendSimilarAssetSearch(false).then(()=>{
-  assert.equal(sent.path,"/search/by-asset");assert.equal(sent.body.asset_id,42);
+  assert.equal(sent.path,"/search/by-asset?include_locations=true");assert.equal(sent.body.asset_id,42);
   assert.equal(sent.body.page_size,20);assert.equal("cursor" in sent.body,false);
   ui.getState().search.sessionId="session-1";ui.getState().search.cursor="cursor-1";
   return ui.sendSimilarAssetSearch(true);
@@ -63,7 +63,7 @@ def test_similar_asset_route_and_reference_summary_are_visible_in_search_page() 
     viewer = (ROOT / "src/photo_search/web/photo-info.js").read_text(encoding="utf-8")
     assert "id=\"asset-query-summary\"" in shell
     assert "搜索范围：全部图库" in shell
-    assert '"/search/by-asset"' in script
+    assert '"/search/by-asset?include_locations=true"' in script
     assert "similar_asset=" in script
     assert 'body.asset_query && state.search.mode === "asset_image"' in script
     assert 'if (state.search.mode !== "asset_image")' in script

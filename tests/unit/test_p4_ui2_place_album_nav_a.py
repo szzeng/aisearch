@@ -22,9 +22,9 @@ def test_places_page_versions_assets_and_scopes_hidden_views() -> None:
     web = ROOT / "src" / "photo_search" / "web"
     page = (web / "places.html").read_text(encoding="utf-8")
     styles = (web / "places.css").read_text(encoding="utf-8")
-    assert "places-albums.js?v=p4-last-viewed-return-a-1" in page
+    assert "places-albums.js?v=p4-shared-return-a-1" in page
     assert "places.js?v=p4-album-media-time-ux-a-2" in page
-    assert "places.css?v=p4-place-album-more-options-ux-a-1" in page
+    assert "places.css?v=p4-location-summary-a-2" in page
     assert 'id="open-place-management"' in page and "整理地点</button>" in page
     assert 'id="place-management" class="panel place-management" hidden' in page
     assert 'data-place-panel="panel-suggestions"' in page and 'data-place-panel="panel-directory"' in page
@@ -75,7 +75,7 @@ const window={location,history,scrollY:123,PhotoTimeline:null,AIPhotoTime:{forma
 let requests=[],mounts=[],resets=[];
 const album={kind:'city',key:'cn:3',name:'济南市',parent:'山东省',total:2,origin:'OSM',cover_asset_id:'asset-1'};
 const response=(body,status=200)=>({ok:status<400,status,json:async()=>body});
-window.PhotoTimeline={mount(options){mounts.push(options);let snap={catalogFilterRevision:8,timeBasis:'capture',groupBy:'month',bucket:'unknown',year:2024,month:2,anchor:'anchor-x',assetId:'asset-x',scope:{place_key:options.scope.place_key}};return {snapshot(){return snap;},dispose(){},reset(anchor){resets.push(anchor);snap.anchor=anchor;}};}};
+window.PhotoTimeline={locationLabel(){return "位置不可用";},mount(options){mounts.push(options);let snap={catalogFilterRevision:8,timeBasis:'capture',groupBy:'month',bucket:'unknown',year:2024,month:2,anchor:'anchor-x',assetId:'asset-x',scope:{place_key:options.scope.place_key}};return {snapshot(){return snap;},dispose(){},reset(anchor){resets.push(anchor);snap.anchor=anchor;}};}};
 const context={URLSearchParams,URL,Date,Math,console,document,window,fetch:async(url,options={})=>{requests.push({url:String(url),options});
   if(String(url).includes('/places/admin/capabilities'))return response({available:false});
   if(String(url).includes('/places/albums')){if(window.delayAlbums)return new Promise(resolve=>window.pendingAlbums.push(body=>resolve(response(body))));return response({albums:[album]});}

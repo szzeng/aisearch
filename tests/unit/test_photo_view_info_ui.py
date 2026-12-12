@@ -30,11 +30,11 @@ def test_all_photo_pages_load_the_versioned_shared_viewer() -> None:
         assert "/web/photo-info.js?v=p4-media-optimize-a-1" in document
         assert "/web/photo-info.css?v=p4-video-media-a-1" in document
         assert 'data-shell-page="favorites" href="/?view=favorites"' in document
-    assert "search.js?v=p4-album-media-time-ux-a-2" in (web / "search.html").read_text(encoding="utf-8")
+    assert "search.js?v=p4-search-snapshot-window-a-6" in (web / "search.html").read_text(encoding="utf-8")
     assert "persons.js?v=p4-ui2-person-batch-ux-fix-a-1" in (web / "persons.html").read_text(encoding="utf-8")
-    assert "persons-albums.js?v=p4-last-viewed-return-a-1" in (web / "persons.html").read_text(encoding="utf-8")
-    assert "places-albums.js?v=p4-last-viewed-return-a-1" in (web / "places.html").read_text(encoding="utf-8")
-    assert "/web/app.js?v=p4-last-viewed-return-a-1" in (web / "index.html").read_text(encoding="utf-8")
+    assert "persons-albums.js?v=p4-person-search-window-a-1" in (web / "persons.html").read_text(encoding="utf-8")
+    assert "places-albums.js?v=p4-shared-return-a-1" in (web / "places.html").read_text(encoding="utf-8")
+    assert "/web/app.js?v=p4-dynamic-window-a-1" in (web / "index.html").read_text(encoding="utf-8")
     assert "/web/map.js?v=" in (web / "map.html").read_text(encoding="utf-8")
     assert 'event.target === dialog' in (web / "places-albums.js").read_text(encoding="utf-8"), "the place viewer fallback closes on backdrop clicks"
     assert 'element("button", "thumb-frame")' in (web / "app.js").read_text(encoding="utf-8")
@@ -321,4 +321,31 @@ const context={window,document};vm.createContext(context);vm.runInContext(source
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_home_return_recheck_only_corrects_overwritten_position() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const listeners=new Map(),timers=new Map();let next=0,scrolls=0,top=1200;
+const window={innerHeight:800,addEventListener:(n,f)=>listeners.set(n,f),removeEventListener:(n,f)=>{if(listeners.get(n)===f)listeners.delete(n);},
+setTimeout:(f,ms)=>{timers.set(++next,{f,ms});return next;},clearTimeout:id=>timers.delete(id)};
+const source=fs.readFileSync("src/photo_search/web/app.js","utf8");
+const section=source.slice(source.indexOf("  var photoReturnCheckSeq ="),source.indexOf("  var API ="));
+const ctx={window};vm.createContext(ctx);vm.runInContext(section,ctx);
+const card={getBoundingClientRect:()=>({top,bottom:top+100}),scrollIntoView:()=>{scrolls++;}};
+const owner={viewerFocusTarget:()=>card};
+async function runTimer(){await new Promise(resolve=>setImmediate(resolve));const entry=[...timers.entries()].find(([,v])=>v.ms===120);assert.ok(entry);timers.delete(entry[0]);entry[1].f();}
+(async()=>{
+ ctx.recheckPhotoReturn(owner,'7',Promise.resolve(card),()=>true);await runTimer();assert.equal(scrolls,1);assert.equal(listeners.size,0);
+ top=300;ctx.recheckPhotoReturn(owner,'7',Promise.resolve(card),()=>true);await runTimer();assert.equal(scrolls,1,'visible target is left alone');
+ top=1200;ctx.recheckPhotoReturn(owner,'7',Promise.resolve(card),()=>true);await new Promise(resolve=>setImmediate(resolve));listeners.get('wheel')();assert.equal(timers.size,0);assert.equal(scrolls,1,'user input cancels repositioning');
+ ctx.recheckPhotoReturn(owner,'7',Promise.resolve(card),()=>false);await runTimer();assert.equal(scrolls,1,'stale owner cannot reposition');
+ ctx.recheckPhotoReturn(owner,'7',Promise.resolve(null),()=>true);await new Promise(resolve=>setImmediate(resolve));assert.equal(timers.size,0,'failed restoration does not reposition');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr

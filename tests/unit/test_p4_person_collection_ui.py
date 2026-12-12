@@ -30,7 +30,7 @@ class Element {
 const elements=new Map(),get=id=>{if(!elements.has(id))elements.set(id,new Element("div"));return elements.get(id);};
 const requests=[];let page=0,collectionAdded=false;
 const context={URLSearchParams,URL,Date,crypto:{randomUUID:()=>"synthetic"},setTimeout:()=>1,clearTimeout(){},
- window:{location:{search:"",href:"http://local/persons"},confirm:()=>true,prompt:()=>null,history:{replaceState(){}},addEventListener(){}},
+ window:{AIPhotoTime:{showCachedVersion:()=>true},location:{search:"",href:"http://local/persons"},confirm:()=>true,prompt:()=>null,history:{replaceState(){}},addEventListener(){}},
  document:{readyState:"loading",cookie:"ps_csrf=csrf",addEventListener(name,fn){this.ready=fn;},getElementById:get,createElement:tag=>new Element(tag)},
  fetch:async(url,options={})=>{requests.push({url,options});
    if(url.includes("/persons/browse")){const params=new URL(url,"http://local").searchParams,filter=params.get("collection_state"),current=params.has("cursor")?Number(params.get("cursor").replace("cursor-",""))+1:1,start=(current-1)*40+1,empty=collectionAdded&&filter==="none";return {ok:true,json:async()=>({persons:empty?[]:Array.from({length:40},(_,i)=>({person_id:start+i,name:"person"+(start+i),revision:1,asset_count:1,thumbnail_url:null,collections:filter==="none"?[]:[{collection_id:7,name:"路人"}]})),total:empty?0:40,has_more:!empty&&current<3,next_cursor:!empty&&current<3?"cursor-"+current:null})};}

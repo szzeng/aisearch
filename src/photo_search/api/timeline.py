@@ -17,6 +17,7 @@ from datetime import date, datetime
 from typing import Any
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
+from photo_search.api.queries import location_summaries_by_asset
 from photo_search.catalog.errors import CATALOG_FILTER_REVISION_STALE
 from photo_search.catalog.video import (
     is_supported_video_path,
@@ -477,7 +478,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                   year: int | None = None, month: int | None = None,
                   seek_year: int | None = None, seek_month: int | None = None,
                   cursor: str | None = None, anchor: str | None = None,
-                  before_cursor: str | None = None, limit: int | None = None,
+                  before_cursor: str | None = None, before_anchor: str | None = None, limit: int | None = None,
                   media_type: str = "all") -> dict[str, Any]:
     """Return one read-snapshot page with date projections and a scope-bound continuation."""
     _validate(time_basis, group_by, bucket, year, month)
@@ -498,13 +499,13 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                                      group_by=group_by, bucket=bucket, year=year, month=month,
                                       rules_version=rules)
         fingerprint = _fingerprint(binding_parameters)
-        if before_cursor == "":
+        if before_cursor == "" or before_anchor == "":
             raise ApiError(INVALID_CURSOR, "时间轴游标无效或与当前筛选不匹配", status=409)
-        if sum(value is not None for value in (cursor, before_cursor, anchor)) > 1:
-            raise _fail("cursor, before_cursor and anchor are mutually exclusive", field="cursor")
-        if (cursor is not None or before_cursor is not None or anchor is not None) and (seek_year is not None or seek_month is not None):
+        if sum(value is not None for value in (cursor, before_cursor, anchor, before_anchor)) > 1:
+            raise _fail("cursor, before_cursor, anchor and before_anchor are mutually exclusive", field="cursor")
+        if (cursor is not None or before_cursor is not None or anchor is not None or before_anchor is not None) and (seek_year is not None or seek_month is not None):
             raise _fail("seek parameters only apply when opening a timeline", field="seek_year")
-        after = _decode_cursor(cursor or before_cursor or anchor, fingerprint, cursor_revision,
+        after = _decode_cursor(cursor or before_cursor or anchor or before_anchor, fingerprint, cursor_revision,
                                allow_stale=anchor is not None)
         if after is None:
             after = _seek_position(time_basis, seek_year, seek_month)
@@ -512,16 +513,17 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                                          rules_match=rules_match, year=year, month=month,
                                          capture_source_scoped=kind == "photo_collection")
         rows = _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
-                              rules_match=rules_match, after=after, inclusive=anchor is not None,
-                              size=page_limit + 1, before=before_cursor is not None,
+                              rules_match=rules_match, after=after, inclusive=anchor is not None or before_anchor is not None,
+                              size=page_limit + 1, before=before_cursor is not None or before_anchor is not None,
                               photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
                               photo_collection_member_count=(int(scope["photo_collection_member_count"])
                                   if kind == "photo_collection" else None))
         page = list(rows[:page_limit])
         has_more = len(rows) > page_limit
-        if before_cursor is not None:
+        if before_cursor is not None or before_anchor is not None:
             page.reverse()
         assets: list[dict[str, Any]] = []
+        location_summaries = location_summaries_by_asset(catalog, [int(row["asset_id"]) for row in page])
         for row in page:
             asset_id = int(row["asset_id"])
             source = None if row["time_source"] is None or not rules_match else str(row["time_source"])
@@ -554,6 +556,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             item_position = [int(row["timeline_rank"]), int(row["timeline_sort"]), asset_id]
             assets.append({
                 "asset_id": asset_id,
+                **location_summaries[asset_id],
                 "media_type": row["media_type"],
                 "duration_ms": row["duration_ms"],
                 "thumbnail_url": f"/api/v1/assets/{asset_id}/thumbnail",
@@ -571,11 +574,11 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             })
         next_cursor = None
         if has_more and page:
-            last = page[0] if before_cursor is not None else page[-1]
+            last = page[0] if before_cursor is not None or before_anchor is not None else page[-1]
             next_cursor = _encode_cursor(fingerprint, cursor_revision, [int(last["timeline_rank"]), int(last["timeline_sort"]), int(last["asset_id"])])
         return {
-            "assets": assets, "limit": page_limit, "next_cursor": next_cursor if before_cursor is None else None,
-            "previous_cursor": next_cursor if before_cursor is not None else None,
+            "assets": assets, "limit": page_limit, "next_cursor": next_cursor if before_cursor is None and before_anchor is None else None,
+            "previous_cursor": next_cursor if before_cursor is not None or before_anchor is not None else None,
             "has_more": has_more, "scope": binding_parameters,
             "catalog_filter_revision": revision_value, "rules_version": rules,
             "rules_version_matches": rules_match, "read_version": fingerprint,

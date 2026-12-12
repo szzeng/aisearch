@@ -463,33 +463,62 @@ def edit_members(catalog: Any, collection_id: int, asset_ids: list[int], *, acti
 
 
 def assets_page(catalog: Any, cache: Any, collection_id: int, *, instance_token: str,
-                limit: int = 50, cursor: str | None = None) -> dict[str, Any]:
-    from photo_search.api.queries import locations_by_asset, summarize_asset
+                limit: int = 50, cursor: str | None = None,
+                before_cursor: str | None = None, anchor: str | None = None,
+                before_anchor: str | None = None) -> dict[str, Any]:
+    from photo_search.api.queries import (
+        locations_by_asset,
+        summarize_asset,
+        summarize_registered_locations,
+    )
 
     limit = max(1, min(int(limit), 50))
     with catalog.read_snapshot():
         collection = _row(catalog.connection, collection_id, instance_token)
         binding = [int(collection_id), str(instance_token), int(collection["revision"])]
-        after = _cursor_decode(cursor, "pca1", binding)
-        if after is not None and (not isinstance(after, list) or len(after) != 2):
+        supplied = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
+        if len(supplied) > 1:
+            raise _fail("不能同时使用多个游标", status=409, code=INVALID_CURSOR)
+        backwards = before_cursor is not None or before_anchor is not None
+        boundary = _cursor_decode(supplied[0] if supplied else None, "pca1", binding)
+        if boundary is not None and (not isinstance(boundary, list) or len(boundary) != 2
+                or any(not isinstance(value, int) or isinstance(value, bool)
+                       or value < 0 or value > 9223372036854775807 for value in boundary)):
             raise _fail("照片合集游标无效", status=409, code=INVALID_CURSOR)
-        where = " AND (m.position>? OR (m.position=? AND m.asset_id>?))" if after else ""
-        params: tuple[Any, ...] = (int(collection_id), *([int(after[0]), int(after[0]), int(after[1])] if after else []), limit+1)
+        operator = ("<=" if before_anchor is not None else "<") if backwards else (">=" if anchor is not None else ">")
+        # Positions are unique within a collection. Restricting the index by position
+        # lets SQLite seek directly in either direction without sorting the full range.
+        where = f" AND m.position{operator}?" if boundary is not None else ""
+        params: tuple[Any, ...] = (int(collection_id),
+            *([boundary[0]] if boundary is not None else []), limit + 1)
+        direction = " DESC" if backwards else " ASC"
         rows = catalog.read_all(
             "SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,m.position FROM photo_collection_members m "
             "JOIN assets a ON a.asset_id=m.asset_id WHERE m.collection_id=?" + where +
-            " ORDER BY m.position,m.asset_id LIMIT ?", params
+            " ORDER BY m.position" + direction + " LIMIT ?", params
         )
         more = len(rows) > limit
         rows = rows[:limit]
+        if backwards:
+            rows.reverse()
         ids = [int(r["asset_id"]) for r in rows]
         locations = locations_by_asset(catalog, ids)
         assets = [summarize_asset(cache, asset_id=int(r["asset_id"]), sha256=str(r["sha256"]),
                   byte_size=int(r["byte_size"]), created_at=int(r["created_at"]),
                   locations=locations.get(int(r["asset_id"]), [])) for r in rows]
         for asset, row in zip(assets, rows, strict=True):
+            asset.update(summarize_registered_locations(locations.get(int(row["asset_id"]), [])))
             asset["collection_position"] = int(row["position"])
+        first = rows[0] if rows else None
         last = rows[-1] if rows else None
+        has_previous = more if backwards else cursor is not None or anchor is not None
+        has_next = bool(last) if backwards else more
         return {"collection": _summary(collection), "assets": assets,
-                "has_more": more, "next_cursor": _cursor_encode("pca1", binding,
-                    [int(last["position"]), int(last["asset_id"])]) if more and last else None}
+                "has_more": has_next, "next_cursor": _cursor_encode("pca1", binding,
+                    [int(last["position"]), int(last["asset_id"])]) if has_next and last else None,
+                "has_previous": has_previous, "previous_cursor": _cursor_encode("pca1", binding,
+                    [int(first["position"]), int(first["asset_id"])]) if has_previous and first else None,
+                "start_cursor": _cursor_encode("pca1", binding,
+                    [int(first["position"]), int(first["asset_id"])]) if first else None,
+                "end_cursor": _cursor_encode("pca1", binding,
+                    [int(last["position"]), int(last["asset_id"])]) if last else None}

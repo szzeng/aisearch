@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from photo_search.api.catalog_reads import map_count_cache, run_catalog_read
+from photo_search.api.queries import location_summaries_by_asset
 from photo_search.api.routes import _read_bounded_body, service_of
 from photo_search.taken_time import contract as time_contract
 from photo_search.taken_time import read as time_read
@@ -609,6 +610,9 @@ async def map_assets(
     north: float | None = None,
     limit: int = 48,
     cursor: str | None = None,
+    before_cursor: str | None = None,
+    anchor: str | None = None,
+    before_anchor: str | None = None,
     asset_id: int | None = None,
     cell_id: str | None = None,
     grid_zoom: int | None = None,
@@ -617,9 +621,61 @@ async def map_assets(
 ) -> dict[str, Any]:
     return await _disconnectable_read(
         request, _map_assets, west=west, south=south, east=east, north=north,
-        limit=limit, cursor=cursor, asset_id=asset_id, cell_id=cell_id,
+        limit=limit, cursor=cursor, before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
+        asset_id=asset_id, cell_id=cell_id,
         grid_zoom=grid_zoom, order=order, coordinate_mode=coordinate_mode,
     )
+
+
+@router.post("/assets/location-summaries")
+async def map_asset_location_summaries(request: Request) -> dict[str, Any]:
+    """Project only the requested cluster leaves after revalidating viewport membership."""
+    try:
+        body = json.loads(await _read_bounded_body(request, limit=8192))
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        raise HTTPException(status_code=422, detail="invalid location summary request") from exc
+    allowed = {"asset_ids", "member_version", "west", "south", "east", "north",
+               "catalog_filter_revision", "time_rules_version"}
+    if not isinstance(body, dict) or not set(body) <= allowed or not {"asset_ids", "member_version"} <= set(body):
+        raise HTTPException(status_code=422, detail="invalid location summary request")
+    ids = body.pop("asset_ids")
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 48 or
+            any(isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in ids) or
+            len(set(ids)) != len(ids)):
+        raise HTTPException(status_code=422, detail="invalid asset ids")
+    for key in ("member_version", "catalog_filter_revision", "time_rules_version"):
+        if key in body and (isinstance(body[key], bool) or not isinstance(body[key], int) or body[key] < 0):
+            raise HTTPException(status_code=422, detail="invalid version")
+    for key in ("west", "south", "east", "north"):
+        if key in body and (isinstance(body[key], bool) or not isinstance(body[key], (int, float))):
+            raise HTTPException(status_code=422, detail="invalid bbox")
+    return await _disconnectable_read(request, _map_location_summaries, asset_ids=ids, **body)
+
+
+def _map_location_summaries(db: Any, *, asset_ids: list[int], member_version: int,
+                            west: float | None = None, south: float | None = None,
+                            east: float | None = None, north: float | None = None,
+                            catalog_filter_revision: int | None = None,
+                            time_rules_version: int | None = None) -> dict[str, Any]:
+    bbox = _valid_bbox(west, south, east, north)
+    with db.read_snapshot() as conn:
+        if _revision(conn) != member_version:
+            raise HTTPException(status_code=422, detail="map members changed")
+        if catalog_filter_revision is not None:
+            current = int(conn.execute("SELECT revision FROM catalog_filter_revision WHERE revision_id=1").fetchone()[0])
+            if current != catalog_filter_revision:
+                raise HTTPException(status_code=422, detail="catalog changed")
+        if time_rules_version is not None and time_read.rules_version(conn) != time_rules_version:
+            raise HTTPException(status_code=422, detail="time rules changed")
+        where, args = _where(bbox)
+        marks = ",".join("?" for _ in asset_ids)
+        rows = conn.execute(f"SELECT a.asset_id FROM {_from_sql(bbox)} WHERE {where} AND a.asset_id IN ({marks})",
+                            (*args, *asset_ids)).fetchall()
+        if {int(row[0]) for row in rows} != set(asset_ids):
+            raise HTTPException(status_code=422, detail="cluster member changed")
+        summaries = location_summaries_by_asset(db, asset_ids)
+        return {"member_version": member_version,
+                "assets": [{"asset_id": asset_id, **summaries[asset_id]} for asset_id in asset_ids]}
 
 
 @router.post("/assets/cells")
@@ -629,7 +685,7 @@ async def map_assets_cells(request: Request) -> dict[str, Any]:
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise HTTPException(status_code=422, detail="invalid cells request") from exc
     allowed = {"west", "south", "east", "north", "grid_zoom", "cell_ids", "member_version",
-               "baidu_coordinate_revision", "coordinate_mode", "limit", "cursor", "order"}
+               "baidu_coordinate_revision", "coordinate_mode", "limit", "cursor", "before_cursor", "anchor", "before_anchor", "order"}
     if not isinstance(body, dict) or not set(body) <= allowed or not {"west", "south", "east", "north", "grid_zoom", "cell_ids", "member_version"} <= set(body):
         raise HTTPException(status_code=422, detail="invalid cells request")
     if not isinstance(body["cell_ids"], list) or not 2 <= len(body["cell_ids"]) <= MAX_GRID_CELLS:
@@ -642,7 +698,8 @@ async def map_assets_cells(request: Request) -> dict[str, Any]:
     for key in ("grid_zoom", "limit"):
         if key in body and (isinstance(body[key], bool) or not isinstance(body[key], int)):
             raise HTTPException(status_code=422, detail="invalid cells request")
-    if ("cursor" in body and (not isinstance(body["cursor"], str) or len(body["cursor"]) > 4096)) or (
+    if any(key in body and (not isinstance(body[key], str) or len(body[key]) > 4096)
+           for key in ("cursor", "before_cursor", "anchor", "before_anchor")) or (
             "order" in body and not isinstance(body["order"], str)) or (
             "coordinate_mode" in body and not isinstance(body["coordinate_mode"], str)):
         raise HTTPException(status_code=422, detail="invalid cells request")
@@ -663,6 +720,7 @@ def _map_assets(
     db: Any, *, west: float | None = None, south: float | None = None,
     east: float | None = None, north: float | None = None, limit: int = 48,
     cursor: str | None = None, asset_id: int | None = None, cell_id: str | None = None,
+    before_cursor: str | None = None, anchor: str | None = None, before_anchor: str | None = None,
     grid_zoom: int | None = None, order: str = "asset_id_desc", coordinate_mode: str = "wgs84",
     cell_ids: list[str] | None = None, expected_version: int | None = None,
     expected_derived_revision: int | None = None,
@@ -744,21 +802,33 @@ def _map_assets(
             + (["cells", cells_digest] if cells_digest is not None else []),
             separators=(",", ":"),
         )
+        supplied = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
+        if len(supplied) > 1 or (supplied and not supplied[0]):
+            raise HTTPException(status_code=422, detail="invalid map cursor")
+        token_value = supplied[0] if supplied else None
+        reverse = before_cursor is not None or before_anchor is not None
+        inclusive = anchor is not None or before_anchor is not None
         after = 0
         after_time: int | None = None
-        if cursor:
+        if token_value:
             try:
-                token = json.loads(base64.urlsafe_b64decode(cursor + "=="))
+                token = json.loads(base64.urlsafe_b64decode(token_value + "=="))
                 if token["q"] != fingerprint or int(token["v"]) != version:
                     raise ValueError("stale cursor")
                 if order in {"capture_time_desc", "capture_time_asc"}:
                     if (int(token["cv"]) != catalog_revision
                             or token.get("tr") != time_rules_version):
                         raise ValueError("stale capture-time cursor")
-                    after_time = None if token["t"] is None else int(token["t"])
-                    after = int(token["a"])
-                else:
-                    after = int(token["a"])
+                    if isinstance(token.get("t"), bool) or not isinstance(token.get("t"), int):
+                        raise ValueError("invalid time cursor")
+                    after_time = token["t"]
+                    if after_time < -9223372036854775808 or after_time > 9223372036854775807:
+                        raise ValueError("invalid time cursor")
+                if isinstance(token.get("a"), bool) or not isinstance(token.get("a"), int):
+                    raise ValueError("invalid asset cursor")
+                after = token["a"]
+                if after < 1 or after > 9223372036854775807:
+                    raise ValueError("invalid asset cursor")
             except Exception as exc:
                 raise HTTPException(
                     status_code=422, detail="invalid or expired map cursor"
@@ -789,23 +859,34 @@ def _map_assets(
                 capture_sort_sql = "a.created_at"
             time_where = where
             time_args = list(args)
-            direction = "ASC" if order == "capture_time_asc" else "DESC"
-            comparison = ">" if order == "capture_time_asc" else "<"
-            if cursor and after_time is not None:
-                time_where += f" AND ({capture_sort_sql}{comparison}? OR ({capture_sort_sql}=? AND a.asset_id{comparison}?))"
+            ascending = (order == "capture_time_asc") != reverse
+            direction = "ASC" if ascending else "DESC"
+            comparison = (">=" if inclusive else ">") if ascending else ("<=" if inclusive else "<")
+            if token_value and after_time is not None:
+                strict = ">" if ascending else "<"
+                time_where += f" AND ({capture_sort_sql}{strict}? OR ({capture_sort_sql}=? AND a.asset_id{comparison}?))"
                 time_args.extend([after_time, after_time, after])
             rows = conn.execute(
                 f"SELECT a.asset_id,a.created_at,g.latitude,g.longitude,{capture_sort_sql} AS time_sort FROM {source_with_time} WHERE {time_where} ORDER BY time_sort {direction},a.asset_id {direction} LIMIT ?",
                 [*time_args, size + 1],
             ).fetchall()
         else:
-            rows = _asset_id_page(
-                conn, source=source, where=where, args=args, total=total,
-                before=after or 9223372036854775807, size=size + 1,
-                probe_dense=coordinate_mode != "baidu",
-            )
+            if reverse or inclusive:
+                operator = (">=" if inclusive else ">") if reverse else "<="
+                direction = "ASC" if reverse else "DESC"
+                rows = conn.execute(f"SELECT a.asset_id,a.created_at,g.latitude,g.longitude FROM {source} "
+                    f"WHERE {where} AND a.asset_id{operator}? ORDER BY a.asset_id {direction} LIMIT ?",
+                    [*args, after, size + 1]).fetchall()
+            else:
+                rows = _asset_id_page(
+                    conn, source=source, where=where, args=args, total=total,
+                    before=after or 9223372036854775807, size=size + 1,
+                    probe_dense=coordinate_mode != "baidu",
+                )
         has_more = len(rows) > size
         rows = rows[:size]
+        if reverse:
+            rows.reverse()
         page_ids = [int(r[0]) for r in rows]
         videos = {}
         video_assets: set[int] = set()
@@ -841,9 +922,11 @@ def _map_assets(
                 else:
                     needs_creation_time.append(asset_id_value)
             display_times.update(_creation_times(conn, needs_creation_time))
+        location_summaries = location_summaries_by_asset(db, page_ids)
         assets = [
             {
                 "asset_id": int(r[0]),
+                **location_summaries[int(r[0])],
                 "thumbnail": f"/api/v1/assets/{int(r[0])}/thumbnail",
                 "media_type": "video" if int(r[0]) in video_assets else "photo",
                 "duration_ms": videos.get(int(r[0])),
@@ -859,22 +942,22 @@ def _map_assets(
             }
             for r in rows
         ]
-        next_cursor = None
-        if has_more and rows:
-            token_body = {"q": fingerprint, "v": version, "a": int(rows[-1][0])}
+        def row_cursor(row: Any) -> str | None:
+            if row is None:
+                return None
+            token_body = {"q": fingerprint, "v": version, "a": int(row[0])}
             if order in {"capture_time_desc", "capture_time_asc"}:
-                token_body.update({
-                    "cv": catalog_revision,
-                    "tr": time_rules_version,
-                    "t": int(rows[-1][4]),
-                })
-            next_cursor = base64.urlsafe_b64encode(
-                json.dumps(token_body, separators=(",", ":")).encode()
-            ).decode().rstrip("=")
+                token_body.update({"cv": catalog_revision, "tr": time_rules_version, "t": int(row[4])})
+            return base64.urlsafe_b64encode(json.dumps(token_body, separators=(",", ":")).encode()).decode().rstrip("=")
+        first = rows[0] if rows else None
+        last = rows[-1] if rows else None
+        next_cursor = row_cursor(last) if last and (reverse or has_more) else None
         return {
             "assets": assets,
             "total": int(total),
             "next_cursor": next_cursor,
+            "start_cursor": row_cursor(first), "end_cursor": row_cursor(last),
+            "has_more": bool(last) if reverse else has_more,
             "member_version": version,
             "catalog_filter_revision": catalog_revision,
             "time_rules_version": time_rules_version,

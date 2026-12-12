@@ -659,12 +659,24 @@ def test_album_is_complete_deduplicated_and_cursor_bound_to_person(api_env: ApiE
         assert other.status_code == 409
         second = (await client.get(url, params={"limit": 1, "cursor": page["next_cursor"]})).json()
         assert not second["has_more"]
+        reverse = await client.get(url, params={"limit": 1, "before_cursor": second["start_cursor"], "include_locations": "true"})
+        assert reverse.status_code == 200, reverse.text
+        assert [a["asset_id"] for a in reverse.json()["assets"]] == [page["assets"][0]["asset_id"]]
+        inclusive = await client.get(url, params={"limit": 1, "before_anchor": second["end_cursor"]})
+        assert inclusive.status_code == 200 and inclusive.json()["assets"][0]["asset_id"] == second["assets"][0]["asset_id"]
+        assert reverse.json()["assets"][0]["person_faces"] == page["assets"][0]["person_faces"]
         ids = {a["asset_id"] for a in page["assets"] + second["assets"]}
         assert ids == {
             data["photos"]["合照.jpg"]["asset_id"],
             data["photos"]["爸爸.jpg"]["asset_id"],
         }
         assert all("current_location" not in a for a in page["assets"])
+        location_page = (await client.get(url, params={"limit": 1, "include_locations": "true"})).json()
+        assert [item["asset_id"] for item in location_page["assets"]] == [item["asset_id"] for item in page["assets"]]
+        assert location_page["next_cursor"] == page["next_cursor"]
+        assert location_page["assets"][0]["current_location"]["availability"] == "PRESENT"
+        assert location_page["assets"][0]["current_location"]["source_display_name"]
+        assert str(api_env.library) not in str(location_page["assets"][0]["current_location"])
         assert "taken_time" in page["assets"][0]
         change = await client.put(
             f"/api/v1/persons/{data['dad']}/label",

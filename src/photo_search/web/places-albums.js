@@ -15,6 +15,7 @@
   var backfillStatus = document.getElementById("album-backfill-status");
   var current = null;
   var timeline = null;
+  var previewEpoch = 0;
   var albumRequest = 0;
   var detailGeneration = 0;
   var detailCanBack = false;
@@ -279,8 +280,9 @@
           if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && item.media_type !== "video") window.AIPhotoInfo.liveBadge(item.asset_id, card);
           var dateLabel = window.AIPhotoTime.format(item.display_time || (item.date_state === "unknown"
             ? "日期未知 · 按加入图库日期" : item.date_state === "pending"
-              ? "日期待就绪 · 按加入图库日期" : item.time_label || "查看照片"));
+              ? "日期待就绪 · 按加入图库日期" : item.time_label || "查看照片"), true);
           card.appendChild(el("small", "album-photo__date", dateLabel));
+          card.appendChild(el("small", "album-photo__location", window.PhotoTimeline.locationLabel(item)));
           return card;
         }
       }
@@ -343,6 +345,7 @@
     if (!route.hasAlbumParam && isManagementHash(hash)) { showManagement(hash, "replace"); return; }
   }
   function showPreview(assetId, returnFocus, item) {
+    var thisPreview = ++previewEpoch;
     if (window.AIPhotoInfo) {
       var owner = timeline, navigation = item && owner && owner.viewerNavigation ? owner.viewerNavigation(item) : null;
       var viewer = window.AIPhotoInfo.open(assetId, { returnFocus: function (id) {
@@ -353,7 +356,12 @@
           var last = navigation && navigation.current(), valid = navigation && navigation.valid();
           var moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(assetId));
           if (navigation) navigation.dispose();
-          if (valid && last && moved && timeline === owner) (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
+          if (valid && last && moved && timeline === owner) {
+            var restored = (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
+            if (window.PhotoTimeline && window.PhotoTimeline.recheckReturn) window.PhotoTimeline.recheckReturn(owner, last.asset_id, restored,
+              function () { return timeline === owner && previewEpoch === thisPreview &&
+                !(document.querySelector && document.querySelector("dialog.photo-viewer-dialog[open]")); });
+          }
         } });
       if (navigation) navigation.bind(viewer);
       return;

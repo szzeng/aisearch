@@ -188,6 +188,26 @@ def locations_by_asset(catalog: Any, asset_ids: list[int]) -> dict[int, list[dic
     return grouped
 
 
+def summarize_registered_locations(locations: list[dict[str, Any]]) -> dict[str, Any]:
+    """Select one registered location deterministically, retaining missing records."""
+    selected = min(locations, key=lambda item: (item["availability"] != "PRESENT", item["location_id"])) if locations else None
+    return {
+        "location_count": len(locations),
+        "current_location": None if selected is None else {
+            "source_id": selected["source_id"],
+            "source_display_name": selected["source_display_name"],
+            "relative_path": selected["relative_path"],
+            "availability": selected["availability"],
+        },
+    }
+
+
+def location_summaries_by_asset(catalog: Any, asset_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Project registered locations for a bounded page without probing source files."""
+    grouped = locations_by_asset(catalog, asset_ids)
+    return {asset_id: summarize_registered_locations(locations) for asset_id, locations in grouped.items()}
+
+
 def _collection_condition(collection_id: int) -> tuple[str, tuple[int]]:
     """Compatibility wrapper for the shared collection membership predicate."""
     return collection_condition(collection_id)
@@ -390,6 +410,9 @@ def _asset_page(
     duration_max_ms: int | None = None, resolution: str = "all",
     person_ids: tuple[int, ...] = (),
     collection_id: int | None = None,
+    include_locations: bool = False,
+    capture_reverse: bool = False,
+    capture_inclusive: bool = False,
     _prepare_only: bool = False,
     _projection: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
@@ -439,6 +462,8 @@ def _asset_page(
             status=422,
             details={"order": str(order)},
         )
+    if (capture_reverse or capture_inclusive) and (order != ORDER_CAPTURE_DESC or not (person_ids or collection_id is not None)):
+        raise ApiError(VALIDATION_ERROR, "reverse capture seek requires a person or collection scope", status=422)
     # ADR-0011 §6.2/§6.3: both bounds are parsed once, up front, so a malformed bound, a
     # timezone suffix or a non-ascending interval is the frozen 422 and nothing is written.
     capture = time_contract.parse_capture_range(capture_from, capture_to_exclusive)
@@ -538,8 +563,10 @@ def _asset_page(
             capture_sql=None if capture_sql == "1" else capture_sql,
             capture_parameters=capture_parameters,
             prefer_member_scan=bool(person_ids) or collection_id is not None,
+            capture_reverse=capture_reverse, capture_inclusive=capture_inclusive,
             media_sql=None if media_sql == "1" else media_sql, media_parameters=media_parameters,
         )
+        capture_inclusive = False  # Only the first chunk may include the anchor itself.
         if not rows:
             exhausted = True
             break
@@ -561,6 +588,8 @@ def _asset_page(
                 locations=grouped.get(int(row["asset_id"]), []),
                 video=videos.get(int(row["asset_id"])),
             )
+            if include_locations:
+                summary.update(summarize_registered_locations(grouped.get(int(row["asset_id"]), [])))
             if has_thumbnail == "true" and not summary["thumbnail_ready"]:
                 continue
             if has_thumbnail == "false" and summary["thumbnail_ready"]:
@@ -641,6 +670,8 @@ def _asset_chunk(
     capture_sql: str | None = None,
     capture_parameters: list[Any] | None = None,
     prefer_member_scan: bool = False,
+    capture_reverse: bool = False,
+    capture_inclusive: bool = False,
     media_sql: str | None = None,
     media_parameters: list[Any] | None = None,
 ) -> list[Any]:
@@ -659,16 +690,23 @@ def _asset_chunk(
         selection += f", {capture_sort} AS capture_sort"
         if after is not None:
             known, sort_key, asset_id, _bound_revision = after
-            if int(known) == 1:
-                conditions.append(
-                    f"(({capture_sort} IS NOT NULL AND ({capture_sort} < ? OR "
-                    f"({capture_sort} = ? AND a.asset_id < ?))) OR {capture_sort} IS NULL)"
-                )
-                parameters.extend([int(sort_key), int(sort_key), int(asset_id)])
-            else:
-                conditions.append(f"({capture_sort} IS NULL AND a.asset_id < ?)")
+            operator = ((">=" if capture_inclusive else ">") if capture_reverse else
+                        ("<=" if capture_inclusive else "<"))
+            if capture_reverse and int(known) == 1:
+                conditions.append(f"({capture_sort} IS NOT NULL AND ({capture_sort},a.asset_id) {operator} (?,?))")
+                parameters.extend([int(sort_key), int(asset_id)])
+            elif capture_reverse:
+                conditions.append(f"({capture_sort} IS NOT NULL OR ({capture_sort} IS NULL AND a.asset_id {operator} ?))")
                 parameters.append(int(asset_id))
-        ordering = f"({capture_sort} IS NULL), {capture_sort} DESC, a.asset_id DESC"
+            elif int(known) == 1:
+                conditions.append(f"(({capture_sort} IS NOT NULL AND ({capture_sort},a.asset_id) {operator} (?,?)) OR {capture_sort} IS NULL)")
+                parameters.extend([int(sort_key), int(asset_id)])
+            else:
+                conditions.append(f"({capture_sort} IS NULL AND a.asset_id {operator} ?)")
+                parameters.append(int(asset_id))
+        direction = "ASC" if capture_reverse else "DESC"
+        bucket = "DESC" if capture_reverse else "ASC"
+        ordering = f"({capture_sort} IS NULL) {bucket}, {capture_sort} {direction}, a.asset_id {direction}"
     elif order == ORDER_CAPTURE_DESC:
         # Ordered reads are split per time_source below to use the existing
         # (time_source, taken_at_sort, asset_id) index without a global sort.

@@ -447,6 +447,7 @@ def test_asset_paging_is_complete_ordered_and_bounded(api_env) -> None:
             if not page["has_more"]:
                 break
         single = await client.get("/api/v1/assets", params={"limit": 1})
+        with_location = await client.get("/api/v1/assets", params={"limit": 1, "include_locations": "true"})
         large = await client.get("/api/v1/assets", params={"limit": 5_000})
         zero = await client.get("/api/v1/assets", params={"limit": 0})
         bad_cursor = await client.get("/api/v1/assets", params={"cursor": "!!!!"})
@@ -454,6 +455,7 @@ def test_asset_paging_is_complete_ordered_and_bounded(api_env) -> None:
         return {
             "pages": pages,
             "single": single.json(),
+            "with_location": with_location.json(),
             "large": large.json(),
             "zero": zero,
             "bad_cursor": bad_cursor,
@@ -474,6 +476,11 @@ def test_asset_paging_is_complete_ordered_and_bounded(api_env) -> None:
     assert result["single"]["limit"] == 1
     assert len(result["single"]["assets"]) == 1
     assert result["single"]["next_cursor"]
+    assert result["with_location"]["next_cursor"] == result["single"]["next_cursor"]
+    assert result["with_location"]["assets"][0]["asset_id"] == result["single"]["assets"][0]["asset_id"]
+    assert result["with_location"]["assets"][0]["current_location"]["availability"] == "PRESENT"
+    assert result["with_location"]["assets"][0]["current_location"]["source_display_name"]
+    assert set(result["single"]["assets"][0]["current_location"]) == {"source_id", "relative_path"}
     assert result["large"]["limit"] == 200
     assert len(result["large"]["assets"]) == 26
     assert result["large"]["has_more"] is False

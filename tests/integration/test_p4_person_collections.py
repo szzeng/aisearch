@@ -125,6 +125,7 @@ def test_collection_photo_stream_deduplicates_and_tracks_new_confirmed_faces(api
         cursor = None
         asset_ids = []
         first_page_cursor = None
+        photo_pages = []
         while True:
             params = {"limit": 1}
             if cursor:
@@ -132,6 +133,7 @@ def test_collection_photo_stream_deduplicates_and_tracks_new_confirmed_faces(api
             page_response = await client.get(_collection_url(catalog, collection_id, "/photos"), params=params)
             assert page_response.status_code == 200, page_response.text
             page = page_response.json()
+            photo_pages.append(page)
             assert page["collection"]["photo_count"] == 3
             if first_page_cursor is None:
                 first_page_cursor = page.get("next_cursor")
@@ -139,10 +141,25 @@ def test_collection_photo_stream_deduplicates_and_tracks_new_confirmed_faces(api
             if not page["has_more"]:
                 break
             cursor = page["next_cursor"]
+        previous = await client.get(_collection_url(catalog, collection_id, "/photos"),
+            params={"limit": 1, "before_cursor": photo_pages[-1]["start_cursor"]})
+        assert previous.status_code == 200, previous.text
+        assert previous.json()["assets"][0]["asset_id"] == photo_pages[-2]["assets"][0]["asset_id"]
+        anchored = await client.get(_collection_url(catalog, collection_id, "/photos"),
+            params={"limit": 1, "before_anchor": photo_pages[-1]["end_cursor"]})
+        assert anchored.status_code == 200 and anchored.json()["assets"][0]["asset_id"] == asset_ids[-1]
         cross_collection = await client.get(
             _collection_url(catalog, empty, "/photos"), params={"cursor": first_page_cursor}
         )
         assert cross_collection.status_code == 409
+        ordinary = (await client.get(_collection_url(catalog, collection_id, "/photos"), params={"limit": 1})).json()
+        with_locations = (await client.get(_collection_url(catalog, collection_id, "/photos"),
+                                           params={"limit": 1, "include_locations": "true"})).json()
+        assert "current_location" not in ordinary["assets"][0]
+        assert with_locations["assets"][0]["asset_id"] == ordinary["assets"][0]["asset_id"]
+        assert with_locations["next_cursor"] == ordinary["next_cursor"]
+        assert with_locations["assets"][0]["current_location"]["availability"] == "PRESENT"
+        assert str(api_env.library) not in str(with_locations["assets"][0]["current_location"])
         assert len(asset_ids) == len(set(asset_ids)) == 3
         assert set(asset_ids) == {seeded[name]["asset_id"] for name in ("shared.jpg", "first.jpg", "second.jpg")}
         assert asset_ids == [seeded[name]["asset_id"] for name in ("second.jpg", "first.jpg", "shared.jpg")]

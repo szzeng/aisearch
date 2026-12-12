@@ -310,6 +310,36 @@ def test_rank_cache_is_bounded_atomic_and_rename_or_exclusion_does_not_rebuild(c
     assert catalog.read_one("SELECT COUNT(*) FROM photo_smart_cache_entries WHERE smart_id=?", (smart_id,))[0] == 3
 
 
+def test_exclusions_window_seeks_both_ways_and_rejects_stale_cursor(catalog):
+    smart = _create(catalog)["collection"]
+    smart_id, token = smart["smart_id"], smart["instance_token"]
+    revision = smart["revision"]
+    for asset_id in (1, 2, 3):
+        changed = set_exclusion(catalog, smart_id, asset_id, instance_token=token,
+                                expected_revision=revision, excluded=True)
+        revision = changed["revision"]
+    first = exclusions_page(catalog, smart_id, instance_token=token, limit=2)
+    second = exclusions_page(catalog, smart_id, instance_token=token, limit=2, cursor=first["next_cursor"])
+    ids = [item["asset_id"] for item in first["assets"] + second["assets"]]
+    assert len(ids) == len(set(ids)) == 3
+    reverse = exclusions_page(catalog, smart_id, instance_token=token, limit=2,
+                              before_anchor=second["end_cursor"])
+    assert [item["asset_id"] for item in reverse["assets"]] == ids[1:]
+    forward = exclusions_page(catalog, smart_id, instance_token=token, limit=2,
+                              anchor=first["start_cursor"])
+    assert [item["asset_id"] for item in forward["assets"]] == ids[:2]
+    set_exclusion(catalog, smart_id, ids[0], instance_token=token,
+                  expected_revision=revision, excluded=False)
+    with pytest.raises(ApiError):
+        exclusions_page(catalog, smart_id, instance_token=token, before_anchor=second["end_cursor"])
+    with pytest.raises(ApiError):
+        exclusions_page(catalog, smart_id, instance_token=token, cursor=first["end_cursor"], anchor=first["start_cursor"])
+    plan = catalog.read_all("EXPLAIN QUERY PLAN SELECT asset_id FROM photo_smart_exclusions "
+        "WHERE smart_id=? AND (created_at_ms,asset_id)>=(?,?) ORDER BY created_at_ms ASC,asset_id ASC LIMIT ?",
+        (smart_id, 1, 1, 3))
+    assert any("idx_photo_smart_exclusions_page" in str(row[3]) for row in plan)
+
+
 def test_rank_cache_rejects_more_than_candidate_cap_without_destroying_old_build(catalog):
     smart = _create(catalog)["collection"]
     published = publish_candidates(catalog, smart["smart_id"], [1, 2], signature=_signature(catalog))
@@ -323,7 +353,7 @@ def test_rank_cache_rejects_more_than_candidate_cap_without_destroying_old_build
 
 
 def test_ranked_capture_order_uses_trusted_time_bucket_and_keyset_ties(catalog):
-    from photo_search.api.queries import PREVIEW_SPEC, THUMBNAIL_SPEC
+    from photo_search.api.queries import PREVIEW_SPEC, RAW_PREVIEW_SPEC, THUMBNAIL_SPEC
 
     smart = _create(catalog)["collection"]
     with catalog.write() as connection:
@@ -338,7 +368,7 @@ def test_ranked_capture_order_uses_trusted_time_bucket_and_keyset_ties(catalog):
     class Cache:
         @staticmethod
         def artifact_path(*, spec, sha256):
-            assert spec in (PREVIEW_SPEC, THUMBNAIL_SPEC)
+            assert spec in (PREVIEW_SPEC, RAW_PREVIEW_SPEC, THUMBNAIL_SPEC)
             return sha256
 
         @staticmethod
@@ -351,6 +381,29 @@ def test_ranked_capture_order_uses_trusted_time_bucket_and_keyset_ties(catalog):
                                 instance_token=smart["instance_token"], limit=2,
                                 cursor=first["next_cursor"], order="capture_desc")
     assert [asset["asset_id"] for asset in first["assets"] + second["assets"]] == [2, 3, 1]
+    for order, expected in (("rank", [1, 2, 3]), ("capture_desc", [2, 3, 1])):
+        head = ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
+                                  limit=2, order=order)
+        tail = ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
+                                  limit=2, order=order, cursor=head["next_cursor"])
+        assert [asset["asset_id"] for asset in head["assets"] + tail["assets"]] == expected
+        inclusive = ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
+                                       limit=2, order=order, before_anchor=tail["end_cursor"])
+        assert [asset["asset_id"] for asset in inclusive["assets"]] == expected[1:]
+        reverse = ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
+                                     limit=2, order=order, before_cursor=tail["start_cursor"])
+        assert [asset["asset_id"] for asset in reverse["assets"]] == expected[:2]
+        forward = ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
+                                     limit=2, order=order, anchor=head["start_cursor"])
+        assert [asset["asset_id"] for asset in forward["assets"]] == expected[:2]
+        with pytest.raises(ApiError):
+            ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
+                               order=order, cursor=head["end_cursor"], anchor=head["start_cursor"])
+    set_exclusion(catalog, smart["smart_id"], 2, instance_token=smart["instance_token"],
+                  expected_revision=smart["revision"], excluded=True)
+    with pytest.raises(ApiError):
+        ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
+                           order="capture_desc", before_anchor=second["end_cursor"])
 
 
 def test_place_suggestion_and_package_revisions_invalidate_rule_signature(catalog):

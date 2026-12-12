@@ -87,6 +87,9 @@ def test_favorite_api_is_idempotent_revision_bound_and_index_driven(api_env, mon
     first = result["first_page"].json()
     assert first["assets"][0]["asset_id"] == 2  # same millisecond: stable asset_id tie-break
     assert first["assets"][0]["availability"] == "missing"
+    assert first["assets"][0]["current_location"]["relative_path"] == "two.jpg"
+    assert first["assets"][0]["current_location"]["availability"] == "MISSING"
+    assert first["assets"][0]["current_location"]["source_display_name"]
     assert first["assets"][0]["favorited_at_ms"] == api_env.clock.ms
     assert first["has_more"] is True and first["next_cursor"]
     assert result["stale"].json()["favorites_revision"] == 3
@@ -277,6 +280,43 @@ def test_video_favorites_are_writable_and_listed_with_capture_pagination(api_env
             if not cursor:
                 break
         assert found == [2, 1, 3]
+        from photo_search.catalog.video import media_asset_sql
+        from photo_search.favorites import _capture_known_query
+        photo_sql, photo_params = media_asset_sql(asset_alias="a")
+        sql, params = _capture_known_query("EXIF_ORIGINAL", photo_sql=photo_sql, photo_params=photo_params,
+                                          limit=3, after=(2000, 2), reverse=True, inclusive=True)
+        details = " ".join(str(row["detail"]) for row in catalog.connection.execute("EXPLAIN QUERY PLAN " + sql, params)).upper()
+        assert "IDX_ASSET_METADATA_CAPTURE" in details and "TEMP B-TREE" not in details
+        anchors = {}
+        for order, expected in (("recent", [3, 2, 1]), ("capture_desc", [2, 1, 3])):
+            first = await client.get("/api/v1/favorites", params={"order": order, "limit": 2})
+            assert first.status_code == 200, first.text
+            first_body = first.json()
+            anchors[order] = first_body["start_cursor"]
+            assert [item["asset_id"] for item in first_body["assets"]] == expected[:2]
+            second = await client.get("/api/v1/favorites", params={"order": order, "limit": 2,
+                "cursor": first_body["next_cursor"]})
+            assert [item["asset_id"] for item in second.json()["assets"]] == expected[2:]
+            reverse = await client.get("/api/v1/favorites", params={"order": order, "limit": 2,
+                "before_cursor": second.json()["start_cursor"]})
+            assert reverse.status_code == 200, reverse.text
+            assert [item["asset_id"] for item in reverse.json()["assets"]] == expected[:2]
+            inclusive = await client.get("/api/v1/favorites", params={"order": order, "limit": 2,
+                "before_anchor": second.json()["end_cursor"]})
+            assert inclusive.status_code == 200, inclusive.text
+            assert [item["asset_id"] for item in inclusive.json()["assets"]] == expected[1:]
+            forward = await client.get("/api/v1/favorites", params={"order": order, "limit": 2,
+                "anchor": first_body["start_cursor"]})
+            assert [item["asset_id"] for item in forward.json()["assets"]] == expected[:2]
+            invalid_cursor = await client.get("/api/v1/favorites", params={"order": order,
+                "anchor": first_body["start_cursor"], "cursor": first_body["end_cursor"]})
+            assert invalid_cursor.status_code == 422
+        from photo_search.places.revision import bump_filter_revision
+        with catalog.write() as connection:
+            bump_filter_revision(connection, cause="TEST_FAVORITES_WINDOW", now_ms=catalog.now_ms())
+        for order, stale_anchor in anchors.items():
+            stale = await client.get("/api/v1/favorites", params={"order": order, "before_anchor": stale_anchor})
+            assert stale.status_code == 409 and stale.json()["code"] == "FAVORITES_REVISION_STALE"
         removed = await client.delete("/api/v1/assets/2/favorite", headers=headers)
         assert removed.status_code == 200 and not removed.json()["is_favorite"]
         state = await client.get("/api/v1/favorites/states", params=[("asset_ids", "2")])

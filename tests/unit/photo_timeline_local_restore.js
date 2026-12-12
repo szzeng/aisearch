@@ -14,27 +14,42 @@ class Element {
   insertBefore(next,old){const i=this.children.indexOf(old);if(i<0){if(old!==null)throw new Error("NotFoundError");this.append(next);}else{this.children.splice(i,0,next);next.parent=this;}return next;}
   remove(){if(this.parent){this.parent.children=this.parent.children.filter(n=>n!==this);this.parent=null;}}
   contains(){return false;}
+  scrollIntoView(){lastScrolled=String(this.dataset.assetId || "");}
   addEventListener(n,fn){this.events[n]=fn;}
   setAttribute(k,v){this.attrs[k]=String(v);}
   getBoundingClientRect(){let n=this;while(n&&!n.dataset.page)n=n.parent;const top=(this.dataset.assetId && rectPositions[this.dataset.assetId] !== undefined ? rectPositions[this.dataset.assetId] : (n?(Number(n.dataset.page)-30)*100:0))+layoutOffset;return{top,bottom:top+20,height:20};}
   querySelectorAll(selector){const match=selector.match(/^\.([\w-]+)(?:\[data-asset-id="([^"]+)"\])?$/), cls=match&&match[1],found=[];const visit=n=>{for(const c of n.children){if(cls&&c.classList.contains(cls)&&(!match[2]||c.dataset.assetId===match[2]))found.push(c);visit(c);}};visit(this);return found;}
-  querySelector(s){return this.querySelectorAll(s)[0]||null;}
+  querySelector(s){const m=s.match(/^\[data-asset-id="([^"\]]+)"\]$/);if(m){const visit=n=>{for(const c of n.children){if(c.dataset.assetId===m[1])return c;const found=visit(c);if(found)return found;}return null;};return visit(this);}return this.querySelectorAll(s)[0]||null;}
 }
 let page=0, calls=[], revision=1, pending=null, layoutOffset=0, scrollDelta=null, lastScrolled=null, rectPositions={};
-const window={innerWidth:1000,innerHeight:800,localStorage:{getItem(){return null;},setItem(){}},addEventListener(){},removeEventListener(){},scrollBy(_x,y){scrollDelta=y;},requestAnimationFrame:fn=>fn()};
+const events={};
+const window={scrollY:100,innerWidth:1000,innerHeight:800,localStorage:{getItem(){return null;},setItem(){}},addEventListener(n,fn){events[n]=fn;},removeEventListener(){},scrollBy(_x,y){scrollDelta=y;},requestAnimationFrame:fn=>{fn();return null;}};
 const document={cookie:"",activeElement:null,createElement:t=>new Element(t)};
 const fetch=async path=>({ok:true,json:async()=>String(path).includes("/periods")?{years:[],months:[],counts:{effective_total:70,trusted:70,unknown:0,pending:0},catalog_filter_revision:1}:{assets:[],catalog_filter_revision:1}});
 const context={window,document,fetch,URLSearchParams,AbortController,URL,Promise,console,CSS:{escape:String},setTimeout,clearTimeout};
 vm.createContext(context);vm.runInContext(fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8"),context);
 const host=new Element("div"),mount=context.window.PhotoTimeline.mount({host,scope:{kind:"all"},adapter:{fetchPage:async params=>{
-  calls.push(params);let id=params.anchor?Number(params.anchor.slice(1)):(params.before_cursor?Math.max(1,Number(params.before_cursor.slice(1))-50):(params.cursor?(String(params.cursor).startsWith("a")?Number(params.cursor.slice(1)):Number(params.cursor))+1:1));
-  if(pending&&(params.anchor||(pending.holdCursor&&params.cursor&&(!pending.cursor||params.cursor===pending.cursor))))await new Promise(resolve=>pending.resolve=resolve);
-  page=Math.max(page,Math.ceil(id/50));const rows=Array.from({length:50},(_,i)=>({asset_id:id+i,anchor:"a"+(id+i),group_key:"2022-01-01",date_state:"trusted"}));
-  return{assets:rows,next_cursor:id+49<3500?String(id+49):null,previous_cursor:params.before_cursor && id>1 ? "a"+id : null,catalog_filter_revision:revision};
+  calls.push(params);const size=Number(params.limit||50);let id=params.anchor?Number(params.anchor.slice(1)):(params.before_anchor?Math.max(1,Number(params.before_anchor.slice(1))-size+1):(params.before_cursor?Math.max(1,Number(params.before_cursor.slice(1))-size):(params.cursor?(String(params.cursor).startsWith("a")?Number(params.cursor.slice(1)):Number(params.cursor))+1:1)));
+  if(pending&&((pending.holdCoarse&&params.before_anchor)||params.anchor||(pending.holdCursor&&params.cursor&&(!pending.cursor||params.cursor===pending.cursor))))await new Promise(resolve=>pending.resolve=resolve);
+  page=Math.max(page,Math.ceil(id/50));const rows=Array.from({length:size},(_,i)=>({asset_id:id+i,anchor:"a"+(id+i),group_key:"2022-01-01",date_state:"trusted"}));
+  return{assets:rows,next_cursor:id+49<6000?String(id+49):null,previous_cursor:params.before_cursor && id>1 ? "a"+id : null,catalog_filter_revision:revision};
 },renderAsset:item=>{const card=new Element("button");card.className="photo-timeline__card";card.scrollIntoView=()=>{lastScrolled=String(item.asset_id);};return card;}}});
 const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();await new Promise(resolve=>setTimeout(resolve,0));};
 const watchdog=setTimeout(()=>{console.error("async scenario timed out");process.exit(1);},9000);
-(async()=>{await settle();await mount.append();
+(async()=>{await settle();
+  // Open at an anchored first page and move to a preceding photo that has never
+  // been rendered by the timeline; closing must show the last-viewed photo.
+  await mount.reset("a1451");
+  const backwardNav=mount.viewerNavigation({asset_id:1451,anchor:"a1451"});
+  const backwardViewer={dialog:{open:true},setPosition(){},setNavigationEnabled(){},setAsset(){},setNote(){}};
+  backwardNav.bind(backwardViewer);await settle();await settle();
+  for(let i=0;i<220;i++){await backwardNav.previous();await settle();}
+  assert.equal(backwardNav.current().asset_id,1231);
+  const backwardItem=backwardNav.current();backwardNav.dispose();lastScrolled=null;
+  await mount.restoreViewerAsset(backwardItem.asset_id,backwardItem.anchor);
+  assert.ok(host.querySelector('.photo-timeline__item[data-asset-id="1231"]'),"backward target is rendered");
+  assert.equal(lastScrolled,"1231","backward target is brought into view");
+  await mount.reset();await mount.append();
   const outsideNav=mount.viewerNavigation({asset_id:100,anchor:"a100"});
   const outsideViewer={dialog:{open:true},setPosition(){},setNavigationEnabled(){},setAsset(){},setNote(){}};
   outsideNav.bind(outsideViewer);await settle();await settle();outsideNav.select("135");
@@ -81,6 +96,14 @@ const watchdog=setTimeout(()=>{console.error("async scenario timed out");process
   assert.equal(await firstBridge,null);assert.ok(await nextBridge);
   assert.equal(lastScrolled,"140","queued last-viewed target wins over the earlier bridge");
   await mount.reset();for(let i=1;i<30;i++)await mount.append();
+  const recycledNav=mount.viewerNavigation({asset_id:1451,anchor:"a1451"});
+  recycledNav.bind(outsideViewer);await settle();await settle();
+  for(let i=0;i<450;i++){await recycledNav.previous();for(let j=0;j<12;j++)await Promise.resolve();}
+  const recycledItem=recycledNav.current();assert.equal(recycledItem.asset_id,1001);
+  recycledNav.dispose();lastScrolled=null;
+  assert.ok(await mount.restoreViewerAsset(recycledItem.asset_id,recycledItem.anchor));
+  assert.equal(lastScrolled,"1001","long backward return restores recycled target");
+  await mount.reset();for(let i=1;i<30;i++)await mount.append();
   rectPositions={1451:100,1452:1200,1453:180};
   const nav=mount.viewerNavigation({asset_id:1451,anchor:"a1451"});
   const viewer={dialog:{open:true},setPosition(){},setNavigationEnabled(){},setAsset(){},setNote(){}};
@@ -126,11 +149,33 @@ const watchdog=setTimeout(()=>{console.error("async scenario timed out");process
   pending={};const protectedRecovery=mount.restoreViewerAsset(1,"a1");await Promise.resolve();
   await mount.append();assert.equal(mount.snapshot().anchorPages,64);
   pending.resolve();assert.ok(await protectedRecovery,"in-flight descriptor survives the 64-page eviction");pending=null;
-  await mount.reset();for(let i=1;i<70;i++)await mount.append();
+  await mount.reset();for(let i=1;i<100;i++)await mount.append();
   assert.equal(mount.snapshot().anchorPages,64);
   const oldGeneration=mount.snapshot().generation;
+  const parts=host.querySelectorAll(".photo-timeline__spacer").flatMap(block=>block.parts);
+  assert.ok(parts.length<=73,"compressed ranges and retained descriptors remain bounded");
+  const coarseRanges=parts.filter(part=>part.coarse);
+  assert.ok(coarseRanges.length<=4,"coarse boundaries remain bounded");
+  assert.ok(Math.max(...coarseRanges.map(part=>part.count))<=600,"old timeline pages keep distributed boundaries");
+  const coarseEnd=parts.find(part=>part.coarse).end;
+  const coarseStart=calls.length;window.scrollY=99;events.scroll();await settle();
+  assert.ok(calls.some(call=>call.before_anchor === coarseEnd), "old compressed interval is recovered from its end");
+  assert.ok(calls.length-coarseStart<=8, "one scroll does not start an unbounded recovery cascade");
+  const rendered=host.querySelectorAll(".photo-timeline__item");
+  assert.ok(rendered.length <= 400, "rendered pages stay bounded");
+  assert.equal(new Set(rendered.map(item=>item.dataset.assetId)).size, rendered.length, "recovery never duplicates visible assets");
+  assert.equal(mount.snapshot().generation,oldGeneration);
+  assert.ok(mount.snapshot().anchorPages<=64 && mount.snapshot().activePages<=8);
+  window.innerHeight=1;const forwardStart=calls.length;window.scrollY=100;events.scroll();await settle();
+  assert.ok(calls.slice(forwardStart).some(call=>call.anchor === "a1"), "forward recovery reads the compressed start");
+  window.innerHeight=800;
   await mount.restoreViewerAsset(1,"a1");
-  assert.equal(mount.snapshot().generation,oldGeneration+1,"evicted descriptor uses safe anchor fallback");
+  assert.equal(mount.snapshot().generation,oldGeneration,"automatically recovered photo retains the timeline");
+  await mount.reset();for(let i=1;i<100;i++)await mount.append();
+  pending={holdCoarse:true};window.scrollY=99;events.scroll();await Promise.resolve();
+  assert.equal(typeof pending.resolve,"function","coarse request is in flight");
+  const releaseCoarse=pending.resolve;await mount.reset();pending=null;releaseCoarse();await settle();
+  assert.equal(mount.snapshot().loadedPages,1,"late coarse recovery cannot enter the new timeline");
   await mount.reset();for(let i=1;i<12;i++)await mount.append();
   pending={};const oldLocal=mount.restoreViewerAsset(1,"a1"), newLocal=mount.restoreViewerAsset(51,"a51");
   pending.resolve();pending=null;assert.equal(await oldLocal,null,"superseded local return does not change the timeline");

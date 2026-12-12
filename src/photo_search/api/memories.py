@@ -435,10 +435,15 @@ class MemoriesRunner:
         key = (today.isoformat(), memory_type, int(year), *revision, ALGORITHM_VERSION)
         value = self._cached(key)
         if value is not None:
+            from photo_search.api.queries import location_summaries_by_asset
+
             with catalog.read_snapshot() as connection:
                 if _revision(connection) != revision:
                     raise ApiError("MEMORIES_REVISION_STALE", "图库正在更新，请刷新回忆", status=409)
-            return {"status": "READY", **value}
+                ids = [int(item["asset_id"]) for item in value.get("assets", [])]
+                locations = location_summaries_by_asset(catalog, ids)
+                assets = [{**item, **locations[int(item["asset_id"])]} for item in value.get("assets", [])]
+            return {"status": "READY", **value, "assets": assets}
         task = ("preview", today, revision, memory_type, int(year))
         with self._condition:
             if self._failed_task == task and not retry:

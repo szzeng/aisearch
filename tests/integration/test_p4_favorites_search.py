@@ -235,3 +235,25 @@ def test_favorites_scope_plans_probe_the_member_set_at_multiple_densities(api_en
     assert all(any("asset_favorites" in item for item in plan) for plan in plans.values())
     assert all(not any(item.startswith("SCAN a") for item in plan) for plan in plans.values())
     assert "base.jpg" in seeded
+
+
+def test_favorite_filter_window_rejects_changed_favorite_revision(api_env):
+    seeded = seed_library(api_env, {"fw-one.jpg": [], "fw-two.jpg": [], "fw-three.jpg": []})
+    ids = [row["asset_id"] for row in seeded.values()]
+    for asset_id in ids[:2]:
+        _favorite(api_env.service.catalog, asset_id)
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        body = {"request_id": "favorite-window", "retrieval_mode": "text", "original_query": "",
+                "favorites_only": True, "page_size": 2}
+        first = await client.post("/api/v1/search/filter-window?limit=1", json=body, headers=headers)
+        assert first.status_code == 200, first.text
+        _favorite(api_env.service.catalog, ids[2])
+        stale = await client.post("/api/v1/search/filter-window", json=body, headers=headers,
+                                  params={"limit": 1, "cursor": first.json()["end_cursor"]})
+        return stale
+
+    stale = api_env.scenario(scenario)
+    assert stale.status_code == 409, stale.text
