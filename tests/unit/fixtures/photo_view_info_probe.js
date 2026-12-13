@@ -6,6 +6,11 @@ class Element {
   get textContent() { return (this.text||"")+this.children.map(c=>c.textContent).join(""); }
   append(...items) { items.forEach(c=>{ if(c && typeof c==="object"){c.parentNode=this;} this.children.push(c); }); }
   appendChild(item) { this.append(item); return item; }
+  insertBefore(item, other) { if (!other) return this.appendChild(item); const i=this.children.indexOf(other); if(i<0) throw Error("missing child"); item.parentNode=this; this.children.splice(i,0,item); return item; }
+  get firstChild() { return this.children[0] || null; }
+  get firstElementChild() { return this.firstChild; }
+  get lastChild() { return this.children.at(-1) || null; }
+  get scrollWidth() { return this.className==="photo-viewer-strip" ? this.children.length*60 : 0; }
   replaceChildren(...items) { this.text=""; this.children.forEach(c=>c.parentNode=null); this.children=[]; this.append(...items); }
   after(item) { if(!this.parentNode)return; const a=this.parentNode.children,i=a.indexOf(this); item.parentNode=this.parentNode; a.splice(i+1,0,item); }
   setAttribute(key,value) { this.attributes[key]=String(value); }
@@ -17,7 +22,11 @@ class Element {
   hasPointerCapture(id) { return !!this.captured && this.captured.has(id); }
   releasePointerCapture(id) { if(this.captured)this.captured.delete(id); }
   fire(event,extra={}) { (this.events[event]||[]).forEach(fn=>fn(Object.assign({target:this,key:""},extra))); }
-  getBoundingClientRect() { return {left:0,top:0,width:this.clientWidth||800,height:this.clientHeight||600}; }
+  getBoundingClientRect() {
+    if(this.className==="photo-viewer-strip") return {left:0,right:300,top:0,bottom:78,width:300,height:78};
+    if(this.className==="photo-viewer-thumb") { const left=this.parentNode.children.indexOf(this)*60-(this.parentNode.scrollLeft||0);return {left,right:left+56,top:0,bottom:56,width:56,height:56}; }
+    return {left:0,right:this.clientWidth||800,top:0,bottom:this.clientHeight||600,width:this.clientWidth||800,height:this.clientHeight||600};
+  }
   click() { if (!this.disabled) this.fire("click"); }
   focus() { this.focused=true; } select() { this.selected=true; }
   pause() { this.pauseCount=(this.pauseCount||0)+1; } load() { this.loadCount=(this.loadCount||0)+1; }
@@ -139,6 +148,93 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(videoPrevious,1,"video wheel up navigates to previous item");
   assert.equal(previousPlayer.hidden,true); assert.equal(previousPlayer.src,undefined);
   videoViewer.close();
+  let stripMoves=0, resolveStripMove;
+  const stripViewer=context.window.AIPhotoInfo.open(20,{history:false,navigation:{
+    getWindow:()=>[{asset_id:20},{asset_id:21}], select:()=>{}, previous:()=>{stripMoves--;},
+    next:()=>{stripMoves++; return new Promise(resolve=>{resolveStripMove=resolve;});}
+  }});
+  stripViewer.setNavigationEnabled(true,true);
+  const wheelStrip=all(stripViewer.dialog,n=>n.className==="photo-viewer-strip")[0];
+  let stripPrevented=0;
+  const wheel=(extra)=>wheelStrip.fire("wheel",Object.assign({deltaY:1,deltaX:0,preventDefault(){stripPrevented++;}},extra));
+  wheel({ctrlKey:true}); wheel({shiftKey:true}); wheel({deltaX:4}); wheel({deltaY:0,deltaX:3});
+  assert.equal(stripMoves,0); assert.equal(stripPrevented,0,"modified and horizontal wheels remain untouched");
+  wheel({}); wheel({});
+  assert.equal(stripMoves,1,"vertical strip wheel navigates once while busy and throttled");
+  assert.equal(stripPrevented,2); resolveStripMove(); await flush();
+  const stripStage=all(stripViewer.dialog,n=>n.className==="photo-viewer-stage")[0];
+  stripViewer.image.naturalWidth=800;stripViewer.image.naturalHeight=600;stripViewer.image.onload();
+  stripStage.fire("wheel",{target:stripViewer.image,deltaY:1,preventDefault(){}});
+  assert.equal(stripMoves,1,"strip and image stage share one wheel throttle");
+  stripViewer.close();
+  let stripPrevious=0;
+  const previousStripViewer=context.window.AIPhotoInfo.open(20,{history:false,navigation:{
+    getWindow:()=>[{asset_id:20}], select:()=>{}, previous:()=>{stripPrevious++;}, next:()=>{}
+  }});
+  previousStripViewer.setNavigationEnabled(true,true);
+  const previousStrip=all(previousStripViewer.dialog,n=>n.className==="photo-viewer-strip")[0];
+  previousStrip.fire("wheel",{deltaY:-1,deltaX:0,preventDefault(){}});
+  assert.equal(stripPrevious,1,"upward strip wheel chooses the previous photo");
+  previousStripViewer.close();
+  const axisRows=Array.from({length:120},(_,i)=>({asset_id:i+1}));
+  let axisViewer, axisShown=50, axisCalls=[], failAxis=false, heldAxis=null, axisSignal=null;
+  const axisNavigation={getWindow:()=>[], select:id=>{axisShown=Number(id);axisViewer.setAsset(id);axisViewer.setNavigationEnabled(true,true);},
+    previous:()=>{},next:()=>{},
+    getThumbnailWindow:id=>{const at=Number(id)-1;return {items:axisRows.slice(Math.max(0,at-10),at+11),hasPrevious:true,hasNext:true};},
+    extendThumbnailWindow:async(direction,id,limit,signal)=>{
+      axisCalls.push([direction,Number(id)]);axisSignal=signal;
+      if(failAxis){failAxis=false;throw Error("temporary");}
+      if(heldAxis)await new Promise(resolve=>{heldAxis.resolve=resolve;});
+      const at=Number(id)-1,start=direction<0?Math.max(0,at-limit):at+1,end=direction<0?at:Math.min(axisRows.length,at+1+limit);
+      return {items:axisRows.slice(start,end),hasMore:direction<0?start>0:end<axisRows.length};
+    }};
+  axisViewer=context.window.AIPhotoInfo.open(50,{history:false,navigation:axisNavigation,onAssetChange:(_id,viewer)=>viewer.setNavigationEnabled(true,true)});
+  await flush();await flush();
+  const axis=all(axisViewer.dialog,n=>n.className==="photo-viewer-strip")[0];axis.clientWidth=300;
+  assert.equal(axis.children.length,21);assert.equal(axis.children[10].attributes["aria-current"],"true");
+  axis.scrollLeft=axis.scrollWidth-axis.clientWidth;const rightReference=axis.children[16], rightLeft=rightReference.getBoundingClientRect().left;
+  axis.fire("scroll");await flush();await flush();
+  assert.equal(axis.children.length,31);assert.equal(axisShown,50,"continuation does not select a photo");
+  assert.equal(rightReference.getBoundingClientRect().left,rightLeft,"appending keeps the visible reference in place");
+  axis.scrollLeft=axis.scrollWidth-axis.clientWidth;const recycledReference=axis.children[26],recycledLeft=recycledReference.getBoundingClientRect().left;
+  axis.fire("scroll");await flush();await flush();
+  assert.equal(axis.children.length,31);assert.equal(recycledReference.getBoundingClientRect().left,recycledLeft,"left recycling is compensated");
+  assert.deepEqual(axis.children.map(n=>Number(n.dataset.assetId)),Array.from({length:31},(_,i)=>50+i));
+  axis.scrollLeft=axis.scrollWidth-axis.clientWidth;axis.fire("scroll");await flush();await flush();
+  const retained=axis.children[0];assert.equal(retained.dataset.assetId,"60");
+  axisViewer.setNavigationEnabled(false,false);axisViewer.setNavigationEnabled(true,true);await flush();
+  assert.equal(axis.children[0],retained,"button updates do not recenter an axis that no longer contains the main photo");
+  const selected=axis.children[15];selected.click();await flush();
+  assert.equal(axisShown,75);assert.equal(axis.children[15],selected,"selection preserves the thumbnail DOM and position");
+  assert.equal(selected.attributes["aria-current"],"true");
+  axis.scrollLeft=0;const leftReference=axis.children[0],leftLeft=leftReference.getBoundingClientRect().left;
+  axis.fire("scroll");await flush();await flush();
+  assert.equal(leftReference.getBoundingClientRect().left,leftLeft,"prepending preserves the visible reference");
+  assert.equal(axis.children.length,31);assert.equal(axisShown,75);
+  failAxis=true;axis.scrollLeft=0;axis.fire("scroll");await flush();await flush();
+  const retryAxis=all(axisViewer.dialog,n=>n.className==="photo-viewer-strip-retry")[0];assert.equal(retryAxis.hidden,false);
+  const callsAfterFailure=axisCalls.length;retryAxis.click();await flush();await flush();
+  assert.equal(axisCalls.length,callsAfterFailure+1,"a failed continuation retries at the physical edge without another scroll");
+  assert.equal(retryAxis.hidden,true);
+  heldAxis={};axis.scrollLeft=0;axis.fire("scroll");await flush();
+  const heldCalls=axisCalls.length;axis.scrollLeft=1;axis.fire("scroll");await flush();assert.equal(axisCalls.length,heldCalls,"one continuation at a time");
+  axisViewer.close();assert.equal(axisSignal.aborted,true,"closing aborts pending thumbnail work");heldAxis.resolve();await flush();
+  heldAxis=null;axisViewer=context.window.AIPhotoInfo.open(50,{history:false,navigation:axisNavigation,onAssetChange:(_id,viewer)=>viewer.setNavigationEnabled(true,true)});
+  await flush();await flush();const staleStrip=all(axisViewer.dialog,n=>n.className==="photo-viewer-strip")[0];staleStrip.clientWidth=300;
+  heldAxis={};staleStrip.scrollLeft=staleStrip.scrollWidth-staleStrip.clientWidth;staleStrip.fire("scroll");await flush();
+  const staleSignal=axisSignal;axisViewer.setAsset(5);await flush();await flush();
+  assert(staleSignal.aborted,"moving the main photo outside the window cancels the old continuation");
+  heldAxis.resolve();await flush();await flush();
+  assert(staleStrip.children.some(n=>n.dataset.assetId==="5"));
+  assert(!staleStrip.children.some(n=>n.dataset.assetId==="70"),"old continuation cannot overwrite the relocated window");
+  axisViewer.close();
+  let initialAttempts=0,initialViewer;
+  const initialNav={getWindow:()=>[],select(){},previous(){},next(){},getThumbnailWindow:()=>{
+    initialAttempts++;if(initialAttempts===1)throw Error("offline");return {items:[{asset_id:50}],hasPrevious:false,hasNext:false};}};
+  initialViewer=context.window.AIPhotoInfo.open(50,{history:false,navigation:initialNav,onAssetChange:(_id,viewer)=>viewer.setNavigationEnabled(true,true)});
+  await flush();await flush();const initialRetry=all(initialViewer.dialog,n=>n.className==="photo-viewer-strip-retry")[0];
+  assert.equal(initialRetry.hidden,false,"initial window failure exposes retry");initialRetry.click();await flush();await flush();
+  assert.equal(initialAttempts,2);assert.equal(initialRetry.hidden,true);initialViewer.close();
   let currentNav = "20", navViewer, movements = 0;
   const navRows = Array.from({length: 50}, (_, i) => ({asset_id: i + 1}));
   const nav = {

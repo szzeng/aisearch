@@ -713,7 +713,7 @@
   function mountMapWindow(scope, firstPage) {
     var box = $("grid"), owner = null, initialAnchor = firstPage.start_cursor;
     box.classList.add("map-window-host");
-    owner = window.PhotoWindow.create({host:box, scrollContainer:box.parentNode, pageClass:"map-window-grid", pageSize:PAGE,
+    owner = window.PhotoWindow.create({host:box, scrollContainer:box.parentNode, pageClass:"map-window-grid", pageSize:PAGE, beforeFirst:true,
       isActive:function () { return mapWindow === owner && validGridScope(scope) &&
         !(document.querySelector && document.querySelector("dialog.photo-viewer-dialog[open]")); },
       protectedNode:function () { return mapPreviewId === null ? null : owner.viewerFocusTarget(mapPreviewId); },
@@ -801,6 +801,9 @@
     var reverse = Boolean(values.before_cursor || values.before_anchor), start, end;
     if (reverse) { end = boundary + (values.before_anchor ? 1 : 0); start = Math.max(0, end - limit); }
     else { start = boundary + (values.cursor ? 1 : 0); end = Math.min(state.items.length, start + limit); }
+    if (end <= start) return Promise.resolve({assets:[], total:state.total, member_version:state.version,
+      catalog_filter_revision:captureRevision, time_rules_version:captureRules, start_cursor:null, end_cursor:null,
+      next_cursor:null, has_more:false});
     return requestClusterPage(state, start, end - start, signal).then(function (page) {
       if (page.start !== start) throw new Error("聚合范围已变化，请重新加载。");
       var rows = page.rows, last = start + rows.length - 1;
@@ -1021,9 +1024,9 @@
     clearPhotoHover();
     if (window.AIPhotoInfo) {
       var originalFocus = document.activeElement;
-      var scope = gridScope, preview = { handle: null, assetId: String(id), moving: false, alive: true, serial: 0, invalid: false, message: "" };
+      var scope = gridScope, preview = { handle: null, assetId: String(id), moving: false, alive: true, serial: 0, invalid: false, message: "", thumbnailOwner:null };
       function position() { return gridAssets.findIndex(function (asset) { return String(asset.asset_id) === preview.assetId; }); }
-      function valid() { return preview.alive && preview.handle && preview.handle.dialog.open && !preview.invalid &&
+      function valid() { return preview.alive && preview.handle && preview.handle.dialog.open && !preview.invalid && (!mapWindow || !mapWindow.isValid || mapWindow.isValid()) &&
         validGridScope(scope); }
       function updateNavigation() {
         if (!preview.handle || !scope) return;
@@ -1092,6 +1095,27 @@
           getWindow: function () { var index = position(), tile = mapWindow && mapWindow.viewerFocusTarget(preview.assetId);
             if (valid() && tile) return mapWindow.nearby(tile).map(function (node) { return node.mapAsset; });
             return valid() && index >= 0 ? gridAssets.slice(Math.max(0, index - 10), index + 11) : []; },
+          getThumbnailWindow:async function (id, signal) {
+            if (!valid()) throw new Error("地图范围已变化");
+            if (mapWindow) { var owner = mapWindow, result = await owner.getThumbnailWindow(id, signal); if (mapWindow !== owner || !valid()) throw new Error("地图范围已变化"); return result; }
+            var at = gridAssets.findIndex(function (item) { return String(item.asset_id) === String(id); });
+            if (at < 0) throw new Error("缩略图位置不可用");
+            var start = Math.max(0, Math.min(at - 10, gridAssets.length - 21)), end = Math.min(gridAssets.length, start + 21);
+            return {items:gridAssets.slice(start, end), hasPrevious:start > 0, hasNext:end < gridAssets.length};
+          },
+          extendThumbnailWindow:async function (direction, id, limit, signal) {
+            if (!valid()) throw new Error("地图范围已变化");
+            if (mapWindow) { var owner = mapWindow, result = await owner.extendThumbnailWindow(direction, id, limit, signal); if (mapWindow !== owner || !valid()) throw new Error("地图范围已变化"); return result; }
+            var at = gridAssets.findIndex(function (item) { return String(item.asset_id) === String(id); });
+            if (at < 0) throw new Error("缩略图位置不可用");
+            var start = direction < 0 ? Math.max(0, at - limit) : at + 1, end = direction < 0 ? at : Math.min(gridAssets.length, at + 1 + limit);
+            return {items:gridAssets.slice(start, end), hasMore:direction < 0 ? start > 0 : end < gridAssets.length};
+          },
+          setThumbnailEdges:function (first, last) {
+            if (preview.thumbnailOwner && (preview.thumbnailOwner !== mapWindow || (!first && !last))) preview.thumbnailOwner.setThumbnailEdges(null, null);
+            preview.thumbnailOwner = first || last ? mapWindow : null;
+            if (preview.thumbnailOwner) preview.thumbnailOwner.setThumbnailEdges(first, last);
+          },
           select: function (id) { var index = position(), target = gridAssets.findIndex(function (asset) { return String(asset.asset_id) === id; });
             if (valid() && !preview.moving && mapWindow && mapWindow.viewerFocusTarget(id)) { preview.handle.setAsset(id); return; }
             if (valid() && index >= 0 && target >= 0) return movePreview(target - index); } };

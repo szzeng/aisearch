@@ -1,3 +1,11 @@
+## 当前任务：P4-PHOTO-VIEWER-THUMBNAIL-AXIS-A（2026-12-13）
+
+**IMPLEMENTED / VALIDATION PENDING**：独立缩略图轴、滚轮及双向有界续载已接入；定向 92/92（含资源生命周期），扩大组合 126/134，8 项在 HEAD 基线复现。用户接受独立 Terra High 审查，发现问题已修并复看；用户反馈简单浏览器测试 OK，未逐项确认三条路线；用户已授权两项改动一同提交推送。[任务卡](tasks/P4-PHOTO-VIEWER-THUMBNAIL-AXIS-A.md) · [报告](reports/P4-PHOTO-VIEWER-THUMBNAIL-AXIS-A.md)。
+
+## 当前任务：P4-PHOTO-BROWSE-RESOURCE-LIFECYCLE-A（2026-12-13）
+
+**IMPLEMENTED / USER VALIDATION PENDING**：时间轴暂停恢复、窗口与缩略图释放已实现；Terra High 全受影响面审查及修复复看通过，用户接受该审查；最新定向 JUnit 118/118。两项旧基线失败保留；用户浏览器及内存稳态待验。用户已授权两项改动一同提交推送。[任务卡](tasks/P4-PHOTO-BROWSE-RESOURCE-LIFECYCLE-A.md) · [报告](reports/P4-PHOTO-BROWSE-RESOURCE-LIFECYCLE-A.md)。
+
 ## 当前任务：P4-UI-PHOTO-BROWSE-UNIFIED-FOLLOWUP-A（2026-12-12）
 
 **IMPLEMENTED / USER CHECKED / VALIDATION PARTIAL**：用户反馈浏览器检查基本 OK，未逐项说明覆盖；Terra High 审出的三项问题已修并独立复看通过。定向 JUnit 83/83、增量 4/4、独立复跑 51/51（有重叠）；原基线失败及未逐项验证的边界保留。[任务卡](tasks/P4-UI-PHOTO-BROWSE-UNIFIED-FOLLOWUP-A.md) · [报告](reports/P4-UI-PHOTO-BROWSE-UNIFIED-FOLLOWUP-A.md)。

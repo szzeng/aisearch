@@ -756,11 +756,13 @@
       controls.append(previous, position, next);
     }
     figure.append(controls);
-    var strip = null, stripToggle = null;
+    var strip = null, stripToggle = null, stripRetry = null;
     if (options.navigation && typeof options.navigation.getWindow === "function" && typeof options.navigation.select === "function") {
       stripToggle = node("button", "隐藏缩略图", "photo-viewer-strip-toggle"); stripToggle.type = "button";
       stripToggle.setAttribute("aria-expanded", "true");
       controls.append(stripToggle);
+      stripRetry = node("button", "重试加载缩略图", "photo-viewer-strip-retry"); stripRetry.type = "button"; stripRetry.hidden = true;
+      controls.append(stripRetry);
       strip = node("div", undefined, "photo-viewer-strip");
       strip.setAttribute("aria-label", "照片缩略图");
       stripToggle.addEventListener("click", function () {
@@ -857,6 +859,15 @@
       event.preventDefault(); var rect = stage.getBoundingClientRect();
       preview.mode = "zoom"; applyScale(preview.scale * (event.deltaY < 0 ? 1.25 : 1 / 1.25), event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
     }, { passive: false });
+    if (strip) strip.addEventListener("wheel", function (event) {
+      if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || !event.deltaY ||
+          Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+      event.preventDefault();
+      var now = Date.now(), button = event.deltaY < 0 ? previous : next;
+      if (now - lastWheelNavigation < 250 || !button || button.disabled || !canNavigate() ||
+          (document.querySelector && document.querySelector("dialog[open]") !== dialog)) return;
+      lastWheelNavigation = now; button.click();
+    }, { passive: false });
     var dragging = null;
     function clearDrag(releaseCapture, completed) {
       var active = dragging; dragging = null;
@@ -899,6 +910,9 @@
       window.addEventListener("blur", onWindowBlur);
     }
     function setAsset(nextId, nextOptions) {
+      if (stripRequest && !stripRequest.thumbnailAnchor && currentAssetId !== String(nextId)) {
+        stripRequest.abort(); stripRequest = null; stripEpoch += 1;
+      }
       clearDrag(true);
       releasePhoto();
       livePlayback++;
@@ -1073,6 +1087,7 @@
         favoriteButton.setAttribute("aria-label", "收藏状态读取失败");
       });
       if (typeof options.onAssetChange === "function") options.onAssetChange(currentAssetId, handle);
+      refreshNavigationWindow();
     }
     function canClose() { return !(mounted && mounted.isNavigationBlocked && mounted.isNavigationBlocked()) &&
       (typeof options.beforeClose !== "function" || options.beforeClose(currentAssetId, handle) !== false); }
@@ -1161,28 +1176,115 @@
       if (!canClose()) { window.history.pushState(viewerHistoryState(), "", window.location.href); return; }
       closingFromHistory = true; dismiss();
     };
-    function refreshNavigationWindow() {
-      if (!strip || !dialog.open) return;
-      var items = options.navigation.getWindow(currentAssetId) || [];
-      strip.replaceChildren();
-      items.slice(0, 31).forEach(function (item) {
-        var id = String(item.asset_id), thumb = node("button", undefined, "photo-viewer-thumb");
-        thumb.type = "button"; thumb.setAttribute("aria-label", "查看照片 " + id);
-        var active = id === String(currentAssetId);
-        thumb.setAttribute("aria-current", active ? "true" : "false");
-        var img = node("img"); img.alt = ""; img.loading = "lazy"; img.decoding = "async";
-        img.src = item.thumbnail_url || API + "/assets/" + encodeURIComponent(id) + "/thumbnail";
-        thumb.append(img);
-        thumb.addEventListener("click", function () {
-          if (id !== String(currentAssetId)) runNavigation(options.navigation.select, id);
-        });
-        strip.append(thumb);
-        if (active && typeof thumb.offsetLeft === "number") strip.scrollLeft = Math.max(0, thumb.offsetLeft - strip.offsetLeft - (strip.clientWidth - thumb.offsetWidth) / 2);
+    var stripItems = [], stripRequest = null, stripEpoch = 0, stripScrolled = false;
+    var stripHasPrevious = false, stripHasNext = false, stripIgnoreScroll = null, stripRetryDirection = 0;
+    function stripFailure(error, controller, direction) {
+      if (error.name === "AbortError" || controller.signal.aborted || !dialog.open || stripRequest !== controller) return;
+      if (error.status === 409 || error.status === 404 || error.status === 422) {
+        stripRetry.hidden = true; imageNote.textContent = "照片范围已变化，请关闭后重新打开。";
+      } else { stripRetryDirection = direction; stripRetry.hidden = false; imageNote.textContent = "缩略图加载失败，请重试。"; }
+    }
+    if (stripRetry) stripRetry.addEventListener("click", function () {
+      stripRetry.hidden = true;
+      if (stripRetryDirection) extendStrip(stripRetryDirection); else refreshNavigationWindow();
+    });
+    function markStripPosition() { stripIgnoreScroll = strip.scrollLeft; }
+    function updateStripHighlight() {
+      if (!strip) return;
+      Array.prototype.forEach.call(strip.children, function (thumb) {
+        thumb.setAttribute("aria-current", String(thumb.dataset.assetId === String(currentAssetId)));
       });
     }
+    function stripThumb(item) {
+      var id = String(item.asset_id), thumb = node("button", undefined, "photo-viewer-thumb");
+      thumb.dataset.assetId = id; thumb.type = "button"; thumb.setAttribute("aria-label", "查看照片 " + id);
+      var img = node("img"); img.alt = ""; img.loading = "lazy"; img.decoding = "async";
+      img.src = item.thumbnail_url || API + "/assets/" + encodeURIComponent(id) + "/thumbnail";
+      thumb.append(img);
+      thumb.addEventListener("click", function () { if (id !== String(currentAssetId)) runNavigation(options.navigation.select, id); });
+      return thumb;
+    }
+    function applyStripWindow(items, center) {
+      stripItems = items.slice(0, 31); strip.replaceChildren();
+      stripItems.forEach(function (item) { strip.append(stripThumb(item)); });
+      updateStripHighlight();
+      if (center) {
+        var active = Array.prototype.find.call(strip.children, function (thumb) { return thumb.dataset.assetId === String(currentAssetId); });
+        if (active && typeof active.offsetLeft === "number") strip.scrollLeft = Math.max(0, active.offsetLeft - strip.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2);
+        markStripPosition();
+      }
+    }
+    function refreshNavigationWindow() {
+      if (!strip || !dialog.open) return;
+      var contained = stripItems.some(function (item) { return String(item.asset_id) === String(currentAssetId); });
+      if (stripRequest && stripRequest.thumbnailAnchor && stripRequest.thumbnailAnchor !== String(currentAssetId)) {
+        stripRequest.abort(); stripRequest = null; stripEpoch += 1;
+      }
+      updateStripHighlight();
+      if (contained && (stripScrolled || typeof options.navigation.getThumbnailWindow === "function")) return;
+      if (typeof options.navigation.getThumbnailWindow !== "function") {
+        var items = options.navigation.getWindow(currentAssetId) || [];
+        if (!contained || !stripItems.length || (!stripScrolled && items.map(function (x) { return String(x.asset_id); }).join(",") !== stripItems.map(function (x) { return String(x.asset_id); }).join(","))) applyStripWindow(items, !contained);
+        return;
+      }
+      if (stripRequest && stripRequest.thumbnailAnchor === String(currentAssetId)) return;
+      if (stripRequest) { stripRequest.abort(); stripRequest = null; }
+      var epoch = ++stripEpoch, id = String(currentAssetId), controller = new AbortController(); stripRequest = controller;
+      controller.thumbnailAnchor = id;
+      Promise.resolve().then(function () { return options.navigation.getThumbnailWindow(id, controller.signal); }).then(function (result) {
+        if (stripRequest !== controller || epoch !== stripEpoch || !dialog.open || id !== String(currentAssetId) || !result) return;
+        stripHasPrevious = Boolean(result.hasPrevious); stripHasNext = Boolean(result.hasNext); stripScrolled = false;
+        stripRetry.hidden = true;
+        applyStripWindow(result.items || [], true);
+        if (options.navigation.setThumbnailEdges) options.navigation.setThumbnailEdges(stripItems[0], stripItems[stripItems.length - 1]);
+      }).catch(function (error) { stripFailure(error, controller, 0); })
+        .finally(function () { if (stripRequest === controller) stripRequest = null; });
+    }
+    function extendStrip(direction) {
+      if (!dialog.open || stripRequest || !stripItems.length || typeof options.navigation.extendThumbnailWindow !== "function" ||
+          !(direction < 0 ? stripHasPrevious : stripHasNext)) return;
+      var edge = stripItems[direction < 0 ? 0 : stripItems.length - 1], epoch = stripEpoch, controller = new AbortController();
+      stripRequest = controller;
+      Promise.resolve().then(function () { return options.navigation.extendThumbnailWindow(direction, String(edge.asset_id), 10, controller.signal); }).then(function (result) {
+        if (!result || stripRequest !== controller || epoch !== stripEpoch || !dialog.open) return;
+        var seen = new Set(stripItems.map(function (item) { return String(item.asset_id); }));
+        var rows = (result.items || []).slice(0, 10);
+        if (rows.some(function (item) { var id = String(item.asset_id); if (seen.has(id)) return true; seen.add(id); return false; }))
+          throw new Error("缩略图分页重复");
+        var reference = Array.prototype.find.call(strip.children, function (thumb) {
+          var rect = thumb.getBoundingClientRect(), outer = strip.getBoundingClientRect(); return rect.right > outer.left && rect.left < outer.right;
+        });
+        var referenceLeft = reference && reference.getBoundingClientRect().left;
+        var excess = Math.max(0, stripItems.length + rows.length - 31);
+        if (direction < 0) {
+          while (excess-- > 0) { stripItems.pop(); strip.lastChild.remove(); stripHasNext = true; }
+          rows.slice().reverse().forEach(function (item) { strip.insertBefore(stripThumb(item), strip.firstChild); });
+          stripItems = rows.concat(stripItems);
+          stripHasPrevious = Boolean(result.hasMore);
+        } else {
+          while (excess-- > 0) { stripItems.shift(); strip.firstChild.remove(); stripHasPrevious = true; }
+          rows.forEach(function (item) { strip.append(stripThumb(item)); }); stripItems = stripItems.concat(rows);
+          stripHasNext = Boolean(result.hasMore);
+        }
+        if (reference && reference.isConnected) strip.scrollLeft += reference.getBoundingClientRect().left - referenceLeft;
+        stripRetry.hidden = true;
+        markStripPosition(); updateStripHighlight();
+        if (options.navigation.setThumbnailEdges) options.navigation.setThumbnailEdges(stripItems[0], stripItems[stripItems.length - 1]);
+      }).catch(function (error) { stripFailure(error, controller, direction); })
+        .finally(function () { if (stripRequest === controller) stripRequest = null; });
+    }
+    if (strip) strip.addEventListener("scroll", function () {
+      if (stripIgnoreScroll !== null && Math.abs(strip.scrollLeft - stripIgnoreScroll) < 1) { stripIgnoreScroll = null; return; }
+      stripIgnoreScroll = null; stripScrolled = true;
+      var first = strip.firstElementChild, width = first ? first.getBoundingClientRect().width : 0;
+      if (!width) return;
+      var left = strip.scrollLeft, right = strip.scrollWidth - strip.clientWidth - left;
+      if (left <= width * 2 && left <= right) extendStrip(-1);
+      else if (right <= width * 2) extendStrip(1);
+    }, {passive:true});
     var handle = { dialog: dialog, image: image, panel: panel, extension: extension, controls: controls, title: title,
       close: dismiss, setAsset: setAsset, setPosition: function (value) { if (position) position.textContent = value || ""; },
-      setNavigationEnabled: function (previousEnabled, nextEnabled) { if (!options.navigation) return; controls.children[5].disabled = !previousEnabled; controls.children[7].disabled = !nextEnabled; refreshNavigationWindow(); },
+      setNavigationEnabled: function (previousEnabled, nextEnabled) { if (!options.navigation) return; controls.children[5].disabled = !previousEnabled; controls.children[7].disabled = !nextEnabled; if (!stripScrolled) refreshNavigationWindow(); else updateStripHighlight(); },
       refreshNavigationWindow: refreshNavigationWindow,
       setNote: function (value) { imageNote.textContent = value || ""; } };
     if (options.navigation) { controls.children[5].addEventListener("click", function () { runNavigation(function () { return options.navigation.previous && options.navigation.previous(currentAssetId, handle); }); }); controls.children[7].addEventListener("click", function () { runNavigation(function () { return options.navigation.next && options.navigation.next(currentAssetId, handle); }); }); }
@@ -1209,6 +1311,8 @@
         window.removeEventListener("blur", onWindowBlur);
       }
       if (historyOwned && !closingFromHistory && !navigatingToDetails && window.history.back) window.history.back();
+      stripEpoch += 1; if (stripRequest) { stripRequest.abort(); stripRequest = null; }
+      if (options.navigation && options.navigation.setThumbnailEdges) options.navigation.setThumbnailEdges(null, null);
       if (mounted) mounted.dispose(); if (typeof video.pause === "function") video.pause(); video.removeAttribute("src");
       if (typeof video.load === "function") video.load(); image.removeAttribute("src"); if (strip) strip.replaceChildren(); dialog.remove();
       if (options.onClose) options.onClose(currentAssetId, handle);

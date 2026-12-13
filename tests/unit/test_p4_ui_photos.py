@@ -137,11 +137,11 @@ const find=(selector)=>host.querySelector(selector);
   await settle();
   // Exercise bounded viewer paging with strict scope invalidation independently of the grid.
   const viewerHost=new Element("div"), rows=Array.from({length:160},(_,i)=>pageItem(i+1,String(i+1),"2022-02-28"));
-  const calls=[]; let holdRecovery=false, releaseRecovery, holdPrefetch=false, releasePrefetch;
+  const calls=[]; let holdRecovery=false, releaseRecovery, holdPrefetch=false, releasePrefetch, rejectThumbnail=false, holdThumbnail=false, releaseThumbnail, rejectMain=false, failPrefetch=false;
   const viewerMount=context.window.PhotoTimeline.mount({host:viewerHost,scope:{kind:"all"},adapter:{
-    fetchPage:async params=>{calls.push(params);if((params.anchor || params.cursor) && holdRecovery) await new Promise(resolve=>{releaseRecovery=resolve;});if(params.cursor && holdPrefetch) await new Promise(resolve=>{releasePrefetch=resolve;});let assets=rows.slice(0,50), previous_cursor=null,next_cursor="50";
-      if(params.before_cursor){const at=Number(params.before_cursor)-1;assets=rows.slice(Math.max(0,at-50),at);previous_cursor=at>50?assets[0].anchor:null;next_cursor=null;}
-      else if(params.cursor){const at=Number(params.cursor);assets=rows.slice(at,at+50);next_cursor=at+50<rows.length?assets.at(-1).anchor:null;}
+    fetchPage:async params=>{calls.push(params);if(holdThumbnail&&Number(params.limit)===10)await new Promise(resolve=>{releaseThumbnail=resolve;});if((rejectThumbnail&&Number(params.limit)===10)||(rejectMain&&Number(params.limit)===50)){const error=new Error("stale");error.status=409;throw error;}if((params.anchor || params.cursor) && holdRecovery) await new Promise(resolve=>{releaseRecovery=resolve;});if(params.cursor && holdPrefetch) await new Promise(resolve=>{releasePrefetch=resolve;});if(params.cursor && failPrefetch) throw new Error("network failed");const size=Number(params.limit)||50;let assets=rows.slice(0,size), previous_cursor=null,next_cursor=String(size);
+      if(params.before_cursor){const at=Number(params.before_cursor)-1;assets=rows.slice(Math.max(0,at-size),at);previous_cursor=at>size?assets[0].anchor:null;next_cursor=null;}
+      else if(params.cursor){const at=Number(params.cursor);assets=rows.slice(at,at+size);next_cursor=at+size<rows.length?assets.at(-1).anchor:null;}
       return {assets,next_cursor,previous_cursor,catalog_filter_revision:1};},
     renderAsset:item=>{const card=new Element("button");card.className="photo-timeline__card";return card;}
   }});
@@ -189,8 +189,35 @@ const find=(selector)=>host.querySelector(selector);
   assert.equal(shown,34,"reverse navigation crosses the retained page boundary in original order");
   assert.ok(calls.filter(p=>p.before_cursor).length>beforeWalk,"crossing the boundary requests an earlier page");
   for(let i=0;i<55;i++) await nav.next();assert.equal(shown,89,"forward navigation returns to the original asset");
+  const axisSignal=new AbortController(), axisInitial=await nav.getThumbnailWindow("89",axisSignal.signal);
+  assert.deepEqual(Array.from(axisInitial.items,x=>x.asset_id),Array.from({length:21},(_,i)=>79+i));
+  let edge="99";
+  for(let i=0;i<5;i++) { const page=await nav.extendThumbnailWindow(1,edge,10,axisSignal.signal);edge=String(page.items.at(-1).asset_id); }
+  assert.equal(edge,"149");assert.equal(shown,89,"thumbnail paging does not move the main photo");
+  nav.select("149");assert.equal(shown,149,"selection works beyond the main navigation window");
+  const farViewer={...viewer,dialog:{open:true}}, farNav=viewerMount.viewerNavigation(rows[4]);farNav.bind(farViewer);await settle();
+  const farInitial=await farNav.getThumbnailWindow("5",new AbortController().signal);
+  assert.equal(farInitial.items.length,21,"initial window fills from the available side near a boundary");
+  let farEdge=String(farInitial.items.at(-1).asset_id), farPage;
+  for(let i=0;i<12;i++){farPage=await farNav.extendThumbnailWindow(1,farEdge,10,new AbortController().signal);farEdge=String(farPage.items.at(-1).asset_id);}
+  assert.equal(farEdge,"141");farNav.select("141");assert.equal(shown,141,"selection can relocate beyond records retained by the main viewer");
+  farViewer.dialog.open=false;farNav.dispose();
+  const staleViewer={...viewer,dialog:{open:true}},staleNav=viewerMount.viewerNavigation(rows[49]);staleNav.bind(staleViewer);await settle();
+  rejectThumbnail=true;await assert.rejects(staleNav.getThumbnailWindow("50",new AbortController().signal));rejectThumbnail=false;
+  assert.equal(staleNav.valid(),false,"stale thumbnail cursor invalidates viewer navigation");
+  staleViewer.dialog.open=false;staleNav.dispose();
+  const raceViewer={...viewer,dialog:{open:true}},raceNav=viewerMount.viewerNavigation(rows[49]);raceNav.bind(raceViewer);await settle();
+  holdThumbnail=true;const lateThumbnail=raceNav.getThumbnailWindow("50",new AbortController().signal);await settle();
+  rejectMain=true;raceNav.select("100");await settle();assert.equal(raceNav.valid(),false,"main prefetch detects a stale scope");
+  rejectMain=false;holdThumbnail=false;releaseThumbnail();
+  await assert.rejects(lateThumbnail,error=>error.status===409,"late thumbnail propagates permanent scope invalidation");
+  raceViewer.dialog.open=false;raceNav.dispose();
+  holdPrefetch=true; const staleAxis=nav.getThumbnailWindow("149",new AbortController().signal);
+  const rejectedStale=assert.rejects(staleAxis,error=>error.status===409); await settle();
+  await viewerMount.setScope({kind:"source",source_id:7});
+  holdPrefetch=false; failPrefetch=true; releasePrefetch(); await rejectedStale; failPrefetch=false;
   afterForward.dialog.open=false;nav.dispose(); viewerHost.querySelector=savedQuery;
-  await viewerMount.setScope({kind:"source",source_id:7}); assert.equal(nav.valid(),false,"scope change invalidates old navigation");
+  assert.equal(nav.valid(),false,"scope change invalidates old navigation");
   assert.equal(nav.reopen({...viewer,dialog:{open:true}},89),false,"a different scope cannot revive the old viewer");
   viewerHost.querySelector=()=>null;
   await viewerMount.restoreViewerAsset(88,"88");

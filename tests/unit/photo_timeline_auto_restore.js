@@ -73,6 +73,17 @@ function tick(){const batch=frames;frames=[];batch.forEach(fn=>fn());}
  pending.resolve();pending=null;await waiting;await switched;await settle();
  assert.equal(mount.snapshot().scope.source_id,9);
  assert.equal(mount.snapshot().loadedPages,1,"old viewer return cannot reset new scope");
+ const priorPages=mount.snapshot().loadedPages, beforeSuspend=calls.length;
+ mount.suspend();mount.suspend();assert.equal(events.scroll,undefined,"suspend detaches scroll listener");
+ await mount.append();assert.equal(calls.length,beforeSuspend,"suspended timeline cannot page");
+ assert.equal(mount.snapshot().loadedPages,priorPages,"suspend preserves loaded pages");
+ mount.resume();mount.resume();assert.equal(typeof events.scroll,"function");await mount.append();
+ assert.equal(calls.at(-1).cursor,"50","resumed timeline uses existing cursor");
+ pending={holdCursor:true};const late=mount.append();await settle();assert.equal(typeof pending.resolve,"function");
+ const resolveLate=pending.resolve, pageCount=mount.snapshot().loadedPages;
+ mount.suspend();assert.equal(mount.snapshot().inFlight,0,"suspend clears busy immediately");
+ pending=null;mount.resume();await mount.append();const afterResume=mount.snapshot().loadedPages;
+ resolveLate();await late;await settle();assert.equal(afterResume,pageCount+1);assert.equal(mount.snapshot().loadedPages,afterResume,"late response cannot append");
  mount.dispose();assert.equal(events.scroll,undefined,"window listener removed");
  const scroller=new Element("div");scroller.scrollTop=100;scroller.getBoundingClientRect=()=>({top:100,bottom:900,height:800});
  const h2=new Element("div"), m2=window.PhotoTimeline.mount({host:h2,scrollRoot:scroller,adapter:{fetchPage:async params=>{let id=params.anchor?+params.anchor.slice(1):(params.cursor?+params.cursor+1:1);return {assets:Array.from({length:50},(_,i)=>({asset_id:id+i,anchor:"a"+(id+i),group_key:"2022-01-01"})),next_cursor:String(id+49),catalog_filter_revision:1};},renderAsset:()=>{let c=new Element("button");c.className="photo-timeline__card";return c;}}});
@@ -80,7 +91,46 @@ function tick(){const batch=frames;frames=[];batch.forEach(fn=>fn());}
  const b2=h2.querySelector(".photo-timeline__spacer");b2.getBoundingClientRect=()=>({top:60,bottom:120,height:60});
  scroller.scrollTop=50;scroller.events.scroll();tick();await settle();
  assert.ok(h2.querySelector('.photo-timeline__item[data-asset-id="51"]'),"specified scroll root restores nearest page");
+ const resizeCard=h2.querySelector(".photo-timeline__card");resizeCard.getBoundingClientRect=()=>({top:100+layoutOffset,bottom:120+layoutOffset,height:20});
+ window.scrollBy=(_x,y)=>{scrollDelta=y;};scrollDelta=null;layoutOffset=0;events.resize();layoutOffset=100;
+ m2.suspend();tick();assert.equal(scrollDelta,null,"queued resize cannot scroll after suspend");m2.resume();layoutOffset=0;
  m2.dispose();assert.equal(scroller.events.scroll,undefined);
+ let observers=[], firstResolve, initialCalls=0, initialParams=[];
+ context.IntersectionObserver=class {constructor(fn){this.fn=fn;this.disconnected=false;observers.push(this)}observe(){}disconnect(){this.disconnected=true}};
+ const h3=new Element("div"),m3=window.PhotoTimeline.mount({host:h3,returnAnchor:"a77",adapter:{fetchPage:(params)=>{
+  initialParams.push(params);initialCalls++;if(initialCalls===1)return new Promise(resolve=>firstResolve=resolve);
+  return Promise.resolve({assets:[{asset_id:2,anchor:"a2",group_key:"2022"}],next_cursor:null,catalog_filter_revision:1});},
+  renderAsset:()=>new Element("button")}});
+ assert.equal(initialCalls,1);m3.suspend();assert(observers[0].disconnected);observers[0].fn([{isIntersecting:true}]);
+ assert.equal(initialCalls,1);m3.resume();await settle();assert.equal(initialCalls,2);assert.equal(initialParams[1].anchor,"a77","resume preserves opening anchor");assert.equal(m3.snapshot().loadedPages,1);
+ firstResolve({assets:[{asset_id:1,anchor:"a1",group_key:"2022"}],next_cursor:null,catalog_filter_revision:1});await settle();
+ assert.equal(m3.snapshot().loadedPages,1,"late initial response discarded");m3.dispose();m3.resume();assert.equal(initialCalls,2);
+ let periodResolvers=[],periodValues=[],periodSignals=[];
+ context.fetch=(path,options)=>String(path).includes('/periods')?new Promise(resolve=>{periodResolvers.push(resolve);periodSignals.push(options.signal)}):fetch(path);
+ const h4=new Element("div"),m4=window.PhotoTimeline.mount({host:h4,adapter:{fetchPage:async()=>({assets:[],next_cursor:null,catalog_filter_revision:1}),onPeriods:body=>periodValues.push(body.marker)}});
+ m4.suspend();assert(periodSignals[0].aborted,"suspend aborts date summary");m4.resume();assert.equal(periodResolvers.length,2);
+ m4.suspend();assert(periodSignals[1].aborted,"repeated suspend aborts resumed summary");m4.resume();assert.equal(periodResolvers.length,3);
+ periodResolvers[2]({ok:true,json:async()=>({years:[],months:[],counts:{},catalog_filter_revision:1,marker:'new'})});await settle();
+ periodResolvers[1]({ok:true,json:async()=>({years:[],months:[],counts:{},catalog_filter_revision:1,marker:'old2'})});await settle();
+ periodResolvers[0]({ok:true,json:async()=>({years:[],months:[],counts:{},catalog_filter_revision:1,marker:'old'})});await settle();
+ assert.deepEqual(periodValues,['new'],"stale summary cannot overwrite resumed summary");m4.dispose();
+ periodResolvers=[];periodSignals=[];
+ const h5=new Element("div"),m5=window.PhotoTimeline.mount({host:h5,restoreView:{timeBasis:'capture',year:2024},adapter:{fetchPage:async()=>({assets:[],next_cursor:null,catalog_filter_revision:1})}});
+ const oldScope=m5.setScope({kind:'source',source_id:4});const currentScope=m5.setScope({kind:'all'});
+ assert.equal(periodResolvers.length,3);assert(periodSignals[0].aborted&&periodSignals[1].aborted);
+ for(const resolve of periodResolvers.slice(0,2))resolve({ok:true,json:async()=>({years:[],months:[],counts:{},catalog_filter_revision:1})});
+ await settle();assert.equal(periodResolvers.length,3,'old scope cannot launch year summary');assert.equal(periodSignals[2].aborted,false,'old chain cannot abort current summary');
+ periodResolvers[2]({ok:true,json:async()=>({years:[],months:[],counts:{},catalog_filter_revision:1})});await settle();assert.equal(periodResolvers.length,4,'current scope loads selected year');
+ periodResolvers[3]({ok:true,json:async()=>({years:[],months:[],counts:{},catalog_filter_revision:1})});await Promise.all([oldScope,currentScope]);m5.dispose();
+ periodResolvers=[];periodSignals=[];
+ const h6=new Element("div"),m6=window.PhotoTimeline.mount({host:h6,restoreView:{timeBasis:'capture',year:2024},adapter:{fetchPage:async()=>({assets:[],next_cursor:null,catalog_filter_revision:1})}});
+ const grouping=h6.querySelector('.photo-timeline__group');grouping.value='month';grouping.events.change();
+ periodResolvers[0]({ok:true,json:async()=>({years:[],months:[],counts:{},catalog_filter_revision:1})});await settle();
+ assert.equal(periodResolvers.length,2,'group change preserves pending selected-year summary');
+ periodResolvers[1]({ok:true,json:async()=>({years:[],months:[],counts:{},catalog_filter_revision:1})});await settle();m6.dispose();
+
+
+
 })().catch(e=>{console.error(e);process.exitCode=1;});
 
 

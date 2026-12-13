@@ -1824,6 +1824,7 @@
           els.resultGrid.appendChild(browse.previous.rankNodes);
           // Detached thumbnails may have had their object URLs revoked while time browsing.
           state.search.rankWindow.tiles().forEach(function (oldTile) {
+            releaseWindowThumbnails(oldTile);
             var replacement = buildHit(oldTile.searchHit); replacement.searchHit = oldTile.searchHit;
             if (oldTile.parentNode) oldTile.parentNode.replaceChild(replacement, oldTile);
           });
@@ -1915,15 +1916,24 @@
     loadCandidateTimeBrowse(false);
   }
 
+  function releaseWindowThumbnails(page) {
+    if (!page || !page.querySelectorAll) return;
+    Array.prototype.forEach.call(page.querySelectorAll(".thumb-frame"), function (frame) {
+      if (state.observer) state.observer.unobserve(frame);
+      if (state.thumbnailUrls) state.thumbnailUrls.release(frame);
+    });
+  }
+
   function mountRankWindow(filterOnly, savedWindow) {
     var filterRequest = filterOnly && state.search.lastRequestBody ? Object.assign({}, state.search.lastRequestBody) : null;
     var filterStartCursor = filterOnly && state.search.lastBody && state.search.lastBody.filter_start_cursor;
     if (filterRequest && state.search.lastBody && state.search.lastBody.intent_plan) filterRequest.intent_plan = state.search.lastBody.intent_plan;
     var sessionId = state.search.sessionId, generation = state.search.requestGeneration;
     var revision = state.search.lastBody && state.search.lastBody.catalog_filter_revision, owner = null;
+    releaseWindowThumbnails(els.resultGrid); clear(els.resultGrid);
     els.resultGrid.classList.remove("grid"); els.resultGrid.classList.add("photo-window-list");
     state.search.count = 0; state.search.windowOffset = 0; state.search.recycledCount = 0;
-    owner = window.PhotoWindow.create({host:els.resultGrid, itemTag:"li",
+    owner = window.PhotoWindow.create({host:els.resultGrid, itemTag:"li", beforeFirst:Boolean(filterRequest && filterStartCursor),
       isActive:function () { return !state.search.timeBrowse.active && state.search.rankWindow === owner &&
         state.search.sessionId === sessionId && state.search.requestGeneration === generation &&
         !(state.search.preview.handle && state.search.preview.handle.dialog.open); },
@@ -1939,6 +1949,7 @@
         state.search.requestGeneration === generation && body.search_session_id === sessionId &&
         String(body.catalog_filter_revision) === String(revision); },
       renderAsset:function (hit) { var tile = buildHit(hit); tile.searchHit = hit; return tile; },
+      onRelease:releaseWindowThumbnails,
       onPage:function () { if (window.PhotoFavorites) window.PhotoFavorites.mount(els.resultGrid, function (change) {
         if (state.search.favoritesOnly && Number(change.changed || 0) > 0)
           invalidateSearchForScopeChange("收藏已变化，请点击搜索重新搜索；旧收藏结果和分页已失效。");
@@ -1974,6 +1985,7 @@
     var owner = null, rules = savedWindow ? browse.rulesVersion : null;
     var filterOnly = state.search.statusFilterOnly, filterRequest = filterOnly && state.search.lastRequestBody ? Object.assign({}, state.search.lastRequestBody) : null;
     if (filterRequest && state.search.lastBody && state.search.lastBody.intent_plan) filterRequest.intent_plan = state.search.lastBody.intent_plan;
+    releaseWindowThumbnails(els.resultGrid); clear(els.resultGrid);
     els.resultGrid.classList.remove("grid"); els.resultGrid.classList.add("photo-window-list");
     owner = window.PhotoWindow.create({host:els.resultGrid, itemTag:"li",
       groupFor:window.PhotoWindow.captureDateGroup,
@@ -2001,6 +2013,7 @@
           current_location:asset.current_location, location_count:asset.location_count};
         var tile = buildHit(hit); tile.searchHit = hit; tile.windowAsset = asset; return tile;
       },
+      onRelease:releaseWindowThumbnails,
       onPage:function () { if (window.PhotoFavorites) window.PhotoFavorites.mount(els.resultGrid, function (change) {
         if (state.search.favoritesOnly && Number(change.changed || 0) > 0)
           invalidateSearchForScopeChange("收藏已变化，请点击搜索重新搜索；旧收藏结果和分页已失效。");
@@ -3778,6 +3791,7 @@
       fallback.handle.setAsset(assetId);
       return;
     }
+    var thumbnailOwner = null;
     var extension = element("section", "search-preview-extension");
     var info = element("p", "search-preview-info", "正在读取照片信息…"); info.setAttribute("role", "status");
     var note = element("p", "hint", ""); note.setAttribute("role", "status"); extension.append(info, note);
@@ -3811,11 +3825,33 @@
           var index = searchPreviewPosition();
           return index < 0 ? [] : state.search.hits.slice(Math.max(0, index - 10), index + 11);
         },
+        getThumbnailWindow: async function (id, signal) {
+          var owner = browseWindow();
+          if (owner) { var result = await owner.getThumbnailWindow(id, signal); if (browseWindow() !== owner || preview.listSeq !== preview.listVersion) throw new Error("搜索范围已变化"); return result; }
+          var rows = state.search.hits, at = rows.findIndex(function (hit) { return String(hit.asset_id) === String(id); });
+          if (at < 0 || preview.listSeq !== preview.listVersion) throw new Error("搜索范围已变化");
+          var start = Math.max(0, Math.min(at - 10, rows.length - 21)), end = Math.min(rows.length, start + 21);
+          return {items:rows.slice(start, end), hasPrevious:start > 0, hasNext:end < rows.length};
+        },
+        extendThumbnailWindow: async function (direction, id, limit, signal) {
+          var owner = browseWindow(); if (owner) { var result = await owner.extendThumbnailWindow(direction, id, limit, signal); if (browseWindow() !== owner || preview.listSeq !== preview.listVersion) throw new Error("搜索范围已变化"); return result; }
+          var rows = state.search.hits, at = rows.findIndex(function (hit) { return String(hit.asset_id) === String(id); });
+          if (at < 0 || preview.listSeq !== preview.listVersion) throw new Error("搜索范围已变化");
+          var start = direction < 0 ? Math.max(0, at - limit) : at + 1, end = direction < 0 ? at : Math.min(rows.length, at + 1 + limit);
+          return {items:rows.slice(start, end), hasMore:direction < 0 ? start > 0 : end < rows.length};
+        },
+        setThumbnailEdges: function (first, last) {
+          var owner = browseWindow();
+          if (thumbnailOwner && (thumbnailOwner !== owner || (!first && !last))) thumbnailOwner.setThumbnailEdges(null, null);
+          thumbnailOwner = first || last ? owner : null;
+          if (thumbnailOwner) thumbnailOwner.setThumbnailEdges(first, last);
+        },
         select: function (id) {
           var owner = browseWindow(), tile = owner && owner.viewerFocusTarget(preview.assetId);
+          if (owner && !tile) return;
           if (tile) {
-            var nearby = owner.nearby(tile), target = nearby.findIndex(function (item) { return String(item.dataset.assetId) === String(id); });
-            var index = nearby.indexOf(tile); if (target >= 0 && index >= 0) return moveSearchPreview(target - index);
+            var target = owner.viewerFocusTarget(id);
+            if (target && !preview.moving && preview.listSeq === preview.listVersion && preview.handle && preview.handle.dialog.open) return openSearchPreview(id);
             return;
           }
           var index = searchPreviewPosition(), target = state.search.hits.findIndex(function (hit) { return String(hit.asset_id) === id; });

@@ -3,8 +3,10 @@
   "use strict";
   function create(options) {
     var host = options.host, entries = [], nextCursor = null, hasMore = true;
+    var beforeMore = Boolean(options.beforeFirst);
     var scrollContainer = options.scrollContainer || null;
-    var generation = 0, activeRequest = null, disposed = false, blocked = false, suspended = false;
+    var generation = 0, activeRequest = null, disposed = false, blocked = false, suspended = false, invalid = false;
+    var thumbnailPins = [], thumbnailWalk = null;
     var frame = null, lastScroll = 0, direction = 0, attempts = 0;
     var continuationTimer = null, rearmTimer = null, continuationEpoch = 0, burstStartDistance = null, continuationAllowed = true;
     var maxActive = 8, maxDescriptors = 64, pageSize = Math.max(1, Math.min(50, Math.floor(Number(options.pageSize) || 50)));
@@ -63,11 +65,27 @@
         headings[0].hidden = Boolean(previous && previous.live && previous.lastGroup === entry.firstGroup);
       });
     }
+    function releaseResources(entry) {
+      if (!entry.live) return;
+      // Mark before invoking client code so a failing or re-entrant callback cannot release twice.
+      entry.live = false;
+      try { if (options.onRelease) options.onRelease(entry.node); } catch (_error) { /* finish cleanup */ }
+      Array.prototype.forEach.call(entry.node.querySelectorAll("img"), function (image) { image.removeAttribute("src"); });
+      entry.contents = null;
+    }
+    function clearEntries() {
+      thumbnailPins = []; thumbnailWalk = null;
+      entries.forEach(function (entry) {
+        releaseResources(entry);
+        if (entry.node && entry.node.parentNode) entry.node.remove();
+        entry.node = null; entry.contents = null;
+      });
+      entries = [];
+    }
     function release(entry) {
       if (!entry.live) return;
       entry.height = Math.max(1, entry.node.getBoundingClientRect().height);
-      if (options.onRelease) options.onRelease(entry.node);
-      Array.prototype.forEach.call(entry.node.querySelectorAll("img"), function (image) { image.removeAttribute("src"); });
+      releaseResources(entry);
       var replacement = placeholder(entry); host.replaceChild(replacement, entry.node);
       entry.node = replacement; entry.contents = null; entry.live = false;
       syncGroups();
@@ -93,7 +111,9 @@
       while (live.length > maxActive) {
         var protectedNode = options.protectedNode && options.protectedNode();
         var candidates = live.filter(function (entry) { return entry !== focus &&
-          !entry.node.contains(document.activeElement) && !(protectedNode && entry.node.contains(protectedNode)); });
+          !entry.node.contains(document.activeElement) && !(protectedNode && entry.node.contains(protectedNode)) &&
+          !thumbnailPins.some(function (node) { return node && entry.node.contains(node); }) &&
+          !(thumbnailWalk && entry.node.contains(thumbnailWalk)); });
         if (!candidates.length) break;
         candidates.sort(function (a, b) {
           function distance(entry) { var r = entry.node.getBoundingClientRect();
@@ -110,22 +130,24 @@
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       var request = { generation: generation, controller: controller, entry: entry || null, automatic: Boolean(automatic) };
       activeRequest = request; if (options.onBusy) options.onBusy(true);
-      return Promise.resolve().then(function () {
+      var promise = Promise.resolve().then(function () {
         if (disposed || request.cancelled || request.generation !== generation || activeRequest !== request) return null;
         return options.fetchPage(params, controller && controller.signal);
       })
         .then(function (body) {
           if (disposed || request.cancelled || request.generation !== generation || activeRequest !== request) return null;
-          if (options.validate && !options.validate(body)) throw new Error("照片范围已变化，请重新加载。");
+          if (options.validate && !options.validate(body)) { invalid = true; throw new Error("照片范围已变化，请重新加载。"); }
           return body;
         }).catch(function (error) {
           if (!disposed && request.generation === generation && activeRequest === request && !request.cancelled && error.name !== "AbortError") {
+            if (error.status === 409 || error.status === 422 || error.status === 404) invalid = true;
             blocked = true; if (options.onError) options.onError(error);
           }
           return null;
         }).finally(function () {
           if (activeRequest === request) { activeRequest = null; if (options.onBusy) options.onBusy(false); if (request.cancelled && continuationAllowed) schedule(); }
         });
+      request.done = promise; return promise;
     }
     function loadMore(automatic) {
       if (!hasMore || blocked || activeRequest || disposed || suspended) return Promise.resolve(false);
@@ -187,6 +209,33 @@
           var delta = reference && reference.isConnected ? reference.getBoundingClientRect().top - refTop :
             (oldRect.bottom <= viewport().top ? page.node.getBoundingClientRect().height - restoredHeight : 0);
           scrollBy(delta);
+        });
+        return true;
+      });
+    }
+    function loadBefore() {
+      if (!beforeMore || !entries.length || blocked || activeRequest || disposed || suspended) return Promise.resolve(false);
+      var first = entries[0], requestGeneration = generation;
+      return execute({limit:pageSize, before_cursor:first.start}, null, false).then(function (body) {
+        if (!body || requestGeneration !== generation || disposed || entries[0] !== first) return false;
+        var rows = body.assets || [];
+        if (!rows.length) { beforeMore = false; return false; }
+        if (!body.start_cursor || !body.end_cursor) { blocked = true; return false; }
+        var seen = new Set(tiles().map(function (node) { return String(node.dataset.assetId); }));
+        if (rows.some(function (asset) { var id = String(asset.asset_id); if (seen.has(id)) return true; seen.add(id); return false; })) {
+          blocked = true; if (options.onError) options.onError(new Error("照片分页出现重复，请重新加载。")); return false;
+        }
+        var reference = first.node, oldTop = reference.getBoundingClientRect().top, oldPosition = position();
+        var entry = {count:rows.length, start:body.start_cursor, end:body.end_cursor,
+          startExclusive:false, endExclusive:false, height:1, live:true};
+        var page = makePage(body, entry); host.insertBefore(page, first.node); entries.unshift(entry);
+        beforeMore = body.has_previous !== undefined ? Boolean(body.has_previous) :
+          body.previous_cursor !== undefined ? Boolean(body.previous_cursor) : Boolean(body.has_more);
+        if (options.onPage) options.onPage(body, page);
+        trim(entry); syncGroups(); if (options.onChanged) options.onChanged();
+        root.requestAnimationFrame(function () {
+          if (!disposed && requestGeneration === generation && position() === oldPosition && reference.isConnected)
+            scrollBy(reference.getBoundingClientRect().top - oldTop);
         });
         return true;
       });
@@ -275,6 +324,7 @@
       return Array.prototype.filter.call(entry.contents.children, function (node) { return node.dataset && node.dataset.assetId; });
     }
     function neighbor(tile, step) {
+      if (invalid || disposed || suspended) return Promise.resolve(null);
       var pageIndex = entries.findIndex(function (entry) { return entry.live && entry.node.contains(tile); });
       if (pageIndex < 0) return Promise.resolve(null);
       var children = pageTiles(entries[pageIndex]);
@@ -282,7 +332,7 @@
       if (local) return Promise.resolve(local);
       var adjacent = entries[pageIndex + step];
       var ready = adjacent ? (adjacent.live ? Promise.resolve(true) : recover(adjacent, step < 0, true)) :
-        step > 0 && hasMore ? loadMore() : Promise.resolve(false);
+        step > 0 && hasMore ? loadMore() : step < 0 && beforeMore ? loadBefore() : Promise.resolve(false);
       return ready.then(function (ok) {
         if (!ok) return null;
         var current = entries.findIndex(function (entry) { return entry.live && entry.node.contains(tile); });
@@ -291,6 +341,7 @@
       });
     }
     function nearby(tile) {
+      if (invalid || disposed || suspended) return [];
       var index = entries.findIndex(function (entry) { return entry.live && entry.node.contains(tile); });
       if (index < 0) return [];
       var start = index, end = index;
@@ -301,11 +352,12 @@
       var center = nodes.indexOf(tile); return center < 0 ? [] : nodes.slice(Math.max(0, center - 10), center + 11);
     }
     function canNeighbor(tile, step) {
+      if (invalid || disposed || suspended) return false;
       var index = entries.findIndex(function (entry) { return entry.live && entry.node.contains(tile); });
       if (index < 0) return false;
       var nodes = pageTiles(entries[index]);
       var offset = nodes.indexOf(tile);
-      return Boolean(nodes[offset + step] || entries[index + step] || (step > 0 && hasMore));
+      return Boolean(nodes[offset + step] || entries[index + step] || (step > 0 ? hasMore : beforeMore));
     }
     function tiles() {
       return entries.filter(function (entry) { return entry.live; }).reduce(function (all, entry) {
@@ -325,7 +377,84 @@
       return null;
     }
     function viewerFocusTarget(assetId) {
+      if (invalid || disposed || suspended) return null;
       return tiles().find(function (node) { return String(node.dataset.assetId) === String(assetId); }) || null;
+    }
+    function setThumbnailEdges(first, last) {
+      thumbnailPins = [first, last].filter(Boolean).map(function (item) { return viewerFocusTarget(item.asset_id); }).filter(Boolean);
+    }
+    function staleScopeError() { var error = new Error("照片范围已变化"); error.status = 409; return error; }
+    async function thumbnailWindow(id, signal) {
+      if (invalid) throw staleScopeError();
+      var center = viewerFocusTarget(id);
+      if (!center || disposed || suspended || invalid || signal.aborted) throw new Error("缩略图位置不可用");
+      var nodes = nearby(center), at = nodes.indexOf(center);
+      var items = nodes.map(function (node) { return {asset_id:node.dataset.assetId}; });
+      setThumbnailEdges(items[0], items[items.length - 1]);
+      if (at < 10 && canNeighbor(nodes[0], -1)) {
+        var before = await extendThumbnailWindow(-1, items[0].asset_id, 10 - at, signal);
+        items = before.items.concat(items); setThumbnailEdges(items[0], items[items.length - 1]);
+      }
+      var centerIndex = items.findIndex(function (item) { return String(item.asset_id) === String(id); });
+      var missingAfter = 10 - (items.length - centerIndex - 1);
+      var last = viewerFocusTarget(items[items.length - 1].asset_id);
+      if (missingAfter > 0 && last && canNeighbor(last, 1)) {
+        var after = await extendThumbnailWindow(1, last.dataset.assetId, missingAfter, signal);
+        items = items.concat(after.items); setThumbnailEdges(items[0], items[items.length - 1]);
+      }
+      var remaining = 21 - items.length;
+      last = viewerFocusTarget(items[items.length - 1].asset_id);
+      if (remaining > 0 && last && canNeighbor(last, 1)) {
+        var extraAfter = await extendThumbnailWindow(1, last.dataset.assetId, Math.min(10, remaining), signal);
+        items = items.concat(extraAfter.items); setThumbnailEdges(items[0], items[items.length - 1]);
+      }
+      remaining = 21 - items.length;
+      var startNode = viewerFocusTarget(items[0].asset_id);
+      if (remaining > 0 && startNode && canNeighbor(startNode, -1)) {
+        var extraBefore = await extendThumbnailWindow(-1, startNode.dataset.assetId, Math.min(10, remaining), signal);
+        items = extraBefore.items.concat(items); setThumbnailEdges(items[0], items[items.length - 1]);
+      }
+      var first = viewerFocusTarget(items[0].asset_id); last = viewerFocusTarget(items[items.length - 1].asset_id);
+      return {items:items, hasPrevious:Boolean(first && canNeighbor(first, -1)), hasNext:Boolean(last && canNeighbor(last, 1))};
+    }
+    async function extendThumbnailWindow(step, id, limit, signal) {
+      if (invalid) throw staleScopeError();
+      var target = viewerFocusTarget(id), requestGeneration = generation, rows = [];
+      if (!target || disposed || suspended || invalid || signal.aborted) throw new Error("缩略图位置不可用");
+      if (blocked) blocked = false;
+      try {
+        for (var i = 0; i < Math.min(10, limit); i += 1) {
+          if (activeRequest) {
+            var inFlight = activeRequest;
+            var abortWait;
+            var stopped = new Promise(function (_resolve, reject) {
+              abortWait = function () { reject(new Error("照片范围已变化")); };
+              signal.addEventListener("abort", abortWait, {once:true});
+              if (signal.aborted) abortWait();
+            });
+            try { await Promise.race([inFlight.done, stopped]); }
+            finally { signal.removeEventListener("abort", abortWait); }
+            if (invalid) throw staleScopeError();
+            if (signal.aborted || disposed || suspended || requestGeneration !== generation) throw new Error("照片范围已变化");
+            if (activeRequest) throw new Error("照片分页繁忙，请重试");
+          }
+          thumbnailWalk = target;
+          var pending = neighbor(target, step), ownedRequest = activeRequest;
+          var abort = function () { if (ownedRequest && activeRequest === ownedRequest) cancelActiveRequest(); };
+          signal.addEventListener("abort", abort, {once:true});
+          var next;
+          try { next = await pending; } finally { signal.removeEventListener("abort", abort); }
+          if (invalid) throw staleScopeError();
+          if (signal.aborted || disposed || suspended || requestGeneration !== generation) throw new Error("照片范围已变化");
+          if (!next) {
+            if (blocked || activeRequest) throw new Error("照片加载失败，请重试");
+            break;
+          }
+          target = next; thumbnailWalk = target; rows.push({asset_id:target.dataset.assetId});
+        }
+        if (step < 0) rows.reverse();
+        return {items:rows, hasMore:canNeighbor(target, step)};
+      } finally { if (thumbnailWalk === target) thumbnailWalk = null; }
     }
     function restoreViewerAsset(assetId) {
       var target = viewerFocusTarget(assetId);
@@ -349,6 +478,7 @@
       })};
     }
     function restore(snapshot) {
+      if (disposed) return false;
       if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.entries) ||
           snapshot.entries.length > maxDescriptors + maxActive || typeof snapshot.hasMore !== "boolean" ||
           (snapshot.nextCursor !== null && typeof snapshot.nextCursor !== "string")) return false;
@@ -366,8 +496,9 @@
       if (!valid || liveCount > maxActive || (snapshot.hasMore && !snapshot.nextCursor)) return false;
       generation += 1; if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
       cancelContinuation(); continuationAllowed = true;
-      activeRequest = null; blocked = false; attempts = 0; nextCursor = snapshot.nextCursor; hasMore = snapshot.hasMore;
-      entries = []; host.replaceChildren();
+      if (activeRequest && options.onBusy) options.onBusy(false);
+      activeRequest = null; blocked = false; invalid = false; attempts = 0; nextCursor = snapshot.nextCursor; hasMore = snapshot.hasMore;
+      clearEntries();
       snapshot.entries.forEach(function (saved) {
         var entry = {count:saved.count, start:saved.start, end:saved.end, startExclusive:saved.startExclusive,
           endExclusive:saved.endExclusive, height:saved.height, live:saved.assets !== null};
@@ -381,30 +512,34 @@
       return true;
     }
     function reset() {
+      if (disposed) return Promise.resolve(false);
       generation += 1; if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
       if (frame !== null && root.cancelAnimationFrame) root.cancelAnimationFrame(frame);
       frame = null; direction = 0; lastScroll = position();
       cancelContinuation(); continuationAllowed = true;
-      activeRequest = null; entries = []; nextCursor = null; hasMore = true; blocked = false; attempts = 0;
-      host.replaceChildren(); return loadMore().then(function (ok) { schedule(); return ok; });
+      activeRequest = null; clearEntries(); nextCursor = null; hasMore = true; blocked = false; invalid = false; attempts = 0;
+      beforeMore = Boolean(options.beforeFirst);
+      return loadMore().then(function (ok) { schedule(); return ok; });
     }
     ["wheel", "touchstart", "pointerdown", "keydown", "resize"].forEach(function (name) { root.addEventListener(name, onUserInput, {passive:true}); });
     root.addEventListener("scroll", onScroll, { passive: true });
     if (scrollContainer) scrollContainer.addEventListener("scroll", onScroll, { passive: true });
     return { reset: reset, serialize: serialize, restore: restore, loadMore: loadMore, neighbor: neighbor, nearby: nearby, canNeighbor: canNeighbor,
+      getThumbnailWindow:thumbnailWindow, extendThumbnailWindow:extendThumbnailWindow, setThumbnailEdges:setThumbnailEdges, isValid:function () { return !invalid && !disposed && !suspended; },
       tiles: tiles, positionOf: positionOf, viewerFocusTarget: viewerFocusTarget, restoreViewerAsset: restoreViewerAsset, setReturnAnchor: restoreViewerAsset, schedule: schedule,
-      suspend: function () { suspended = true; generation += 1; cancelContinuation();
+      suspend: function () { if (disposed || suspended) return; suspended = true; generation += 1; cancelContinuation();
         entries.forEach(function (entry) { if (entry.live) entry.height = Math.max(1, entry.node.getBoundingClientRect().height || entry.height); });
         if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
         activeRequest = null; if (options.onBusy) options.onBusy(false); },
-      resume: function () { if (!disposed) { suspended = false; continuationAllowed = true; attempts = 0; schedule(); } },
-      retry: function () { blocked = false; continuationAllowed = true; attempts = 0; schedule(); },
+      resume: function () { if (!disposed && suspended) { suspended = false; continuationAllowed = true; attempts = 0; schedule(); } },
+      retry: function () { if (invalid) return; blocked = false; continuationAllowed = true; attempts = 0; schedule(); },
       hasMore: function () { return hasMore; },
       snapshot: function () { return { generation: generation, active: entries.filter(function (entry) { return entry.live; }).length,
         entries: entries.length, busy: Boolean(activeRequest), blocked: blocked, hasMore: hasMore }; },
-      dispose: function () { disposed = true; generation += 1; cancelContinuation(); if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
+      dispose: function () { if (disposed) return; disposed = true; generation += 1; cancelContinuation(); if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
         ["wheel", "touchstart", "pointerdown", "keydown", "resize"].forEach(function (name) { root.removeEventListener(name, onUserInput); });
-        root.removeEventListener("scroll", onScroll); if (scrollContainer) scrollContainer.removeEventListener("scroll", onScroll); if (frame !== null && root.cancelAnimationFrame) root.cancelAnimationFrame(frame); }
+        root.removeEventListener("scroll", onScroll); if (scrollContainer) scrollContainer.removeEventListener("scroll", onScroll); if (frame !== null && root.cancelAnimationFrame) root.cancelAnimationFrame(frame); frame = null;
+        activeRequest = null; if (options.onBusy) options.onBusy(false); clearEntries(); }
     };
   }
   function captureDateGroup(item) {

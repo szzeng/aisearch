@@ -1449,6 +1449,7 @@
   }
   function backToLibrary() {
     if (state.writing || state.pendingWrite || state.collectionPeopleBusy) return;
+    if (state.timeline && state.timeline.suspend) state.timeline.suspend();
     if (state.photoWindow) state.photoWindow.dispose();
     state.photoWindow = null; state.photoWindowViewerTile = null;
     state.albumViewSeq = (state.albumViewSeq || 0) + 1;
@@ -2104,6 +2105,8 @@
   }
   function showTimeline(more, preferences, faceRefresh) {
     const scope = timelineScope();
+    const wasSuspended = Boolean(state.timeline && state.timeline.snapshot && state.timeline.snapshot().suspended);
+    if (state.timeline && state.timeline.resume) state.timeline.resume();
     $("timeline").hidden = false; $("photos").hidden = true; $("photos-more").hidden = true;
     syncDirectoryPagers();
     const key = timelineKey(scope);
@@ -2114,10 +2117,22 @@
         timeBasis: preferences && preferences.timeBasis, groupBy: preferences && preferences.groupBy,
         adapter: {
         fetchPage(values, signal) {
+          const albumSeq = state.albumViewSeq;
+          const requestCollection = values.kind === "collection" && state.collection ? {
+            id:Number(state.collection.collection_id), instance:state.collection.instance_token, revision:Number(state.collection.revision)
+          } : null;
+          const requestPerson = values.kind === "person" ? Number(values.person_id) : null;
           const query = new URLSearchParams(values);
           return fetch("/api/v1/timeline/assets?" + query.toString(), { credentials: "same-origin", signal,
             headers: { Accept: "application/json" } }).then(async response => {
             const body = await response.json();
+            const currentCollection = state.collection;
+            const stale = (signal && signal.aborted) || albumSeq !== state.albumViewSeq ||
+              (requestCollection ? (!currentCollection || state.collectionMode !== "photos" ||
+                Number(currentCollection.collection_id) !== requestCollection.id ||
+                currentCollection.instance_token !== requestCollection.instance || Number(currentCollection.revision) !== requestCollection.revision) :
+                (!state.person || Number(state.person.person_id) !== requestPerson));
+            if (stale) { const error = new Error("时间轴请求已取消"); error.name = "AbortError"; throw error; }
             if (!response.ok) {
               if (values.kind === "collection" && response.status === 409 && body.code === "INVALID_CURSOR") {
                 $("timeline").dataset.collectionExpired = "true";
@@ -2131,9 +2146,9 @@
             }
             if (values.kind === "collection") {
               const responseScope = body.scope || {};
-              if (Number(responseScope.collection_id) !== Number(state.collection.collection_id)
-                  || responseScope.collection_instance !== state.collection.instance_token
-                  || Number(responseScope.collection_revision) !== Number(state.collection.revision)) {
+              if (Number(responseScope.collection_id) !== requestCollection.id
+                  || responseScope.collection_instance !== requestCollection.instance
+                  || Number(responseScope.collection_revision) !== requestCollection.revision) {
                 $("timeline").dataset.collectionExpired = "true";
                 $("timeline-refresh").hidden = false;
                 $("photo-note").textContent = "合集范围或成员版本已变化，当前结果未显示。重新加载会读取当前合集，并清除年份、月份和日期分组筛选。";
@@ -2195,7 +2210,7 @@
           if (!page) throw new Error("人物照片时间轴刷新未完成");
           return true;
         });
-      } else state.timeline.reset();
+      } else if (!wasSuspended) state.timeline.reset();
     }
     state.timelineScopeKey = key;
     return Promise.resolve(true);
@@ -2204,7 +2219,7 @@
     const albumSeq = state.albumViewSeq, personId = state.person && state.person.person_id;
     const searchMode = state.searching, searchSession = state.searchSession;
     let tile = initialTile, handle = null, busy = false, alive = true, epoch = 0, openedId = String(initialId);
-    function valid() { return alive && state.photoWindow === owner && state.albumViewSeq === albumSeq &&
+    function valid() { return alive && state.photoWindow === owner && (!owner.isValid || owner.isValid()) && state.albumViewSeq === albumSeq &&
       state.person && state.person.person_id === personId &&
       (searchMode ? state.searching && state.searchSession === searchSession : state.coverMode && !state.searching); }
     function refresh() {
@@ -2227,12 +2242,15 @@
       bind(viewer) { handle = viewer; state.photoWindowViewerTile = tile; refresh(); },
       previous() { return move(-1); }, next() { return move(1); },
       getWindow() { return valid() ? owner.nearby(tile).map(item => ({asset_id:item.dataset.assetId})) : []; },
+      async getThumbnailWindow(id, signal) { if (!valid()) throw new Error("照片范围已变化"); const result = await owner.getThumbnailWindow(id, signal); if (!valid()) throw new Error("照片范围已变化"); return result; },
+      async extendThumbnailWindow(direction, id, limit, signal) { if (!valid()) throw new Error("照片范围已变化"); const result = await owner.extendThumbnailWindow(direction, id, limit, signal); if (!valid()) throw new Error("照片范围已变化"); return result; },
+      setThumbnailEdges(first, last) { owner.setThumbnailEdges(first, last); },
       select(id) { if (!valid() || busy || !handle || !handle.dialog.open) return;
-        const target = owner.nearby(tile).find(item => String(item.dataset.assetId) === String(id));
+        const target = owner.viewerFocusTarget(id);
         if (target) { tile = target; state.photoWindowViewerTile = tile; return preview(Number(id)); } },
       current() { return tile ? {asset_id:tile.dataset.assetId} : null; },
       owner() { return owner; },
-      rebind(nextOwner, nextTile) { owner = nextOwner; tile = nextTile; alive = true; epoch += 1; busy = false;
+      rebind(nextOwner, nextTile) { owner.setThumbnailEdges(null, null); owner = nextOwner; tile = nextTile; alive = true; epoch += 1; busy = false;
         state.previewTimelineOwner = owner; state.photoWindowViewerTile = tile; refresh(); },
       valid, refresh, needsRestore() { return tile && String(tile.dataset.assetId) !== openedId; },
       dispose() { alive = false; epoch += 1; busy = false; if (state.photoWindow === owner) state.photoWindowViewerTile = null; owner.schedule(); },
@@ -2253,6 +2271,7 @@
     const personId = Number(state.person.person_id), albumSeq = state.albumViewSeq, seq = ++state.photoSeq;
     let owner = null, revision = null;
     state.photoIds = []; state.photoListSeq++; state.photoCursor = null; state.photoHasMore = false;
+    if (state.timeline && state.timeline.suspend) state.timeline.suspend();
     $("timeline").hidden = true; $("photos").hidden = false; $("photos").classList.remove("pa-photo-grid");
     $("photos-more").hidden = true; $("photo-note").textContent = "正在加载照片……";
     owner = window.PhotoWindow.create({host:$("photos"), pageClass:"pa-photo-grid",
@@ -2351,6 +2370,7 @@
     if (!state.searching && !state.coverMode && window.PhotoTimeline) return showTimeline(more, undefined, faceRefresh);
     if (!state.searching && state.coverMode && state.person && window.PhotoWindow) return loadCoverWindow(more, faceRefresh);
     const seq = ++state.photoSeq; state.busy.add("photos"); $("photos-more").disabled = true;
+    if (state.timeline && state.timeline.suspend) state.timeline.suspend();
     $("timeline").hidden = true; $("photos").hidden = false;
     const personId = state.person && state.person.person_id;
     const collectionId = state.collection && state.collectionMode === "photos" ? state.collection.collection_id : null;
@@ -2500,6 +2520,21 @@
         getWindow: () => {
           const index = previewPosition();
           return index < 0 ? [] : state.photoIds.slice(Math.max(0, index - 10), index + 11).map((id) => ({ asset_id: id }));
+        },
+        getThumbnailWindow: id => {
+          if (state.photoListSeq !== viewerListSeq || state.albumViewSeq !== albumViewSeq) throw new Error("人物范围已变化");
+          const at = state.photoIds.findIndex(item => String(item) === String(id));
+          if (at < 0) throw new Error("缩略图位置不可用");
+          const start = Math.max(0, Math.min(at - 10, state.photoIds.length - 21)), end = Math.min(state.photoIds.length, start + 21);
+          return {items:state.photoIds.slice(start, end).map(item => ({asset_id:item})),
+            hasPrevious:start > 0, hasNext:end < state.photoIds.length};
+        },
+        extendThumbnailWindow: (direction, id, limit) => {
+          if (state.photoListSeq !== viewerListSeq || state.albumViewSeq !== albumViewSeq) throw new Error("人物范围已变化");
+          const rows = state.photoIds, at = rows.findIndex(item => String(item) === String(id));
+          if (at < 0) throw new Error("缩略图位置不可用");
+          const start = direction < 0 ? Math.max(0, at - limit) : at + 1, end = direction < 0 ? at : Math.min(rows.length, at + 1 + limit);
+          return {items:rows.slice(start, end).map(item => ({asset_id:item})), hasMore:direction < 0 ? start > 0 : end < rows.length};
         },
         select: (id) => {
           const index = previewPosition(), target = state.photoIds.findIndex((item) => String(item) === id);
@@ -3069,7 +3104,7 @@
     if (!state.collectionPager) $("collections-more").addEventListener("click", () => loadCollections(true));
     $("collection-add").addEventListener("click", () => addSelectionToCollection(false));
     $("collection-photos-tab").addEventListener("click", () => { if (!state.collection || state.collectionPeopleBusy) return; if (state.collectionPeopleManage) finishCollectionPeopleManagement(); state.collectionMode = "photos"; $("collection-photos-tab").setAttribute("aria-pressed", "true"); $("collection-people-tab").setAttribute("aria-pressed", "false"); $("collection-people").hidden = true; $("collection-people-actions").hidden = true; $("collection-people-more").hidden = true; $("collection-people-retry").hidden = true; $("collection-face-section").hidden = true; $("photos").hidden = false; $("photos-more").hidden = false; syncDirectoryPagers(); loadPhotos(false); });
-    $("collection-people-tab").addEventListener("click", () => { if (!state.collection || state.collectionPeopleBusy) return; if (state.collectionMode !== "people") { state.collectionPeopleManage = false; state.collectionSelectedPeople.clear(); } state.collectionMode = "people"; refreshSearchScopeAction(); $("collection-photos-tab").setAttribute("aria-pressed", "false"); $("collection-people-tab").setAttribute("aria-pressed", "true"); $("photos").hidden = true; $("photos-more").hidden = true; $("timeline").hidden = true; $("collection-people").hidden = false; $("collection-face-section").hidden = false; $("collection-face-section").open = true; updateCollectionSelection(); updateCollectionFaceSelection(); syncDirectoryPagers(); loadCollectionPeople(false); if (!state.collectionFaceLoadedIds.length) loadCollectionFaces(false); });
+    $("collection-people-tab").addEventListener("click", () => { if (!state.collection || state.collectionPeopleBusy) return; if (state.collectionMode !== "people") { state.collectionPeopleManage = false; state.collectionSelectedPeople.clear(); } state.collectionMode = "people"; if (state.timeline && state.timeline.suspend) state.timeline.suspend(); refreshSearchScopeAction(); $("collection-photos-tab").setAttribute("aria-pressed", "false"); $("collection-people-tab").setAttribute("aria-pressed", "true"); $("photos").hidden = true; $("photos-more").hidden = true; $("timeline").hidden = true; $("collection-people").hidden = false; $("collection-face-section").hidden = false; $("collection-face-section").open = true; updateCollectionSelection(); updateCollectionFaceSelection(); syncDirectoryPagers(); loadCollectionPeople(false); if (!state.collectionFaceLoadedIds.length) loadCollectionFaces(false); });
     $("collection-face-section").addEventListener("toggle", () => { if ($("collection-face-section").open && state.collection && state.collectionMode === "people" && !state.collectionFaceLoadedIds.length) loadCollectionFaces(false); });
     $("collection-faces-manage").addEventListener("click", () => { if (state.collectionPeopleBusy || state.collectionFacesStale) return; state.collectionFacesManage = !state.collectionFacesManage; if (!state.collectionFacesManage) { state.selectedCollectionFaces.clear(); state.collectionFaceAnchor = null; } updateCollectionFaceSelection(); });
     $("collection-faces-select-loaded").addEventListener("click", selectLoadedCollectionFaces);

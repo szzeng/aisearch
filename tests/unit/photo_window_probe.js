@@ -9,7 +9,7 @@ class Element {
   replaceChildren(){this.children.forEach(n=>{n.parentNode=null;n.isConnected=false;});this.children=[];}
   remove(){if(this.parentNode){const p=this.parentNode;p.children.splice(p.children.indexOf(this),1);this.parentNode=null;this.isConnected=false;}}
   setAttribute(){} removeAttribute(){} contains(node){return node===this||this.children.some(child=>child.contains(node));}
-  querySelectorAll(selector){let out=[];for(const child of this.children){if((selector==='[data-asset-id]'&&child.dataset.assetId)||(selector==='.photo-window-heading'&&child.className==='photo-window-heading'))out.push(child);out.push(...child.querySelectorAll(selector));}return out;}
+  querySelectorAll(selector){let out=[];for(const child of this.children){if((selector==='img'&&child.isImage)||(selector==='[data-asset-id]'&&child.dataset.assetId)||(selector==='.photo-window-heading'&&child.className==='photo-window-heading'))out.push(child);out.push(...child.querySelectorAll(selector));}return out;}
   getBoundingClientRect(){if(!this.parentNode){let h=this.children.reduce((n,c)=>n+c.height(),0);return {top:-scrollY,bottom:h-scrollY,height:h};}let top=-scrollY;for(const sibling of this.parentNode.children){if(sibling===this)break;top+=sibling.height();}let h=this.height();return {top,bottom:top+h,height:h};}
   height(){return this.className==='photo-window-spacer'?Number.parseFloat(this.style.height):100;}
 }
@@ -58,6 +58,46 @@ const grid=window.PhotoWindow.create({host,protectedNode:()=>protectedTile,rende
  const restoredTile=restored.tiles()[0];assert.equal(restored.positionOf(restoredTile),Number(restoredTile.dataset.assetId));
  const brokenSnapshot={...saved,entries:saved.entries.map((entry,i)=>i?entry:{...entry,count:-1})};assert.equal(restored.restore(brokenSnapshot),false);
  restored.dispose();grid.dispose();
+ const axisHost=new Element(),axisCalls=[];let axisFail=false,axisHold=null,axisRevision=1;
+ const axis=window.PhotoWindow.create({host:axisHost,pageSize:5,beforeFirst:true,
+  renderAsset:item=>{let tile=new Element();tile.dataset.assetId=String(item.asset_id);return tile;},
+  fetchPage:async(params,signal)=>{axisCalls.push(params);if(axisFail){axisFail=false;throw Error('temporary');}
+   if(axisHold)await new Promise(resolve=>{axisHold.resolve=resolve;});
+   if(signal&&signal.aborted){const error=Error('aborted');error.name='AbortError';throw error;}
+   const size=params.limit,back=Boolean(params.before_cursor);
+   let start=back?Math.max(1,decode(params.before_cursor)-size):params.cursor?decode(params.cursor)+1:100;
+   let end=back?decode(params.before_cursor)-1:Math.min(200,start+size-1);
+   const assets=Array.from({length:Math.max(0,end-start+1)},(_,i)=>({asset_id:start+i}));
+   return {assets,start_cursor:'a'+start,end_cursor:'a'+end,next_cursor:end<200?'a'+end:null,has_more:end<200,has_previous:start>1,revision:axisRevision};},validate:body=>body.revision===1});
+ assert(await axis.reset());const controller=new AbortController();
+ const initial=await axis.getThumbnailWindow(102,controller.signal);
+ assert.deepEqual(Array.from(initial.items,x=>Number(x.asset_id)),Array.from({length:21},(_,i)=>92+i));
+ assert(initial.hasPrevious&&initial.hasNext,'anchored first page extends in both directions');
+ let left=await axis.extendThumbnailWindow(-1,'92',10,controller.signal);
+ assert.deepEqual(Array.from(left.items,x=>Number(x.asset_id)),Array.from({length:10},(_,i)=>82+i));
+ axis.setThumbnailEdges(left.items[0],initial.items.at(-1));
+ let right=await axis.extendThumbnailWindow(1,'112',10,controller.signal);
+ assert.deepEqual(Array.from(right.items,x=>Number(x.asset_id)),Array.from({length:10},(_,i)=>113+i));
+ assert.equal(new Set(axis.tiles().map(x=>x.dataset.assetId)).size,axis.tiles().length,'cross-page results have no duplicates');
+ axisFail=true;let failed=false;try{await axis.extendThumbnailWindow(1,'123',10,controller.signal);}catch(_error){failed=true;}
+ assert(failed,'failed page load reports failure');
+ right=await axis.extendThumbnailWindow(1,'123',10,controller.signal);assert.equal(Number(right.items[0].asset_id),124,'failed continuation can be retried');
+ axisHold={};const abortController=new AbortController(),pendingAxis=axis.extendThumbnailWindow(1,'133',10,abortController.signal);
+ const rejectedAxis=assert.rejects(pendingAxis);await new Promise(resolve=>setImmediate(resolve));assert.equal(typeof axisHold.resolve,'function');
+ abortController.abort();axisHold.resolve();await rejectedAxis;axisHold=null;
+ axisRevision=2;await assert.rejects(axis.extendThumbnailWindow(1,'133',10,controller.signal));
+ await assert.rejects(axis.getThumbnailWindow(102,controller.signal),/范围已变化/,"revision mismatch permanently rejects the old thumbnail scope");
+ assert.equal(axis.isValid(),false);assert.equal(axis.viewerFocusTarget(102),null);assert.equal(axis.canNeighbor(axis.tiles()[0],1),false);
+ assert.equal(await axis.neighbor(axis.tiles()[0],1),null,"stale loaded members cannot navigate");axis.dispose();
+ const lifeHost=new Element(),foreign=new Element();lifeHost.appendChild(foreign);let released=0,images=[];
+ const life=window.PhotoWindow.create({host:lifeHost,renderAsset:item=>{let tile=new Element();tile.dataset.assetId=String(item.asset_id);
+   let image=new Element();image.isImage=true;image.src='blob:test';image.removeAttribute=name=>{if(name==='src')image.src=null;};images.push(image);tile.appendChild(image);return tile;},
+   fetchPage:async params=>{let id=params.cursor?2:1;return {assets:[{asset_id:id}],start_cursor:'a'+id,end_cursor:'a'+id,next_cursor:'a'+id,has_more:true};},
+   onRelease:()=>{released++;throw Error('client failure');}});
+ await life.reset();await life.loadMore();const lifeSnapshot=life.serialize(node=>({asset_id:Number(node.dataset.assetId)}));
+ assert(life.restore(lifeSnapshot));assert.equal(released,2);assert(images.slice(0,2).every(i=>i.src===null));assert(lifeHost.children.includes(foreign));
+ await life.reset();assert.equal(released,4);assert(lifeHost.children.includes(foreign));
+ life.dispose();life.dispose();assert.equal(released,5);assert(images.every(i=>i.src===null));assert.deepEqual(lifeHost.children,[foreign]);
  const groupedHost=new Element();let groupedCalls=[];
  const grouped=window.PhotoWindow.create({host:groupedHost,groupFor:()=>({key:'2024-01-01',label:'2024-01-01'}),
   renderAsset:item=>{let tile=new Element();tile.dataset.assetId=String(item.asset_id);return tile;},

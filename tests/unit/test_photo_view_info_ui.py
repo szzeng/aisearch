@@ -27,14 +27,14 @@ def test_all_photo_pages_load_the_versioned_shared_viewer() -> None:
     web = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web"
     for page in ("index.html", "search.html", "persons.html", "places.html", "map.html"):
         document = (web / page).read_text(encoding="utf-8")
-        assert "/web/photo-info.js?v=p4-media-optimize-a-1" in document
-        assert "/web/photo-info.css?v=p4-video-media-a-1" in document
+        assert "/web/photo-info.js?v=p4-thumbnail-axis-a-1" in document
+        assert "/web/photo-info.css?v=p4-thumbnail-axis-a-1" in document
         assert 'data-shell-page="favorites" href="/?view=favorites"' in document
-    assert "search.js?v=p4-search-return-restore-a-1" in (web / "search.html").read_text(encoding="utf-8")
+    assert "search.js?v=p4-thumbnail-axis-a-1" in (web / "search.html").read_text(encoding="utf-8")
     assert "persons.js?v=p4-ui2-person-batch-ux-fix-a-1" in (web / "persons.html").read_text(encoding="utf-8")
-    assert "persons-albums.js?v=p4-browse-followup-a-1" in (web / "persons.html").read_text(encoding="utf-8")
+    assert "persons-albums.js?v=p4-thumbnail-axis-a-1" in (web / "persons.html").read_text(encoding="utf-8")
     assert "places-albums.js?v=p4-shared-return-a-1" in (web / "places.html").read_text(encoding="utf-8")
-    assert "/web/app.js?v=p4-browse-window-a-1" in (web / "index.html").read_text(encoding="utf-8")
+    assert "/web/app.js?v=p4-thumbnail-axis-a-1" in (web / "index.html").read_text(encoding="utf-8")
     assert "/web/map.js?v=" in (web / "map.html").read_text(encoding="utf-8")
     assert 'event.target === dialog' in (web / "places-albums.js").read_text(encoding="utf-8"), "the place viewer fallback closes on backdrop clicks"
     assert 'element("button", "thumb-frame")' in (web / "app.js").read_text(encoding="utf-8")
@@ -119,7 +119,7 @@ def test_home_detail_back_restores_browse_and_source_filter() -> None:
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict"),values=new Map();
 const location={hash:"",pathname:"/",search:"",replace(){}},sections={sources:{hidden:false},browse:{hidden:true},detail:{hidden:true}};
 const timelineMounts=[];let pendingIntent=null,consumedIntents=0;
-const window={location,scrollY:0,history:{replaceState:(state,title,url)=>timelineMounts.push({historyReplace:url}),pushState:(state,title,url)=>timelineMounts.push({historyPush:url})},PhotoTimeline:{mount:options=>{timelineMounts.push(options);options.adapter.onRestoreAsset({getBoundingClientRect:()=>({top:620})});return{setReturnAnchor(){},setScope(){}};}},sessionStorage:{getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)},
+const window={location,scrollY:0,history:{replaceState:(state,title,url)=>timelineMounts.push({historyReplace:url}),pushState:(state,title,url)=>timelineMounts.push({historyPush:url})},PhotoTimeline:{mount:options=>{timelineMounts.push(options);const instance={setReturnAnchor(){},setScope(){},suspend(){},resume(){},snapshot(){return {generation:1,suspended:false};}};ui.state.browse.timelineMount=instance;options.adapter.onRestoreAsset({getBoundingClientRect:()=>({top:620})});return instance;}},sessionStorage:{getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)},
   requestAnimationFrame:fn=>fn(),scrollTo:(_x,y)=>{window.restoredScroll=y;}};
 const document={readyState:"loading",addEventListener(){}};
 let code=fs.readFileSync("src/photo_search/web/app.js","utf8");
@@ -222,7 +222,7 @@ function page(url,referrer=""){
   let viewerOptions=null;
   const window={location,scrollY:420,sessionStorage:{getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)},
     requestAnimationFrame:fn=>fn(),scrollTo(){},history:{replaceState(_s,_t,u){location.replace(u);},pushState(_s,_t,u){location.replace(u);}},
-    PhotoTimeline:{mount:()=>({setReturnAnchor(){},setScope(){}})}};
+    PhotoTimeline:{mount:()=>({setReturnAnchor(){},setScope(){},suspend(){},resume(){}})}};
   const document={readyState:"loading",referrer,addEventListener(){},getElementById:id=>id==="browse-media-type"?{value:"all"}:null,createElement:tag=>new Element(tag),querySelectorAll:()=>[]};
   const context={window,document,location,history:window.history,URL,URLSearchParams,console,
     fetch:async url=>{assert.equal(url,"/api/v1/sources/summary");return{status:200,ok:true,headers:{get:()=>"application/json"},json:async()=>({sources:[{source_id:1,display_name:"synthetic"}]})};}};
@@ -309,6 +309,7 @@ const context={window,document};vm.createContext(context);vm.runInContext(source
  lateNav.changed(1,newHandle);rows.push({asset_id:3});release(true);await pending;
  assert.deepEqual(selectedAfter,[],"a late continuation cannot move a reopened viewer");
  const container={}, tiles=Array.from({length:300},(_,i)=>({dataset:{assetId:String(i+1)},parentElement:container}));
+ container.children=tiles;
  tiles.forEach((tile,i)=>{tile.previousElementSibling=tiles[i-1]||null;tile.nextElementSibling=tiles[i+1]||null;});
  let current=150, domNav, domEnabled=[];
  const domHandle={dialog:{open:true},setPosition(){},setNavigationEnabled:(a,b)=>domEnabled=[a,b],setNote(){},
@@ -317,7 +318,7 @@ const context={window,document};vm.createContext(context);vm.runInContext(source
  assert.equal(domNav.getWindow().length,21,"collection thumbnail access remains bounded at deep positions");
  domNav.select("155");assert.equal(current,155);domNav.previous();assert.equal(current,154);
  assert.deepEqual(domEnabled,[true,true]);
- domNav.select("299");assert.equal(current,154,"selection outside the bounded window is rejected");
+ domNav.select("299");assert.equal(current,299,"selection can use a known collection member beyond the initial window");
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding="utf-8", timeout=10)

@@ -2918,6 +2918,23 @@
     status.textContent = message;
   }
 
+  function restoreBrowseTimelinePosition(tile) {
+    var owner = state.browse.timelineMount;
+    var generation = owner && owner.snapshot().generation;
+    window.requestAnimationFrame(function () {
+      if (!owner || state.browse.timelineMount !== owner || state.currentView !== "browse" ||
+          state.browse.mode !== "timeline") return;
+      var snapshot = owner.snapshot();
+      if (snapshot.suspended || snapshot.generation !== generation) return;
+      var scrollY = state.browse.returnScrollY;
+      if (tile && state.browse.returnAssetTop !== null) {
+        scrollY = (window.scrollY || window.pageYOffset || 0) +
+          tile.getBoundingClientRect().top - state.browse.returnAssetTop;
+      }
+      window.scrollTo(0, Math.max(0, scrollY));
+    });
+  }
+
   function showBrowseMode(mode) {
     if (state.browse.scope === "favorites") mode = "list";
     if (mode !== "timeline" && mode !== "list" && mode !== "random") mode = "list";
@@ -2961,6 +2978,7 @@
     els.browseListTimeHint.hidden = state.browse.scope === "favorites" || useTimeline || useRandom;
     els.browseTimelineNote.hidden = !useTimeline;
     if (!useTimeline) {
+      if (state.browse.timelineMount) state.browse.timelineMount.suspend();
       if (state.browse.pager) state.browse.pager.setEnabled(useRandom);
       if (useRandom) {
         activateRandomBrowse();
@@ -2975,6 +2993,7 @@
       showBrowseMode("list");
       return;
     }
+    if (state.browse.timelineMount) state.browse.timelineMount.resume();
     var scope = state.browse.sourceId
       ? { kind: "source", source_id: Number(state.browse.sourceId) }
       : { kind: "all" };
@@ -3002,16 +3021,7 @@
             state.browse.timelineReturnAnchor = item.anchor || "";
             showDetail(item.asset_id, item);
           },
-          onRestoreAsset: function (tile) {
-            window.requestAnimationFrame(function () {
-              var scrollY = state.browse.returnScrollY;
-              if (tile && state.browse.returnAssetTop !== null) {
-                scrollY = (window.scrollY || window.pageYOffset || 0) +
-                  tile.getBoundingClientRect().top - state.browse.returnAssetTop;
-              }
-              window.scrollTo(0, Math.max(0, scrollY));
-            });
-          },
+          onRestoreAsset: restoreBrowseTimelinePosition,
         },
       });
       state.browse.timelineScope = JSON.stringify(scope);
@@ -3228,6 +3238,10 @@
         return Number(body.favorites_revision) === revision;
       },
       renderAsset:buildTile,
+      onRelease:function (page) { Array.prototype.forEach.call(page.querySelectorAll(".thumb-frame"), function (frame) {
+        if (state.observer) state.observer.unobserve(frame);
+        if (state.thumbnailUrls) state.thumbnailUrls.release(frame);
+      }); },
       onPage:function (body, page) {
         if (window.PhotoFavorites) window.PhotoFavorites.mount(page, function (favoriteResult) {
           if (state.browse.scope === "favorites" && !favoriteResult.is_favorite) loadBrowse(true);
@@ -3595,6 +3609,20 @@
         if (at >= 0 && at + 1 < rows.length) select(rows[at + 1].asset_id);
       },
       getWindow: function () { var at = index(); return !invalid && isValid() && at >= 0 ? getItems().slice(Math.max(0, at - 10), at + 11) : []; },
+      getThumbnailWindow: function (id) {
+        if (invalid || !isValid()) throw new Error("照片范围已变化");
+        var rows = getItems(), at = rows.findIndex(function (row) { return String(row.asset_id) === String(id); });
+        if (at < 0) throw new Error("缩略图位置不可用");
+        var start = Math.max(0, Math.min(at - 10, rows.length - 21)), end = Math.min(rows.length, start + 21);
+        return {items:rows.slice(start, end), hasPrevious:start > 0, hasNext:end < rows.length};
+      },
+      extendThumbnailWindow: function (direction, id, limit) {
+        if (invalid || !isValid()) throw new Error("照片范围已变化");
+        var rows = getItems(), at = rows.findIndex(function (row) { return String(row.asset_id) === String(id); });
+        if (at < 0) throw new Error("缩略图位置不可用");
+        var start = direction < 0 ? Math.max(0, at - limit) : at + 1, end = direction < 0 ? at : Math.min(rows.length, at + 1 + limit);
+        return {items:rows.slice(start, end), hasMore:direction < 0 ? start > 0 : end < rows.length};
+      },
       select: select,
       changed: function (id, viewer) {
         if (activeDialog !== viewer.dialog) { activeDialog = viewer.dialog; viewerEpoch += 1; busy = false; }
@@ -3656,7 +3684,24 @@
         choose(target);
       },
       getWindow: function () { return windowTiles().map(function (entry) { return {asset_id:entry.dataset.assetId}; }); },
-      select: function (id) { var target = windowTiles().find(function (entry) { return String(entry.dataset.assetId) === String(id); }); choose(target); },
+      getThumbnailWindow: function (id) {
+        if (!live()) throw new Error("照片范围已变化");
+        var rows = Array.prototype.filter.call(container.children, function (entry) { return entry.dataset && entry.dataset.assetId; });
+        var at = rows.findIndex(function (entry) { return String(entry.dataset.assetId) === String(id); });
+        if (at < 0) throw new Error("缩略图位置不可用");
+        var start = Math.max(0, Math.min(at - 10, rows.length - 21)), end = Math.min(rows.length, start + 21);
+        return {items:rows.slice(start, end).map(function (entry) { return {asset_id:entry.dataset.assetId}; }),
+          hasPrevious:start > 0, hasNext:end < rows.length};
+      },
+      extendThumbnailWindow: function (direction, id, limit) {
+        if (!live()) throw new Error("照片范围已变化");
+        var rows = Array.prototype.filter.call(container.children, function (entry) { return entry.dataset && entry.dataset.assetId; });
+        var at = rows.findIndex(function (entry) { return String(entry.dataset.assetId) === String(id); });
+        if (at < 0) throw new Error("缩略图位置不可用");
+        var start = direction < 0 ? Math.max(0, at - limit) : at + 1, end = direction < 0 ? at : Math.min(rows.length, at + 1 + limit);
+        return {items:rows.slice(start, end).map(function (entry) { return {asset_id:entry.dataset.assetId}; }), hasMore:direction < 0 ? start > 0 : end < rows.length};
+      },
+      select: function (id) { var target = Array.prototype.find.call(container.children, function (entry) { return entry.dataset && String(entry.dataset.assetId) === String(id); }); choose(target); },
       changed: function (id, viewer) {
         if (activeDialog !== viewer.dialog) { activeDialog = viewer.dialog; epoch += 1; busy = false; }
         handle = viewer;
@@ -4176,6 +4221,7 @@
 
   function showView(name) {
     var previousView = state.currentView;
+    if (name !== "browse" && name !== "detail" && state.browse.timelineMount) state.browse.timelineMount.suspend();
     if (previousView === "browse" && name !== "browse" && state.browse.listWindow) {
       state.browse.listWindow.dispose(); state.browse.listWindow = null;
       state.browse.listViewerTile = null; state.browse.requestVersion += 1;
@@ -4189,6 +4235,7 @@
       pruneSourceDetailConsumers(++state.sourceDetailGeneration);
     }
     if (previousView === "photoCollection" && name !== "photoCollection") {
+      if (state.photoCollections.timelineMount) state.photoCollections.timelineMount.suspend();
       state.photoCollections.requestVersion += 1;
       if (state.photoCollections.windowMount) state.photoCollections.windowMount.dispose();
       state.photoCollections.windowMount = null; state.photoCollections.windowViewerTile = null;
@@ -5708,7 +5755,7 @@
   function collectionWindowNavigation(owner, initialTile, valid, setProtected) {
     var protect = setProtected || function (node) { state.photoCollections.windowViewerTile = node; };
     var tile = initialTile, pending = null, handle = null, busy = false, epoch = 0, invalid = false;
-    function live() { return !invalid && valid() && tile && tile.isConnected !== false; }
+    function live() { return !invalid && valid() && (!owner.isValid || owner.isValid()) && tile && tile.isConnected !== false; }
     function update() {
       if (!handle) return;
       var enabled = live() && handle.dialog.open && !busy;
@@ -5728,8 +5775,11 @@
     return {
       previous:function () { return move(-1); }, next:function () { return move(1); },
       getWindow:function () { return live() ? owner.nearby(tile).map(function (node) { return {asset_id:node.dataset.assetId}; }) : []; },
+      getThumbnailWindow:async function (id, signal) { if (!live()) throw new Error("照片范围已变化"); var result = await owner.getThumbnailWindow(id, signal); if (!live()) throw new Error("照片范围已变化"); return result; },
+      extendThumbnailWindow:async function (direction, id, limit, signal) { if (!live()) throw new Error("照片范围已变化"); var result = await owner.extendThumbnailWindow(direction, id, limit, signal); if (!live()) throw new Error("照片范围已变化"); return result; },
+      setThumbnailEdges:function (first, last) { owner.setThumbnailEdges(first, last); },
       select:function (id) { if (!handle || !handle.dialog.open || busy || !live()) return;
-        var target = owner.nearby(tile).find(function (node) { return String(node.dataset.assetId) === String(id); });
+        var target = owner.viewerFocusTarget(id);
         if (target) { pending = target; protect(target); handle.setAsset(target.dataset.assetId); } },
       changed:function (id, viewer) { handle = viewer;
         if (pending && String(pending.dataset.assetId) === String(id)) { tile = pending; pending = null; }
@@ -5835,7 +5885,9 @@
     els.photoCollectionTimeline.hidden = !timeline;
     els.photoCollectionShowList.setAttribute("aria-pressed", String(!timeline));
     els.photoCollectionShowTimeline.setAttribute("aria-pressed", String(timeline));
+    if (!timeline && state.photoCollections.timelineMount) state.photoCollections.timelineMount.suspend();
     if (!timeline || !state.photoCollections.collection) return;
+    if (state.photoCollections.timelineMount) state.photoCollections.timelineMount.resume();
     var collection = state.photoCollections.collection;
     var scope = {kind:"photo_collection", photo_collection_id:Number(collection.collection_id),
       photo_collection_instance:collection.instance_token, photo_collection_revision:Number(collection.revision)};

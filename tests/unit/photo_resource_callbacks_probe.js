@@ -1,0 +1,10 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const seen=[],frames=[{},{}],page={querySelectorAll:()=>frames};
+const state={observer:{unobserve:f=>seen.push(['observer',f])},thumbnailUrls:{release:f=>seen.push(['url',f])}};
+const ctx={state,Array};vm.createContext(ctx);
+const search=fs.readFileSync('src/photo_search/web/search.js','utf8');
+vm.runInContext(search.slice(search.indexOf('  function releaseWindowThumbnails('),search.indexOf('  function mountRankWindow(')),ctx);
+ctx.releaseWindowThumbnails(page);assert.equal(seen.length,4);assert.equal((search.match(/onRelease:releaseWindowThumbnails/g)||[]).length,2);
+seen.length=0;const app=fs.readFileSync('src/photo_search/web/app.js','utf8'),start=app.indexOf('  function loadFavorites('),end=app.indexOf('  function continuationRefused(',start),part=app.slice(start,end);
+const match=part.match(/onRelease:function \(page\) \{[\s\S]*?\}\); \},/);assert(match);
+vm.runInContext('globalThis.release=({'+match[0]+'}).onRelease',ctx);ctx.release(page);assert.equal(seen.length,4);

@@ -207,12 +207,12 @@ let source=fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");
 source=source.replace('  if (document.readyState === "loading")','  globalThis.ui={state,personWindowNavigation}; preview=async id=>{globalThis.selected.push(id)};\n  if (document.readyState === "loading")');
 const context={window,document,selected:[]};vm.createContext(context);vm.runInContext(source,context);
 (async()=>{let release;const tiles=[1,2,3].map(id=>({dataset:{assetId:String(id)}}));
- const makeOwner=()=>({canNeighbor:()=>true,nearby:()=>tiles,neighbor:()=>new Promise(resolve=>{release=resolve;}),snapshot:()=>({blocked:false}),schedule(){},viewerFocusTarget:id=>tiles.find(t=>t.dataset.assetId===String(id))});
+ const makeOwner=()=>({canNeighbor:()=>true,nearby:()=>tiles,neighbor:()=>new Promise(resolve=>{release=resolve;}),snapshot:()=>({blocked:false}),schedule(){},setThumbnailEdges(a,b){this.cleared=a===null&&b===null;},viewerFocusTarget:id=>tiles.find(t=>t.dataset.assetId===String(id))});
  let owner=makeOwner(),ui=context.ui;Object.assign(ui.state,{person:{person_id:7},albumViewSeq:4,coverMode:true,searching:false,photoWindow:owner});
  const nav=ui.personWindowNavigation(owner,tiles[1],2);let enabled;const handle={dialog:{open:true},setPosition(){},setNavigationEnabled(a,b){enabled=[a,b]},setNote(){}};nav.bind(handle);
  let next=nav.next();release(tiles[2]);await next;assert.deepEqual(context.selected,[3]);assert.equal(nav.current().asset_id,"3");assert.deepEqual(enabled,[true,true]);
  let late=nav.previous();ui.state.albumViewSeq++;release(tiles[1]);await late;assert.deepEqual(context.selected,[3],"old album cannot navigate after a scope change");
- ui.state.albumViewSeq--;const nextOwner=makeOwner();ui.state.photoWindow=nextOwner;nav.rebind(nextOwner,tiles[2]);assert(nav.valid());
+ ui.state.albumViewSeq--;const nextOwner=makeOwner();ui.state.photoWindow=nextOwner;nav.rebind(nextOwner,tiles[2]);assert(nav.valid());assert(owner.cleared,"rebind releases the old window's thumbnail pins");
  nav.dispose();assert(nav.reopen(handle,3));assert(nav.valid(),"history reopen binds the current window");
 })().catch(e=>{console.error(e);process.exitCode=1;});
 '''

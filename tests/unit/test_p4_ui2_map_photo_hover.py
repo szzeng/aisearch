@@ -61,4 +61,4 @@ def test_map_hover_marker_and_photo_actions_keep_local_styles():
     assert 'button.textContent = "查看照片"' not in js
     assert "window.PhotoFavorites.button(a.asset_id, { focusablePending: true })" in js
     assert "map.css?v=p4-map-bounded-window-a-2" in html
-    assert "map.js?v=p4-terra-review-fix-a-3" in html
+    assert "map.js?v=p4-thumbnail-axis-a-1" in html

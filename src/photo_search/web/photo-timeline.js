@@ -73,7 +73,7 @@
     var restore = options.restoreView || {};
     var restoreBucket = ["all", "capture", "unknown", "pending"].indexOf(restore.bucket) >= 0 ? restore.bucket : "all";
     var state = {
-      generation: 0, periodsGeneration: 0, disposed: false, busy: false, failed: false,
+      generation: 0, periodsGeneration: 0, disposed: false, suspended: false, periodsPending: false, initialPending: false, busy: false, failed: false,
       stalePaused: false, staleAnchor: null, lastOpenParams: null, assetsRevision: null, periodsRevision: null,
       revisionMismatch: false,
       expectedRestoreRevision: restore.catalogFilterRevision === null || restore.catalogFilterRevision === undefined
@@ -89,7 +89,7 @@
       scope: options.scope || { kind: "all" },
       scopeViews: {},
       seekYear: null, seekMonth: null,
-      observer: null, request: null, pagingPromise: null, localRecovery: null, returnEpoch: 0, returnPosition: null, protectedId: null, viewerRestore: false, restoredAssetId: options.returnAssetId || restore.assetId || null, lastGroupToken: null,
+      observer: null, request: null, periodsController: null, pagingPromise: null, localRecovery: null, returnEpoch: 0, returnPosition: null, protectedId: null, viewerRestore: false, restoredAssetId: options.returnAssetId || restore.assetId || null, lastGroupToken: null,
     };
     host.classList.add("photo-timeline");
     var controls = element("div", "photo-timeline__controls");
@@ -241,6 +241,11 @@
     }
 
     function loadPeriods(selectedYear) {
+      if (state.disposed || state.suspended) { state.periodsPending = true; return Promise.resolve(); }
+      state.periodsPending = true;
+      if (state.periodsController) state.periodsController.abort();
+      var controller = typeof AbortController === "function" ? new AbortController() : null;
+      state.periodsController = controller;
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis });
       ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
@@ -250,8 +255,9 @@
       state.periodsRevision = null;
       summaryRetry.hidden = true;
       summaryStatus.textContent = "正在读取日期摘要…";
-      return apiFetch(API + "/timeline/periods?" + params.toString()).then(function (body) {
+      return apiFetch(API + "/timeline/periods?" + params.toString(), controller && controller.signal).then(function (body) {
         if (state.disposed || generation !== state.periodsGeneration) return;
+        state.periodsPending = false;
         state.periodsRevision = responseRevision(body);
         var sameRevision = updateRevisionStatus();
         if (!selectedYear) {
@@ -277,9 +283,20 @@
         if (typeof adapter.onPeriods === "function") adapter.onPeriods(body, state.scope);
       }).catch(function (error) {
         if (!state.disposed && generation === state.periodsGeneration) {
+          state.periodsPending = false;
           summaryRetry.hidden = false;
           summaryStatus.textContent = "日期摘要暂不可用：" + error.message;
         }
+      }).finally(function () {
+        if (state.periodsController === controller) state.periodsController = null;
+      });
+    }
+
+    function loadPeriodsWithYear() {
+      var request = loadPeriods(null), periodsGeneration = state.periodsGeneration;
+      return request.then(function () {
+        if (state.disposed || state.suspended || periodsGeneration !== state.periodsGeneration || state.year === null) return null;
+        return loadPeriods(state.year);
       });
     }
 
@@ -476,7 +493,7 @@
     }
 
     function fetchNext(automatic) {
-      if (state.disposed || state.busy || !state.hasMore || (automatic === true && !continuationAllowed)) return Promise.resolve(null);
+      if (state.disposed || state.suspended || state.busy || !state.hasMore || (automatic === true && !continuationAllowed)) return Promise.resolve(null);
       if (automatic === true && state.localRecovery && state.localRecovery.promise) {
         var deferredGeneration = state.generation;
         return state.localRecovery.promise.then(function () {
@@ -524,6 +541,7 @@
     }
 
     function reset(keepAnchor, openingParams, viewerRestore) {
+      if (state.disposed || state.suspended) return Promise.resolve(null);
       if (state.localRecovery && state.localRecovery.controller) state.localRecovery.controller.abort();
       state.localRecovery = null; state.returnEpoch += 1; state.returnPosition = null; state.protectedId = null;
       state.viewerRestore = viewerRestore === true;
@@ -544,6 +562,7 @@
       if (oldAnchor) params.set("anchor", oldAnchor);
       else params.delete("anchor");
       state.lastOpenParams = params.toString();
+      state.initialPending = true;
       var generation = state.generation;
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       state.request.controller = controller;
@@ -551,6 +570,8 @@
       if (typeof adapter.onRequest === "function") adapter.onRequest(Object.fromEntries(params.entries()));
       var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) : apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
       return Promise.resolve(request).then(function (body) {
+        if (state.disposed || state.suspended || generation !== state.generation) return null;
+        state.initialPending = false;
         if (state.expectedRestoreRevision !== null &&
             String(responseRevision(body)) !== state.expectedRestoreRevision) {
           // A cross-mount snapshot is only a hint. If its catalog revision is
@@ -601,6 +622,7 @@
       loadPeriods(state.year);
     }
 
+    var resizeFrame = null;
     function preserveVisibleAssetOnResize() {
       var cards = Array.prototype.slice.call(host.querySelectorAll(".photo-timeline__card"));
       var reference = cards.map(function (card) { return { card: card, rect: card.getBoundingClientRect() }; })
@@ -609,7 +631,11 @@
       if (!reference) return;
       var id = reference.card.dataset.assetId;
       var oldTop = reference.rect.top;
-      window.requestAnimationFrame(function () {
+      if (resizeFrame !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(resizeFrame);
+      var resizeGeneration = state.generation;
+      resizeFrame = window.requestAnimationFrame(function () {
+        resizeFrame = null;
+        if (state.disposed || state.suspended || resizeGeneration !== state.generation) return;
         var current = host.querySelector('.photo-timeline__card[data-asset-id="' + CSS.escape(id) + '"]');
         if (!current || state.disposed) return;
         var delta = current.getBoundingClientRect().top - oldTop;
@@ -644,25 +670,23 @@
       if (!state.revisionMismatch) return loadPeriods(state.year);
       var anchor = visibleAnchor();
       var page = reset(anchor && anchor.anchor);
-      var periods = loadPeriods(null).then(function () {
-        return state.year === null ? null : loadPeriods(state.year);
-      });
+      var periods = loadPeriodsWithYear();
       return Promise.all([periods, page]).then(function (results) { return results[1]; });
     });
     retry.addEventListener("click", function () {
       if (state.stalePaused) {
-        var periods = loadPeriods(null).then(function () {
-          return state.year === null ? null : loadPeriods(state.year);
-        });
         var page = reset(state.staleAnchor, state.lastOpenParams);
+        var periods = loadPeriodsWithYear();
         return Promise.all([periods, page]).then(function (results) { return results[1]; });
       }
       return fetchNext();
     });
     next.addEventListener("click", fetchNext);
     sentinel.addEventListener("click", function () { if (state.hasMore && !state.busy) fetchNext(); });
-    if (typeof IntersectionObserver === "function") {
+    function connectObserver() {
+      if (state.observer || typeof IntersectionObserver !== "function") return;
       state.observer = new IntersectionObserver(function (entries) {
+        if (state.suspended || state.disposed) return;
         sentinelVisible = entries.some(function (entry) { return entry.isIntersecting; });
         if (sentinelVisible) fetchNext(true);
       }, { root: options.scrollRoot || null, rootMargin: "900px 0px" });
@@ -743,10 +767,10 @@
       return top <= view.top && bottom >= view.bottom ? Math.min(middle - top, bottom - middle) : null;
     }
     function scheduleCheck() {
-      if (state.disposed || scrollFrame !== null) return;
+      if (state.disposed || state.suspended || scrollFrame !== null) return;
       scrollFrame = window.requestAnimationFrame(function () {
         scrollFrame = null;
-        if (state.disposed || state.busy || state.localRecovery || viewerRecovery || state.stalePaused || state.protectedId || !continuationAllowed) return;
+        if (state.disposed || state.suspended || state.busy || state.localRecovery || viewerRecovery || state.stalePaused || state.protectedId || !continuationAllowed) return;
         var part = candidate(), distance = part && part.coarse ? coarseViewportDistance(part) : null;
         if (distance !== null && burstStartDistance === null) burstStartDistance = distance;
         if (part && part.coarse && (attempted.size >= ACTIVE_PAGES || coarseAttempts >= ACTIVE_PAGES)) {
@@ -887,14 +911,26 @@
       maybeFetchVisibleSentinel();
     }
     function onResize() { onUserInput(); preserveVisibleAssetOnResize(); scheduleCheck(); }
-    ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (name) { window.addEventListener(name, onUserInput, {passive:true}); });
-    window.addEventListener("resize", onResize, { passive: true });
-    scrollRoot.addEventListener("scroll", onScroll, { passive: true });
+    function attachListeners() {
+      ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (name) { window.addEventListener(name, onUserInput, {passive:true}); });
+      window.addEventListener("resize", onResize, { passive: true });
+      scrollRoot.addEventListener("scroll", onScroll, { passive: true });
+      connectObserver();
+    }
+    function detachListeners() {
+      ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (name) { window.removeEventListener(name, onUserInput); });
+      window.removeEventListener("resize", onResize);
+      scrollRoot.removeEventListener("scroll", onScroll);
+      if (state.observer) state.observer.disconnect();
+      state.observer = null; sentinelVisible = false;
+      if (scrollFrame !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(scrollFrame);
+      scrollFrame = null;
+      if (resizeFrame !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(resizeFrame);
+      resizeFrame = null;
+    }
+    attachListeners();
     reset(options.returnAnchor || restore.anchor || null);
-    loadPeriods(null).then(function () {
-      if (state.year !== null) return loadPeriods(state.year);
-      return null;
-    });
+    loadPeriodsWithYear();
 
     var viewerRecovery = null;
     function viewerFocusTarget(assetId) {
@@ -928,6 +964,7 @@
       var originalBinding = binding(), saved = null;
       var entries = [opened], index = 0, previousMore = true, nextMore = true;
       var handle = null, busy = false, alive = true, controller = null, invalid = false, lifecycle = 0;
+      var thumbnailRows = [];
       function validScope() { return alive && !invalid && !state.disposed && generation === state.generation &&
         String(state.assetsRevision) === String(revision); }
       function valid() { return validScope() && handle && handle.dialog.open; }
@@ -991,10 +1028,69 @@
         }
         if (moveLifecycle === lifecycle && valid()) setIndex(index + step);
       }
+      async function thumbnailPage(step, anchor, limit, signal) {
+        function staleThumbnailScope() { var error = new Error("照片范围已变化"); error.status = 409; return error; }
+        if (!valid() || !anchor || binding() !== originalBinding) throw staleThumbnailScope();
+        var requestLifecycle = lifecycle, params = scopeParams();
+        params.delete("seek_year"); params.delete("seek_month"); params.set("limit", String(limit));
+        params.set(step < 0 ? "before_cursor" : "cursor", anchor);
+        var data;
+        try {
+          data = adapter.fetchPage ? await adapter.fetchPage(Object.fromEntries(params.entries()), signal) :
+            await apiFetch(API + "/timeline/assets?" + params.toString(), signal);
+        } catch (error) {
+          if (!signal.aborted && (invalid || (requestLifecycle === lifecycle && (!valid() || binding() !== originalBinding)))) throw staleThumbnailScope();
+          if (!signal.aborted && requestLifecycle === lifecycle && valid() && error &&
+              (error.status === 409 || error.status === 404 || error.status === 422)) {
+            invalid = true; handle.setNote("照片范围或日期已变化，请关闭并重新定位时间轴。"); update();
+          }
+          throw error;
+        }
+        if (!signal.aborted && (invalid || (requestLifecycle === lifecycle && (!valid() || binding() !== originalBinding)))) throw staleThumbnailScope();
+        if (signal.aborted || requestLifecycle !== lifecycle) throw new Error("照片范围已变化");
+        if (binding() !== originalBinding || String(responseRevision(data)) !== String(revision)) {
+          invalid = true; handle.setNote("照片范围或日期已变化，请关闭并重新定位时间轴。"); update();
+          throw staleThumbnailScope();
+        }
+        return {items:data.assets || [], hasMore:Boolean(step < 0 ? data.previous_cursor : data.next_cursor)};
+      }
+      async function thumbnailWindow(id, signal) {
+        var anchor = entries.concat(thumbnailRows).find(function (item) { return String(item.asset_id) === String(id); });
+        if (!anchor || !anchor.anchor) throw new Error("缩略图位置不可用");
+        var before = await thumbnailPage(-1, anchor.anchor, 10, signal);
+        var after = await thumbnailPage(1, anchor.anchor, 10, signal);
+        if (before.items.length < 10 && after.hasMore && after.items.length) {
+          var extraAfter = await thumbnailPage(1, after.items[after.items.length - 1].anchor, 10 - before.items.length, signal);
+          after.items = after.items.concat(extraAfter.items); after.hasMore = extraAfter.hasMore;
+        } else if (after.items.length < 10 && before.hasMore && before.items.length) {
+          var extraBefore = await thumbnailPage(-1, before.items[0].anchor, 10 - after.items.length, signal);
+          before.items = extraBefore.items.concat(before.items); before.hasMore = extraBefore.hasMore;
+        }
+        thumbnailRows = before.items.concat([anchor], after.items);
+        return {items:thumbnailRows.slice(), hasPrevious:before.hasMore, hasNext:after.hasMore};
+      }
+      async function extendThumbnails(step, id, limit, signal) {
+        var anchor = thumbnailRows.find(function (item) { return String(item.asset_id) === String(id); });
+        if (!anchor) throw new Error("缩略图位置已失效");
+        var page = await thumbnailPage(step, anchor.anchor, Math.min(10, limit), signal);
+        thumbnailRows = step < 0 ? page.items.concat(thumbnailRows).slice(0, 31) : thumbnailRows.concat(page.items).slice(-31);
+        return page;
+      }
       return {
         previous: function () { return move(-1); }, next: function () { return move(1); },
         getWindow: function () { return valid() ? entries.slice(Math.max(0, index - 10), index + 11) : []; },
-        select: function (id) { if (!valid()) return; setIndex(entries.findIndex(function (entry) { return String(entry.asset_id) === String(id); })); },
+        getThumbnailWindow: thumbnailWindow, extendThumbnailWindow: extendThumbnails,
+        select: function (id) {
+          if (!valid() || (canMove && !canMove())) return;
+          var target = entries.findIndex(function (entry) { return String(entry.asset_id) === String(id); });
+          if (target >= 0) { setIndex(target); return; }
+          var item = thumbnailRows.find(function (row) { return String(row.asset_id) === String(id); });
+          if (!item) return;
+          lifecycle += 1; if (controller) controller.abort(); controller = null; busy = false;
+          entries = [item]; index = 0; previousMore = nextMore = true; distanceFromOpen = 1;
+          capturePosition(item); var handled = onChange && onChange(item);
+          if (!handled) handle.setAsset(item.asset_id); update(); prefetch();
+        },
         bind: function (viewer) { handle = viewer; update();
           // Fill each side serially, never issuing more than one page request.
           var bindLifecycle = lifecycle;
@@ -1002,7 +1098,7 @@
         refresh: update,
         dispose: function () { if (entries[index]) saved = entries[index];
           if (!validScope() || (saved && String(saved.asset_id) === sessionOpenedId)) state.returnPosition = null;
-          state.protectedId = null; lifecycle += 1; alive = false; if (controller) controller.abort(); entries = []; handle = null; },
+          state.protectedId = null; lifecycle += 1; alive = false; if (controller) controller.abort(); entries = []; thumbnailRows = []; handle = null; },
         reopen: function (viewer, id) {
           lifecycle += 1; var reopenLifecycle = lifecycle, recovery = viewerRecovery;
           var recoveryGeneration = recovery && recovery.generation;
@@ -1036,11 +1132,8 @@
       refresh: function () {
         // A membership write changes both photos and their date counts.
         // Keep the chosen filters while replacing both revision snapshots.
-        var page = reset(), generation = state.generation;
-        var periods = loadPeriods(null).then(function () {
-          return state.disposed || generation !== state.generation || state.year === null
-            ? null : loadPeriods(state.year);
-        });
+        var page = reset();
+        var periods = loadPeriodsWithYear();
         return Promise.all([periods, page]).then(function (results) { return results[1]; });
       },
       setScope: function (scope, anchor, assetId) {
@@ -1059,14 +1152,13 @@
         state.restoredAssetId = assetId || (sameBasis && saved.assetId ? saved.assetId : null);
         updateBucketButtons();
         var page = reset(anchor || (sameBasis ? saved.anchor : null));
-        var periods = loadPeriods(null).then(function () {
-          return state.year === null ? null : loadPeriods(state.year);
-        });
+        var periods = loadPeriodsWithYear();
         return Promise.all([periods, page]).then(function (results) { return results[1]; });
       },
       setReturnAnchor: function (assetId, anchor) { state.viewerRestore = false; state.restoredAssetId = assetId || null; return reset(anchor); },
       viewerFocusTarget: viewerFocusTarget,
       restoreViewerAsset: function restoreViewerAsset(assetId, anchor, automatic) {
+        if (state.disposed || state.suspended) return Promise.resolve(null);
         var id = String(assetId || "");
         if (!/^\d+$/.test(id)) return Promise.resolve(null);
         var previousRecovery = viewerRecovery;
@@ -1229,20 +1321,37 @@
         recovery.promise.finally(function () { if (viewerRecovery === recovery) viewerRecovery = null; });
         return recovery.promise;
       },
-      dispose: function () {
-        state.disposed = true; state.generation += 1;
+      suspend: function () {
+        if (state.disposed || state.suspended) return;
+        state.suspended = true; state.generation += 1; state.periodsGeneration += 1; state.returnEpoch += 1;
+        if (state.returnPosition) state.returnPosition.generation = state.generation;
+        if (state.periodsController) state.periodsController.abort();
+        state.periodsController = null;
         if (state.localRecovery && state.localRecovery.controller) state.localRecovery.controller.abort();
         if (state.request && state.request.controller) state.request.controller.abort();
-        if (state.observer) state.observer.disconnect();
-        cancelCoarseContinuation();
-        ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (name) { window.removeEventListener(name, onUserInput); });
-        window.removeEventListener("resize", onResize);
-        scrollRoot.removeEventListener("scroll", onScroll);
-        if (scrollFrame !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(scrollFrame);
+        state.localRecovery = null; state.request = null; state.pagingPromise = null; state.busy = false; next.disabled = false;
+        viewerRecovery = null; cancelCoarseContinuation(); detachListeners();
+      },
+      resume: function () {
+        if (state.disposed || !state.suspended) return;
+        state.suspended = false; continuationAllowed = true; attempted.clear(); coarseAttempts = 0;
+        lastScroll = scrollPosition(); attachListeners();
+        if (state.initialPending) reset(new URLSearchParams(state.lastOpenParams).get("anchor"), state.lastOpenParams);
+        if (state.periodsPending) loadPeriodsWithYear();
+        scheduleCheck(); maybeFetchVisibleSentinel();
+      },
+      dispose: function () {
+        if (state.disposed) return;
+        state.disposed = true; state.periodsGeneration += 1; state.generation += 1;
+        if (state.periodsController) state.periodsController.abort();
+        state.periodsController = null;
+        if (state.localRecovery && state.localRecovery.controller) state.localRecovery.controller.abort();
+        if (state.request && state.request.controller) state.request.controller.abort();
+        cancelCoarseContinuation(); detachListeners();
         state.pages.forEach(releasePage); state.pages = []; state.active = [];
         host.replaceChildren(); host.classList.remove("photo-timeline");
       },
-      snapshot: function () { var visible = visibleAnchor(); return { generation: state.generation, inFlight: state.busy ? 1 : 0,
+      snapshot: function () { var visible = visibleAnchor(); return { generation: state.generation, suspended: state.suspended, inFlight: state.busy ? 1 : 0,
         timeBasis: state.basis, groupBy: state.group, bucket: state.bucket, year: state.year, month: state.month,
         catalogFilterRevision: state.assetsRevision,
         scope: Object.assign({}, state.scope),

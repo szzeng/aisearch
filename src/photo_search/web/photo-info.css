@@ -94,7 +94,7 @@
 }
 
 .photo-viewer-figure:has(.photo-viewer-strip) { grid-template-rows: minmax(0, 1fr) auto auto auto; }
-.photo-viewer-strip { display: flex; gap: .35rem; overflow-x: auto; overflow-y: hidden; overscroll-behavior: contain; padding: .3rem .5rem; min-width: 0; height: 78px; box-sizing: border-box; }
+.photo-viewer-strip { display: flex; gap: .35rem; overflow-x: auto; overflow-y: hidden; overscroll-behavior: contain; overflow-anchor: none; padding: .3rem .5rem; min-width: 0; width: 100%; max-width: 1100px; height: 78px; box-sizing: border-box; }
 .photo-viewer-strip[hidden] { display: none; }
 .photo-viewer-thumb { flex: 0 0 56px; height: 56px; padding: 0; overflow: hidden; border: 2px solid transparent; border-radius: .3rem; background: var(--bg); }
 .photo-viewer-thumb[aria-current="true"] { border-color: var(--accent, #247967); box-shadow: 0 0 0 1px var(--accent, #247967); }
