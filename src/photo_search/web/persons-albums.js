@@ -2052,8 +2052,8 @@
   }
   function buildPersonPhotoCard(item, windowed) {
       const id = photoId(item);
-      const card = button("", event => preview(id, event.currentTarget, null, windowed ? item : null), "pa-photo-card");
-      card.dataset.assetId = String(id);
+      const card = button("", event => preview(id, event.currentTarget, null, windowed ? item : null, item.media_type), "pa-photo-card");
+      card.dataset.assetId = String(id); card.dataset.mediaType = item.media_type || "";
       card.setAttribute("aria-label", "查看照片 " + id);
       card.append(picture(photoURL(id, "thumbnail"), "照片 " + id, "pa-photo", !windowed && state.photoIds.length < 3));
       if (item.media_type === "video") card.append(node("span", "▶ 视频", "video-badge"));
@@ -2234,7 +2234,7 @@
       try {
         const target = await owner.neighbor(tile, step);
         if (!valid() || oldEpoch !== epoch || tile !== oldTile || !dialog.open || handle.dialog !== dialog) return;
-        if (target) { tile = target; state.photoWindowViewerTile = target; await preview(Number(target.dataset.assetId)); }
+        if (target) { tile = target; state.photoWindowViewerTile = target; await preview(Number(target.dataset.assetId), null, null, null, target.dataset.mediaType); }
         else if (owner.snapshot().blocked) handle.setNote("照片加载失败，请关闭后重试。");
       } finally { if (oldEpoch === epoch) { busy = false; refresh(); } }
     }
@@ -2455,7 +2455,7 @@
       await refreshPeopleViews();
     }
   }
-  function createPreviewUI(assetId, returnFocus) {
+  function createPreviewUI(assetId, returnFocus, mediaType) {
     const albumViewSeq = state.albumViewSeq;
     const viewerTimelineOwner = state.previewTimelineOwner;
     const viewerTimelineNavigation = state.previewTimelineNavigation;
@@ -2492,7 +2492,7 @@
     state.previewUI = { note, faces, faceDetail, review };
     const viewerUI = state.previewUI;
     state.previewHandle = window.AIPhotoInfo.open(assetId, {
-      title: "人物照片", alt: "人物相册照片", extension: extension, returnFocus: id => {
+      mediaType: mediaType, title: "人物照片", alt: "人物相册照片", extension: extension, returnFocus: id => {
         const owner = viewerTimelineNavigation && viewerTimelineNavigation.owner ? viewerTimelineNavigation.owner() : viewerTimelineOwner;
         return owner && owner.viewerFocusTarget ? owner.viewerFocusTarget(id) : returnFocus;
       }, people: false,
@@ -2621,7 +2621,7 @@
           : faces.length ? "请使用照片信息栏中的“管理人脸”整理单张人脸。" + (page.has_more ? "此处仅展示前 200 张脸。" : "")
             : "没有可整理的人脸；尚未分析、没有检测到或识别更新待确认时会出现这种情况。";
   }
-  async function preview(id, returnFocus, focusFace, timelineItem) {
+  async function preview(id, returnFocus, focusFace, timelineItem, mediaType) {
     const seq = ++state.previewSeq;
     state.previewAssetId = id; state.previewListSeq = state.photoListSeq; state.previewFocusFace = focusFace || null;
     if (!state.previewHandle && timelineItem && state.photoWindow && (state.coverMode || state.searching)) {
@@ -2629,13 +2629,13 @@
       state.previewTimelineNavigation = personWindowNavigation(state.photoWindow, returnFocus, id);
     } else if (!state.previewHandle && timelineItem && state.timeline && state.timeline.viewerNavigation) {
       state.previewTimelineOwner = state.timeline;
-      state.previewTimelineNavigation = state.timeline.viewerNavigation(timelineItem, item => { preview(Number(item.asset_id)); return true; },
+      state.previewTimelineNavigation = state.timeline.viewerNavigation(timelineItem, item => { preview(Number(item.asset_id), null, null, null, item.media_type); return true; },
         () => !state.writing && !state.pendingWrite);
     }
     if (!state.previewHandle) {
-      createPreviewUI(id, returnFocus);
+      createPreviewUI(id, returnFocus, mediaType || (timelineItem && timelineItem.media_type));
       if (state.previewTimelineNavigation) state.previewTimelineNavigation.bind(state.previewHandle);
-    } else state.previewHandle.setAsset(id);
+    } else state.previewHandle.setAsset(id, {mediaType: mediaType || (timelineItem && timelineItem.media_type)});
     previewNode("faces").replaceChildren();
     previewNode("review").hidden = true;
     previewNode("note").textContent = "正在读取这张照片的人脸……";

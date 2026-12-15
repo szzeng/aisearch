@@ -988,7 +988,7 @@
         index = target; trim();
         capturePosition(entries[index]);
         var handled = onChange && onChange(entries[index]);
-        if (!handled) handle.setAsset(entries[index].asset_id); update();
+        if (!handled) handle.setAsset(entries[index].asset_id, {mediaType: entries[index].media_type}); update();
         prefetch();
       }
       function prefetch() {
@@ -1089,7 +1089,7 @@
           lifecycle += 1; if (controller) controller.abort(); controller = null; busy = false;
           entries = [item]; index = 0; previousMore = nextMore = true; distanceFromOpen = 1;
           capturePosition(item); var handled = onChange && onChange(item);
-          if (!handled) handle.setAsset(item.asset_id); update(); prefetch();
+          if (!handled) handle.setAsset(item.asset_id, {mediaType: item.media_type}); update(); prefetch();
         },
         bind: function (viewer) { handle = viewer; update();
           // Fill each side serially, never issuing more than one page request.

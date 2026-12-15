@@ -3400,12 +3400,12 @@
 
   function buildTile(asset) {
     var tile = element("li", "card-tile");
-    tile.dataset.assetId = String(asset.asset_id);
+    tile.dataset.assetId = String(asset.asset_id); tile.dataset.mediaType = asset.media_type || "";
     var frame = element("button", "thumb-frame");
     frame.type = "button";
     frame.setAttribute("aria-label", state.browse.mode === "random" ? "查看照片" : "查看照片 " + asset.asset_id);
-    frame.addEventListener("click", function () { showDetail(asset.asset_id); });
-    frame.dataset.assetId = String(asset.asset_id);
+    frame.addEventListener("click", function () { showDetail(asset.asset_id, asset); });
+    frame.dataset.assetId = String(asset.asset_id); frame.dataset.mediaType = asset.media_type || "";
     frame.dataset.relativeLabel = relativeLabel(asset);
     if (asset.availability === "missing") {
       frame.dataset.originalMissing = "true";
@@ -3581,7 +3581,7 @@
     function select(id) {
       if (!handle || !handle.dialog.open || invalid || !isValid() || busy || index() < 0) return;
       var item = getItems().find(function (row) { return String(row.asset_id) === String(id); });
-      if (item) handle.setAsset(item.asset_id);
+      if (item) handle.setAsset(item.asset_id, {mediaType: item.media_type});
     }
     return {
       previous: function () { var rows = getItems(), at = index(); if (at > 0) select(rows[at - 1].asset_id); },
@@ -3657,7 +3657,7 @@
     }
     function choose(target) {
       if (!handle || !handle.dialog.open || !live() || busy || !target || target.parentElement !== container) return;
-      pending = target; handle.setAsset(target.dataset.assetId);
+      pending = target; handle.setAsset(target.dataset.assetId, {mediaType: target.dataset.mediaType});
     }
     return {
       previous: function () { choose(neighbor(tile, -1)); },
@@ -3750,6 +3750,7 @@
       state.browse.returnAssetId = String(item.asset_id);
     }) : null;
     state.detailViewer = window.AIPhotoInfo.open(assetId, {
+      mediaType: (timelineItem && timelineItem.media_type) || (returnTile && returnTile.dataset.mediaType),
       navigation: timelineNavigation || randomNavigation || favoritesNavigation || listNavigation || undefined,
       onAssetChange: function (id, viewer) { if (randomNavigation) randomNavigation.changed(id, viewer);
         if (favoritesNavigation) favoritesNavigation.changed(id, viewer); if (listNavigation) listNavigation.changed(id, viewer); },
@@ -4996,7 +4997,7 @@
     var memory = state.memories.preview;
     var navigation = memory && memory.assets ? loadedViewerNavigation(function () { return memory.assets; },
       function () { return state.memories.preview === memory && state.currentView === "memories"; }) : null;
-    window.AIPhotoInfo.open(String(asset.asset_id), {
+    window.AIPhotoInfo.open(String(asset.asset_id), {mediaType:asset.media_type,
       navigation: navigation || undefined,
       onAssetChange: function (id, viewer) { if (navigation) navigation.changed(id, viewer); },
       title: "回忆照片", alt: "照片 #" + asset.asset_id,
@@ -5270,7 +5271,7 @@
 
   function renderPhotoSmartTile(asset, excluded, pageKey) {
     var tile = element("div", "card-tile smart-collection-tile");
-    tile.dataset.assetId = String(asset.asset_id);
+    tile.dataset.assetId = String(asset.asset_id); tile.dataset.mediaType = asset.media_type || "";
     var open = element("button", "collection-asset-open");
     open.type = "button";
     open.setAttribute("aria-label", (excluded ? "查看已排除照片 #" : "查看照片 #") + asset.asset_id);
@@ -5312,7 +5313,7 @@
         }) : domViewerNavigation(tile, els.photoSmartAssets, valid,
           function () { return photoSmartPageAvailable(true); }, function () { return loadPhotoSmartAssets(true, false, true); });
         if (owner) state.photoSmart.windowViewerTile = tile;
-        window.AIPhotoInfo.open(String(asset.asset_id), {title:excluded ? "已排除照片" : "智能合集照片", alt:"照片 #" + asset.asset_id,
+        window.AIPhotoInfo.open(String(asset.asset_id), {mediaType:asset.media_type,title:excluded ? "已排除照片" : "智能合集照片", alt:"照片 #" + asset.asset_id,
           navigation:navigation, onAssetChange:function (id, viewer) { navigation.changed(id, viewer); },
           onClose:function () {
             if (!owner) return;
@@ -5768,7 +5769,7 @@
       try {
         var target = await owner.neighbor(tile, step);
         if (epoch !== currentEpoch || tile !== currentTile || handle.dialog !== currentDialog || !currentDialog.open || !live()) return;
-        if (target) { pending = target; protect(target); handle.setAsset(target.dataset.assetId); }
+        if (target) { pending = target; protect(target); handle.setAsset(target.dataset.assetId, {mediaType: target.dataset.mediaType}); }
         else if (owner.snapshot().blocked) handle.setNote("加载失败，请关闭后重试。");
       } finally { if (epoch === currentEpoch) { busy = false; update(); } }
     }
@@ -5780,7 +5781,7 @@
       setThumbnailEdges:function (first, last) { owner.setThumbnailEdges(first, last); },
       select:function (id) { if (!handle || !handle.dialog.open || busy || !live()) return;
         var target = owner.viewerFocusTarget(id);
-        if (target) { pending = target; protect(target); handle.setAsset(target.dataset.assetId); } },
+        if (target) { pending = target; protect(target); handle.setAsset(target.dataset.assetId, {mediaType: target.dataset.mediaType}); } },
       changed:function (id, viewer) { handle = viewer;
         if (pending && String(pending.dataset.assetId) === String(id)) { tile = pending; pending = null; }
         else if (!tile || String(tile.dataset.assetId) !== String(id)) invalid = true;
@@ -5790,7 +5791,7 @@
   }
 
   function renderPhotoCollectionTile(asset, cid, owner, bindingInstance, bindingRevision) {
-    var tile = element("div", "card-tile"); tile.dataset.assetId = String(asset.asset_id);
+    var tile = element("div", "card-tile"); tile.dataset.assetId = String(asset.asset_id); tile.dataset.mediaType = asset.media_type || "";
     var open = element("button", "collection-asset-open"); open.type = "button";
     var thumb = element("img", "thumbnail"); thumb.src = API + "/assets/" + encodeURIComponent(asset.asset_id) + "/thumbnail";
     thumb.alt = "照片 #" + asset.asset_id; thumb.loading = "lazy"; open.appendChild(thumb);
@@ -5804,7 +5805,7 @@
         current.instance_token === bindingInstance && Number(current.revision) === bindingRevision; };
       var navigation = collectionWindowNavigation(owner, tile, valid);
       state.photoCollections.windowViewerTile = tile;
-      window.AIPhotoInfo.open(String(asset.asset_id), {title:"查看照片", alt:"照片 #" + asset.asset_id,
+      window.AIPhotoInfo.open(String(asset.asset_id), {mediaType:asset.media_type,title:"查看照片", alt:"照片 #" + asset.asset_id,
         navigation:navigation, onAssetChange:function (id, viewer) { navigation.changed(id, viewer); },
         onClose:function () { var last = navigation.current(), stillValid = valid(); navigation.dispose();
           state.photoCollections.windowViewerTile = null;
@@ -5903,7 +5904,7 @@
             var owner = state.photoCollections.timelineMount;
             var navigation = owner && owner.viewerNavigation ? owner.viewerNavigation(item) : null;
             var viewer = window.AIPhotoInfo.open(String(item.asset_id), {
-              title:"查看合集照片", alt:"照片 #" + item.asset_id, navigation:navigation || undefined,
+              mediaType:item.media_type, title:"查看合集照片", alt:"照片 #" + item.asset_id, navigation:navigation || undefined,
               returnFocus:function (id) { return owner && owner.viewerFocusTarget ? owner.viewerFocusTarget(id) : null; },
               onClose:function () { var last = navigation && navigation.current(), valid = navigation && navigation.valid();
                 var moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(item.asset_id));

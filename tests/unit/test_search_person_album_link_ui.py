@@ -41,7 +41,7 @@ const context = {
   URLSearchParams, encodeURIComponent, isFinite,
   document:{readyState:"loading",cookie:"ps_csrf=synthetic",addEventListener() {},getElementById:get,
     createElement:tag => new Element(tag)},
-  window:{addEventListener(){},location},
+  window:{addEventListener(){},location,AIPhotoTime:{format:value=>value.replace("T"," ").replace(/\.\d+$/, "")}},
   fetch:async url => {
     calls.push(url);
     if (url === "/api/v1/assets/15/faces") return response({has_more:process.argv[1] === "no_assigned_people_more",faces:
@@ -112,7 +112,7 @@ def test_person_page_opens_requested_album_and_contextual_back(from_photo: bool)
     script = r"""
 const fs = require("fs"), vm = require("vm"), assert = require("assert/strict");
 class Element {
-  constructor(tag) { this.tag=tag; this.children=[]; this.events={}; this.hidden=false; this.value=""; this.classList={add(){}}; }
+  constructor(tag) { this.tag=tag; this.children=[]; this.events={}; this.dataset={}; this.hidden=false; this.value=""; this.classList={add(){}}; }
   set textContent(value) { this.text=String(value); this.children=[]; }
   get textContent() { return this.text || this.children.map(c => c.textContent).join(""); }
   append(...items) { this.children.push(...items); }
@@ -130,7 +130,7 @@ const response=body=>({ok:true,status:200,headers:{get:()=>"application/json"},j
 const context={
   URLSearchParams, URL, encodeURIComponent, crypto:{randomUUID:()=>"synthetic"}, setTimeout:()=>1, clearTimeout(){},
   document:{readyState:"loading",cookie:"ps_csrf=synthetic",addEventListener(){},getElementById:get,createElement:tag=>new Element(tag)},
-      window:{addEventListener(){},location,history:{length:2,back(){backCalls++;},replaceState(_state,_title,url){const parsed=new URL(url,"http://localhost"); location.href=parsed.href; location.search=parsed.search;}}},
+      window:{addEventListener(){},location,AIPhotoTime:{showCachedVersion(){return true;}},history:{length:2,back(){backCalls++;},replaceState(_state,_title,url){const parsed=new URL(url,"http://localhost"); location.href=parsed.href; location.search=parsed.search;}}},
   fetch:async url=>{
     calls.push(url);
     if(url==="/api/v1/persons/7") return response({person_id:7,canonical_person_id:7,name:"\u7238\u7238",revision:2,asset_count:3,face_count:4,avatar_face_id:avatar});

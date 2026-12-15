@@ -348,7 +348,7 @@
     var thisPreview = ++previewEpoch;
     if (window.AIPhotoInfo) {
       var owner = timeline, navigation = item && owner && owner.viewerNavigation ? owner.viewerNavigation(item) : null;
-      var viewer = window.AIPhotoInfo.open(assetId, { returnFocus: function (id) {
+      var viewer = window.AIPhotoInfo.open(assetId, { mediaType:item && item.media_type, returnFocus: function (id) {
         return navigation && owner && owner.viewerFocusTarget ? owner.viewerFocusTarget(id) : returnFocus;
       }, navigation: navigation || undefined,
         onOpenFullDetails: function (id) { window.AIPhotoInfo.navigateToDetails(id, "places"); },

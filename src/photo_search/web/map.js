@@ -1046,7 +1046,7 @@
           try {
             var nextTile = await owner.neighbor(tile, step);
             if (nextTile && owner === mapWindow && windowSerial === preview.serial && valid()) {
-              preview.message = ""; preview.handle.setAsset(nextTile.dataset.assetId);
+              preview.message = ""; preview.handle.setAsset(nextTile.dataset.assetId, {mediaType: nextTile.mapAsset && nextTile.mapAsset.media_type});
             }
           } finally { if (windowSerial === preview.serial) { preview.moving = false; updateNavigation(); } }
           return;
@@ -1073,7 +1073,7 @@
           }
           if (serial !== preview.serial || !valid()) return;
           var asset = gridAssets[target];
-          if (asset) { preview.message = ""; preview.handle.setAsset(asset.asset_id); }
+          if (asset) { preview.message = ""; preview.handle.setAsset(asset.asset_id, {mediaType:asset.media_type}); }
         } catch (error) {
           if (serial === preview.serial && valid()) {
             if (error && (error.status === 422 || ((scope.baiduRevision !== null || (scope.selection && Array.isArray(scope.selection.ids))) && error.status === 409))) { preview.invalid = true; preview.message = "照片列表已变化，请关闭后重新选择"; }
@@ -1083,7 +1083,7 @@
           if (serial === preview.serial) { preview.moving = false; updateNavigation(); }
         }
       }
-      var options = { title: "查看地图照片", alt: "地图照片", returnFocus: function () {
+      var options = { mediaType:(gridAssets.find(function (asset) { return String(asset.asset_id) === String(id); }) || {}).media_type, title: "查看地图照片", alt: "地图照片", returnFocus: function () {
           return preview.assetId !== String(id) ? (mapGridReturnTarget(preview.assetId, scope, false) || originalFocus) : originalFocus;
         },
         onOpenFullDetails: function (assetId) {
@@ -1117,7 +1117,7 @@
             if (preview.thumbnailOwner) preview.thumbnailOwner.setThumbnailEdges(first, last);
           },
           select: function (id) { var index = position(), target = gridAssets.findIndex(function (asset) { return String(asset.asset_id) === id; });
-            if (valid() && !preview.moving && mapWindow && mapWindow.viewerFocusTarget(id)) { preview.handle.setAsset(id); return; }
+            if (valid() && !preview.moving && mapWindow && mapWindow.viewerFocusTarget(id)) { preview.handle.setAsset(id, {mediaType: (mapWindow.viewerFocusTarget(id).mapAsset || {}).media_type}); return; }
             if (valid() && index >= 0 && target >= 0) return movePreview(target - index); } };
         options.onAssetChange = function (assetId, handle) {
           preview.handle = handle; preview.assetId = String(assetId); mapPreviewId = preview.assetId; preview.alive = true; updateNavigation();

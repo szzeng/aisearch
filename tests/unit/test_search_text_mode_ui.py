@@ -17,7 +17,7 @@ def test_search_layout_keeps_one_search_form_and_groups_common_filters() -> None
     model_link = html.index('id="current-search-model"')
     more_menu = html.index('class="search-more-options-menu"')
     app_meta = html.index('id="app-meta"')
-    assert header_tools < model_link < more_menu < app_meta
+    assert app_meta < header_tools < model_link < more_menu
     common = html.index('class="search-common-controls"')
     advanced = html.index('class="advanced-search-filter wide"')
     results = html.index('id="panel-results"')
@@ -61,7 +61,7 @@ def test_text_mode_switch_paging_and_validated_return_keep_the_query_contract(tm
     node = shutil.which("node")
     assert node is not None, "Node is required for search interaction checks"
     search_page = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web" / "search.html"
-    assert '/web/search.js?v=p4-orphan-search-1' in search_page.read_text(encoding="utf-8")
+    assert '/web/search.js?v=p4-video-viewer-startup-a-1' in search_page.read_text(encoding="utf-8")
     script = r"""
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
 class Element {
@@ -109,10 +109,10 @@ function harness(storage=new Map(),harnessOptions={}){
     total_candidates:2,candidates_truncated:false,taken_time_rules_version:1});
   for(const [id,value] of Object.entries({"query-retrieval-mode":"combined","query-availability":"any",
     "query-place-state":"any","query-descendants":"true","query-page-size":"1","query-person-match":"any"}))get(id).value=value;
-  const context={URLSearchParams,URL,console,encodeURIComponent,isFinite,
+  const context={URLSearchParams,URL,console,encodeURIComponent,isFinite,setTimeout:()=>0,clearTimeout(){},
     IntersectionObserver:class{observe(){}unobserve(){}disconnect(){}},
     document:{readyState:"loading",cookie:"ps_csrf=fixture-csrf",addEventListener(){},getElementById:get,createElement:tag=>new Element(tag)},
-    window:{location:{href:"http://127.0.0.1/search"+(harnessOptions.search||""),origin:"http://127.0.0.1",pathname:"/search",search:harnessOptions.search||"",hash:"",
+    window:{AIPhotoTime:{versionLabel(){return "";},showCachedVersion(){return false;},format(value){return String(value||"");}},location:{href:"http://127.0.0.1/search"+(harnessOptions.search||""),origin:"http://127.0.0.1",pathname:"/search",search:harnessOptions.search||"",hash:"",
           replace(path){this.href=new URL(path,this.href).href;},assign(path){this.href=new URL(path,this.href).href;}},scrollY:87,
           addEventListener(){},
       history:{state:harnessOptions.historyState||null,replaceState(value,title,url){this.state=value;historyWrites.push(url);if(url){const next=new URL(url,"http://127.0.0.1");context.window.location.href=next.href;context.window.location.pathname=next.pathname;context.window.location.search=next.search;context.window.location.hash=next.hash;}}},
@@ -124,8 +124,8 @@ function harness(storage=new Map(),harnessOptions={}){
       if(url.endsWith("/capabilities/page"))return ok({schema_version:27,schema_status:"ok",search:{query_encoder_available:false}});
       if(url.endsWith("/sources/summary"))return ok({sources:[{source_id:3,display_name:"合成票据"}]});
       if(url.includes("/persons?"))return ok({persons:[],has_more:false});
-      if(url.endsWith("/search/place-aware"))return answer(JSON.parse(options.body));
-      if(url.endsWith("/search/by-asset"))return ok({search_session_id:"fresh-asset-session",next_cursor:null,
+      if(url.split("?")[0].endsWith("/search/place-aware"))return answer(JSON.parse(options.body));
+      if(url.split("?")[0].endsWith("/search/by-asset"))return ok({search_session_id:"fresh-asset-session",next_cursor:null,
         has_more:false,total_candidates:1,hits:[{asset_id:202,rank:1,hit_reason:"SEMANTIC",matched_by:{vector:1},matched_text:[]}],
         asset_query:{asset_id:101,filename:"ref.jpg",thumbnail_url:"/thumb/101"}});
       if(url.endsWith("/search/by-asset/validate")){
@@ -159,7 +159,7 @@ function harness(storage=new Map(),harnessOptions={}){
   return {get,calls,storage,viewers,scrolls,historyWrites,dialogs,ui:context.ui,setAnswer:fn=>{answer=fn;},
     setTimeAnswer:fn=>{timeAnswer=fn;},setCollectionSaveAnswer:fn=>{collectionSaveAnswer=fn;},
     setDialogAnswer:fn=>{dialogAnswer=fn;},
-    searchCalls:()=>calls.filter(call=>call.url.endsWith("/search/place-aware"))};
+    searchCalls:()=>calls.filter(call=>call.url.split("?")[0].endsWith("/search/place-aware"))};
 }
 function assertLiteral(request){
   assert.equal(request.retrieval_mode,"text");
@@ -178,6 +178,7 @@ function assertLiteral(request){
   assert.equal(resetAvailability.get("query-availability").value,"present");
   resetAvailability.get("query-text").value="test";
   resetAvailability.get("search-form").fire("submit");await flush();
+  assert.ok(resetAvailability.searchCalls().length, resetAvailability.get("query-status").textContent);
   assert.equal(resetAvailability.searchCalls().at(-1).body.availability,"present");
   const ordinary=harness();await flush();
   ordinary.setAnswer(body=>ok({...page(body,303,null),hits:[{asset_id:303,rank:33,
@@ -504,7 +505,7 @@ function assertLiteral(request){
   assert.equal(returned.searchCalls().length,0,"validated return does not rerun the query");
   assert.equal(returned.viewers.length,1,"returning from full details reopens the previous preview");
   assert.equal(returned.viewers[0].assetId,202);assert.equal(returned.viewers[0].dialog.open,true);
-  assert.equal(returned.viewers[0].returnFocus.className,"thumb-frame","restored viewer uses the photo preview trigger");
+  assert.equal(returned.viewers[0].returnFocus(202).className,"thumb-frame","restored viewer uses the photo preview trigger");
   assert.match(returned.viewers[0].position,/第 2 张/);
   returned.setAnswer(body=>ok(page(body,203,null)));returned.viewers[0].nextPhoto();await flush();
   assertLiteral(returned.searchCalls()[0].body);assert.equal(returned.searchCalls()[0].body.cursor,"text-last");
@@ -533,7 +534,7 @@ function assertLiteral(request){
   assert.equal(validationCall.body.search_session_id,"asset-session-A");
   assert.equal(Object.hasOwn(validationCall.body,"cursor"),false,
     "session validation is distinct from paging and does not construct an offset cursor");
-  assert.equal(similarReturn.calls.some(call=>call.url.endsWith("/search/by-asset")),false,
+  assert.equal(similarReturn.calls.some(call=>call.url.split("?")[0].endsWith("/search/by-asset")),false,
     "return restores the frozen ranking without rerunning retrieval");
   assert.equal(similarReturn.ui.state.search.mode,"asset_image");
   assert.equal(similarReturn.ui.state.search.sessionId,"asset-session-A");
@@ -588,7 +589,7 @@ function assertLiteral(request){
   await flush();
   assert.equal(wrongReference.calls.some(call=>call.url.endsWith("/search/by-asset/validate")),false,
     "a snapshot for another reference photo is never validated or rendered");
-  assert.equal(wrongReference.calls.some(call=>call.url.endsWith("/search/by-asset")),false);
+  assert.equal(wrongReference.calls.some(call=>call.url.split("?")[0].endsWith("/search/by-asset")),false);
   assert.match(wrongReference.get("query-status").textContent,/与当前参考照片不匹配/);
 
   const mismatchedSession=harness(new Map([[

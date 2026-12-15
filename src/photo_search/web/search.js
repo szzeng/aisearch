@@ -3799,6 +3799,7 @@
     var preview = state.search.preview;
     var currentHistoryState = window.history && window.history.state;
     preview.handle = window.AIPhotoInfo.open(assetId, {
+      mediaType: (state.search.hits.find(function (item) { return String(item.asset_id) === String(assetId); }) || {}).media_type,
       title: "搜索结果照片", alt: "搜索结果照片", extension: extension, people: false,
       matchTimeFor: function (id) {
         var hit = state.search.hits.find(function (item) { return String(item.asset_id) === String(id); });
@@ -3893,7 +3894,7 @@
     preview.listSeq = preview.listVersion;
     preview.moving = false;
     if (!preview.handle) createSearchPreview(assetId, returnFocus);
-    else preview.handle.setAsset(assetId);
+    else preview.handle.setAsset(assetId, {mediaType: (state.search.hits.find(function (item) { return String(item.asset_id) === String(assetId); }) || {}).media_type});
     text(els.searchPreviewNote, "");
     var hit = state.search.hits.find(function (item) { return String(item.asset_id) === String(assetId); });
     text(

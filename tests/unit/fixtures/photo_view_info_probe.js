@@ -1,7 +1,10 @@
 
 const fs = require("fs"), vm = require("vm"), assert = require("assert/strict");
+let denyPlayback=false;
 class Element {
   constructor(tag) { this.tagName=tag; this.children=[]; this.events={}; this.attributes={}; this.dataset={}; this.style={}; this.hidden=false; this.value=""; this.parentNode=null; this.classList={names:new Set(),add(name){this.names.add(name);},remove(name){this.names.delete(name);},contains(name){return this.names.has(name);},toggle(name){if(this.names.has(name)){this.names.delete(name);return false;}this.names.add(name);return true;}}; }
+  set src(value) { this._src=value; this.srcWrites=(this.srcWrites||0)+1; }
+  get src() { return this._src; }
   set textContent(value) { this.text=String(value); this.children.forEach(c=>c.parentNode=null); this.children=[]; }
   get textContent() { return (this.text||"")+this.children.map(c=>c.textContent).join(""); }
   append(...items) { items.forEach(c=>{ if(c && typeof c==="object"){c.parentNode=this;} this.children.push(c); }); }
@@ -14,7 +17,7 @@ class Element {
   replaceChildren(...items) { this.text=""; this.children.forEach(c=>c.parentNode=null); this.children=[]; this.append(...items); }
   after(item) { if(!this.parentNode)return; const a=this.parentNode.children,i=a.indexOf(this); item.parentNode=this.parentNode; a.splice(i+1,0,item); }
   setAttribute(key,value) { this.attributes[key]=String(value); }
-  removeAttribute(key) { delete this[key]; }
+  removeAttribute(key) { if (key==="src") delete this._src; else delete this[key]; }
   querySelector(selector) { return selector===".maplibregl-ctrl-attrib" ? (this.attributionControl||null) : selector===".maplibregl-ctrl-attrib-button" ? (this.attributionButton||null) : null; }
   querySelectorAll(selector) { const wanted=selector.split(",").map(s=>s.trim().replace(/^\./,"")); const out=[]; const walk=n=>{(n.children||[]).forEach(c=>{if(wanted.some(v=>c.className===v))out.push(c);walk(c);});};walk(this);return out; }
   addEventListener(event,callback) { (this.events[event] ||= []).push(callback); }
@@ -29,6 +32,7 @@ class Element {
   }
   click() { if (!this.disabled) this.fire("click"); }
   focus() { this.focused=true; } select() { this.selected=true; }
+  play() { this.playCount=(this.playCount||0)+1; return denyPlayback ? Promise.reject(Object.assign(new Error("blocked"),{name:"NotAllowedError"})) : Promise.resolve(); }
   pause() { this.pauseCount=(this.pauseCount||0)+1; } load() { this.loadCount=(this.loadCount||0)+1; }
   canPlayType() { return "probably"; }
   remove() { if(this.parentNode){const a=this.parentNode.children;a.splice(a.indexOf(this),1);this.parentNode=null;} }
@@ -59,7 +63,7 @@ const postCalls=[]; let deferLocal=false,releaseLocal;
 class FakeURL extends URL {}
 FakeURL.createObjectURL=()=>"blob:synthetic"; FakeURL.revokeObjectURL=()=>{};
 const context={document,window,setTimeout:()=>0,BMap,BMAP_NORMAL_MAP:"normal",BMAP_SATELLITE_MAP:"satellite",BMAP_HYBRID_MAP:"hybrid",navigator:{clipboard:{writeText:()=>Promise.reject(new Error("clipboard denied"))}},ResizeObserver:FakeResizeObserver,URL:FakeURL,AbortController,fetch:async (url,options)=>{
-  if (/\/assets\/\d+\/preview/.test(url)) return {ok:true,headers:{get:()=>"original"},blob:async()=>({})};
+  if (/\/assets\/\d+\/preview/.test(url)) { fetches.push(url); return {ok:true,headers:{get:()=>"original"},blob:async()=>({})}; }
   if(url.includes("/favorites/states")) {
     if(url.includes("asset_ids=701")) return new Promise(resolve=>{releaseFavoriteState=()=>resolve(ok({favorite_asset_ids:[701],favorites_revision:1}));});
     return ok({favorite_asset_ids:[],favorites_revision:0});
@@ -115,6 +119,47 @@ window.AISEARCH_MAP_CONFIG={buildStyle:()=>({})};
 vm.createContext(context); vm.runInContext(fs.readFileSync("src/photo_search/web/photo-info.js","utf8"),context);
 const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function walk(n){if(fn(n))out.push(n);(n.children||[]).forEach(walk);}walk(root);return out;};
 (async()=>{
+  const unknown=context.window.AIPhotoInfo.open(9000,{history:false});
+  assert.equal(fetches.filter(url=>url==="/api/v1/assets/9000/preview").length,0);
+  await flush(); await flush();
+  const unknownPlayer=all(unknown.dialog,n=>n.tagName==="video")[0];
+  assert.equal(unknownPlayer.src,"/api/v1/assets/9000/original");
+  assert.equal(unknownPlayer.playCount,1,"unknown type attempts playback once after detail");
+  assert.equal(fetches.filter(url=>url==="/api/v1/assets/9000/preview").length,0,"unknown video must not fetch photo preview");
+  unknown.close();
+  const photo=context.window.AIPhotoInfo.open(20,{history:false,mediaType:"photo"});
+  assert.equal(fetches.filter(url=>url==="/api/v1/assets/20/preview").length,1,"known photo starts preview immediately");
+  photo.close();
+  const early=context.window.AIPhotoInfo.open(9000,{history:false,mediaType:"video",matchTimeFor:()=>2000});
+  const earlyPlayer=all(early.dialog,n=>n.tagName==="video")[0];
+  assert.equal(earlyPlayer.src,"/api/v1/assets/9000/original");
+  assert.equal(earlyPlayer.poster,"/api/v1/assets/9000/thumbnail");
+  assert.equal(earlyPlayer.preload,"metadata");
+  assert.equal(earlyPlayer.playCount,1,"known video attempts playback immediately");
+  assert.equal(earlyPlayer.autoplay,undefined);
+  assert.equal(fetches.filter(url=>url==="/api/v1/assets/9000/preview").length,0);
+  const loads=earlyPlayer.loadCount, writes=earlyPlayer.srcWrites;
+  await flush(); await flush();
+  assert.equal(earlyPlayer.loadCount,loads,"detail does not reload video");
+  assert.equal(earlyPlayer.srcWrites,writes,"detail must not reset video src");
+  assert.equal(earlyPlayer.playCount,1,"detail must not restart playback");
+  earlyPlayer.onloadedmetadata(); assert.equal(earlyPlayer.currentTime,2);
+  early.setAsset(20,{mediaType:"video"});
+  assert.equal(earlyPlayer.src,"/api/v1/assets/20/original");
+  await flush(); await flush();
+  assert.equal(earlyPlayer.hidden,true,"authoritative photo detail releases mistaken video");
+  assert.equal(earlyPlayer.src,undefined);
+  early.close();
+  denyPlayback=true;
+  const autoplayDeniedViewer=context.window.AIPhotoInfo.open(9000,{history:false,mediaType:"video"});
+  const blockedPlayer=all(autoplayDeniedViewer.dialog,n=>n.tagName==="video")[0];
+  await flush(); await flush();
+  assert.equal(blockedPlayer.poster,"/api/v1/assets/9000/thumbnail");
+  assert.match(autoplayDeniedViewer.dialog.textContent,/未允许自动播放/);
+  assert.equal(blockedPlayer.playCount,1,"denial does not repeatedly play");
+  autoplayDeniedViewer.setAsset(20,{mediaType:"photo"}); await flush(); await flush();
+  assert.doesNotMatch(autoplayDeniedViewer.dialog.textContent,/未允许自动播放/,"denial cannot leak onto a later asset");
+  autoplayDeniedViewer.close(); denyPlayback=false;
   let videoNext=0, videoPrevious=0, videoViewer;
   const videoNavigation={
     next:()=>{videoNext++;videoViewer.setAsset(20);},
@@ -670,7 +715,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   const racingButton=all(racingViewer.dialog,n=>n.className==="photo-viewer-favorite")[0];
   assert.equal(racingButton.attributes["aria-pressed"],"false","a late favorite state for the prior asset cannot repaint the current asset");
   racingViewer.close();
-  const panViewer=context.window.AIPhotoInfo.open(801,{history:false});
+  const panViewer=context.window.AIPhotoInfo.open(801,{history:false,mediaType:"photo"});
   const panStage=all(panViewer.dialog,n=>n.className==="photo-viewer-stage")[0];
   panStage.clientWidth=800; panStage.clientHeight=600;
   panViewer.image.naturalWidth=1200; panViewer.image.naturalHeight=1600; panViewer.image.onload();
@@ -688,7 +733,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(panStage.hasPointerCapture(3),true);
   panStage.fire("pointercancel",{pointerId:3});
   assert.equal(panStage.hasPointerCapture(3),false,"pointer cancellation releases capture");
-  panViewer.setAsset(802);
+  panViewer.setAsset(802,{mediaType:"photo"});
   panViewer.image.naturalWidth=600; panViewer.image.naturalHeight=2400; panViewer.image.onload();
   assert.equal(panViewer.image.style.width,"150px","long portrait fits the stage in fit mode");
   panStage.clientWidth=400; panStage.clientHeight=300; resizeObservers.at(-1).callback();
@@ -701,7 +746,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.match(panViewer.image.style.transform,/translate\(0px,-900px\)$/,"long portrait can pan to its lower edge");
   panStage.fire("pointerdown",{target:panViewer.image,pointerId:5,pointerType:"mouse",button:0,isPrimary:true,clientX:0,clientY:0});
   assert.equal(panStage.hasPointerCapture(5),false,"a second pointer cannot steal an active drag");
-  panViewer.setAsset(803);
+  panViewer.setAsset(803,{mediaType:"photo"});
   assert.equal(panStage.hasPointerCapture(4),false,"changing assets releases the old pointer capture");
   panViewer.image.naturalWidth=1600; panViewer.image.naturalHeight=1200; panViewer.image.onload();
   panViewer.controls.children[2].fire("click");
@@ -714,7 +759,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(panViewer.image.style.width,"1600px","zoom mode preserves the selected scale after resize");
   panStage.fire("pointerup",{pointerId:6});
   assert.equal(panStage.hasPointerCapture(6),false,"pointer release clears capture");
-  panViewer.setAsset(804);
+  panViewer.setAsset(804,{mediaType:"photo"});
   panViewer.image.naturalWidth=120; panViewer.image.naturalHeight=80; panViewer.image.onload();
   assert.equal(panViewer.image.style.width,"120px","small images remain at 100% in fit mode");
   const panObserver=resizeObservers.at(-1); panViewer.close();

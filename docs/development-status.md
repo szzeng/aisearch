@@ -1,3 +1,7 @@
+## 当前任务：P4-VIDEO-VIEWER-STARTUP-A（2026-12-15）
+
+**IMPLEMENTED / VALIDATION PENDING**：用户反馈自动播放迅速并选择保留，失败回退手动播放；定向 39/39，Node 与 diff-check 通过。用户未逐项确认覆盖，配对时间与独立审查待完成。[任务卡](tasks/P4-VIDEO-VIEWER-STARTUP-A.md) · [报告](reports/P4-VIDEO-VIEWER-STARTUP-A.md)。
+
 ## 当前任务：P4-PHOTO-VIEWER-THUMBNAIL-AXIS-A（2026-12-13）
 
 **IMPLEMENTED / VALIDATION PENDING**：独立缩略图轴、滚轮及双向有界续载已接入；定向 92/92（含资源生命周期），扩大组合 126/134，8 项在 HEAD 基线复现。用户接受独立 Terra High 审查，发现问题已修并复看；用户反馈简单浏览器测试 OK，未逐项确认三条路线；用户已授权两项改动一同提交推送。[任务卡](tasks/P4-PHOTO-VIEWER-THUMBNAIL-AXIS-A.md) · [报告](reports/P4-PHOTO-VIEWER-THUMBNAIL-AXIS-A.md)。
@@ -132,7 +136,7 @@
 
 ## Current task: P4-SOURCE-STATISTICS-CACHE-A（2026-12-03）
 
-**IMPLEMENTATION PARTIAL / VALIDATION PENDING**：前端历史快照、手动刷新与终态过期候选已实现；独立 Terra High 复核发现的问题已修复并复看，定向 19/19；前端组合 100 passed / 11 failed，11 项与基线相同。用户反馈简单测试无问题；内置浏览器本会话不可用，窄屏、建库并行等具体场景仍待验。[任务卡](tasks/P4-SOURCE-STATISTICS-CACHE-A.md) · [报告](reports/P4-SOURCE-STATISTICS-CACHE-A.md)。
+**IMPLEMENTED / VALIDATION PENDING**：视频提前准备及类型纠正已实现；用户反馈移除 poster 与内存取帧均黑屏；已撤回两次尝试并恢复缩略图封面，恢复效果待复测，高清封面未解决。原受影响定向 106/106，修复定向 39/39，Node 和 diff-check 通过。用户浏览器、实机前后计时及独立审查待完成。[任务卡](tasks/P4-VIDEO-VIEWER-STARTUP-A.md) · [报告](reports/P4-VIDEO-VIEWER-STARTUP-A.md)。
 
 ## Current task: P4-PHOTO-VIEWER-NAV-A（2026-12-03）
 
@@ -244,7 +248,7 @@
 
 ## Previous task: P4-BUILD-STABILITY-A（2026-11-12）
 
-**IMPLEMENTATION PARTIAL / VALIDATION PENDING**：补充关闭时工作线程/数据根租约保护、OCR 任务间停止及 30 秒 SQLite 持锁后显式恢复；生命周期/扫描 200 passed、其他消费者 76 passed、OCR/刷新 101 passed / 11 skipped（集合有重叠）。GPU OCR 协调、进度诊断、完整故障矩阵、独立 DS-H 审查和 GTX 1660 + 机械硬盘必测仍未完成，用户确认当前无目标实机。未提交、未推送。详见[任务卡](tasks/P4-BUILD-STABILITY-A.md)与[报告](reports/P4-BUILD-STABILITY-A.md)。
+**IMPLEMENTED / VALIDATION PENDING**：视频提前准备及类型纠正已实现；用户反馈移除 poster 与内存取帧均黑屏；已撤回两次尝试并恢复缩略图封面，恢复效果待复测，高清封面未解决。原受影响定向 106/106，修复定向 39/39，Node 和 diff-check 通过。用户浏览器、实机前后计时及独立审查待完成。[任务卡](tasks/P4-VIDEO-VIEWER-STARTUP-A.md) · [报告](reports/P4-VIDEO-VIEWER-STARTUP-A.md)。
 
 ## Previous task: P4-LOCK-CONTENTION-RECOVERY-D（2026-11-11）
 

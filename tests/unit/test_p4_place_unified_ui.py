@@ -38,7 +38,7 @@ const choice={kind:'district',key:'cn:3',name:'历下区',parent:'山东省 · �
 const response=body=>({ok:true,status:200,json:async()=>body});
 const context={URLSearchParams,URL,Date,Math,console,document:{cookie:'ps_csrf=fixture-csrf',getElementById:get,createElement:tag=>new Element(tag),querySelectorAll:()=>[],body:Object.assign(new Element('body'),{dataset:{}})},
   window:{AIPhotoTime:{format:value=>String(value)},location:{search:'',pathname:'/places',hash:'',href:'http://127.0.0.1/places'},history:{state:null,pushState(state,_title,url){this.state=state;this.url=url;},replaceState(state,_title,url){this.state=state;this.url=url;},back(){}},addEventListener(){},scrollY:0,scrollTo(){},setTimeout:fn=>setImmediate(fn),clearTimeout(){},alert(message){throw Error(message);},
-    PhotoTimeline:{mount(options){timelineOptions=options;return {dispose(){}};}}},
+    PhotoTimeline:{locationLabel(){return "位置不可用";},mount(options){timelineOptions=options;return {dispose(){}};}}},
   fetch:async(url,options={})=>{
     if(String(url).includes('/places/admin/capabilities'))return response({available:false});
     if(String(url).includes('/places/choices'))return response({choices:[choice]});
