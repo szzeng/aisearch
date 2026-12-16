@@ -608,6 +608,7 @@ def test_zero_location_vector_delete_replays_and_barrier_rejects_stale_publish(c
 
 
 def test_retention_cleanup_service_waits_for_lance_then_cancels_on_restore(catalog: Catalog) -> None:
+    from integration.test_p2_search_documents import add_suggestion
     from photo_search.library_retention import (
         begin_asset_retention_cleanup,
         finalize_asset_retention_cleanup,
@@ -621,6 +622,7 @@ def test_retention_cleanup_service_waits_for_lance_then_cancels_on_restore(catal
         generation_id=generation, dimension=DIMENSION, space_id=SPACE
     ) == 1
     mark_asset_retention_eligible(catalog, asset_id=asset_id, now_ms=100_000_000_000)
+    add_suggestion(catalog, asset_id, display_name="synthetic place")
     started = begin_asset_retention_cleanup(
         catalog, asset_id=asset_id, now_ms=100_000_000_001
     )
@@ -629,6 +631,7 @@ def test_retention_cleanup_service_waits_for_lance_then_cancels_on_restore(catal
         catalog, asset_id=asset_id, now_ms=100_000_000_002
     )["state"] == "WAITING_FOR_VECTOR_DELETE"
     assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=?", (asset_id,)) is not None
+    assert catalog.read_one("SELECT 1 FROM place_resolutions WHERE asset_id=?", (asset_id,)) is not None
 
     # The vector delete has committed, but a subsequent source recovery invalidates the
     # pending cleanup. The barrier is removed and an UPSERT is durably scheduled to restore it.
@@ -644,6 +647,7 @@ def test_retention_cleanup_service_waits_for_lance_then_cancels_on_restore(catal
         catalog, asset_id=asset_id, now_ms=100_000_000_004
     )
     assert result_state["state"] == "CANCELLED_RESTORED"
+    assert catalog.read_one("SELECT 1 FROM place_resolution_candidates WHERE resolution_id=?", (f"res-{asset_id}",)) is not None
     assert catalog.read_one("SELECT 1 FROM asset_retention_barriers WHERE asset_id=?", (asset_id,)) is None
     assert coordinator.process_next(now_ms=100_000_000_005) is True
     assert coordinator.index.count(

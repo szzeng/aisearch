@@ -27,14 +27,14 @@ def test_all_photo_pages_load_the_versioned_shared_viewer() -> None:
     web = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web"
     for page in ("index.html", "search.html", "persons.html", "places.html", "map.html"):
         document = (web / page).read_text(encoding="utf-8")
-        assert "/web/photo-info.js?v=p4-viewer-strip-follow-a-1" in document
+        assert "/web/photo-info.js?v=p4-retention-ux-compat-a-1" in document
         assert "/web/photo-info.css?v=p4-thumbnail-axis-a-1" in document
         assert 'data-shell-page="favorites" href="/?view=favorites"' in document
     assert "search.js?v=p4-video-viewer-startup-a-1" in (web / "search.html").read_text(encoding="utf-8")
     assert "persons.js?v=p4-ui2-person-batch-ux-fix-a-1" in (web / "persons.html").read_text(encoding="utf-8")
     assert "persons-albums.js?v=p4-video-viewer-startup-a-1" in (web / "persons.html").read_text(encoding="utf-8")
     assert "places-albums.js?v=p4-place-region-album-a-1" in (web / "places.html").read_text(encoding="utf-8")
-    assert "/web/app.js?v=p4-photo-memories-stability-b-1" in (web / "index.html").read_text(encoding="utf-8")
+    assert "/web/app.js?v=p4-retention-ux-compat-a-1" in (web / "index.html").read_text(encoding="utf-8")
     assert "/web/map.js?v=" in (web / "map.html").read_text(encoding="utf-8")
     assert 'event.target === dialog' in (web / "places-albums.js").read_text(encoding="utf-8"), "the place viewer fallback closes on backdrop clicks"
     assert 'element("button", "thumb-frame")' in (web / "app.js").read_text(encoding="utf-8")

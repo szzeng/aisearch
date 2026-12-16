@@ -913,65 +913,51 @@
   }
 
   function renderLibraryRetention() {
-    var model = state.libraryRetention;
-    var lines = [];
-    if (model.overview) {
-      var counts = model.overview.counts || {};
-      lines.push("按数据库计数：MISSING 位置 " + (counts.missing_locations || 0) + "；无 PRESENT 位置的唯一资产 " + (counts.assets_without_present || 0) + "；零位置资产 " + (counts.zero_location_assets || 0) + "；有 PRESENT 副本的资产 " + (counts.assets_with_present_copy || 0) + "。这些数字有交集，不可相加。 ");
-      var zero = model.overview.zero_location_preview;
-      if (zero) lines.push("零位置资产：总数 " + zero.total + "；可人工清理 " + zero.eligible + "；因人工记录、引用或活动任务受保护 " + zero.protected_or_active + "。没有位置不能证明原图已永久删除；执行时会重新检查。" + (zero.total === 0 ? " 当前没有零位置资产。" : zero.eligible === 0 ? " 当前没有可人工清理的零位置资产。" : ""));
-      lines.push(model.overview.retention_time_evidence || "首次失效时间未知，不具备清理资格。");
-      var states = model.overview.retention_counts || {};
-      lines.push("资格状态：观察中 " + (states.OBSERVING || 0) + "；到期且复核 " + (states.ELIGIBLE || 0) + "；受阻 " + (states.BLOCKED || 0) + "；来源批量异常待核实 " + (model.overview.unresolved_source_anomalies || 0) + "。一键操作会重新复核资格；人工记录不会删除。");
-      var protectedLoaded = model.items.filter(function (item) { return item.has_human_or_protected_references; }).length;
-      var scanLoaded = model.items.filter(function (item) { return item.unresolved_source_anomaly || item.retention_state === "UNKNOWN"; }).length;
-      lines.push("已读取列表 " + model.items.length + " 张：含人工/受保护引用 " + protectedLoaded + "；观察起点未知、来源需复核或待扫描 " + scanLoaded + "。这只是已加载列表统计，不是全库数量。");
-      var automatic = model.overview.automatic || {};
-      if (els.libraryRetentionAutomatic && els.libraryRetentionAutomatic.checked !== Boolean(automatic.automatic_enabled)) {
-        els.libraryRetentionAutomatic.checked = Boolean(automatic.automatic_enabled);
-      }
-      var runProgress = model.overview.latest_run;
-      if (runProgress && runProgress.run) lines.push(renderRetentionRunLine(runProgress));
-      var storage = model.overview.storage || {};
-      lines.push("SQLite：catalog 文件 " + (storage.sqlite_catalog_file_bytes == null ? "无法准确估计" : formatBytes(storage.sqlite_catalog_file_bytes)) + "；逻辑页 " + (storage.sqlite_logical_page_bytes == null ? "无法准确估计" : formatBytes(storage.sqlite_logical_page_bytes)) + "；可回收量无法准确估计。LanceDB 逻辑行数与物理可回收量无法准确估计。");
-    }
-    model.items.forEach(function (item) {
-      lines.push("asset " + item.asset_id + "：" + item.classification + "；" + item.availability_summary + "；" + item.reason + "；人工/受保护引用：" + (item.has_human_or_protected_references ? "有" : "未发现已知引用") + "；" + item.retention_eligibility);
-    });
-    if (!model.items.length && model.overview) lines.push("当前页没有失效位置或零位置资产。");
+    var model = state.libraryRetention, overview = model.overview || {};
+    var counts = overview.unavailable_media_counts || {};
+    var lines = ["失效记录 " + (counts.total || 0) + "；照片 " + (counts.photo || 0) + "；视频 " + (counts.video || 0) + "；类型未知 " + (counts.unknown || 0) + "。"];
+    if (overview.unknown_reference_schema) lines.push("数据库兼容性异常，请检查应用版本；清理已保护停止。");
+    var states = overview.retention_counts || {}, zero = overview.zero_location_preview || {};
+    lines.push("待复核候选：观察中或已到期 " + ((states.OBSERVING || 0) + (states.ELIGIBLE || 0)) + "，无登记位置 " + (zero.total || 0) + "；仅供参考，可能重叠，执行时重新核验。缺少可信证据时请同步相关图库。");
+    lines.push("本页受保护 " + model.items.filter(function (item) { return item.has_human_or_protected_references; }).length + "；待确认 " + model.items.filter(function (item) { return !item.manual_candidate && !item.has_human_or_protected_references; }).length + "。自动清理" + ((overview.automatic || {}).automatic_enabled ? "已开启" : "未开启") + "。");
+    if (overview.latest_run && overview.latest_run.run) lines.push(renderRetentionRunLine(overview.latest_run));
     text(els.libraryRetentionStatus, lines.join("\n"));
-    els.libraryRetentionAnomalies.replaceChildren();
-    ((model.overview && model.overview.source_anomalies) || []).forEach(function (anomaly) {
-      var row = document.createElement("div");
-      var detail = document.createElement("span");
-      detail.textContent = "来源 " + anomaly.source_id + " 的扫描 " + anomaly.scan_id + "：新增失效 " + anomaly.newly_missing_assets + "/扫描前有效资产 " + anomaly.baseline_present_assets + "，需要人工核查。";
-      var button = document.createElement("button");
-      button.type = "button";
-      button.dataset.retentionAnomaly = "resolve";
-      button.dataset.sourceId = String(anomaly.source_id);
-      button.dataset.scanId = String(anomaly.scan_id);
-      button.textContent = "已核查，解除本批保护";
-      row.append(detail, button);
-      els.libraryRetentionAnomalies.appendChild(row);
+    if (els.libraryRetentionAutomatic) els.libraryRetentionAutomatic.checked = Boolean((overview.automatic || {}).automatic_enabled);
+    var list = document.getElementById("library-retention-items");
+    list.replaceChildren();
+    model.items.forEach(function (item) {
+      var row = document.createElement("div"), label = document.createElement("span");
+      var type = item.media_type === "VIDEO" ? "视频" : item.media_type === "PHOTO" ? "照片" : "类型未知";
+      var thumb = document.createElement("img");
+      thumb.width = 48; thumb.height = 48; thumb.loading = "lazy"; thumb.alt = "";
+      thumb.onerror = function () { thumb.hidden = true; };
+      thumb.src = "/api/v1/storage/library-retention/assets/" + encodeURIComponent(item.asset_id) + "/cached-thumbnail";
+      row.appendChild(thumb);
+      label.textContent = (item.relative_path || "原位置未知") + "（" + type + "）：" + item.reason + "；" + item.retention_eligibility + " ";
+      row.appendChild(label);
+      if (item.manual_candidate) {
+        var button = document.createElement("button"); button.type = "button"; button.dataset.retentionAsset = String(item.asset_id); button.textContent = "清理此失效记录"; row.appendChild(button);
+      } else if (!overview.unknown_reference_schema && !item.has_present_copy && !item.has_human_or_protected_references && (item.source_ids || []).length) {
+        var sync = document.createElement("button"); sync.type = "button"; sync.dataset.retentionSync = item.source_ids.join(","); sync.textContent = "同步相关图库"; row.appendChild(sync);
+      }
+      list.appendChild(row);
     });
-    els.libraryRetentionMore.hidden = !model.overview || model.overview.next_cursor == null;
+    if (!model.items.length) list.textContent = "当前没有失效媒体明细。";
+    text(document.getElementById("library-retention-diagnostics"), JSON.stringify({counts: overview.counts, retention: states, storage: overview.storage, unknown_reference_schema: overview.unknown_reference_schema, unknown_reference_detail: overview.unknown_reference_detail, latest_run: overview.latest_run}, null, 2));
+    els.libraryRetentionAnomalies.replaceChildren();
+    (overview.source_anomalies || []).forEach(function (anomaly) {
+      var row = document.createElement("div"), detail = document.createElement("span"), button = document.createElement("button");
+      detail.textContent = "来源 " + anomaly.source_id + " 的扫描 " + anomaly.scan_id + " 存在批量失效异常，请先核查。";
+      button.type = "button"; button.dataset.retentionAnomaly = "resolve"; button.dataset.sourceId = String(anomaly.source_id); button.dataset.scanId = String(anomaly.scan_id); button.textContent = "已核查，解除本批保护";
+      row.append(detail, button); els.libraryRetentionAnomalies.appendChild(row);
+    });
+    els.libraryRetentionMore.hidden = model.cursor == null;
     els.libraryRetentionMore.disabled = state.libraryRetentionLoading === true;
   }
 
   function renderRetentionRunLine(progress) {
     var run = progress.run || {};
-    var runLabel = (run.cleanup_scope === "ZERO_LOCATION" ? "零位置清理" : "失效照片清理") + "任务 " + (run.run_id || "") + " / " + run.mode + " / " + run.state;
-    var stateText = run.state === "PARTIAL" && progress.has_unsettled_work === false
-      ? runLabel + "：本轮已结束，部分照片未清理；故障解除后可再次点击重新复核"
-      : (run.state === "PARTIAL" && progress.has_unsettled_work
-        ? "仍有未结算任务，可点击继续恢复（" + runLabel + "）"
-        : runLabel);
-    return stateText + "：已检查 " + (run.checked_assets || 0) +
-      "，已清理 " + (run.completed_assets || 0) + "，人工/引用/任务保护跳过 " + (run.skipped_human_assets || 0) +
-      "，来源/扫描跳过 " + (run.skipped_source_assets || 0) + "，其他跳过 " + (run.skipped_other_assets || 0) +
-      "，失败 " + (run.failed_assets || 0) + "；" + (run.has_more_candidates ? "仍有下一批" : "本轮候选已检查") +
-      "；阶段：" + (run.stage || "未知") +
-      "。逻辑清理完成后，受管缓存仍需停止应用并运行 storage clean-retained。";
+    return "最近清理：已检查 " + (run.checked_assets || 0) + "，清理 " + (run.completed_assets || 0) + "，跳过 " + (run.skipped_assets || 0) + "（其中来源或扫描待确认 " + (run.skipped_source_assets || 0) + "），失败 " + (run.failed_assets || 0) + (progress.has_unsettled_work ? "；正在处理或等待安全恢复。" : "；本次检查结束，可在高级诊断查看最近一批原因。") + " 受管缓存需停止应用后另行回收。";
   }
 
   function pollLibraryRetentionRun(runId) {
@@ -984,59 +970,28 @@
       } else {
         state.libraryRetentionRunId = null;
         els.libraryRetentionCleanup.disabled = false;
-        els.libraryRetentionZeroCleanup.disabled = false;
         loadLibraryRetention(true);
       }
     }).catch(function (failure) {
       state.libraryRetentionRunId = null;
       els.libraryRetentionCleanup.disabled = false;
-      els.libraryRetentionZeroCleanup.disabled = false;
       setStatus(els.libraryRetentionStatus, "读取清理进度失败：" + describe(failure), "error");
     });
   }
 
-  function startZeroLocationCleanup() {
-    var zero = (state.libraryRetention.overview || {}).zero_location_preview;
-    if (!zero) { setStatus(els.libraryRetentionStatus, "请先重新检查零位置资产预览。", "error"); return; }
-    var previous = (state.libraryRetention.overview || {}).latest_run || {};
-    var resumable = previous.has_unsettled_work && previous.run && previous.run.cleanup_scope === "ZERO_LOCATION";
-    if (!zero.eligible && !resumable) { setStatus(els.libraryRetentionStatus, zero.total ? "没有可清理的零位置资产：现有资产均受人工记录、引用或活动任务保护。" : "没有零位置资产，因此没有清理。", "success"); return; }
-    if (!window.confirm("零位置资产 " + zero.total + "，当前可人工清理 " + zero.eligible + "，受保护 " + zero.protected_or_active + "。没有位置不能证明原图已永久删除。将分批重新检查并清理符合条件的 PhotoSearch 派生数据，不删除原图或人工记录。继续吗？")) return;
-    els.libraryRetentionCleanup.disabled = true;
-    els.libraryRetentionZeroCleanup.disabled = true;
-    setStatus(els.libraryRetentionStatus, "正在创建零位置清理任务…");
-    request("/storage/library-retention/cleanup", { method: "POST", body: { confirmed: true, scope: "ZERO_LOCATION" } }).then(function (result) {
-      var body = result.body || {};
-      if (body.run_id) { state.libraryRetentionRunId = body.run_id; return pollLibraryRetentionRun(body.run_id); }
-      els.libraryRetentionCleanup.disabled = false; els.libraryRetentionZeroCleanup.disabled = false;
-      return loadLibraryRetention(true);
-    }).catch(function (failure) {
-      els.libraryRetentionCleanup.disabled = false; els.libraryRetentionZeroCleanup.disabled = false;
-      setStatus(els.libraryRetentionStatus, "启动零位置清理失败：" + describe(failure), "error");
-    });
-  }
-
-  function startLibraryRetentionCleanup() {
-    var overview = state.libraryRetention.overview || {};
-    var counts = overview.retention_counts || {};
-    var preview = "当前统计：到期且复核 " + (counts.ELIGIBLE || 0) + "，观察中 " + (counts.OBSERVING || 0) +
-      "，来源异常 " + (overview.unresolved_source_anomalies || 0) + "。一次操作会分批检查本次候选范围内的照片；每批最多 20 张，逐张重新核验，实际可清理数可能更少。";
-    if (!window.confirm(preview + "\n\n将清除 PhotoSearch 中通过复核的失效照片派生数据。不会删除磁盘原图或人工记录；手动确认不等待 30 天。缓存和 Artifact 文件需应用停止后另行回收。预计释放空间无法准确估计。继续吗？")) return;
+  function startLibraryRetentionCleanup(assetId) {
+    var single = Number.isSafeInteger(assetId) && assetId > 0;
+    var message = single ? "确认只清理此失效记录？执行前会再次核验。" : "本操作清理图库中已失效的照片、视频，以及已不属于任何登记图库的残留记录。不会删除磁盘上的原始文件，也不会删除受保护的人工记录。重新添加已移除的图库时，部分已清理的分析数据可能需要重新生成。";
+    if (!window.confirm(message)) return;
     els.libraryRetentionCleanup.disabled = true;
     setStatus(els.libraryRetentionStatus, "正在创建清理任务…");
-    request("/storage/library-retention/cleanup", { method: "POST", body: { confirmed: true } }).then(function (result) {
-      var body = result.body || {};
-      state.libraryRetentionRunId = body.run_id || null;
-      if (body.run_id) {
-        pollLibraryRetentionRun(body.run_id);
-      } else {
-        els.libraryRetentionCleanup.disabled = false;
-        loadLibraryRetention(true);
-      }
-    }).catch(function (failure) {
-      els.libraryRetentionCleanup.disabled = false;
-      setStatus(els.libraryRetentionStatus, "启动清理失败：" + describe(failure), "error");
-    });
+    var body = {confirmed: true, scope: single ? "SINGLE" : "UNIFIED"};
+    if (single) body.asset_id = assetId;
+    request("/storage/library-retention/cleanup", {method: "POST", body: body}).then(function (result) {
+      var run = result.body || {}; state.libraryRetentionRunId = run.run_id || null;
+      if (run.run_id) return pollLibraryRetentionRun(run.run_id);
+      els.libraryRetentionCleanup.disabled = false; return loadLibraryRetention(true);
+    }).catch(function (failure) { els.libraryRetentionCleanup.disabled = false; setStatus(els.libraryRetentionStatus, "启动清理失败：" + describe(failure), "error"); });
   }
 
   function setLibraryRetentionAutomatic() {
@@ -1072,8 +1027,8 @@
     return request("/storage/library-retention" + suffix).then(function (result) {
       var page = result.body || {};
       if (!state.libraryRetention.overview) state.libraryRetention.overview = page;
-      state.libraryRetention.items = state.libraryRetention.items.concat(page.items || []);
-      state.libraryRetention.cursor = page.next_cursor || 0;
+      state.libraryRetention.items = page.items || [];
+      state.libraryRetention.cursor = page.next_cursor;
       renderLibraryRetention();
     }).catch(function (failure) {
       setStatus(els.libraryRetentionStatus, "读取失效照片预览失败：" + describe(failure), "error");
@@ -2047,10 +2002,11 @@
     return lines;
   }
 
-  function refreshLibrary(sourceIds, mode) {
+  function refreshLibrary(sourceIds, mode, onResult) {
     if (!sourceIds && !state.sources.length) {
       setStatus(els.refreshStatus, "还没有添加图库来源，暂时无法开始全部建库或同步。请先填写照片文件夹路径。", "error");
       updateGlobalRefreshActions();
+      if (onResult) onResult(false);
       return;
     }
     var timer = state.refreshTimer;
@@ -2083,17 +2039,20 @@
             : status.source_ids === null);
         if (!status.accepted && !status.queued && !sameActiveBuild) {
           setStatus(els.refreshStatus, "有任务执行中，请结束后重试。", "error");
+          if (onResult) onResult(false);
           if (status.running) pollRefresh();
           return;
         }
         // The task may finish before its first poll; remember the accepted work.
         if (status.accepted || status.queued || status.running) state.sourceStatisticsActive = true;
+        if (onResult) onResult(true);
         renderRefresh(status);
         pollRefresh();
       })
       .catch(function (failure) {
         state.sourceStatisticsStartPending -= 1;
         setStatus(els.refreshStatus, "请求失败：" + describe(failure), "error");
+        if (onResult) onResult(false);
         // The server may have accepted the task before the response was lost.
         state.sourceStatisticsActive = true;
         pollRefresh();
@@ -2156,6 +2115,10 @@
         }
         if (state.refreshTimer !== null) clearTimeout(state.refreshTimer);
         state.refreshTimer = null;
+        if (finished && state.retentionSyncPending) {
+          state.retentionSyncPending = false;
+          loadLibraryRetention(true);
+        }
         if (finished && (wasActive || Object.keys(state.sourceDetails).length || Object.keys(state.sourceDetailRequests).length || (state.sourceDetailRefreshId && body.refresh_id !== state.sourceDetailRefreshId)) && (!body.refresh_id || body.refresh_id !== state.sourceDetailRefreshId)) {
           state.sourceDetailRefreshId = body.refresh_id || null;
           state.browse.loaded = false;
@@ -6126,7 +6089,6 @@
       libraryRetentionMore: document.getElementById("library-retention-more"),
       libraryRetentionAutomatic: document.getElementById("library-retention-automatic"),
       libraryRetentionCleanup: document.getElementById("library-retention-cleanup"),
-      libraryRetentionZeroCleanup: document.getElementById("library-retention-zero-cleanup"),
       faceProfile: document.getElementById("face-profile"),
       refreshStatus: document.getElementById("refresh-status"),
       sourceForm: document.getElementById("source-form"),
@@ -6555,8 +6517,20 @@
     document.getElementById("storage-backup-save").addEventListener("click", saveStorageBackupDirectory);
     document.getElementById("storage-backup-create").addEventListener("click", createManualStorageBackup);
     document.getElementById("library-retention-refresh").addEventListener("click", function () { loadLibraryRetention(true); });
-    els.libraryRetentionCleanup.addEventListener("click", startLibraryRetentionCleanup);
-    els.libraryRetentionZeroCleanup.addEventListener("click", startZeroLocationCleanup);
+    els.libraryRetentionCleanup.addEventListener("click", function () { startLibraryRetentionCleanup(); });
+    document.getElementById("library-retention-items").addEventListener("click", function (event) {
+      var button = event.target.closest("[data-retention-asset]");
+      if (button) { startLibraryRetentionCleanup(Number(button.dataset.retentionAsset)); return; }
+      var sync = event.target.closest("[data-retention-sync]");
+      if (sync) {
+        var ids = sync.dataset.retentionSync.split(",").map(Number).filter(function (id) { return Number.isSafeInteger(id) && id > 0; });
+        if (ids.length) refreshLibrary(ids, "refresh", function (accepted) {
+          if (!accepted) { setStatus(els.libraryRetentionStatus, "同步未确认，请检查图库任务后重试。", "error"); return; }
+          state.retentionSyncPending = true;
+          setStatus(els.libraryRetentionStatus, "正在同步相关图库；完成后会重新检查，不会自动清理新候选。");
+        });
+      }
+    });
     els.libraryRetentionAutomatic.addEventListener("change", setLibraryRetentionAutomatic);
     els.libraryRetentionAnomalies.addEventListener("click", function (event) {
       var button = event.target.closest('[data-retention-anomaly="resolve"]');

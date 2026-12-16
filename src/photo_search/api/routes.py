@@ -668,6 +668,44 @@ async def storage_library_retention(
     return result
 
 
+@router.get("/storage/library-retention/assets/{asset_id}/cached-thumbnail")
+async def storage_library_retention_cached_thumbnail(request: Request, asset_id: int) -> Response:
+    """Serve an existing managed thumbnail only; never resolve or decode an original."""
+    from photo_search.media.video_processing import POSTER_SPEC
+
+    service = service_of(request)
+    row = service.catalog.read_one(
+        "SELECT sha256 FROM assets a WHERE a.asset_id=? AND NOT EXISTS "
+        "(SELECT 1 FROM asset_retention_barriers b WHERE b.asset_id=a.asset_id AND b.state='ACTIVE')",
+        (asset_id,),
+    )
+    if row is None:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    cache = service.media_cache()
+    for spec in (POSTER_SPEC, spec_for(THUMBNAIL)):
+        path = cache.artifact_path(spec=spec, sha256=str(row["sha256"]))
+        if cache.is_published(path):
+            try:
+                payload = await asyncio.to_thread(path.read_bytes)
+            except OSError:
+                continue
+            return Response(content=payload, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    return Response(status_code=404, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/storage/library-retention/assets/{asset_id}")
+async def storage_library_retention_asset(request: Request, asset_id: int) -> dict[str, Any]:
+    from photo_search.library_retention import _cleanup_preflight
+
+    with service_of(request).catalog.read_snapshot() as connection:
+        locations = connection.execute(
+            "SELECT availability FROM file_locations WHERE asset_id=?", (asset_id,)
+        ).fetchall()
+        zero = not locations
+        blockers = _cleanup_preflight(connection, asset_id=asset_id, require_expired=False, zero_location=zero)
+        return {"eligible": not blockers, "zero_location": zero, "blockers": blockers}
+
+
 @router.post("/storage/library-retention/cleanup", summary="Start confirmed unavailable-photo cleanup")
 async def storage_library_retention_cleanup(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if payload.get("confirmed") is not True:
@@ -679,9 +717,17 @@ async def storage_library_retention_cleanup(request: Request, payload: dict[str,
 
     context = context_of(request)
     scope = payload.get("scope", "MISSING")
-    if not isinstance(scope, str) or scope not in {"MISSING", "ZERO_LOCATION"}:
+    if not isinstance(scope, str) or scope not in {"MISSING", "ZERO_LOCATION", "UNIFIED", "SINGLE"}:
         raise ApiError("INVALID_REQUEST", "invalid cleanup scope", status=400)
-    created = create_library_retention_run(service_of(request).catalog, mode="MANUAL", cleanup_scope=scope)
+    asset_id = payload.get("asset_id")
+    if scope == "SINGLE" and (type(asset_id) is not int or asset_id <= 0):
+        raise ApiError("INVALID_REQUEST", "invalid asset id", status=400)
+    created = create_library_retention_run(
+        service_of(request).catalog, mode="MANUAL",
+        cleanup_scope=scope if scope in {"MISSING", "ZERO_LOCATION"} else "MISSING",
+        authorization_key=scope if scope in {"UNIFIED", "SINGLE"} else "LEGACY",
+        asset_id=asset_id,
+    )
     if created.get("conflict"):
         raise ApiError(
             "RUN_IN_PROGRESS", "另一授权模式的清理任务仍在执行，请待其结束后重试。",

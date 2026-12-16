@@ -410,10 +410,12 @@ class ApiContext:
             if row is not None:
                 run_id = str(row["run_id"])
                 if str(row["state"]) == "PARTIAL":
-                    from photo_search.library_retention import create_library_retention_run
-
-                    resumed = create_library_retention_run(service.catalog, mode=str(row["mode"]), cleanup_scope=str(row["cleanup_scope"]))
-                    run_id = str(resumed["run_id"])
+                    with service.catalog.write() as connection:
+                        connection.execute(
+                            "UPDATE library_retention_runs SET state='QUEUED',stage='等待安全续做',updated_at_ms=? "
+                            "WHERE run_id=? AND state='PARTIAL'",
+                            (int(service.catalog.now_ms()), run_id),
+                        )
                 if not self.retention_cleanup_runner().start(run_id):
                     logging.getLogger("photo_search.api.retention").warning(
                         "retention recovery remains durable but runner is closed",

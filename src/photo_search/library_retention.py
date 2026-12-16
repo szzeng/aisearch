@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,8 @@ MAX_LIMIT = 50
 ACTIVE_JOB_STATES = ("QUEUED", "RUNNING", "RETRY_WAIT")
 _HISTORY_TOKEN = re.compile(r"[0-9a-f]{64}")
 _HISTORY_TOKEN_LIMIT = 100_000
+_SCHEMA_CACHE: OrderedDict[tuple[tuple[str, str | None], ...], str | None] = OrderedDict()
+_SCHEMA_CACHE_LOCK = threading.Lock()
 
 
 def _history_face_tokens(connection: sqlite3.Connection, tables: set[str]) -> set[str] | None:
@@ -47,7 +51,7 @@ def _tables(connection: sqlite3.Connection) -> set[str]:
 def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
     # ``table`` comes only from sqlite_master, not from a request parameter.
     quoted = table.replace('"', '""')
-    return {str(row[1]) for row in connection.execute(f'PRAGMA table_info("{quoted}")')}
+    return {str(row[1]) for row in connection.execute(f'PRAGMA main.table_info("{quoted}")')}
 
 
 def _exists(connection: sqlite3.Connection, table: str, where: str, args: tuple[Any, ...]) -> bool:
@@ -56,12 +60,39 @@ def _exists(connection: sqlite3.Connection, table: str, where: str, args: tuple[
 
 def _unknown_asset_reference_schema(connection: sqlite3.Connection, tables: set[str]) -> bool:
     """Fail closed if a new table introduces asset/face links we do not understand."""
+    return _schema_reference_issue(connection, tables) is not None
+
+
+def _schema_reference_issue(connection: sqlite3.Connection, tables: set[str]) -> str | None:
+    try:
+        signature = tuple(
+            (str(row[0]), None if row[1] is None else str(row[1]))
+            for row in connection.execute("SELECT name,sql FROM main.sqlite_master WHERE type='table' ORDER BY name")
+        )
+        if {row[0] for row in signature} != tables:
+            return "数据库表清单在检查期间变化"
+    except sqlite3.Error:
+        return "无法读取数据库表清单"
+    with _SCHEMA_CACHE_LOCK:
+        if signature in _SCHEMA_CACHE:
+            _SCHEMA_CACHE.move_to_end(signature)
+            return _SCHEMA_CACHE[signature]
+    result = _compute_unknown_asset_reference_schema(connection, tables)
+    with _SCHEMA_CACHE_LOCK:
+        _SCHEMA_CACHE[signature] = result
+        _SCHEMA_CACHE.move_to_end(signature)
+        while len(_SCHEMA_CACHE) > 8:
+            _SCHEMA_CACHE.popitem(last=False)
+    return result
+
+
+def _compute_unknown_asset_reference_schema(connection: sqlite3.Connection, tables: set[str]) -> str | None:
     recognized = {
-        "assets", "file_locations", "asset_metadata", "asset_video_metadata", "asset_live_photo_pairs", "asset_geo_baidu_coordinates", "asset_favorites", "photo_collection_members",
+        "assets", "file_locations", "file_location_creation_times", "asset_metadata", "asset_video_metadata", "asset_live_photo_pairs", "asset_geo_baidu_coordinates", "asset_favorites", "photo_collection_members",
         "asset_retention_source_evidence", "asset_retention_state", "retention_source_anomalies",
         "asset_retention_barriers",
         "library_retention_settings", "library_retention_runs", "library_retention_run_items",
-        "library_retention_run_candidates",
+        "library_retention_run_candidates", "retention_place_cleanup_guard",
         # Both smart references are understood: exclusions are human state and
         # protect an asset; cache entries are rebuildable and cascade on asset GC.
         "photo_smart_exclusions", "photo_smart_cache_entries", "user_annotations", "asset_tags",
@@ -91,13 +122,21 @@ def _unknown_asset_reference_schema(connection: sqlite3.Connection, tables: set[
         "asset_geo_facts", "asset_ocr_text", "asset_ocr_regions", "cn_admin_resolutions",
         "place_resolutions", "place_resolution_candidates", "asset_metadata", "asset_video_metadata", "asset_live_photo_pairs", "asset_geo_baidu_coordinates", "search_projection_queue",
         "asset_retention_source_evidence", "asset_retention_state", "asset_tags",
-        "asset_place_assignments", "photo_smart_cache_entries", "search_documents", "index_outbox", "index_entries",
+        "asset_place_assignments", "photo_smart_cache_entries", "search_documents", "index_outbox", "index_entries", "retention_place_cleanup_guard",
     }
     references: dict[str, list[sqlite3.Row]] = {}
     try:
         for table in tables:
             quoted = table.replace('"', '""')
-            references[table] = list(connection.execute(f'PRAGMA foreign_key_list("{quoted}")'))
+            references[table] = list(connection.execute(f'PRAGMA main.foreign_key_list("{quoted}")'))
+        if "file_location_creation_times" in tables and not any(
+            str(row[2]).casefold() == "file_locations"
+            and str(row[3]).casefold() == "location_id"
+            and str(row[4]).casefold() == "location_id"
+            and str(row[6]).upper() == "CASCADE"
+            for row in references["file_location_creation_times"]
+        ):
+            return "file_location_creation_times.location_id → file_locations.location_id 缺少级联关系"
         changed = True
         while changed:
             changed = False
@@ -109,19 +148,18 @@ def _unknown_asset_reference_schema(connection: sqlite3.Connection, tables: set[
                     targets.add(table.casefold())
                     changed = True
     except sqlite3.Error:
-        return True
-    for table in tables - recognized:
+        return "数据库外键检查失败"
+    for table in sorted(tables - recognized):
         try:
             columns = _columns(connection, table)
         except sqlite3.Error:
-            return True
-        if {column.casefold() for column in columns}.intersection({"asset_id", "face_id", "location_id", "person_id", "entity_id", "subject_id"}):
-            return True
-        # A future table may use an arbitrary local column name for its reference.
-        # Inspect declared foreign keys as well as common soft-reference spellings.
-        if any(str(row[2]).casefold() in targets for row in references[table]):
-            return True
-    return False
+            return f"无法读取表 {table}"
+        for row in references[table]:
+            if str(row[2]).casefold() in targets:
+                return f"{table}.{row[3]} → {row[2]}.{row[4]} ({row[6]})"
+        if {column.casefold() for column in columns}.intersection({"asset_id", "face_id", "location_id", "person_id", "entity_id", "subject_id", "resolution_id"}):
+            return f"表 {table} 包含未识别的资产或人物引用列"
+    return None
 
 
 def _human_or_protected(
@@ -148,14 +186,12 @@ def _human_or_protected(
         checks.append(("asset_tags", predicate, (asset_id,), "人工标签"))
     if "asset_place_assignments" in tables:
         checks.append(("asset_place_assignments", "asset_id = ? AND (manual_lock = 1 OR origin = 'MANUAL')", (asset_id,), "人工地点归属"))
+        checks.append(("asset_place_assignments", "resolution_id IN (SELECT resolution_id FROM place_resolutions WHERE asset_id=?)", (asset_id,), "地点确认引用"))
     if "asset_place_assignment_history" in tables:
-        checks.append(("asset_place_assignment_history", "asset_id = ? AND (manual_lock = 1 OR origin = 'MANUAL')", (asset_id,), "人工地点历史"))
+        checks.append(("asset_place_assignment_history", "asset_id = ?", (asset_id,), "人工地点历史"))
+        checks.append(("asset_place_assignment_history", "resolution_id IN (SELECT resolution_id FROM place_resolutions WHERE asset_id=?)", (asset_id,), "人工地点历史引用"))
     if "search_feedback" in tables:
         checks.append(("search_feedback", "asset_id = ?", (asset_id,), "搜索反馈历史"))
-    if "place_resolutions" in tables:
-        # ADR-0005 freezes resolution products with DELETE triggers, including
-        # NO_CANDIDATE rows. Preserve them before creating a vector barrier.
-        checks.append(("place_resolutions", "asset_id=?", (asset_id,), "不可删除的地点解析记录"))
     if "person_collection_face_members" in tables:
         # The archive survives face replacement and content changes. Its soft
         # asset anchor remains a human reference even without a current face.
@@ -289,8 +325,7 @@ def _classification(
         ):
             has_refs, reasons = True, ["已完成的清理屏障"]
         if unknown_schema:
-            has_refs = True
-            reasons = ["发现无法解释的资产引用类型"]
+            reasons = ["数据库兼容性异常：发现无法解释的资产引用类型"]
     except Exception:
         has_refs = True
         reference_query_failed = True
@@ -309,8 +344,10 @@ def _classification(
         category, reason = "包含人工信息或受保护引用", "；".join(reasons)
     elif str(row["unavailable_source_count"] or 0) != "0":
         category, reason = "全局无可用位置但证据不足", "存在来源状态离线或异常；不能把它解释为永久删除"
+    elif retention_state in {"OBSERVING", "ELIGIBLE"} and not unresolved_anomaly:
+        category, reason = "失效待复核", "已有失效观察记录，清理时仍需重新核验"
     else:
-        category, reason = "全局无可用位置但证据不足", "首次确认失效时间未知；不具备清理资格"
+        category, reason = "全局无可用位置但证据不足", "失效证据尚需核实，请同步相关图库"
     return {
         "asset_id": asset_id,
         "missing_locations": missing,
@@ -326,18 +363,24 @@ def _classification(
         "retention_state": retention_state or "UNKNOWN",
         "unresolved_source_anomaly": bool(unresolved_anomaly),
         "retention_eligibility": (
-            ("人工记录、引用或任务受保护；不能清理" if has_refs else "可人工确认后清理；执行时再次检查")
+            "受有效副本保护"
+            if present else
+            "数据库兼容性异常，无法清理"
+            if unknown_schema else
+            "存在受保护记录，手动和自动清理均不可用"
+            if has_refs else
+            "可人工确认后清理；执行时再次检查"
             if locations == 0 else
             "异常来源待人工核实；需重新成功扫描后开始观察"
             if unresolved_anomaly
+            else "图库暂不可用，请恢复连接并同步后重新检查"
+            if int(row["unavailable_source_count"] or 0)
             else (
-                {"OBSERVING": "30 天观察中；到期后仍需所有来源重新成功扫描",
-                 "ELIGIBLE": "观察期已满且来源已复核；执行时仍会逐资产复核",
+                {"OBSERVING": "手动清理无需等待 30 天，执行时重新核验；自动清理需等待 30 天并重新扫描",
+                 "ELIGIBLE": "已满足自动清理的观察期和来源复核，清理时仍会重新核验",
                  "BLOCKED": "资格已阻断；需重新成功扫描后重新计时"}.get(
                     str(retention_state), "不具备清理资格（观察期起点未知）"
                 )
-                if not present
-                else "受有效副本保护"
             )
         ),
     }
@@ -392,7 +435,10 @@ def _run_has_unsettled_work(connection: sqlite3.Connection, run: sqlite3.Row) ->
     return bool(result and result["has_unsettled_work"])
 
 
-def create_library_retention_run(catalog: Catalog, *, mode: str, cleanup_scope: str = "MISSING") -> dict[str, Any]:
+def create_library_retention_run(
+    catalog: Catalog, *, mode: str, cleanup_scope: str = "MISSING",
+    authorization_key: str = "LEGACY", asset_id: int | None = None,
+) -> dict[str, Any]:
     """Persist a click-time-fenced run; the worker selects at most 20 rows per batch."""
     normalized = str(mode).upper()
     if normalized not in {"MANUAL", "AUTOMATIC"}:
@@ -400,11 +446,20 @@ def create_library_retention_run(catalog: Catalog, *, mode: str, cleanup_scope: 
     scope = str(cleanup_scope).upper()
     if scope not in {"MISSING", "ZERO_LOCATION"} or (scope == "ZERO_LOCATION" and normalized != "MANUAL"):
         raise ValueError("zero-location cleanup requires explicit manual authorization")
+    if authorization_key not in {"LEGACY", "UNIFIED", "SINGLE"} or (
+        authorization_key != "LEGACY" and (normalized != "MANUAL" or scope != "MISSING")
+    ):
+        raise ValueError("invalid retention authorization")
+    if authorization_key == "SINGLE":
+        if asset_id is None or isinstance(asset_id, bool) or int(asset_id) <= 0:
+            raise ValueError("single cleanup requires an asset id")
+        authorization_key = f"SINGLE:{int(asset_id)}"
     now = int(catalog.now_ms())
     with catalog.write() as connection:
         active = _unsettled_retention_run(connection)
         if active is not None:
-            if str(active["mode"]) != normalized or str(active["cleanup_scope"]) != scope:
+            if (str(active["mode"]) != normalized or str(active["cleanup_scope"]) != scope
+                    or str(active["authorization_key"]) != authorization_key):
                 return {
                     "conflict": True,
                     "code": "RUN_IN_PROGRESS",
@@ -426,13 +481,22 @@ def create_library_retention_run(catalog: Catalog, *, mode: str, cleanup_scope: 
         run_id = uuid.uuid4().hex
         connection.execute(
             "INSERT INTO library_retention_runs(run_id,mode,state,stage,total_assets,created_at_ms,updated_at_ms,"
-            "selection_cutoff_at_ms,cleanup_scope) VALUES(?,?, 'QUEUED','候选范围快照',0,?,?,?,?)",
-            (run_id, normalized, now, now, now, scope),
+            "selection_cutoff_at_ms,cleanup_scope,authorization_key) VALUES(?,?, 'QUEUED','候选范围快照',0,?,?,?,?,?)",
+            (run_id, normalized, now, now, now, scope, authorization_key),
         )
-        if scope == "ZERO_LOCATION":
+        if authorization_key.startswith("SINGLE:"):
             connection.execute(
-                "INSERT INTO library_retention_run_candidates(run_id,asset_id) "
-                "SELECT ?,a.asset_id FROM assets a WHERE NOT EXISTS "
+                "INSERT INTO library_retention_run_candidates(run_id,asset_id,candidate_kind) "
+                "SELECT ?,a.asset_id,CASE WHEN NOT EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id) "
+                "THEN 'ZERO_LOCATION' ELSE 'MISSING' END FROM assets a WHERE a.asset_id=? "
+                "AND (NOT EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id) OR "
+                "EXISTS (SELECT 1 FROM asset_retention_state r WHERE r.asset_id=a.asset_id "
+                "AND r.state IN ('OBSERVING','ELIGIBLE'))) ", (run_id, int(asset_id)),
+            )
+        elif scope == "ZERO_LOCATION":
+            connection.execute(
+                "INSERT INTO library_retention_run_candidates(run_id,asset_id,candidate_kind) "
+                "SELECT ?,a.asset_id,'ZERO_LOCATION' FROM assets a WHERE NOT EXISTS "
                 "(SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id) ORDER BY a.asset_id",
                 (run_id,),
             )
@@ -443,6 +507,12 @@ def create_library_retention_run(catalog: Catalog, *, mode: str, cleanup_scope: 
                 f"WHERE r.state IN ({marks}) AND r.updated_at_ms<=? ORDER BY r.asset_id",
                 (run_id, *states, now),
             )
+            if authorization_key == "UNIFIED":
+                connection.execute(
+                    "INSERT OR REPLACE INTO library_retention_run_candidates(run_id,asset_id,candidate_kind) "
+                    "SELECT ?,a.asset_id,'ZERO_LOCATION' FROM assets a WHERE NOT EXISTS "
+                    "(SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id)", (run_id,),
+                )
         selection_max = int(connection.execute(
             "SELECT COALESCE(MAX(asset_id),0) FROM library_retention_run_candidates WHERE run_id=?",
             (run_id,),
@@ -516,8 +586,9 @@ def prepare_library_retention_run_batch(catalog: Catalog, *, run_id: str, batch_
                 (now, str(run_id), cursor),
             )
             recovered = connection.execute(
-                "SELECT asset_id,state,attempt_count FROM library_retention_run_items "
-                "WHERE run_id=? AND asset_id>? ORDER BY asset_id LIMIT 21",
+                "SELECT i.asset_id,i.state,i.attempt_count,c.candidate_kind FROM library_retention_run_items i "
+                "JOIN library_retention_run_candidates c ON c.run_id=i.run_id AND c.asset_id=i.asset_id "
+                "WHERE i.run_id=? AND i.asset_id>? ORDER BY i.asset_id LIMIT 21",
                 (str(run_id), cursor),
             ).fetchall()
             return {"assets": [dict(row) for row in recovered], "done": False,
@@ -548,8 +619,9 @@ def prepare_library_retention_run_batch(catalog: Catalog, *, run_id: str, batch_
             (int(has_more), now, str(run_id)),
         )
         rows = connection.execute(
-            "SELECT asset_id,state,attempt_count FROM library_retention_run_items "
-            "WHERE run_id=? ORDER BY asset_id LIMIT ?", (str(run_id), limit),
+            "SELECT i.asset_id,i.state,i.attempt_count,c.candidate_kind FROM library_retention_run_items i "
+            "JOIN library_retention_run_candidates c ON c.run_id=i.run_id AND c.asset_id=i.asset_id "
+            "WHERE i.run_id=? ORDER BY i.asset_id LIMIT ?", (str(run_id), limit),
         ).fetchall()
         return {"assets": [dict(row) for row in rows], "done": False, "has_more": has_more}
 
@@ -623,7 +695,8 @@ def _preview_snapshot(
 ) -> dict[str, Any]:
     bounded_limit = max(1, min(int(limit), MAX_LIMIT))
     tables = _tables(connection)
-    unknown_schema = _unknown_asset_reference_schema(connection, tables)
+    schema_issue = _schema_reference_issue(connection, tables)
+    unknown_schema = schema_issue is not None
     counts = connection.execute(
         """
         SELECT
@@ -639,6 +712,14 @@ def _preview_snapshot(
            )) AS assets_with_present_copy
         """
     ).fetchone()
+    media_counts = connection.execute(
+        "SELECT COUNT(*) AS total, "
+        "SUM(CASE WHEN EXISTS(SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id) THEN 1 ELSE 0 END) AS video, "
+        "SUM(CASE WHEN NOT EXISTS(SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id) "
+        "AND EXISTS(SELECT 1 FROM asset_metadata m WHERE m.asset_id=a.asset_id) THEN 1 ELSE 0 END) AS photo "
+        "FROM assets a WHERE NOT EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id "
+        "AND l.availability='PRESENT')"
+    ).fetchone()
     history_face_tokens: set[str] | None = None
     if int(after_asset_id) == 0 and int(counts["zero_location_assets"] or 0):
         try:
@@ -648,6 +729,10 @@ def _preview_snapshot(
     rows = connection.execute(
         """
         SELECT a.asset_id,
+               MIN(l.relative_path) AS relative_path,
+               GROUP_CONCAT(DISTINCT l.source_id) AS source_ids,
+               EXISTS(SELECT 1 FROM asset_video_metadata v WHERE v.asset_id=a.asset_id) AS is_video,
+               EXISTS(SELECT 1 FROM asset_metadata m WHERE m.asset_id=a.asset_id) AS is_photo,
                COUNT(l.location_id) AS location_count,
                SUM(CASE WHEN l.availability='MISSING' THEN 1 ELSE 0 END) AS missing_count,
                SUM(CASE WHEN l.availability='PRESENT' THEN 1 ELSE 0 END) AS present_count,
@@ -692,6 +777,19 @@ def _preview_snapshot(
         )
         for row in page_rows
     ]
+    for item, row in zip(items, page_rows, strict=True):
+        item["relative_path"] = row["relative_path"]
+        item["source_ids"] = [int(value) for value in str(row["source_ids"] or "").split(",") if value]
+        item["has_present_copy"] = bool(row["present_count"])
+        item["media_type"] = "VIDEO" if row["is_video"] else ("PHOTO" if row["is_photo"] else "UNKNOWN")
+        item["manual_candidate"] = bool(
+            not unknown_schema and not item["has_human_or_protected_references"]
+            and not int(row["present_count"] or 0)
+            and not int(row["unavailable_source_count"] or 0)
+            and (int(row["location_count"] or 0) == 0
+                 or (item["retention_state"] in {"OBSERVING", "ELIGIBLE"}
+                     and not item["unresolved_source_anomaly"]))
+        )
     next_cursor = items[-1]["asset_id"] if has_more and items else None
     try:
         page_counts = connection.execute("PRAGMA page_count").fetchone()
@@ -742,6 +840,12 @@ def _preview_snapshot(
         "counts": {key: int(counts[key] or 0) for key in (
             "missing_locations", "assets_without_present", "zero_location_assets", "assets_with_present_copy"
         )},
+        "unavailable_media_counts": {
+            "total": int(media_counts["total"] or 0),
+            "photo": int(media_counts["photo"] or 0),
+            "video": int(media_counts["video"] or 0),
+            "unknown": int(media_counts["total"] or 0) - int(media_counts["photo"] or 0) - int(media_counts["video"] or 0),
+        },
         "retention_counts": {
             str(row["state"]): int(row["count"])
             for row in connection.execute(
@@ -779,6 +883,7 @@ def _preview_snapshot(
             "lance_note": "本预览不读取或遍历 LanceDB；逻辑行数和物理回收量无法准确估计。",
         },
         "unknown_reference_schema": unknown_schema,
+        "unknown_reference_detail": schema_issue,
         "read_only": True,
     }
 
@@ -1053,9 +1158,28 @@ def finalize_asset_retention_cleanup(
 
         # Delete only known machine-derived rows. Human place history/exclusions and all
         # unsupported asset references were rejected by _cleanup_preflight above.
+        has_place_results = connection.execute(
+            "SELECT 1 FROM place_resolutions WHERE asset_id=? LIMIT 1", (int(asset_id),)
+        ).fetchone() is not None
+        if has_place_results:
+            has_place_candidates = connection.execute(
+                "SELECT 1 FROM place_resolution_candidates c JOIN place_resolutions r USING(resolution_id) "
+                "WHERE r.asset_id=? LIMIT 1", (int(asset_id),),
+            ).fetchone() is not None
+            connection.execute("INSERT INTO retention_place_cleanup_guard(asset_id) VALUES(?)", (int(asset_id),))
+            connection.execute(
+                "DELETE FROM place_resolution_candidates WHERE resolution_id IN "
+                "(SELECT resolution_id FROM place_resolutions WHERE asset_id=?)", (int(asset_id),),
+            )
+            connection.execute("DELETE FROM place_resolutions WHERE asset_id=?", (int(asset_id),))
+            connection.execute("DELETE FROM retention_place_cleanup_guard WHERE asset_id=?", (int(asset_id),))
+            if has_place_candidates:
+                place_revision.bump_suggestion_revision(
+                    connection, cause=place_revision.CAUSE_SUGGESTION_CHANGED, now_ms=int(now_ms),
+                )
         for table in (
             "asset_geo_facts", "asset_ocr_text", "asset_ocr_regions", "cn_admin_resolutions",
-            "place_resolutions", "asset_metadata", "asset_video_metadata", "search_projection_queue",
+            "asset_metadata", "asset_video_metadata", "search_projection_queue",
             "asset_retention_source_evidence", "asset_retention_state",
         ):
             if table != "asset_video_metadata" or table in _tables(connection):

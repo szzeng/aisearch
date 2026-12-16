@@ -728,6 +728,8 @@
     favoriteButton.setAttribute("aria-label", "正在读取收藏状态");
     var photoCollectionButton = node("button", "加入照片合集", "photo-viewer-collection"); photoCollectionButton.type = "button";
     var liveButton = node("button", "▶ Live", "photo-viewer-live"); liveButton.type = "button"; liveButton.hidden = true;
+    var cleanupButton = node("button", "清理此失效记录"); cleanupButton.type = "button"; cleanupButton.hidden = true;
+    headingActions.append(cleanupButton);
     headingActions.append(liveButton);
     headingActions.append(similarSearch);
     headingActions.append(favoriteButton);
@@ -921,6 +923,7 @@
       if (typeof video.load === "function") video.load(); video.hidden = true; image.hidden = false;
       video.onended = null; video.onerror = null; video.onloadedmetadata = null; liveButton.hidden = true; liveButton.onclick = null;
       generation++; var thisGeneration = generation;
+      cleanupButton.hidden = true; cleanupButton.disabled = false; cleanupButton.onclick = null;
       currentAssetId = String(nextId); preview.naturalWidth = 0; preview.naturalHeight = 0; preview.scale = 1; preview.mode = "fit"; preview.x = 0; preview.y = 0;
       var isFavorite = false;
       favoriteButton.disabled = true; favoriteButton.textContent = "读取收藏…";
@@ -959,6 +962,28 @@
       renderOptions.onDetail = function (detail) {
         if (thisGeneration !== generation) return;
         var locations = (detail.locations || []).slice().sort(function (a, b) { return (a.availability === "PRESENT" ? 0 : 1) - (b.availability === "PRESENT" ? 0 : 1); });
+        if (!locations.some(function (location) { return location.availability === "PRESENT"; })) {
+          request("/storage/library-retention/assets/" + encodeURIComponent(currentAssetId)).then(function (status) {
+            if (thisGeneration !== generation || !status.eligible) return;
+            cleanupButton.hidden = false;
+            cleanupButton.onclick = function () {
+              if (!window.confirm("确认只清理此失效记录？不会删除磁盘原文件或受保护的人工记录。")) return;
+              cleanupButton.disabled = true;
+              writeRequest("/storage/library-retention/cleanup", "POST", {confirmed: true, scope: "SINGLE", asset_id: Number(currentAssetId)}).then(function (created) {
+                function poll() {
+                  return request("/storage/library-retention/runs/" + encodeURIComponent(created.run_id)).then(function (progress) {
+                    if (thisGeneration !== generation) return;
+                    var run = progress.run || {};
+                    if (run.state === "QUEUED" || run.state === "RUNNING") { window.setTimeout(poll, 1200); return; }
+                    if (run.completed_assets === 1) { window.location.reload(); return; }
+                    cleanupButton.disabled = false; imageNote.textContent = "清理未完成，请到失效照片与视频维护中查看原因。";
+                  });
+                }
+                return poll();
+              }).catch(function () { if (thisGeneration === generation) { cleanupButton.disabled = false; imageNote.textContent = "清理未完成，请到维护页面查看结果并重试。"; } });
+            };
+          }).catch(function () { /* An unavailable check must never enable cleanup. */ });
+        }
         title.textContent = fileName(locations[0], currentAssetId);
         if (detail.media_type === "video") {
           prepareVideo();

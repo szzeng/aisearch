@@ -1,3 +1,9 @@
+## 当前任务：P4-LIBRARY-RETENTION-UX-COMPAT-A（2026-12-16）
+
+**新需求进行中 / 尚未实现**：用户已授权满足现有 30 天及扫描复核后自动清除该照片关联的人工信息，涉及跨照片批量操作和撤销安全，现有实现仍会保留这些记录。详见[任务卡](tasks/P4-LIBRARY-RETENTION-UX-COMPAT-A.md)。
+
+此前 **IMPLEMENTED / 浏览器验收 PENDING**：Schema 50 支持在受控清理事务删除失效资产的机器地点候选与解析，人工地点及关联历史继续保护；Schema 49 保留混合授权范围。最新地点清理、迁移、搜索及备份定向 140/140 + 地点读写 29/29 + 迁移并发 18/18，非全仓；用户反馈测试可以删除（未逐项说明范围）；Terra High 有界静态抽查关键路径未发现确定新问题，未覆盖完整 diff。详见[任务卡](tasks/P4-LIBRARY-RETENTION-UX-COMPAT-A.md)与[报告](reports/P4-LIBRARY-RETENTION-UX-COMPAT-A.md)。
+
 ## 当前任务：P4-PHOTO-MEMORIES-STABILITY-B（2026-12-16）
 
 **IMPLEMENTED / USER CHECKED**：修复回忆调度恢复、轮询争用与续页游标；日/月独立及跨重启有界缓存。受影响 JUnit 113/113；Terra High 复核发现超过 16 年的非默认窗口缓存上限问题尚未修复；用户反馈浏览器测试可以，未逐项说明覆盖；真实图库和页面性能未量化。用户授权提交推送。[任务卡](tasks/P4-PHOTO-MEMORIES-STABILITY-B.md) · [报告](reports/P4-PHOTO-MEMORIES-STABILITY-B.md)。

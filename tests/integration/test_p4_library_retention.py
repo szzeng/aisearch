@@ -3,11 +3,31 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 import subprocess
 from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
+
+
+def test_schema_reference_cache_invalidates_after_rolled_back_ddl() -> None:
+    from photo_search.library_retention import _tables, _unknown_asset_reference_schema
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute("CREATE TABLE assets(asset_id INTEGER PRIMARY KEY)")
+        assert not _unknown_asset_reference_schema(connection, _tables(connection))
+        connection.execute("BEGIN")
+        connection.execute("CREATE TABLE future_protection(asset_id INTEGER)")
+        assert _unknown_asset_reference_schema(connection, _tables(connection))
+        version = connection.execute("PRAGMA schema_version").fetchone()[0]
+        connection.rollback()
+        connection.execute("CREATE TABLE unrelated(value INTEGER)")
+        assert connection.execute("PRAGMA schema_version").fetchone()[0] == version
+        assert not _unknown_asset_reference_schema(connection, _tables(connection))
+    finally:
+        connection.close()
 
 
 def _seed_asset(catalog, asset_id: int, *, locations=(), state: str = "ACTIVE") -> None:
@@ -99,6 +119,141 @@ def test_zero_location_manual_cleanup_batches_and_preserves_favorite_and_copy(ap
     assert (run["checked_assets"], run["completed_assets"], run["skipped_assets"]) == (26, 25, 1)
     assert catalog.read_one("SELECT COUNT(*) FROM assets WHERE asset_id BETWEEN 2001 AND 2027")[0] == 2
     assert catalog.read_one("SELECT COUNT(*) FROM asset_favorites WHERE asset_id=2001")[0] == 1
+
+
+def test_unified_snapshot_batches_and_single_authorization(api_env) -> None:
+    from photo_search.library_retention import create_library_retention_run
+
+    catalog = api_env.service.catalog
+    source_path = api_env.tmp_path / "unified-source"
+    source_path.mkdir()
+    source_id = int(api_env.register_source("unified-source", source_path)["source_id"])
+    now = int(catalog.now_ms())
+    for asset_id in range(2400, 2423):
+        _seed_retention_eligible(catalog, asset_id, source_id, now_ms=now)
+    for asset_id in range(2423, 2427):
+        _seed_asset(catalog, asset_id)
+    with catalog.write() as connection:
+        connection.execute("INSERT INTO asset_favorites(asset_id,added_at_ms) VALUES(2400,1)")
+    run = create_library_retention_run(catalog, mode="MANUAL", authorization_key="UNIFIED")
+    # A candidate that loses its location after confirmation retains its original authority.
+    with catalog.write() as connection:
+        connection.execute("DELETE FROM file_locations WHERE asset_id=2401")
+    _seed_asset(catalog, 2427)  # Not in the original snapshot.
+    assert create_library_retention_run(catalog, mode="MANUAL", authorization_key="UNIFIED")["reused"]
+    assert create_library_retention_run(catalog, mode="MANUAL", authorization_key="SINGLE", asset_id=2427)["conflict"]
+    assert api_env.context.retention_cleanup_runner().start(run["run_id"])
+    result = _run_retention_to_terminal(api_env, run["run_id"])
+    assert (result["checked_assets"], result["completed_assets"], result["skipped_assets"]) == (27, 25, 2)
+    assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=2400")
+    assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=2401")
+    assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=2427")
+    single = create_library_retention_run(catalog, mode="MANUAL", authorization_key="SINGLE", asset_id=2427)
+    assert api_env.context.retention_cleanup_runner().start(single["run_id"])
+    result = _run_retention_to_terminal(api_env, single["run_id"])
+    assert result["completed_assets"] == 1
+    assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=2427") is None
+
+
+def test_video_cleanup_removes_facts_and_keeps_other_media(api_env) -> None:
+    from photo_search.library_retention import (
+        create_library_retention_run,
+        library_retention_preview,
+    )
+    from photo_search.media.video import parse_probe
+    from photo_search.media.video_store import publish_video_facts
+
+    catalog = api_env.service.catalog
+    source_path = api_env.tmp_path / "video-retention"
+    source_path.mkdir()
+    source_id = int(api_env.register_source("video-retention", source_path)["source_id"])
+    _seed_retention_eligible(catalog, 2430, source_id, now_ms=int(catalog.now_ms()))
+    _seed_asset(catalog, 2431, locations=((source_id, "PRESENT"),))
+    with catalog.write() as connection:
+        row = connection.execute("SELECT location_id FROM file_locations WHERE asset_id=2430").fetchone()
+        location_id = int(row[0])
+        connection.execute("UPDATE file_locations SET availability='PRESENT' WHERE location_id=?", (location_id,))
+        assert publish_video_facts(connection, asset_id=2430, location_id=location_id,
+                                   input_revision=f"{2430:064x}", observed_size=1, observed_mtime_ns=1,
+                                   facts=parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}]}),
+                                   poster_time_ms=None, now_ms=int(catalog.now_ms()))
+        connection.execute("UPDATE file_locations SET availability='MISSING' WHERE location_id=?", (location_id,))
+    assert next(x for x in library_retention_preview(catalog)["items"] if x["asset_id"] == 2430)["media_type"] == "VIDEO"
+    run = create_library_retention_run(catalog, mode="MANUAL", authorization_key="SINGLE", asset_id=2430)
+    assert api_env.context.retention_cleanup_runner().start(run["run_id"])
+    assert _run_retention_to_terminal(api_env, run["run_id"])["completed_assets"] == 1
+    assert catalog.read_one("SELECT 1 FROM asset_video_metadata WHERE asset_id=2430") is None
+    assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=2431") is not None
+    with catalog.read_snapshot() as connection:
+        assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_unified_recovery_keeps_original_candidate_kinds(api_env) -> None:
+    from photo_search.app import create_app
+    from photo_search.library_retention import (
+        create_library_retention_run,
+        prepare_library_retention_run_batch,
+    )
+
+    catalog = api_env.service.catalog
+    source = api_env.tmp_path / "mixed-recovery"
+    source.mkdir()
+    source_id = int(api_env.register_source("mixed-recovery", source)["source_id"])
+    _seed_retention_eligible(catalog, 2440, source_id, now_ms=int(catalog.now_ms()))
+    _seed_asset(catalog, 2441)
+    run = create_library_retention_run(catalog, mode="MANUAL", authorization_key="UNIFIED")
+    batch = prepare_library_retention_run_batch(catalog, run_id=run["run_id"])
+    assert [item["candidate_kind"] for item in batch["assets"]] == ["MISSING", "ZERO_LOCATION"]
+    with catalog.write() as connection:
+        connection.execute("DELETE FROM file_locations WHERE asset_id=2440")
+        connection.execute("UPDATE library_retention_runs SET state='PARTIAL' WHERE run_id=?", (run["run_id"],))
+    _seed_asset(catalog, 2442)
+    factory = api_env.context._service_factory
+    assert api_env.context.close()
+    api_env.app = create_app(settings=api_env.settings, service_factory=factory)
+    api_env.context.resume_retention_cleanup_after_lock()
+    result = _run_retention_to_terminal(api_env, run["run_id"])
+    assert (result["checked_assets"], result["completed_assets"], result["skipped_assets"]) == (2, 1, 1)
+    assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=2440")
+    assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=2441") is None
+    assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=2442")
+
+
+def test_single_eligibility_api_requires_evidence_and_respects_favorite(api_env) -> None:
+    catalog = api_env.service.catalog
+    source = api_env.tmp_path / "single-evidence"
+    source.mkdir()
+    source_id = int(api_env.register_source("single-evidence", source)["source_id"])
+    _seed_asset(catalog, 2450, locations=((source_id, "MISSING"),))
+    _seed_asset(catalog, 2451)
+    with catalog.write() as connection:
+        connection.execute("INSERT INTO asset_favorites(asset_id,added_at_ms) VALUES(2451,1)")
+    async def scenario(client: AsyncClient) -> None:
+        assert (await client.get("/api/v1/storage/library-retention/assets/2450")).status_code == 401
+        await api_env.authenticate(client)
+        missing = (await client.get("/api/v1/storage/library-retention/assets/2450")).json()
+        protected = (await client.get("/api/v1/storage/library-retention/assets/2451")).json()
+        assert not missing["eligible"] and any("可信" in x for x in missing["blockers"])
+        assert not protected["eligible"] and any("收藏" in x for x in protected["blockers"])
+    api_env.scenario(scenario)
+
+
+def test_retention_thumbnail_reads_only_existing_cache(api_env) -> None:
+    from photo_search.media.video_processing import POSTER_SPEC
+
+    catalog = api_env.service.catalog
+    _seed_asset(catalog, 2452)
+    path = api_env.service.media_cache().artifact_path(spec=POSTER_SPEC, sha256=f"{2452:064x}")
+    async def scenario(client: AsyncClient) -> None:
+        await api_env.authenticate(client)
+        url = "/api/v1/storage/library-retention/assets/2452/cached-thumbnail"
+        assert (await client.get(url)).status_code == 404
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"synthetic-cache")
+        response = await client.get(url)
+        assert response.status_code == 200 and response.content == b"synthetic-cache"
+        assert response.headers["cache-control"] == "no-store"
+    api_env.scenario(scenario)
 
 
 def test_zero_location_rechecks_restored_location_and_unknown_reference(api_env) -> None:
@@ -195,11 +350,86 @@ def test_unknown_cascade_reference_to_derived_row_is_not_deleted(api_env) -> Non
     assert catalog.read_one("SELECT 1 FROM asset_retention_barriers WHERE asset_id=2302") is None
 
 
-def test_zero_location_preserves_immutable_machine_place_candidates(api_env) -> None:
+def test_schema48_creation_time_cascades_and_unknown_child_blocks(api_env) -> None:
+    from photo_search.library_retention import (
+        _schema_reference_issue,
+        _tables,
+        _unknown_asset_reference_schema,
+        begin_asset_retention_cleanup,
+        finalize_asset_retention_cleanup,
+    )
+
+    catalog = api_env.service.catalog
+    source_path = api_env.tmp_path / "creation-time"
+    source_path.mkdir()
+    source_id = int(api_env.register_source("creation-time", source_path)["source_id"])
+    _seed_retention_eligible(catalog, 2310, source_id, now_ms=130_000_000_000)
+    with catalog.write() as connection:
+        location_id = connection.execute(
+            "SELECT location_id FROM file_locations WHERE asset_id=2310"
+        ).fetchone()[0]
+        connection.execute(
+            "INSERT INTO file_location_creation_times(location_id,created_ns) VALUES(?,1)",
+            (location_id,),
+        )
+        assert not _unknown_asset_reference_schema(connection, _tables(connection))
+        connection.execute(
+            "CREATE TABLE future_creation_notes (target INTEGER REFERENCES "
+            "file_location_creation_times(location_id) ON DELETE CASCADE)"
+        )
+        assert _unknown_asset_reference_schema(connection, _tables(connection))
+        assert "future_creation_notes.target" in _schema_reference_issue(connection, _tables(connection))
+        connection.execute("DROP TABLE future_creation_notes")
+        assert not _unknown_asset_reference_schema(connection, _tables(connection))
+    begin_asset_retention_cleanup(catalog, asset_id=2310, now_ms=130_000_000_001)
+    result = finalize_asset_retention_cleanup(catalog, asset_id=2310, now_ms=130_000_000_002)
+    assert result["state"] == "COMPLETE"
+    assert catalog.read_one("SELECT 1 FROM file_location_creation_times WHERE location_id=?", (location_id,)) is None
+    with catalog.read_snapshot() as connection:
+        assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_observation_copy_explains_manual_and_place_protection(api_env) -> None:
     from integration.test_p2_search_documents import add_suggestion
     from photo_search.catalog.errors import CatalogError
     from photo_search.library_retention import (
         begin_asset_retention_cleanup,
+        library_retention_preview,
+    )
+
+    catalog = api_env.service.catalog
+    source_path = api_env.tmp_path / "observation-copy"
+    source_path.mkdir()
+    source_id = int(api_env.register_source("observation-copy", source_path)["source_id"])
+    now = int(catalog.now_ms())
+    for asset_id in (2350, 2351):
+        _seed_retention_eligible(catalog, asset_id, source_id, now_ms=now)
+    with catalog.write() as connection:
+        connection.execute("UPDATE asset_retention_state SET state='OBSERVING' WHERE asset_id IN (2350,2351)")
+    add_suggestion(catalog, 2350, display_name="synthetic suggestion")
+    with catalog.write() as connection:
+        connection.execute("INSERT INTO asset_favorites(asset_id,added_at_ms) VALUES(2350,1)")
+    items = {item["asset_id"]: item for item in library_retention_preview(catalog)["items"]}
+    assert items[2350]["reason"] == "人工收藏"
+    assert items[2350]["retention_eligibility"] == "存在受保护记录，手动和自动清理均不可用"
+    assert not items[2350]["manual_candidate"]
+    assert "手动清理无需等待 30 天" in items[2351]["retention_eligibility"]
+    assert "自动清理需等待 30 天" in items[2351]["retention_eligibility"]
+    with pytest.raises(CatalogError):
+        begin_asset_retention_cleanup(catalog, asset_id=2350, now_ms=now, manual_early=True)
+    assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=2350") is not None
+    assert begin_asset_retention_cleanup(catalog, asset_id=2351, now_ms=now, manual_early=True)["state"] in {
+        "READY_TO_FINALIZE", "WAITING_FOR_VECTOR_DELETE",
+    }
+
+
+def test_zero_location_cleans_only_machine_place_candidates(api_env) -> None:
+    from integration.test_p2_search_documents import add_suggestion
+    from photo_search.library_retention import (
+        _tables,
+        _unknown_asset_reference_schema,
+        begin_asset_retention_cleanup,
+        finalize_asset_retention_cleanup,
         library_retention_preview,
     )
 
@@ -214,13 +444,159 @@ def test_zero_location_preserves_immutable_machine_place_candidates(api_env) -> 
             "VALUES('empty-resolution',2304,'empty-fact',?,0,'test','ds-1','1',?,'NO_CANDIDATE',0,5)",
             ("a" * 64, "b" * 64),
         )
-    assert library_retention_preview(catalog)["zero_location_preview"]["eligible"] == 0
+    assert library_retention_preview(catalog)["zero_location_preview"]["eligible"] == 2
+    with catalog.write() as connection:
+        connection.execute("CREATE TABLE future_place_reference(resolution_id TEXT)")
+        assert _unknown_asset_reference_schema(connection, _tables(connection))
+        connection.execute("DROP TABLE future_place_reference")
+        with pytest.raises(sqlite3.IntegrityError, match="safe active retention barrier"):
+            connection.execute("INSERT INTO retention_place_cleanup_guard(asset_id) VALUES(2303)")
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            connection.execute("DELETE FROM place_resolution_candidates WHERE resolution_id='res-2303'")
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            connection.execute("DELETE FROM place_resolutions WHERE resolution_id='empty-resolution'")
+    before_revision = catalog.read_one("SELECT revision FROM place_suggestion_revision")[0]
     for asset_id in (2303, 2304):
-        with pytest.raises(CatalogError, match="not currently safe"):
-            begin_asset_retention_cleanup(catalog, asset_id=asset_id, now_ms=10, zero_location=True)
-        assert catalog.read_one("SELECT 1 FROM asset_retention_barriers WHERE asset_id=?", (asset_id,)) is None
-    assert catalog.read_one("SELECT 1 FROM place_resolution_candidates WHERE resolution_id='res-2303'") is not None
-    assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=2303") is not None
+        begin_asset_retention_cleanup(catalog, asset_id=asset_id, now_ms=10, zero_location=True)
+        assert finalize_asset_retention_cleanup(catalog, asset_id=asset_id, now_ms=11, zero_location=True)["state"] == "COMPLETE"
+        assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=?", (asset_id,)) is None
+    assert catalog.read_one("SELECT 1 FROM place_resolution_candidates WHERE resolution_id='res-2303'") is None
+    assert catalog.read_one("SELECT revision FROM place_suggestion_revision")[0] == before_revision + 1
+    assert catalog.read_one("SELECT COUNT(*) FROM retention_place_cleanup_guard")[0] == 0
+    with catalog.read_snapshot() as connection:
+        assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_place_cleanup_preserves_manual_confirmation_and_restored_asset(api_env) -> None:
+    from integration.test_p2_search_documents import add_place, add_suggestion, assign
+    from photo_search.catalog.errors import CatalogError
+    from photo_search.library_retention import (
+        begin_asset_retention_cleanup,
+        finalize_asset_retention_cleanup,
+    )
+
+    catalog = api_env.service.catalog
+    _seed_asset(catalog, 2360)
+    _seed_asset(catalog, 2361)
+    add_suggestion(catalog, 2360, display_name="synthetic suggestion")
+    place_id = add_place(catalog, kind="city", name="Synthetic")
+    assign(catalog, 2360, place_id, operation_id="confirmed-place")
+    with catalog.write() as connection:
+        connection.execute("UPDATE asset_place_assignments SET origin='CONFIRMED_SUGGESTION',resolution_id='res-2360' WHERE asset_id=2360")
+    with pytest.raises(CatalogError):
+        begin_asset_retention_cleanup(catalog, asset_id=2360, now_ms=10, zero_location=True)
+    assert catalog.read_one("SELECT origin FROM asset_place_assignments WHERE asset_id=2360")[0] == "CONFIRMED_SUGGESTION"
+    assert catalog.read_one("SELECT 1 FROM place_resolution_candidates WHERE resolution_id='res-2360'")
+    begin_asset_retention_cleanup(catalog, asset_id=2361, now_ms=10, zero_location=True)
+    assign(catalog, 2361, place_id, operation_id="late-manual-place")
+    result = finalize_asset_retention_cleanup(catalog, asset_id=2361, now_ms=11, zero_location=True)
+    assert result["state"] == "BLOCKED_RECHECK"
+    assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=2361")
+    assert catalog.read_one("SELECT 1 FROM asset_place_assignments WHERE asset_id=2361")
+
+
+def test_place_cleanup_failure_rolls_back_machine_rows_and_guard(api_env) -> None:
+    from integration.test_p2_search_documents import add_suggestion
+    from photo_search.library_retention import (
+        begin_asset_retention_cleanup,
+        finalize_asset_retention_cleanup,
+    )
+
+    catalog = api_env.service.catalog
+    _seed_asset(catalog, 2362)
+    add_suggestion(catalog, 2362, display_name="synthetic suggestion")
+    begin_asset_retention_cleanup(catalog, asset_id=2362, now_ms=10, zero_location=True)
+    with catalog.write() as connection:
+        connection.execute("CREATE TEMP TRIGGER fault_place_cleanup BEFORE DELETE ON main.place_resolutions BEGIN SELECT RAISE(ABORT,'injected failure'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="injected failure"):
+        finalize_asset_retention_cleanup(catalog, asset_id=2362, now_ms=11, zero_location=True)
+    assert catalog.read_one("SELECT 1 FROM place_resolution_candidates WHERE resolution_id='res-2362'")
+    assert catalog.read_one("SELECT 1 FROM place_resolutions WHERE resolution_id='res-2362'")
+    assert catalog.read_one("SELECT COUNT(*) FROM retention_place_cleanup_guard")[0] == 0
+    assert catalog.read_one("SELECT state FROM asset_retention_barriers WHERE asset_id=2362")[0] == "ACTIVE"
+    with catalog.write() as connection:
+        connection.execute("DROP TRIGGER temp.fault_place_cleanup")
+    assert finalize_asset_retention_cleanup(catalog, asset_id=2362, now_ms=12, zero_location=True)["state"] == "COMPLETE"
+
+
+def test_place_cleanup_preserves_manual_history_after_return_to_auto(api_env) -> None:
+    from integration.test_p2_search_documents import add_place, add_suggestion, assign
+    from photo_search.catalog.errors import CatalogError
+    from photo_search.library_retention import (
+        begin_asset_retention_cleanup,
+        library_retention_preview,
+    )
+
+    catalog = api_env.service.catalog
+    _seed_asset(catalog, 2366)
+    add_suggestion(catalog, 2366, display_name="synthetic")
+    place_id = add_place(catalog, kind="city", name="Synthetic")
+    assign(catalog, 2366, place_id, operation_id="historical-place")
+    with catalog.write() as connection:
+        connection.execute(
+            "INSERT INTO asset_place_assignment_history SELECT asset_id,revision,assignment_id,place_id,mode,origin,"
+            "manual_lock,resolution_id,'SUPERSEDED',actor,operation_id,created_at,updated_at "
+            "FROM asset_place_assignments WHERE asset_id=2366"
+        )
+        connection.execute("UPDATE asset_place_assignments SET place_id=NULL,mode='AUTO_ALLOWED',origin='NONE',manual_lock=0 WHERE asset_id=2366")
+    item = next(item for item in library_retention_preview(catalog)["items"] if item["asset_id"] == 2366)
+    assert item["reason"].endswith("人工地点历史")
+    with pytest.raises(CatalogError):
+        begin_asset_retention_cleanup(catalog, asset_id=2366, now_ms=10, zero_location=True)
+    assert catalog.read_one("SELECT 1 FROM asset_place_assignment_history WHERE asset_id=2366")
+    assert catalog.read_one("SELECT 1 FROM place_resolution_candidates WHERE resolution_id='res-2366'")
+
+
+def test_place_cleanup_protects_cross_asset_confirmation_reference(api_env) -> None:
+    from integration.test_p2_search_documents import add_place, add_suggestion, assign
+    from photo_search.catalog.errors import CatalogError
+    from photo_search.library_retention import (
+        begin_asset_retention_cleanup,
+        library_retention_preview,
+    )
+
+    catalog = api_env.service.catalog
+    _seed_asset(catalog, 2363)
+    _seed_asset(catalog, 2364)
+    add_suggestion(catalog, 2363, display_name="synthetic")
+    place_id = add_place(catalog, kind="city", name="Synthetic")
+    assign(catalog, 2364, place_id, operation_id="cross-reference")
+    with catalog.write() as connection:
+        connection.execute("UPDATE asset_place_assignments SET origin='CONFIRMED_SUGGESTION',resolution_id='res-2363' WHERE asset_id=2364")
+    target = next(item for item in library_retention_preview(catalog)["items"] if item["asset_id"] == 2363)
+    assert target["reason"].endswith("地点确认引用")
+    with pytest.raises(CatalogError):
+        begin_asset_retention_cleanup(catalog, asset_id=2363, now_ms=10, zero_location=True)
+    assert catalog.read_one("SELECT 1 FROM place_resolution_candidates WHERE resolution_id='res-2363'")
+    assert catalog.read_one("SELECT resolution_id FROM asset_place_assignments WHERE asset_id=2364")[0] == "res-2363"
+    with catalog.read_snapshot() as connection:
+        for table, index in (("asset_place_assignments", "idx_retention_place_assignment_resolution"),
+                             ("asset_place_assignment_history", "idx_retention_place_history_resolution"),
+                             ("place_operation_items", "idx_retention_place_operations_asset")):
+            column = "asset_id" if table == "place_operation_items" else "resolution_id"
+            details = " ".join(str(row[3]) for row in connection.execute(
+                f"EXPLAIN QUERY PLAN SELECT 1 FROM {table} WHERE {column}=?", ("test",),
+            ))
+            assert index in details
+
+
+def test_automatic_missing_cleanup_removes_machine_place_result(api_env) -> None:
+    from integration.test_p2_search_documents import add_suggestion
+    from photo_search.library_retention import (
+        begin_asset_retention_cleanup,
+        finalize_asset_retention_cleanup,
+    )
+
+    catalog = api_env.service.catalog
+    source_path = api_env.tmp_path / "auto-place"
+    source_path.mkdir()
+    source_id = int(api_env.register_source("auto-place", source_path)["source_id"])
+    now = int(catalog.now_ms())
+    _seed_retention_eligible(catalog, 2365, source_id, now_ms=now)
+    add_suggestion(catalog, 2365, display_name="synthetic")
+    begin_asset_retention_cleanup(catalog, asset_id=2365, now_ms=now)
+    assert finalize_asset_retention_cleanup(catalog, asset_id=2365, now_ms=now + 1, require_expired=True)["state"] == "COMPLETE"
+    assert catalog.read_one("SELECT 1 FROM place_resolutions WHERE asset_id=2365") is None
 
 
 def test_zero_location_manual_person_avatar_blocks_and_revokes_barrier(api_env) -> None:
@@ -869,7 +1245,8 @@ def test_library_retention_preview_is_bounded_read_only_and_keyset_paged(api_env
     assert by_id[3]["classification"] == "包含人工信息或受保护引用"
     assert by_id[3]["has_human_or_protected_references"] is True
     assert by_id[4]["classification"] == "来源已取消登记/零位置"
-    assert all("path" not in key for row in rows for key in row)
+    assert by_id[2]["relative_path"] == "asset-2-0.jpg"
+    assert all("root_path" not in row for row in rows)
     assert catalog.connection.total_changes == before
 
 
@@ -1027,7 +1404,8 @@ def test_library_retention_preview_fails_closed_on_unknown_reference_table(api_e
     assert result["unknown_reference_schema"] is True
     item = result["items"][0]
     assert item["classification"] == "待核实/受保护"
-    assert item["has_human_or_protected_references"] is True
+    assert item["has_human_or_protected_references"] is False
+    assert not item["manual_candidate"]
     assert "无法解释" in item["reason"]
 
 
@@ -1043,7 +1421,8 @@ def test_zero_location_asset_with_unknown_reference_stays_protected(api_env) -> 
     item = result["items"][0]
     assert result["unknown_reference_schema"] is True
     assert item["classification"] == "待核实/受保护"
-    assert item["has_human_or_protected_references"] is True
+    assert item["has_human_or_protected_references"] is False
+    assert item["manual_candidate"] is False
 
 
 def test_library_retention_renderer_displays_classification_counts_and_next_page() -> None:
@@ -1051,85 +1430,41 @@ def test_library_retention_renderer_displays_classification_counts_and_next_page
     start = source.index("function renderLibraryRetention()")
     end = source.index("\n  function loadLibraryRetention", start)
     renderer = source[start:end]
-    model = {
-        "overview": {
-            "counts": {
-                "missing_locations": 2,
-                "assets_without_present": 3,
-                "zero_location_assets": 1,
-                "assets_with_present_copy": 4,
-            },
-            "retention_time_evidence": "首次失效时间未知，不具备清理资格。",
-            "retention_counts": {"OBSERVING": 2, "ELIGIBLE": 1, "BLOCKED": 1},
-            "zero_location_preview": {"total": 1, "eligible": 0, "protected_or_active": 1},
-            "unresolved_source_anomalies": 1,
-            "source_anomalies": [{"source_id": 7, "scan_id": 11, "baseline_present_assets": 12, "newly_missing_assets": 10}],
-            "storage": {"sqlite_catalog_file_bytes": 128, "sqlite_logical_page_bytes": 256},
-            "next_cursor": 20,
-        },
-        "items": [
-            {
-                "asset_id": 19,
-                "classification": "待核实/受保护",
-                "availability_summary": "没有位置记录",
-                "reason": "发现无法解释的资产引用类型",
-                "has_human_or_protected_references": True,
-                "retention_eligibility": "不具备清理资格（观察期起点未知）",
-            }
-        ],
-    }
-    harness = "\n".join(
-        [
-            f"const state = {{ libraryRetention: {json.dumps(model, ensure_ascii=False)} }};",
-            "const els = { libraryRetentionStatus: { textContent: '' }, libraryRetentionMore: { hidden: true, disabled: false }, libraryRetentionAnomalies: { children: [], replaceChildren() { this.children = []; }, appendChild(node) { this.children.push(node); } } };",
-            "const document = { createElement() { return { dataset: {}, children: [], append(...nodes) { this.children.push(...nodes); }, set textContent(value) { this.text = value; }, get textContent() { return this.text; } }; } };",
-            "function text(node, value) { node.textContent = value; }",
-            "function formatBytes(value) { return value + ' bytes'; }",
-            renderer,
-            "renderLibraryRetention();",
-            "process.stdout.write(JSON.stringify({ text: els.libraryRetentionStatus.textContent, hidden: els.libraryRetentionMore.hidden, anomalies: els.libraryRetentionAnomalies.children.map(row => row.children.map(node => node.textContent || node.text).join(' ')) }));",
-        ]
-    )
-    result = subprocess.run(["node", "-e", harness], check=True, capture_output=True, text=True, encoding="utf-8")
-    rendered = json.loads(result.stdout)
-    assert "MISSING 位置 2" in rendered["text"]
-    assert "可人工清理 0" in rendered["text"]
-    assert "当前没有可人工清理的零位置资产" in rendered["text"]
-    assert "待核实/受保护" in rendered["text"]
-    assert "首次失效时间未知" in rendered["text"]
-    assert "来源批量异常待核实 1" in rendered["text"]
-    assert "10/扫描前有效资产 12" in json.dumps(rendered, ensure_ascii=False)
-    assert "128 bytes" in rendered["text"]
+    model = {"overview": {"unavailable_media_counts": {"total": 2, "photo": 1, "video": 1, "unknown": 0},
+              "unknown_reference_schema": True, "retention_counts": {}, "source_anomalies": []},
+             "items": [{"asset_id": 19, "relative_path": "test.mp4", "media_type": "VIDEO", "reason": "受保护",
+                        "has_human_or_protected_references": True, "manual_candidate": False, "retention_eligibility": "不能清理"}], "cursor": 20}
+    harness = "\n".join([
+        f"const state = {{ libraryRetention: {json.dumps(model, ensure_ascii=False)} }};",
+        "function n(){return {dataset:{},children:[],appendChild(x){this.children.push(x)},append(...x){this.children.push(...x)},replaceChildren(){this.children=[]}}};",
+        "const list=n(), diag=n(); const els={libraryRetentionStatus:n(),libraryRetentionMore:n(),libraryRetentionAnomalies:n()};",
+        "const document={createElement:n,getElementById(id){return id==='library-retention-items'?list:diag}};",
+        "function text(node,value){node.textContent=value}", renderer, "renderLibraryRetention();",
+        "process.stdout.write(JSON.stringify({text:els.libraryRetentionStatus.textContent,hidden:els.libraryRetentionMore.hidden,rows:list.children}));",
+    ])
+    rendered = json.loads(subprocess.run(["node", "-e", harness], check=True, capture_output=True, text=True, encoding="utf-8").stdout)
+    assert "失效记录 2" in rendered["text"] and "视频 1" in rendered["text"]
+    assert "数据库兼容性异常" in rendered["text"]
+    assert "test.mp4" in json.dumps(rendered["rows"], ensure_ascii=False)
+    assert "retentionAsset" not in json.dumps(rendered["rows"], ensure_ascii=False)
     assert rendered["hidden"] is False
 
 
-def test_zero_location_cleanup_requires_preview_and_confirmation() -> None:
+def test_unified_and_single_cleanup_require_confirmation() -> None:
     source = Path("src/photo_search/web/app.js").read_text(encoding="utf-8")
-    start = source.index("  function startZeroLocationCleanup()")
+    start = source.index("  function startLibraryRetentionCleanup(")
     end = source.index("\n  function setLibraryRetentionAutomatic()", start)
     code = source[start:end]
-    script = r'''
-const assert=require("assert/strict");
-let calls=[], confirms=0, accept=false, message="";
-const state={libraryRetention:{overview:null}};
-const els={libraryRetentionStatus:{},libraryRetentionCleanup:{},libraryRetentionZeroCleanup:{}};
-const window={confirm(){confirms++;return accept;}};
-function setStatus(_node,text){message=text;}
-function request(url,options){calls.push({url,options});return Promise.resolve({body:{}});}
-function loadLibraryRetention(){return Promise.resolve();}
-function pollLibraryRetentionRun(){return Promise.resolve();}
-function describe(x){return String(x);}
-''' + code + r'''
-(async()=>{
-  startZeroLocationCleanup();assert.match(message,/先重新检查/);assert.equal(confirms,0);
-  state.libraryRetention.overview={zero_location_preview:{total:1,eligible:0,protected_or_active:1}};
-  startZeroLocationCleanup();assert.match(message,/没有可清理/);assert.equal(confirms,0);
-  state.libraryRetention.overview.zero_location_preview={total:2,eligible:1,protected_or_active:1};
-  startZeroLocationCleanup();assert.equal(confirms,1);assert.equal(calls.length,0);
-  accept=true;startZeroLocationCleanup();await Promise.resolve();
-  assert.equal(calls.length,1);assert.deepEqual(calls[0].options.body,{confirmed:true,scope:"ZERO_LOCATION"});
-})().catch(e=>{console.error(e);process.exitCode=1;});
-'''
+    script = r'''const assert=require("assert/strict");
+let calls=[], accept=false;
+const state={}; const els={libraryRetentionStatus:{},libraryRetentionCleanup:{}};
+const window={confirm(){return accept;}};
+function setStatus(){} function request(url,options){calls.push({url,options});return Promise.resolve({body:{}});}
+function loadLibraryRetention(){return Promise.resolve();} function pollLibraryRetentionRun(){return Promise.resolve();} function describe(x){return String(x);}
+''' + code + r'''(async()=>{startLibraryRetentionCleanup(); assert.equal(calls.length,0); accept=true;
+startLibraryRetentionCleanup(); await Promise.resolve(); assert.deepEqual(calls[0].options.body,{confirmed:true,scope:"UNIFIED"});
+startLibraryRetentionCleanup(19); await Promise.resolve(); assert.deepEqual(calls[1].options.body,{confirmed:true,scope:"SINGLE",asset_id:19});
+})().catch(e=>{console.error(e);process.exitCode=1;});'''
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr
 
@@ -1418,7 +1753,7 @@ def test_archived_face_soft_anchor_remains_protected_after_face_and_content_chan
     if with_location:
         assert by_id[1]["classification"] == "包含人工信息或受保护引用"
         assert by_id[1]["reason"] == "人脸合集收录"
-    assert ("不具备清理资格" if with_location else "受保护") in by_id[1]["retention_eligibility"]
+    assert "受保护记录" in by_id[1]["retention_eligibility"]
     assert catalog.connection.total_changes == before
 
 

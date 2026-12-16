@@ -234,6 +234,8 @@ def test_retention_media_gc_deletes_only_persisted_cache_identities_and_records_
     crop_key = "f" * 64
     targeted = [
         root / "thumbnails" / THUMBNAIL_SPEC.processor_id / digest[:2] / digest[2:4] / f"{digest}.jpg",
+        root / "thumbnails" / "video-poster@1" / digest[:2] / digest[2:4] / f"{digest}.jpg",
+        root / "thumbnails" / "video-poster@2" / digest[:2] / digest[2:4] / f"{digest}.jpg",
         root / "previews" / PREVIEW_SPEC.processor_id / digest[:2] / digest[2:4] / f"{digest}.jpg",
         root / "cache" / "face-crops" / "face-crop@2" / crop_key[:2] / crop_key[2:4] / f"{crop_key}.jpg",
     ]
@@ -263,14 +265,14 @@ def test_retention_media_gc_deletes_only_persisted_cache_identities_and_records_
         )
 
     preview = storage_clean_retention_media(root, apply=False)
-    assert preview["status"] == "preview" and preview["eligible_files"] == 3
+    assert preview["status"] == "preview" and preview["eligible_files"] == 5
     assert all(path.exists() for path in [*targeted, unrelated])
     denied = storage_clean_retention_media(root, apply=True, stopped=False)
     assert denied["code"] == "STOPPED_CONFIRMATION_REQUIRED"
 
     result = storage_clean_retention_media(root, apply=True, stopped=True, now_ms=1234)
 
-    assert result["status"] == "ok" and result["deleted_files"] == 3
+    assert result["status"] == "ok" and result["deleted_files"] == 5
     assert result["freed_bytes"] == expected_bytes
     assert all(not path.exists() for path in targeted)
     assert unrelated.exists()
@@ -279,7 +281,7 @@ def test_retention_media_gc_deletes_only_persisted_cache_identities_and_records_
             "SELECT media_cleaned_at_ms,media_deleted_files,media_freed_bytes "
             "FROM asset_retention_barriers WHERE asset_id=1"
         ).fetchone()
-        assert done == (1234, 3, result["freed_bytes"])
+        assert done == (1234, 5, result["freed_bytes"])
         assert connection.execute(
             "SELECT media_cleaned_at_ms FROM asset_retention_barriers WHERE asset_id=2"
         ).fetchone()[0] == 1234

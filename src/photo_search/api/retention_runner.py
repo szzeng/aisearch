@@ -120,6 +120,7 @@ class RetentionCleanupRunner:
                     if self._stop_requested.is_set():
                         break
                     asset_id = int(item["asset_id"])
+                    zero_location = str(item["candidate_kind"]) == "ZERO_LOCATION"
                     attempts = int(item["attempt_count"])
                     if str(item["state"]) in {"COMPLETE", "SKIPPED"}:
                         continue
@@ -144,7 +145,7 @@ class RetentionCleanupRunner:
                             result = begin_asset_retention_cleanup(
                                 catalog, asset_id=asset_id, now_ms=stamp,
                                 manual_early=str(run["mode"]) == "MANUAL",
-                                zero_location=str(run["cleanup_scope"]) == "ZERO_LOCATION" and str(run["mode"]) == "MANUAL",
+                                zero_location=zero_location and str(run["mode"]) == "MANUAL",
                             )
                             if result.get("state") not in {
                                 "COMPLETE", "CANCELLED_RESTORED", "CANCELLED_PROTECTED", "BLOCKED_RECHECK"
@@ -180,7 +181,7 @@ class RetentionCleanupRunner:
                                     )
                                 result = finalize_asset_retention_cleanup(
                                     catalog, asset_id=asset_id, now_ms=int(catalog.now_ms()),
-                                    zero_location=str(run["cleanup_scope"]) == "ZERO_LOCATION" and str(run["mode"]) == "MANUAL",
+                                    zero_location=zero_location and str(run["mode"]) == "MANUAL",
                                     require_expired=str(run["mode"]) == "AUTOMATIC",
                                 )
 
@@ -274,6 +275,8 @@ class RetentionCleanupRunner:
     @staticmethod
     def _outcome_category(reason: str) -> str:
         text = str(reason)
+        if "无法解释的资产引用" in text or "引用或任务检查失败" in text:
+            return "OTHER"
         if any(token in text for token in ("人工", "收藏", "备注", "标签", "人物", "纠错", "排除", "合集", "隐藏", "活动任务", "任务进行中", "批次进行中", "引用")):
             return "HUMAN"
         if any(token in text for token in ("来源", "扫描", "复核", "MISSING", "PRESENT", "失效", "异常", "副本", "离线", "位置")):
