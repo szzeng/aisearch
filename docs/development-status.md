@@ -1,3 +1,7 @@
+## 当前任务：P4-PLACE-REGION-ALBUM-A（2026-12-16）
+
+**IMPLEMENTED / USER CHECKED**：城市目录聚合香港、澳门并沿用 country 身份，保留旧细分深链；定向组合 32 + 9 项通过，Ruff、Node 和 diff-check 通过。用户反馈浏览器测试可以，未逐项说明覆盖；未访问真实图库。[任务卡](tasks/P4-PLACE-REGION-ALBUM-A.md) · [报告](reports/P4-PLACE-REGION-ALBUM-A.md)。
+
 ## 缩略图跟随修复（2026-12-16）
 
 **IMPLEMENTED / VALIDATION PENDING**：切换照片时将视野外当前缩略图移回可见范围；定向 74/74、Node 与 diff-check 通过。用户反馈测试可以，未逐项说明覆盖；独立复核待完成。[任务卡](tasks/P4-PHOTO-VIEWER-THUMBNAIL-AXIS-A.md) · [报告](reports/P4-PHOTO-VIEWER-THUMBNAIL-AXIS-A.md)。

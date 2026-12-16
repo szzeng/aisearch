@@ -297,7 +297,7 @@
     if (!isPlaceKind(route.kind) || !route.key) {
       showDetailError(route, "地点链接缺少有效的类型或地点身份。", null); return;
     }
-    var params = new URLSearchParams({ kind: route.kind });
+    var params = new URLSearchParams({ kind: route.kind, include_covered: "true" });
     get("/places/albums?" + params.toString()).then(function (body) {
       if (generation !== detailGeneration) return;
       var album = (body.albums || []).find(function (item) {
@@ -464,7 +464,7 @@
     detailCanBack = Boolean(window.history.state && window.history.state.__placeAlbumReturn);
     if (!isPlaceKind(route.kind) || !route.key) showDetailError(route, "地点链接缺少有效的类型或地点身份。", null);
     else {
-      var initParams = new URLSearchParams({ kind: route.kind });
+      var initParams = new URLSearchParams({ kind: route.kind, include_covered: "true" });
       get("/places/albums?" + initParams.toString()).then(function (body) {
         if (initGen !== detailGeneration) return;
         var album = (body.albums || []).find(function (item) { return String(item.kind) === String(route.kind) && String(item.key) === String(route.key); });

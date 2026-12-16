@@ -69,6 +69,9 @@ def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True) -> tu
                        ELSE candidate.canonical_name END AS name,
                   CASE WHEN ap.mode = 'MANUAL_ASSIGNED' THEN p.parent_place_id
                        ELSE candidate.parent_place_id END AS parent_place_id,
+                  (EXISTS(SELECT 1 FROM cn_legacy_links cl WHERE cl.dataset_id=active.dataset_id AND cl.place_id=ap.place_id)
+                   OR (COALESCE(ap.mode,'AUTO_ALLOWED')='AUTO_ALLOWED' AND EXISTS(SELECT 1 FROM cn_base_china_places cp WHERE cp.dataset_id=active.dataset_id AND cp.place_id=pc.local_place_id))) AS cn_suppressed,
+                  CASE WHEN ap.mode = 'MANUAL_ASSIGNED' THEN p.lifecycle ELSE candidate.lifecycle END AS place_lifecycle,
                   CASE WHEN ap.mode = 'MANUAL_ASSIGNED' THEN 'MANUAL'
                        ELSE 'GPS_NEARBY_CITY' END AS origin
              FROM assets a
@@ -193,7 +196,8 @@ def _sort_albums(values: list[dict[str, Any]]) -> None:
 
 
 def _group_rows(
-    catalog: Any, kind: str, rows: list[dict[str, Any]]
+    catalog: Any, kind: str, rows: list[dict[str, Any]],
+    region_countries: dict[int, str] | None = None, include_covered: bool = False,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Group one ordered member read, fetching place labels/aliases in batches."""
     place_ids = sorted({int(row["place_id"]) for row in rows if row["place_id"] is not None})
@@ -237,14 +241,24 @@ def _group_rows(
 
     grouped: dict[tuple[str, str], dict[str, Any]] = {}
     for row in rows:
-        key = _key(kind, row)
+        country_id = int(row["place_id"]) if row["kind"] == "country" else (
+            int(row["parent_place_id"]) if row["kind"] == "city" and row["parent_place_id"] else None
+        )
+        special = kind == "city" and not include_covered and country_id in (region_countries or {})
+        if kind == "city" and region_countries is not None and not special and row["cn_suppressed"]:
+            continue
+        if special and row["place_lifecycle"] != "ACTIVE":
+            continue
+        key = ("country", str(country_id)) if special else _key(kind, row)
         if key is None:
             continue
         region = row.get("region")
         label = names.get(int(key[1]), "") if kind == "country" else str(row["name"])
         parent = ""
         row_aliases: list[str] = []
-        if kind == "city":
+        if special:
+            label = region_countries[country_id]
+        elif kind == "city":
             parent = names.get(int(row["parent_place_id"]), "") if row["parent_place_id"] else ""
             row_aliases = aliases.get(int(row["place_id"]), [])
         elif kind == "province":
@@ -253,7 +267,7 @@ def _group_rows(
         bucket = grouped.setdefault(
             key,
             {
-                "kind": kind,
+                "kind": key[0],
                 "key": key[1],
                 "name": label,
                 "aliases": row_aliases,
@@ -278,7 +292,7 @@ def _group_rows(
     return grouped
 
 
-def albums(catalog: Any, data_root: Any, *, kind: str = "city", name: str | None = None) -> dict[str, Any]:
+def albums(catalog: Any, data_root: Any, *, kind: str = "city", name: str | None = None, include_covered: bool = False) -> dict[str, Any]:
     if kind not in ("city", "province", "country", "district"):
         raise ValueError("kind must be city, province or country")
     if kind == "district":
@@ -287,8 +301,21 @@ def albums(catalog: Any, data_root: Any, *, kind: str = "city", name: str | None
         return result
     before_filter = revision_module.read_filter_revision(catalog.connection)
     before_suggestion = revision_module.read_suggestion_revision(catalog.connection)
-    rows, package_revision = _album_rows(catalog, data_root, suppress_cn=kind != "country")
-    grouped = _group_rows(catalog, kind, rows)
+    region_countries = None
+    if kind == "city" and not include_covered:
+        _, _, provider, available = _index(catalog, data_root)
+        region_countries = {}
+        if available and provider == "GeoNames":
+            for ref in catalog.read_all(
+                "SELECT r.place_id, r.external_id FROM geo_dataset_place_refs r "
+                "JOIN active_geo_dataset a ON a.dataset_id=r.dataset_id "
+                "JOIN places p ON p.place_id=r.place_id AND p.kind='country' AND p.lifecycle='ACTIVE' "
+                "WHERE r.provider=? AND r.external_id IN ('geonames-country-hk','geonames-country-mo')",
+                (provider,),
+            ):
+                region_countries[int(ref["place_id"])] = {"geonames-country-hk": "香港", "geonames-country-mo": "澳门"}[ref["external_id"]]
+    rows, package_revision = _album_rows(catalog, data_root, suppress_cn=kind != "country" and region_countries is None)
+    grouped = _group_rows(catalog, kind, rows, region_countries)
     result = [value for value in grouped.values() if value["asset_ids"]]
     for item in result:
         item["total"] = len(item.pop("asset_ids"))
@@ -347,7 +374,7 @@ def album_member_ids(catalog: Any, data_root: Any, *, kind: str, key: str, inclu
         if cn_facets.revisions(catalog) != before:
             raise ApiError(CATALOG_FILTER_REVISION_STALE, "the administrative album changed", status=409)
         return ids, {"albums": selected, "catalog_filter_revision": before[0], "suggestion_revision": before[1], "package_revision": before[2]}
-    collection = albums(catalog, data_root, kind=kind)
+    collection = albums(catalog, data_root, kind=kind, include_covered=True)
     selected = next((item for item in collection["albums"] if item["key"] == str(key)), None)
     if selected is None:
         return [], collection

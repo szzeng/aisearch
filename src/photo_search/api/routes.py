@@ -2797,10 +2797,11 @@ async def list_place_albums(
     request: Request,
     kind: Literal["city", "province", "country", "district"] = "city",
     name: str | None = Query(default=None, max_length=200),
+    include_covered: bool = False,
 ) -> dict[str, Any]:
     service = service_of(request)
     return await run_catalog_read(service.catalog, place_albums.albums,
-                                  service.data_root, kind=kind, name=name)
+                                  service.data_root, kind=kind, name=name, include_covered=include_covered)
 
 
 @router.post("/places/albums/backfill", summary="Fill missing GPS and nearby-place results in one bounded batch")
