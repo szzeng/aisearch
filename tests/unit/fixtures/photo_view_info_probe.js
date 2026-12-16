@@ -294,7 +294,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
     assert.equal(id,"26"); return returnTarget;
   }});
   navViewer.setNavigationEnabled(true, true);
-  const strip = all(navViewer.dialog, n=>n.className==="photo-viewer-strip")[0];
+  const strip = all(navViewer.dialog, n=>n.className==="photo-viewer-strip")[0]; strip.clientWidth=300;
   assert.equal(strip.children.length,31,"the thumbnail window has a hard DOM bound");
   assert.equal(strip.children.filter(n=>n.attributes["aria-current"]==="true").length,1);
   strip.children[24].click();
@@ -302,6 +302,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   await flush();
   navViewer.setNavigationEnabled(true,true);
   assert.equal(strip.children[24].attributes["aria-current"],"true");
+  strip.scrollLeft=0; strip.fire("scroll");
   const navStage = all(navViewer.dialog,n=>n.className==="photo-viewer-stage")[0];
   navStage.clientWidth=800; navStage.clientHeight=600;
   navViewer.image.naturalWidth=800; navViewer.image.naturalHeight=600; navViewer.image.onload();
@@ -309,15 +310,19 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   navStage.fire("wheel",{target:navViewer.image,deltaY:1,ctrlKey:false,preventDefault(){prevented++;}});
   navStage.fire("wheel",{target:navViewer.image,deltaY:1,ctrlKey:false,preventDefault(){prevented++;}});
   assert.equal(currentNav,"26","wheel down chooses next and inertia is throttled");
+  assert.equal(strip.scrollLeft,1256,"wheel navigation brings the next thumbnail into view");
+  const atRight=strip.scrollLeft; strip.fire("scroll");
+  navViewer.setNavigationEnabled(true,true); assert.equal(strip.scrollLeft,atRight,"button updates preserve the axis position");
   assert.equal(movements,2); assert.equal(prevented,2);
   navViewer.image.naturalWidth=800; navViewer.image.naturalHeight=600; navViewer.image.onload();
   navStage.fire("wheel",{target:navViewer.image,deltaY:-1,ctrlKey:true,clientX:0,clientY:0,preventDefault(){}});
   assert.equal(currentNav,"26","Ctrl wheel only zooms");
   await flush();
+  strip.scrollLeft=1600; strip.fire("scroll");
   navViewer.dialog.fire("keydown",{key:"ArrowLeft",target:navViewer.dialog,preventDefault(){}});
-  assert.equal(currentNav,"25","left arrow selects the previous photo");await flush();
+  assert.equal(currentNav,"25","left arrow selects the previous photo"); assert.equal(strip.scrollLeft,1440,"backward navigation reveals a thumbnail to the left"); await flush();
   navViewer.dialog.fire("keydown",{key:"ArrowRight",target:navViewer.dialog,preventDefault(){}});
-  assert.equal(currentNav,"26","right arrow selects the next photo");await flush();
+  assert.equal(currentNav,"26","right arrow selects the next photo"); assert.equal(strip.scrollLeft,1440,"visible thumbnail does not move the axis"); await flush();
   navViewer.close(); assert.deepEqual(navClosed,["26"],"normal close reports the last navigated identity once");
   assert.equal(strip.children.length,0,"closing releases thumbnails");
   assert.equal(returnTarget.focused,true,"focus is resolved for the last displayed photo"); returnTarget.remove();

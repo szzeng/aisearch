@@ -22,3 +22,7 @@
 ## Terra High 复核后的验证
 
 修复后受影响组合 `uv run pytest -q tests/unit/test_p4_ui_photos.py tests/unit/test_photo_window.py tests/unit/test_person_preview_navigation_ui.py tests/unit/test_photo_view_info_ui.py tests/unit/test_baidu_cell_paging.py tests/unit/test_p4_ui2_map_photo_hover.py tests/unit/test_photo_resource_lifecycle.py --basetemp=.pytest-tmp/thumbnail-axis-terra-final --junitxml=test-results/thumbnail-axis-terra-final.xml` 退出码 0，92/92；包含重试、失效、取消及范围变更迟到网络错误的合成覆盖。单一请求约束适用于缩略图初始读取和续载共享的请求槽，时间轴主导航既有预取可与其并发。此前扩大组合的 8 项基线失败仍保留，不称扩大组合通过。
+
+2026-12-16 跟随修复：切换当前资产时，已加载且处于视野外的当前缩略图滚动到最近的可见边缘；可见时不移动，手动滚动本身不触发回跳，程序滚动沿用原有抑制逻辑，隐藏后重新显示时恢复当前缩略图可见。未改变分页或窗口上限。定向 `.venv\Scripts\python.exe -m pytest -q tests/unit/test_photo_view_info_ui.py tests/unit/test_photo_resource_lifecycle.py tests/unit/test_photo_window.py tests/unit/test_person_preview_navigation_ui.py --basetemp=.pytest-tmp\strip-follow-final --junitxml=test-results\strip-follow-final.xml --tb=short`：74 passed，退出 0；Node 语法和 diff-check 通过。用户自行浏览器验证滚轮、键盘与手动拖动；未访问真实图库，独立工程复核待完成，状态 IMPLEMENTED / VALIDATION PENDING。
+
+用户反馈测试可以，授权提交和推送；未逐项说明入口及操作覆盖。独立复核仍待完成。

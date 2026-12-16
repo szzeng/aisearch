@@ -1,3 +1,7 @@
+## 缩略图跟随修复（2026-12-16）
+
+**IMPLEMENTED / VALIDATION PENDING**：切换照片时将视野外当前缩略图移回可见范围；定向 74/74、Node 与 diff-check 通过。用户反馈测试可以，未逐项说明覆盖；独立复核待完成。[任务卡](tasks/P4-PHOTO-VIEWER-THUMBNAIL-AXIS-A.md) · [报告](reports/P4-PHOTO-VIEWER-THUMBNAIL-AXIS-A.md)。
+
 ## 当前任务：P4-VIDEO-VIEWER-STARTUP-A（2026-12-15）
 
 **IMPLEMENTED / VALIDATION PENDING**：用户反馈自动播放迅速并选择保留，失败回退手动播放；定向 39/39，Node 与 diff-check 通过。用户未逐项确认覆盖，配对时间与独立审查待完成。[任务卡](tasks/P4-VIDEO-VIEWER-STARTUP-A.md) · [报告](reports/P4-VIDEO-VIEWER-STARTUP-A.md)。

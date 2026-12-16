@@ -769,6 +769,7 @@
         strip.hidden = !strip.hidden;
         stripToggle.textContent = strip.hidden ? "显示缩略图" : "隐藏缩略图";
         stripToggle.setAttribute("aria-expanded", String(!strip.hidden));
+        if (!strip.hidden) revealCurrentThumbnail();
       });
       figure.append(strip);
     }
@@ -1112,6 +1113,7 @@
       });
       if (typeof options.onAssetChange === "function") options.onAssetChange(currentAssetId, handle);
       refreshNavigationWindow();
+      revealCurrentThumbnail();
     }
     function canClose() { return !(mounted && mounted.isNavigationBlocked && mounted.isNavigationBlocked()) &&
       (typeof options.beforeClose !== "function" || options.beforeClose(currentAssetId, handle) !== false); }
@@ -1218,6 +1220,14 @@
       Array.prototype.forEach.call(strip.children, function (thumb) {
         thumb.setAttribute("aria-current", String(thumb.dataset.assetId === String(currentAssetId)));
       });
+    }
+    function revealCurrentThumbnail() {
+      if (!strip || strip.hidden || !dialog.open || !strip.clientWidth) return;
+      var active = Array.prototype.find.call(strip.children, function (thumb) { return thumb.dataset.assetId === String(currentAssetId); });
+      if (!active) return;
+      var outer = strip.getBoundingClientRect(), rect = active.getBoundingClientRect();
+      var delta = rect.left < outer.left ? rect.left - outer.left : rect.right > outer.right ? rect.right - outer.right : 0;
+      if (delta) { strip.scrollLeft += delta; markStripPosition(); }
     }
     function stripThumb(item) {
       var id = String(item.asset_id), thumb = node("button", undefined, "photo-viewer-thumb");
