@@ -638,6 +638,25 @@ def rematch_unassigned(
     published = (
         catch_up_index(catalog, coordinator=index, limit=publication_limit) if limit else None
     )
+    # Existing automatic detail and video publications have their own generations.
+    # Manual detail faces are not enqueued here. Share one bounded publication budget.
+    publication_remaining = max(0, int(publication_limit) - int(published["published"])) if published else 0
+    recovery_indices: dict[str, Any] = {}
+    from photo_search.face import detail_policy
+
+    recovery_specs = [contract.FACE_VIDEO_HD_SPEC_REVISION]
+    if detail_policy.compatibility_verified():
+        recovery_specs.insert(0, contract.FACE_DETAIL_SPEC_REVISION)
+    for spec in recovery_specs:
+        if publication_remaining <= 0:
+            break
+        result = catch_up_index(
+            catalog, coordinator=FaceIndexCoordinator(catalog, spec_revision=spec),
+            limit=publication_remaining,
+        )
+        recovery_indices[spec] = result
+        publication_remaining -= int(result["published"])
+    budget = [publication_remaining]
     results: dict[str, Any] = {}
     remaining = limit
     for revision in (legacy, current):
@@ -652,16 +671,92 @@ def rematch_unassigned(
                 int(row["asset_id"]) for row in targets if str(row["spec_revision"]) == revision
             ],
             publication_limit=publication_limit,
+            publication_budget=budget,
         )
         results[revision] = result
         remaining -= int(result["processed"])
+    for spec in recovery_specs:
+        if remaining <= 0:
+            break
+        queue = "face_detail_association_queue" if spec == contract.FACE_DETAIL_SPEC_REVISION else "face_association_queue"
+        selected = catalog.read_all(
+            f"SELECT asset_id, face_revision, queued_at FROM {queue} "
+            "WHERE spec_revision=? ORDER BY queued_at, asset_id LIMIT ?",
+            (spec, remaining),
+        )
+        if not selected:
+            continue
+        deferred_ids: list[int] = []
+        result = reconcile(
+            catalog, coordinator=FaceIndexCoordinator(catalog, spec_revision=spec),
+            spec_revision=spec, limit=remaining,
+            asset_ids=[int(row["asset_id"]) for row in selected],
+            publication_limit=publication_limit, include_decisions=False,
+            publication_budget=budget, deferred_asset_ids=deferred_ids,
+        )
+        if deferred_ids:
+            # Move only unchanged, actually deferred rows behind the current queue.
+            # A fresh detection or mapping decision owns any concurrently replaced row.
+            deferred_set = set(deferred_ids)
+            with catalog.write() as connection:
+                if queue == "face_detail_association_queue":
+                    last = connection.execute(
+                        f"SELECT queued_at FROM {queue} WHERE spec_revision=? "
+                        "ORDER BY queued_at DESC LIMIT 1", (spec,),
+                    ).fetchone()
+                else:
+                    last = connection.execute(
+                        f"SELECT queued_at FROM {queue} ORDER BY queued_at DESC LIMIT 1"
+                    ).fetchone()
+                next_time = max(catalog.now_ms(), int(last[0]) + 1 if last else 0)
+                for row in selected:
+                    if int(row["asset_id"]) not in deferred_set:
+                        continue
+                    connection.execute(
+                        f"UPDATE {queue} SET queued_at=? WHERE asset_id=? AND spec_revision=? "
+                        "AND face_revision=? AND queued_at=?",
+                        (next_time, int(row["asset_id"]), spec,
+                         int(row["face_revision"]), int(row["queued_at"])),
+                    )
+                    next_time += 1
+        results[spec] = result
+        remaining -= int(result["processed"])
+    # Reconciliation may enqueue representative repairs; spend only the remainder.
+    publication_remaining = budget[0]
+    for spec in (current, *recovery_specs):
+        if publication_remaining <= 0:
+            break
+        result = catch_up_index(
+            catalog, coordinator=FaceIndexCoordinator(catalog, spec_revision=spec),
+            limit=publication_remaining,
+        )
+        publication_remaining -= int(result["published"])
+    recovery_pending = any(
+        catalog.read_one(
+            f"SELECT 1 FROM {queue} WHERE spec_revision=? LIMIT 1", (spec,)
+        ) is not None
+        for spec, queue in (
+            (contract.FACE_DETAIL_SPEC_REVISION, "face_detail_association_queue"),
+            (contract.FACE_VIDEO_HD_SPEC_REVISION, "face_association_queue"),
+        )
+    )
+    recovery_pending = recovery_pending or any(
+        catalog.read_one(
+            "SELECT 1 FROM face_index_outbox WHERE state IN ('PENDING','IN_FLIGHT') "
+            "AND generation_id=? LIMIT 1",
+            (FaceIndexCoordinator(catalog, spec_revision=spec).generation_id,),
+        ) is not None
+        for spec in (legacy, current, contract.FACE_DETAIL_SPEC_REVISION, contract.FACE_VIDEO_HD_SPEC_REVISION)
+    )
     return {
+        "recovery_pending": recovery_pending,
         "policy_revision": contract.ASSOCIATION_POLICY_REVISION,
         "merge_threshold": contract.MERGE_THRESHOLD,
         "selected_assets": len(targets),
         "has_more": has_more,
         "next_after_asset_id": int(targets[-1]["asset_id"]) if has_more and targets else None,
         "index": published,
+        "recovery_indices": recovery_indices,
         "association": results,
         "processed": sum(int(r["processed"]) for r in results.values()),
         "merged": sum(int(r["merged"]) for r in results.values()),

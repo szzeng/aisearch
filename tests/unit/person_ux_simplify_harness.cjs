@@ -32,6 +32,7 @@ const context={URL,URLSearchParams,Date,Map,Set,crypto:{randomUUID:()=>String(re
  fetch:async(url,options={})=>{
   requests.push({url,options});
   if(options.method && options.method!=='GET'){
+    if(scenario==='retry_error' && url==='/api/v1/faces/rematch')return response({code:'ARTIFACT_MISSING'},409);
     mutations.push({url,body:JSON.parse(options.body),options});
     if(holdSave)await new Promise(r=>releaseSave=r);
     if(url.endsWith("/regroup"))return response({operation_id:"regroup1",operation_revision:8,operation_type:"FACE_REGROUP",status:"COMMITTED",grouped_faces:1,new_persons:1,remaining_faces:1});
@@ -67,7 +68,7 @@ vm.createContext(context);
 let personCode=fs.readFileSync('src/photo_search/web/persons.js','utf8').replace('window.AIPersonTools = { install,','window.AIPersonTools = { _state: state, install,');
 vm.runInContext(personCode,context);
 let code=fs.readFileSync('src/photo_search/web/persons-albums.js','utf8');
-code=code.replace('  if (document.readyState === "loading")','  globalThis.album={state,inboxFaceSnapshots,mutate,preview,loadPreviewReviews,loadChoices,submitEdit,submitVisibility,createPersonFromFace,addSelectionToCollection,renderInboxFace,renderFaceManagement,loadHiddenFaces,loadCollectionPeople,openAlbum,backToLibrary,setLibraryView,refreshPeopleViews,notifyPeopleChanged,selectInboxCandidateGroup};\n  if (document.readyState === "loading")');
+code=code.replace('  if (document.readyState === "loading")','  globalThis.album={state,organizationText,inboxSummaryText,rematchFaces,inboxFaceSnapshots,mutate,preview,loadPreviewReviews,loadChoices,submitEdit,submitVisibility,createPersonFromFace,addSelectionToCollection,renderInboxFace,renderFaceManagement,loadHiddenFaces,loadCollectionPeople,openAlbum,backToLibrary,setLibraryView,refreshPeopleViews,notifyPeopleChanged,selectInboxCandidateGroup};\n  if (document.readyState === "loading")');
 vm.runInContext(code,context);
 const flush=async()=>{await new Promise(setImmediate);await new Promise(setImmediate);};
 const clickBox=(box,extra={})=>{const before=box.checked;box.checked=!before;const event=box.fire('click',extra);if(event?.defaultPrevented)box.checked=before;else box.fire('change');deferred.splice(0).forEach(fn=>fn());return event;};
@@ -77,6 +78,18 @@ const button=(root,text)=>{const found=descendants(root).find(e=>e.tag==='button
  context.document.ready();await flush();
  const tools=context.window.AIPersonTools, album=context.album;
  assert(!requests.some(r=>/face-mappings|person-operations|\/faces\?/.test(r.url)), 'normal first page stays bounded');
+ if(scenario==='retry_error'){
+  await album.rematchFaces(false);await flush();
+  assert(get('pa-status').textContent.includes('人脸索引重试未完成'));
+  assert(get('pa-status').textContent.includes('ARTIFACT_MISSING'));
+  assert(!requests.some(r=>r.url.includes('face-detail')),'retry does not silently redetect');
+ }
+ if(scenario==='index_status'){
+  assert.equal(album.organizationText({organization_reason:'MANUAL_DETAIL'}),'尚未自动匹配，可手动指定');
+  assert.equal(album.organizationText({organization_reason:'WAITING_INDEX'}),'人脸索引尚未就绪');
+  assert(album.inboxSummaryText({total:2,reasons:{WAITING_INDEX:1,MANUAL_DETAIL:1},index_failed:true,index_error:'ARTIFACT_MISSING'}).includes('部分人脸索引上次处理失败：缺少数据'));
+  assert(!album.inboxSummaryText({total:1,reasons:{WAITING_INDEX:1},index_failed:false}).includes('部分人脸索引上次处理失败：缺少数据'));
+ }
  if(scenario==='navigation'){
   const change=async view=>{assert.equal(album.setLibraryView(view),true);await flush();};
   const endpoints=()=>requests.map(r=>r.url);

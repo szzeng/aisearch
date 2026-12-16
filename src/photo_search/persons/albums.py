@@ -679,7 +679,7 @@ def _face_view(catalog: Any, row: Any, prefetched: dict[str, Any] | None = None)
 
 # Only a closed set of reason codes leaves this read projection. Scores and vectors
 # remain internal, and the same expression owns list filtering and summary counts.
-_ORGANIZATION_REASON = """
+_ORGANIZATION_REASON = f"""
 CASE
  WHEN c.mode = 'MANUAL_UNASSIGNED' THEN 'MANUAL_UNASSIGNED'
  WHEN f.quality_reason IN ('SMALL', 'BLURRY', 'LOW_DETECTION_SCORE') THEN f.quality_reason
@@ -696,7 +696,15 @@ CASE
     JOIN face_index_generations AS g ON g.generation_id = i.generation_id
     WHERE i.face_id = f.face_id AND i.artifact_id = f.artifact_id
      AND i.state = 'CONFIRMED' AND g.state = 'READY' AND g.spec_revision = f.spec_revision)
-   THEN 'NO_MATCH' ELSE 'WAITING_INDEX' END)
+   THEN 'NO_MATCH'
+  WHEN f.spec_revision = '{FACE_DETAIL_SPEC_REVISION}' AND NOT EXISTS (
+    SELECT 1 FROM face_detail_auto_assets AS d WHERE d.asset_id = f.asset_id
+     AND d.input_revision = f.input_revision AND d.artifact_id = f.artifact_id
+  ) AND NOT EXISTS (SELECT 1 FROM face_index_entries AS i
+    JOIN face_index_generations AS g ON g.generation_id = i.generation_id
+    WHERE i.face_id = f.face_id AND i.artifact_id = f.artifact_id
+      AND g.spec_revision = f.spec_revision)
+  THEN 'MANUAL_DETAIL' ELSE 'WAITING_INDEX' END)
 END
 """
 _FACE_FROM = "FROM faces AS f LEFT JOIN face_assignment_controls AS c ON c.face_id = f.face_id "
@@ -848,7 +856,7 @@ _INBOX_KINDS = {
     "suggested": "organization_reason IN ('BORDERLINE', 'NEAR_TIE', 'SAME_IMAGE_CONFLICT', 'OTHER_SUGGESTION')",
     "quality": "organization_reason IN ('SMALL', 'BLURRY', 'LOW_DETECTION_SCORE', 'LOW_QUALITY') OR display_quality_reason = 'DISPLAY_LOW_QUALITY'",
     "manual": "organization_reason = 'MANUAL_UNASSIGNED'",
-    "pending": "organization_reason IN ('NO_MATCH', 'WAITING_INDEX')",
+    "pending": "organization_reason IN ('NO_MATCH', 'WAITING_INDEX', 'MANUAL_DETAIL')",
 }
 
 
@@ -887,7 +895,16 @@ def inbox_summary(catalog: Any, *, quality_view: str = "all") -> dict[str, Any]:
                 continue
         counts[reason] = counts.get(reason, 0) + count
     total = all_total - quality_hidden if quality_view == "clean" else all_total
+    failed_index = catalog.read_one(
+        "SELECT last_error_code FROM face_index_outbox WHERE state = 'PENDING' "
+        "AND last_error_code IS NOT NULL ORDER BY created_at, event_id LIMIT 1"
+    )
+    error_code = None if failed_index is None else str(failed_index["last_error_code"])
+    if error_code not in (None, "ARTIFACT_MISSING", "SPACE_MISMATCH", "INDEX_SUBMISSION_FAILED"):
+        error_code = "OTHER"
     return {
+        "index_failed": failed_index is not None,
+        "index_error": error_code,
         "total": total,
         "all_total": all_total,
         "quality_hidden": quality_hidden,

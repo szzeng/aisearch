@@ -3500,6 +3500,7 @@ async def face_rematch(request: Request, payload: FaceRematchRequest) -> dict[st
             "deferred",
             "has_more",
             "next_after_asset_id",
+            "recovery_pending",
         )
     }
 

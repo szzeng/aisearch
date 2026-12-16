@@ -1481,7 +1481,7 @@
     const labels = { SMALL: "脸太小，需确认", BLURRY: "脸有些模糊，需确认",
       LOW_DETECTION_SCORE: "人脸不够明确，需确认", LOW_QUALITY: "清晰度不足，需确认",
       NEAR_TIE: "像多个人，需确认", SAME_IMAGE_CONFLICT: "合照里的人选有冲突，需确认",
-      WAITING_INDEX: "人脸结果正在整理", NO_MATCH: "还没有可靠的人物匹配" };
+      WAITING_INDEX: "人脸索引尚未就绪", MANUAL_DETAIL: "尚未自动匹配，可手动指定", NO_MATCH: "还没有可靠的人物匹配" };
     if (labels[reason]) return labels[reason];
     if (reason === "BORDERLINE" && face.suggestions && face.suggestions.length) {
       return "像“" + name(face.suggestions[0]) + "”，需确认";
@@ -1493,11 +1493,17 @@
     const pieces = ["待整理 " + summary.total + " 张脸"];
     const labels = { SMALL: "小脸", BLURRY: "模糊", LOW_DETECTION_SCORE: "人脸不明确",
       LOW_QUALITY: "清晰度不足", BORDERLINE: "相似待确认", NEAR_TIE: "人选相近",
-      SAME_IMAGE_CONFLICT: "合照冲突", MANUAL_UNASSIGNED: "已移出", WAITING_INDEX: "等待整理",
+      SAME_IMAGE_CONFLICT: "合照冲突", MANUAL_UNASSIGNED: "已移出", WAITING_INDEX: "索引未就绪", MANUAL_DETAIL: "尚未自动匹配",
       NO_MATCH: "暂无匹配", OTHER_SUGGESTION: "其他建议" };
     Object.keys(labels).forEach((key) => { if (reasons[key]) pieces.push(labels[key] + " " + reasons[key]); });
     if (state.qualityView === "clean" && summary.quality_hidden) pieces.push("另有 " + summary.quality_hidden + " 张疑似低质量脸暂时收起");
     if (summary.held) pieces.push("另有 " + summary.held + " 张脸等待识别更新确认");
+    if (summary.index_failed) {
+      const hint = summary.index_error === "ARTIFACT_MISSING" ? "部分人脸索引上次处理失败：缺少数据，请检查图库任务" :
+        summary.index_error === "SPACE_MISMATCH" ? "部分人脸索引上次处理失败：数据不兼容，请检查图库任务" :
+        "部分人脸索引上次处理失败，请检查图库任务";
+      pieces.push(hint);
+    }
     return pieces.join(" · ");
   }
   function enableReferenceAlbum(reference, person) {
@@ -1861,8 +1867,12 @@
       message("这批处理了 " + result.processed + " 张照片，归入已有人物 " + result.merged
         + " 张脸，新增未命名人物 " + result.new_groups + " 个。"
         + (result.has_more ? "可继续处理剩余人脸。" : "仍未归类的脸可按原因整理。")
-        + (result.deferred ? "有 " + result.deferred + " 张照片还在等待分析结果。" : ""));
-    } catch (error) { message("补匹配没有完成：" + errorText(error)); }
+        + (result.deferred ? "有 " + result.deferred + " 张照片还在等待分析结果。" : "")
+        + (result.recovery_pending ? "仍有人脸索引或关联待处理，可稍后再试。" : ""));
+    } catch (error) {
+      const indexError = ["ARTIFACT_MISSING", "INDEX_SUBMISSION_FAILED", "SPACE_MISMATCH"].includes(error.code);
+      message(indexError ? "人脸索引重试未完成；请检查图库任务，修复缺失或不兼容的数据后再试。（" + error.code + "）" : "补匹配没有完成：" + errorText(error));
+    }
     finally { state.writing = false; state.busy.delete("rematch"); $("rematch").disabled = false; $("rematch-restart").disabled = false; }
   }
   function detailBatchNote(batch) {

@@ -717,3 +717,60 @@ def test_changed_poster_holds_new_face_for_each_human_control(tmp_path, mode):
         assert new not in hold_face_ids(harness.catalog.connection, asset_id=asset)
     finally:
         harness.close()
+
+
+def test_rematch_recovers_interrupted_video_hd_without_redetection(api_env, monkeypatch):
+    from p3_redetection_fixtures import make_record, shifted_bbox, shifted_landmarks
+
+    from photo_search.media import video_processing
+
+    (api_env.library / "recover-video.mp4").write_bytes(b"synthetic video")
+    source = api_env.register_source()
+    api_env.scan(source["source_id"])
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT a.asset_id,a.sha256,l.location_id FROM assets a JOIN file_locations l ON l.asset_id=a.asset_id")
+    with catalog.write() as connection:
+        connection.execute(
+            "INSERT INTO asset_video_metadata(asset_id,input_revision,location_id,probe_status,time_source,time_confidence,"
+            "geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) "
+            "VALUES(?,?,?,'READY','FILE_MTIME','LOW','ABSENT','ABSENT',?,'geo-retry',1,2000,?,1)",
+            (row["asset_id"], row["sha256"], row["location_id"], "a" * 64, POSTER_SPEC.processor_id),
+        )
+    data = io.BytesIO()
+    Image.new("RGB", (1280, 720), "white").save(data, "JPEG")
+    cache = MediaCache.open(catalog.data_root)
+    cache.publish(cache.artifact_path(spec=POSTER_SPEC, sha256=row["sha256"]), data.getvalue())
+    calls = []
+    monkeypatch.setattr(video_processing, "read_face_frame", lambda *args, **kwargs: (calls.append(1) or data.getvalue(), row["location_id"]))
+    def analyze(engine, image, **kwargs):
+        face = make_record(ordinal=0, bbox=shifted_bbox(0), landmarks=shifted_landmarks(0))
+        return FaceDocument(image.size, image.size, 1.0, (face,), 1)
+    monkeypatch.setattr(processor, "analyze_image", analyze)
+    monkeypatch.setattr(service, "record_runtime_evidence", synthetic_runtime)
+    result = service.detect(catalog, data_root=catalog.data_root, asset_ids=[row["asset_id"]],
+        video_poster=True, video_hd=True, engine_cache=SimpleNamespace(engine=lambda *args, **kwargs: object()),
+        device="cpu")
+    assert result["run"]["steps"] == 1 and len(calls) == 1
+    from photo_search.catalog.errors import ARTIFACT_MISSING, CatalogError
+    from photo_search.face.index import FaceIndexCoordinator
+    from photo_search.face.processor import generation_id_for, queue_candidate
+    face = catalog.read_one("SELECT face_id,artifact_id FROM faces WHERE asset_id=? AND spec_revision=?", (row["asset_id"], contract.FACE_VIDEO_HD_SPEC_REVISION))
+    with catalog.write() as db:
+        db.execute("INSERT INTO face_assignment_controls(face_id,mode,revision,updated_at) VALUES(?,'MANUAL_UNASSIGNED',1,1)", (face["face_id"],))
+        queue_candidate(db, face_id=face["face_id"], artifact_id=face["artifact_id"], generation_id=generation_id_for(contract.FACE_SPACE_ID, contract.FACE_PROCESSOR_ID, spec_revision=contract.FACE_VIDEO_HD_SPEC_REVISION), now_ms=1)
+        db.execute("INSERT INTO face_association_queue(asset_id,spec_revision,face_revision,queued_at) VALUES(?,?,1,1)", (row["asset_id"], contract.FACE_VIDEO_HD_SPEC_REVISION))
+    original_publish = FaceIndexCoordinator._publish
+    def failed_publish(*args, **kwargs):
+        raise CatalogError(ARTIFACT_MISSING, "synthetic missing vector")
+    monkeypatch.setattr(FaceIndexCoordinator, "_publish", failed_publish)
+    with pytest.raises(CatalogError):
+        service.rematch_unassigned(catalog, limit=20, publication_limit=400)
+    assert catalog.read_one("SELECT 1 FROM face_association_queue WHERE asset_id=?", (row["asset_id"],))
+    monkeypatch.setattr(FaceIndexCoordinator, "_publish", original_publish)
+    before = len(calls)
+    recovered = service.rematch_unassigned(catalog, limit=20, publication_limit=400)
+    assert len(calls) == before
+    assert recovered["association"][contract.FACE_VIDEO_HD_SPEC_REVISION]["processed"] == 1
+    assert catalog.read_one("SELECT 1 FROM face_association_queue WHERE asset_id=?", (row["asset_id"],)) is None
+    assert catalog.read_one("SELECT mode FROM face_assignment_controls WHERE face_id=?", (face["face_id"],))[0] == "MANUAL_UNASSIGNED"
+    assert recovered["recovery_pending"] is False

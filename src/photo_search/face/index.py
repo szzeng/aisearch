@@ -47,6 +47,10 @@ from photo_search.catalog.errors import (
 )
 from photo_search.face import contract
 from photo_search.face.processor import generation_id_for, queue_candidate
+from photo_search.runtime.machine_model_slot import MachineModelSlot
+
+# Serialize the claim/publish/confirmation window across cooperating processes.
+_FACE_INDEX_PUBLICATION_SLOT = MachineModelSlot(r"Global\PhotoSearch.FaceIndexPublication.v1")
 
 #: Implementation bound for one ``IN (...)`` lookup (mirrors the person/place modules).
 _IN_CHUNK = 400
@@ -189,7 +193,12 @@ class FaceIndexCoordinator:
 
     # --------------------------------------------------------------------- consume
     def process_next(self, *, now_ms: int, failpoint: str | None = None) -> bool:
-        """Publish and confirm one event. ``after_publish`` simulates the crash window."""
+        """Publish one event under an OS-released cross-process ownership gate."""
+        with _FACE_INDEX_PUBLICATION_SLOT:
+            return self._process_next_locked(now_ms=now_ms, failpoint=failpoint)
+
+    def _process_next_locked(self, *, now_ms: int, failpoint: str | None = None) -> bool:
+        """Claim, publish and confirm; replay an interrupted claim after the gate is released."""
         with self.catalog.write() as connection:
             accepted_generations = [self.generation_id]
             if self.spec_revision == _GEOMETRY_V2:
@@ -254,11 +263,15 @@ class FaceIndexCoordinator:
                         "the face outbox claim was lost before confirmation",
                     )
                 entry = connection.execute(
-                    "SELECT artifact_id FROM face_index_entries WHERE generation_id = ? "
+                    "SELECT artifact_id, confirmation_revision FROM face_index_entries WHERE generation_id = ? "
                     "AND face_id = ?",
                     (str(event["generation_id"]), str(event["face_id"])),
                 ).fetchone()
-                if entry is not None and str(entry["artifact_id"]) == str(face["artifact_id"]):
+                if (
+                    entry is not None
+                    and str(entry["artifact_id"]) == str(face["artifact_id"])
+                    and int(entry["confirmation_revision"]) == int(event["projection_revision"])
+                ):
                     connection.execute(
                         "UPDATE face_index_entries SET confirmation_revision = ?, "
                         "confirmed_at = ?, state = 'CONFIRMED' WHERE generation_id = ? "
@@ -841,6 +854,8 @@ def reconcile(
     publication_limit: int = 100_000,
     claim_check: Callable[[], bool] | None = None,
     include_decisions: bool = True,
+    publication_budget: list[int] | None = None,
+    deferred_asset_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     """Group every queued asset's faces conservatively, republishing as it goes.
 
@@ -868,6 +883,9 @@ def reconcile(
             break
         if processed >= int(limit):
             break
+        if publication_budget is not None and publication_budget[0] <= 0:
+            deferred += 1
+            break
         asset_id = int(row["asset_id"])
         if selected is not None and asset_id not in selected:
             continue
@@ -875,6 +893,8 @@ def reconcile(
             catalog, index, asset_id=asset_id
         ):
             deferred += 1
+            if deferred_asset_ids is not None:
+                deferred_asset_ids.append(asset_id)
             continue
         completed = False
         for _ in range(3):
@@ -895,6 +915,8 @@ def reconcile(
                     break
         else:
             deferred += 1
+            if deferred_asset_ids is not None:
+                deferred_asset_ids.append(asset_id)
             continue
         if not completed:
             break
@@ -906,10 +928,15 @@ def reconcile(
         processed += 1
         if outcome:
             # Republish now, so the *next* asset already sees these groups as candidates.
-            index.process_all(
-                now_ms=catalog.now_ms(), limit=int(publication_limit),
+            budget = int(publication_limit) if publication_budget is None else min(
+                int(publication_limit), max(0, publication_budget[0])
+            )
+            published_count = index.process_all(
+                now_ms=catalog.now_ms(), limit=budget,
                 **({"claim_check": claim_check} if claim_check is not None else {}),
             )
+            if publication_budget is not None:
+                publication_budget[0] -= published_count
     return {
         "processed": processed,
         "deferred": deferred,
@@ -1073,14 +1100,18 @@ def _reconcile_asset(
 ) -> list[dict[str, Any]] | None:
     from photo_search.persons import face_correction
 
+    detail_authorization = None
+    detail_query = (
+        "SELECT d.input_revision,d.artifact_id,d.policy_revision "
+        "FROM face_detail_auto_assets d JOIN assets a ON a.asset_id=d.asset_id "
+        "AND a.sha256=d.input_revision WHERE d.asset_id=? AND d.policy_revision=?"
+    )
     if str(spec_revision) == contract.FACE_DETAIL_SPEC_REVISION:
         from photo_search.face import detail_policy
-        if not detail_policy.compatibility_verified() or catalog.read_one(
-            "SELECT 1 FROM face_detail_auto_assets d JOIN assets a ON a.asset_id=d.asset_id "
-            "AND a.sha256=d.input_revision WHERE d.asset_id=? AND d.policy_revision=?",
-            (asset_id, detail_policy.POLICY_REVISION),
-        ) is None:
-            return []
+        authorized = catalog.read_one(detail_query, (asset_id, detail_policy.POLICY_REVISION))
+        if not detail_policy.compatibility_verified() or authorized is None:
+            return None if snapshot is not None else []
+        detail_authorization = tuple(authorized)
         if index.active_generation() is None or not _index_complete(catalog, index, asset_id=asset_id):
             return None if snapshot is not None else []
 
@@ -1115,6 +1146,12 @@ def _reconcile_asset(
     #: person inside a single photo.
     assigned_in_asset: list[tuple[int, tuple[float, ...]]] = []
     with catalog.write() as connection:
+        if detail_authorization is not None:
+            current_authorization = connection.execute(
+                detail_query, (asset_id, detail_policy.POLICY_REVISION)
+            ).fetchone()
+            if current_authorization is None or tuple(current_authorization) != detail_authorization:
+                return None if snapshot is not None else []
         if candidate_stamp is not None and _candidate_stamp(connection) != candidate_stamp:
             # Exit normally so Catalog.write can commit lease-clock recovery performed
             # before yielding; no association rows have been touched. The caller retries.

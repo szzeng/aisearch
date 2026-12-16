@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("scenario", ["navigation", "ignored_refresh", "collection_choices", "faces", "inbox", "merge", "mapping", "history", "retry", "stale", "mode", "selection", "escape"])
+@pytest.mark.parametrize("scenario", ["retry_error", "index_status", "navigation", "ignored_refresh", "collection_choices", "faces", "inbox", "merge", "mapping", "history", "retry", "stale", "mode", "selection", "escape"])
 def test_person_organization_workflows(scenario: str) -> None:
     node = shutil.which("node")
     assert node, "Node is required for the person workflow checks"

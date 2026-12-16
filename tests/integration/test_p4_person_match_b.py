@@ -447,7 +447,7 @@ def test_inbox_reason_summary_filters_and_cursors_are_read_only_and_private(api_
         summary = (await client.get("/api/v1/faces/inbox/summary")).json()
         assert summary == {
             "total": 5,
-            "all_total": 5, "quality_hidden": 1, "quality_view": "all",
+            "all_total": 5, "quality_hidden": 1, "quality_view": "all", "index_failed": False, "index_error": None,
             "held": 0,
             "reasons": {
                 "BORDERLINE": 1,
@@ -501,7 +501,7 @@ def test_summary_separates_open_redetection_hold_from_machine_quality(tmp_path):
         before = tuple(harness.catalog.connection.iterdump())
         assert inbox_summary(harness.catalog) == {
             "total": 1, "reasons": {"SMALL": 1}, "held": 1,
-            "all_total": 1, "quality_hidden": 1, "quality_view": "all",
+            "all_total": 1, "quality_hidden": 1, "quality_view": "all", "index_failed": False, "index_error": None,
         }
         assert tuple(harness.catalog.connection.iterdump()) == before
     finally:
@@ -519,12 +519,12 @@ def test_summary_waits_for_ready_generation_after_one_face_is_confirmed(tmp_path
         assert index.generation()["state"] == "PENDING"
         assert inbox_summary(harness.catalog) == {
             "total": 2, "reasons": {"WAITING_INDEX": 2}, "held": 0,
-            "all_total": 2, "quality_hidden": 0, "quality_view": "all",
+            "all_total": 2, "quality_hidden": 0, "quality_view": "all", "index_failed": False, "index_error": None,
         }
         index.process_all(now_ms=3)
         assert inbox_summary(harness.catalog) == {
             "total": 2, "reasons": {"NO_MATCH": 2}, "held": 0,
-            "all_total": 2, "quality_hidden": 0, "quality_view": "all",
+            "all_total": 2, "quality_hidden": 0, "quality_view": "all", "index_failed": False, "index_error": None,
         }
     finally:
         harness.close()
@@ -613,3 +613,406 @@ def test_api_rematch_real_batches_need_csrf_keep_manual_knowledge_and_advance(ap
         )
 
     api_env.scenario(scenario)
+
+
+def test_manual_detail_is_not_reported_as_queued_and_remains_pending_filter(tmp_path):
+    from photo_search.face.service import rematch_unassigned
+    from photo_search.persons.albums import inbox_page
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        asset = harness.add_asset("manual-detail.jpg")
+        harness.write_face_document(asset, [record()], spec_revision=contract.FACE_DETAIL_SPEC_REVISION)
+        assert harness.catalog.read_one("SELECT COUNT(*) FROM face_index_outbox")[0] == 0
+        summary = inbox_summary(harness.catalog)
+        assert summary["reasons"] == {"MANUAL_DETAIL": 1}
+        assert summary["index_failed"] is False
+        page = inbox_page(harness.catalog, limit=10, cursor=None, kind="pending")
+        assert len(page["faces"]) == 1
+        assert page["faces"][0]["organization_reason"] == "MANUAL_DETAIL"
+        assert page["faces"][0]["source_detail"] and not page["faces"][0]["automatic_detail"]
+        assert rematch_unassigned(harness.catalog, limit=20)["processed"] == 0
+        assert inbox_summary(harness.catalog)["reasons"] == {"MANUAL_DETAIL": 1}
+    finally:
+        harness.close()
+
+
+def test_index_failure_is_visible_until_repair_without_false_no_match(tmp_path):
+    from photo_search.catalog.errors import CatalogError
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        for name in ("one.jpg", "two.jpg"):
+            harness.write_face_document(harness.add_asset(name), [record()])
+        rows = harness.catalog.read_all("SELECT face_id FROM face_index_outbox ORDER BY created_at,event_id")
+        bad = str(rows[1]["face_id"])
+        embedding = dict(harness.catalog.read_one("SELECT * FROM face_embeddings WHERE face_id=?", (bad,)))
+        with harness.catalog.write() as connection:
+            connection.execute("DELETE FROM face_embeddings WHERE face_id=?", (bad,))
+        index = FaceIndexCoordinator(harness.catalog)
+        assert index.process_next(now_ms=2)
+        with pytest.raises(CatalogError):
+            index.process_all(now_ms=3)
+        failed = inbox_summary(harness.catalog)
+        plan = harness.catalog.read_all(
+            "EXPLAIN QUERY PLAN SELECT 1 FROM face_index_outbox "
+            "WHERE state='PENDING' AND last_error_code IS NOT NULL LIMIT 1"
+        )
+        assert any("idx_face_index_outbox_pending" in str(row["detail"]) for row in plan)
+        assert failed["index_failed"] is True and failed["index_error"] == "ARTIFACT_MISSING"
+        assert failed["reasons"] == {"WAITING_INDEX": 2}
+        assert index.generation()["state"] == "PENDING"
+        with harness.catalog.write() as connection:
+            connection.execute("UPDATE face_index_outbox SET last_error_code='PRIVATE_INTERNAL_TEXT' WHERE face_id=?", (bad,))
+        assert inbox_summary(harness.catalog)["index_error"] == "OTHER"
+        from photo_search.face.service import rematch_unassigned
+
+        with pytest.raises(CatalogError) as retry_error:
+            rematch_unassigned(harness.catalog, limit=20, publication_limit=20)
+        assert retry_error.value.code == "ARTIFACT_MISSING"
+        assert inbox_summary(harness.catalog)["index_failed"] is True
+        assert harness.catalog.read_one(
+            "SELECT state FROM face_index_outbox WHERE face_id=?", (bad,)
+        )["state"] == "PENDING"
+        columns = list(embedding)
+        with harness.catalog.write() as connection:
+            connection.execute("INSERT INTO face_embeddings (" + ",".join(columns) + ") VALUES (" + ",".join("?" for _ in columns) + ")", tuple(embedding[key] for key in columns))
+        result = rematch_unassigned(harness.catalog, limit=20, publication_limit=20)
+        assert result["index"]["published"] == 1
+        assert harness.catalog.read_one(
+            "SELECT state FROM face_index_outbox WHERE face_id=?", (bad,)
+        )["state"] == "CONFIRMED"
+        repaired = inbox_summary(harness.catalog)
+        assert repaired["index_failed"] is False and repaired["index_error"] is None
+        assert "WAITING_INDEX" not in repaired["reasons"]
+    finally:
+        harness.close()
+
+
+def test_rematch_recovers_automatic_detail_without_promoting_manual_detail(tmp_path):
+    from photo_search.face import detail_policy
+    from photo_search.face.processor import generation_id_for, queue_candidate
+    from photo_search.face.service import rematch_unassigned
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        auto = harness.add_asset("automatic-detail.jpg")
+        manual = harness.add_asset("manual-detail.jpg")
+        for asset in (auto, manual):
+            harness.write_face_document(asset, [record()], spec_revision=contract.FACE_DETAIL_SPEC_REVISION)
+        row = harness.catalog.read_one("SELECT face_id,artifact_id,input_revision FROM faces WHERE asset_id=?", (auto,))
+        with harness.catalog.write() as connection:
+            detail_policy.authorize(connection, asset_id=auto, input_revision=row["input_revision"], artifact_id=row["artifact_id"], now_ms=1)
+            queue_candidate(connection, face_id=row["face_id"], artifact_id=row["artifact_id"],
+                            generation_id=generation_id_for(contract.FACE_SPACE_ID, contract.FACE_PROCESSOR_ID, spec_revision=contract.FACE_DETAIL_SPEC_REVISION), now_ms=1)
+            connection.execute("INSERT INTO face_detail_association_queue(asset_id,spec_revision,face_revision,queued_at) VALUES(?,?,1,1)", (auto, contract.FACE_DETAIL_SPEC_REVISION))
+        outcome = rematch_unassigned(harness.catalog, limit=20, publication_limit=20)
+        assert outcome["recovery_indices"][contract.FACE_DETAIL_SPEC_REVISION]["published"] == 1
+        assert outcome["association"][contract.FACE_DETAIL_SPEC_REVISION]["processed"] == 1
+        assert harness.catalog.read_one("SELECT 1 FROM face_detail_association_queue WHERE asset_id=?", (auto,)) is None
+        assert harness.catalog.read_one("SELECT 1 FROM face_index_outbox o JOIN faces f ON f.face_id=o.face_id WHERE f.asset_id=?", (manual,)) is None
+        assert inbox_summary(harness.catalog)["reasons"].get("MANUAL_DETAIL") == 1
+    finally:
+        harness.close()
+
+
+
+def test_detail_recovery_respects_shared_publication_budget_and_resumes(tmp_path):
+    from photo_search.face import detail_policy
+    from photo_search.face.processor import generation_id_for, queue_candidate
+    from photo_search.face.service import rematch_unassigned
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        for name in ("budget-a.jpg", "budget-b.jpg"):
+            asset = harness.add_asset(name)
+            harness.write_face_document(asset, [record()], spec_revision=contract.FACE_DETAIL_SPEC_REVISION)
+            face = harness.catalog.read_one("SELECT face_id,artifact_id,input_revision FROM faces WHERE asset_id=?", (asset,))
+            with harness.catalog.write() as db:
+                detail_policy.authorize(db, asset_id=asset, input_revision=face["input_revision"], artifact_id=face["artifact_id"], now_ms=1)
+                queue_candidate(db, face_id=face["face_id"], artifact_id=face["artifact_id"], generation_id=generation_id_for(contract.FACE_SPACE_ID, contract.FACE_PROCESSOR_ID, spec_revision=contract.FACE_DETAIL_SPEC_REVISION), now_ms=1)
+                db.execute("INSERT INTO face_detail_association_queue(asset_id,spec_revision,face_revision,queued_at) VALUES(?,?,1,1)", (asset, contract.FACE_DETAIL_SPEC_REVISION))
+        for attempt in range(10):
+            before = harness.catalog.read_one("SELECT COALESCE(SUM(attempts),0) FROM face_index_outbox")[0]
+            result = rematch_unassigned(harness.catalog, limit=20, publication_limit=1)
+            after = harness.catalog.read_one("SELECT COALESCE(SUM(attempts),0) FROM face_index_outbox")[0]
+            assert after - before <= 1
+            if not result["recovery_pending"]:
+                break
+        assert not result["recovery_pending"]
+        assert harness.catalog.read_one("SELECT COUNT(*) FROM face_detail_association_queue")[0] == 0
+    finally:
+        harness.close()
+
+def test_face_index_publication_is_serialized_and_replays_interrupted_event(tmp_path, monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from photo_search.catalog.db import Catalog
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        for name in ("lock-a.jpg", "lock-b.jpg"):
+            harness.write_face_document(harness.add_asset(name), [record()])
+        active = 0
+        maximum = 0
+        gate = threading.Lock()
+        original = FaceIndexCoordinator._publish
+        def observed(self, event, *, now_ms):
+            nonlocal active, maximum
+            with gate:
+                active += 1
+                maximum = max(maximum, active)
+            try:
+                time.sleep(0.03)
+                return original(self, event, now_ms=now_ms)
+            finally:
+                with gate:
+                    active -= 1
+        monkeypatch.setattr(FaceIndexCoordinator, "_publish", observed)
+        def process():
+            catalog = Catalog.open(harness.catalog.db_path, data_root=harness.data_root)
+            try:
+                return FaceIndexCoordinator(catalog).process_next(now_ms=2)
+            finally:
+                catalog.close()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            assert list(executor.map(lambda _: process(), range(2))) == [True, True]
+        assert maximum == 1
+        assert harness.catalog.read_one("SELECT COUNT(*) FROM face_index_outbox WHERE state='CONFIRMED'")[0] == 2
+        third = harness.add_asset("crash.jpg")
+        harness.write_face_document(third, [record()])
+        index = FaceIndexCoordinator(harness.catalog)
+        with pytest.raises(_InjectedCrash):
+            index.process_next(now_ms=3, failpoint="after_publish")
+        assert harness.catalog.read_one("SELECT COUNT(*) FROM face_index_outbox WHERE state='IN_FLIGHT'")[0] == 1
+        assert process()
+        assert harness.catalog.read_one("SELECT COUNT(*) FROM face_index_outbox WHERE state='IN_FLIGHT'")[0] == 0
+    finally:
+        harness.close()
+
+
+def test_older_publication_does_not_confirm_a_newer_revision(tmp_path, monkeypatch):
+    from photo_search.face.processor import queue_candidate
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        asset = harness.add_asset("publication-race.jpg")
+        harness.write_face_document(asset, [record()])
+        index = FaceIndexCoordinator(harness.catalog)
+        original = index._publish
+        def publish_and_requeue(event, *, now_ms):
+            face = original(event, now_ms=now_ms)
+            with harness.catalog.write() as connection:
+                queue_candidate(connection, face_id=event["face_id"], generation_id=event["generation_id"],
+                                artifact_id=face["artifact_id"], now_ms=now_ms + 1)
+            return face
+        monkeypatch.setattr(index, "_publish", publish_and_requeue)
+        assert index.process_next(now_ms=2)
+        entry = harness.catalog.read_one("SELECT state,confirmation_revision FROM face_index_entries")
+        assert entry["state"] == "PENDING_REPAIR" and entry["confirmation_revision"] == 2
+        assert harness.catalog.read_one("SELECT COUNT(*) FROM face_index_outbox WHERE state='PENDING'")[0] == 1
+        monkeypatch.setattr(index, "_publish", original)
+        assert index.process_next(now_ms=4)
+        entry = harness.catalog.read_one("SELECT state,confirmation_revision FROM face_index_entries")
+        assert entry["state"] == "CONFIRMED" and entry["confirmation_revision"] == 2
+    finally:
+        harness.close()
+
+
+def test_index_gate_is_cross_process_and_released_after_process_exit(tmp_path):
+    import subprocess
+    import sys
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from photo_search.catalog.db import Catalog
+
+    harness = RedetectionHarness(tmp_path)
+    child = None
+    try:
+        harness.write_face_document(harness.add_asset("cross-process.jpg"), [record()])
+        child = subprocess.Popen(
+            [sys.executable, "-c", "from photo_search.face.index import _FACE_INDEX_PUBLICATION_SLOT as s; "
+             "s.acquire(); print('locked', flush=True); input()"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        assert child.stdout.readline().strip() == "locked"
+        started = threading.Event()
+        def process():
+            catalog = Catalog.open(harness.catalog.db_path, data_root=harness.data_root)
+            try:
+                started.set()
+                return FaceIndexCoordinator(catalog).process_next(now_ms=2)
+            finally:
+                catalog.close()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            running = executor.submit(process)
+            assert started.wait(5)
+            # The parent must not claim while the other process owns the gate.
+            with pytest.raises(TimeoutError):
+                running.result(timeout=0.3)
+            assert harness.catalog.read_one("SELECT state FROM face_index_outbox")[0] == "PENDING"
+            child.kill()
+            child.wait(timeout=5)
+            assert running.result(timeout=5) is True
+        assert harness.catalog.read_one("SELECT state FROM face_index_outbox")[0] == "CONFIRMED"
+    finally:
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.wait()
+        harness.close()
+
+
+def test_rematch_reports_pending_ordinary_publication_even_without_targets(tmp_path):
+    from photo_search.face.service import rematch_unassigned
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        for name in ("controlled-a.jpg", "controlled-b.jpg"):
+            asset = harness.add_asset(name)
+            harness.write_face_document(asset, [record()])
+            face = harness.catalog.read_one("SELECT face_id FROM faces WHERE asset_id=?", (asset,))[0]
+            harness.set_control(face, "MANUAL_UNASSIGNED")
+        result = rematch_unassigned(harness.catalog, limit=20, publication_limit=1)
+        assert result["selected_assets"] == 0 and not result["has_more"]
+        assert result["recovery_pending"] is True
+        assert rematch_unassigned(harness.catalog, limit=20, publication_limit=1)["recovery_pending"] is False
+    finally:
+        harness.close()
+
+
+def test_detail_deferred_batch_rotates_without_losing_human_facts(tmp_path):
+    from photo_search.face import detail_policy
+    from photo_search.face.processor import generation_id_for, queue_candidate
+    from photo_search.face.service import rematch_unassigned
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        generation = generation_id_for(contract.FACE_SPACE_ID, contract.FACE_PROCESSOR_ID, spec_revision=contract.FACE_DETAIL_SPEC_REVISION)
+        locked = []
+        for i in range(21):
+            asset = harness.add_asset(f"detail-queue-{i}.jpg")
+            if i < 20:
+                harness.write_face_document(asset, [record()], spec_revision=contract.FACE_DETAIL_SPEC_REVISION)
+                old = harness.catalog.read_one("SELECT face_id FROM faces WHERE asset_id=?", (asset,))[0]
+                harness.set_control(old, "MANUAL_UNASSIGNED")
+                locked.append(old)
+                shifted = replace(record(), bbox=shifted_bbox(150), landmarks=shifted_landmarks(150))
+                harness.write_face_document(asset, [shifted], spec_revision=contract.FACE_DETAIL_SPEC_REVISION)
+                face = harness.catalog.read_one("SELECT face_id,artifact_id,input_revision,face_revision FROM faces WHERE asset_id=? AND face_id<>?", (asset, old))
+            else:
+                harness.write_face_document(asset, [record()], spec_revision=contract.FACE_DETAIL_SPEC_REVISION)
+                face = harness.catalog.read_one("SELECT face_id,artifact_id,input_revision,face_revision FROM faces WHERE asset_id=?", (asset,))
+            with harness.catalog.write() as db:
+                detail_policy.authorize(db, asset_id=asset, input_revision=face["input_revision"], artifact_id=face["artifact_id"], now_ms=1)
+                queue_candidate(db, face_id=face["face_id"], artifact_id=face["artifact_id"], generation_id=generation, now_ms=1)
+                db.execute("INSERT INTO face_detail_association_queue(asset_id,spec_revision,face_revision,queued_at) VALUES(?,?,?,1)", (asset, contract.FACE_DETAIL_SPEC_REVISION, face["face_revision"]))
+        first = rematch_unassigned(harness.catalog, limit=20, publication_limit=400)
+        assert first["association"][contract.FACE_DETAIL_SPEC_REVISION]["deferred"] == 20
+        assert first["recovery_pending"] is True
+        second = rematch_unassigned(harness.catalog, limit=20, publication_limit=400)
+        assert second["association"][contract.FACE_DETAIL_SPEC_REVISION]["processed"] == 1
+        assert second["recovery_pending"] is True
+        assert harness.catalog.read_one("SELECT COUNT(*) FROM face_detail_association_queue")[0] == 20
+        assert harness.catalog.read_one("SELECT COUNT(*) FROM face_assignment_controls WHERE mode='MANUAL_UNASSIGNED'")[0] == 20
+        assert all(harness.catalog.read_one("SELECT 1 FROM face_index_entries WHERE face_id=?", (face,)) is None for face in locked)
+    finally:
+        harness.close()
+
+
+def test_deferred_rotation_does_not_overwrite_newer_queue_revision(tmp_path, monkeypatch):
+    from photo_search.face import detail_policy
+    from photo_search.face import index as face_index
+    from photo_search.face.processor import generation_id_for, queue_candidate
+    from photo_search.face.service import rematch_unassigned
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        asset = harness.add_asset("concurrent-detail.jpg")
+        harness.write_face_document(asset, [record()], spec_revision=contract.FACE_DETAIL_SPEC_REVISION)
+        face = harness.catalog.read_one("SELECT face_id,artifact_id,input_revision FROM faces WHERE asset_id=?", (asset,))
+        with harness.catalog.write() as db:
+            detail_policy.authorize(db, asset_id=asset, input_revision=face["input_revision"], artifact_id=face["artifact_id"], now_ms=1)
+            queue_candidate(db, face_id=face["face_id"], artifact_id=face["artifact_id"], generation_id=generation_id_for(contract.FACE_SPACE_ID, contract.FACE_PROCESSOR_ID, spec_revision=contract.FACE_DETAIL_SPEC_REVISION), now_ms=1)
+            db.execute("INSERT INTO face_detail_association_queue(asset_id,spec_revision,face_revision,queued_at) VALUES(?,?,1,1)", (asset, contract.FACE_DETAIL_SPEC_REVISION))
+        def changed_queue(catalog, index, *, asset_id):
+            with catalog.write() as db:
+                db.execute("UPDATE face_detail_association_queue SET face_revision=2,queued_at=7777 WHERE asset_id=?", (asset_id,))
+            return False
+        monkeypatch.setattr(face_index, "_index_complete", changed_queue)
+        result = rematch_unassigned(harness.catalog, limit=20, publication_limit=20)
+        assert result["recovery_pending"]
+        row = harness.catalog.read_one("SELECT face_revision,queued_at FROM face_detail_association_queue WHERE asset_id=?", (asset,))
+        assert tuple(row) == (2, 7777)
+    finally:
+        harness.close()
+
+
+def test_stale_detail_authorization_rotates_without_reporting_processed(tmp_path):
+    from photo_search.face import detail_policy
+    from photo_search.face.processor import generation_id_for, queue_candidate
+    from photo_search.face.service import rematch_unassigned
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        assets = []
+        for i in range(2):
+            asset = harness.add_asset(f"stale-policy-{i}.jpg")
+            assets.append(asset)
+            harness.write_face_document(asset, [record()], spec_revision=contract.FACE_DETAIL_SPEC_REVISION)
+            face = harness.catalog.read_one("SELECT face_id,artifact_id,input_revision FROM faces WHERE asset_id=?", (asset,))
+            with harness.catalog.write() as db:
+                detail_policy.authorize(db, asset_id=asset, input_revision=face["input_revision"], artifact_id=face["artifact_id"], now_ms=1)
+                queue_candidate(db, face_id=face["face_id"], artifact_id=face["artifact_id"], generation_id=generation_id_for(contract.FACE_SPACE_ID, contract.FACE_PROCESSOR_ID, spec_revision=contract.FACE_DETAIL_SPEC_REVISION), now_ms=1)
+                db.execute("INSERT INTO face_detail_association_queue(asset_id,spec_revision,face_revision,queued_at) VALUES(?,?,1,1)", (asset, contract.FACE_DETAIL_SPEC_REVISION))
+        with harness.catalog.write() as db:
+            db.execute("UPDATE face_detail_auto_assets SET policy_revision='obsolete' WHERE asset_id=?", (assets[0],))
+        first = rematch_unassigned(harness.catalog, limit=1, publication_limit=20)
+        assert first["processed"] == 0 and first["deferred"] == 1 and first["recovery_pending"]
+        second = rematch_unassigned(harness.catalog, limit=1, publication_limit=20)
+        assert second["processed"] == 1 and second["recovery_pending"]
+        assert harness.catalog.read_one("SELECT 1 FROM face_detail_association_queue WHERE asset_id=?", (assets[0],))
+        assert not harness.catalog.read_one("SELECT 1 FROM face_detail_association_queue WHERE asset_id=?", (assets[1],))
+    finally:
+        harness.close()
+
+
+def test_detail_authorization_changed_after_check_refuses_association(tmp_path, monkeypatch):
+    from photo_search.catalog.db import Catalog
+    from photo_search.face import detail_policy
+    from photo_search.face.processor import generation_id_for, queue_candidate
+    from photo_search.face.service import rematch_unassigned
+
+    harness = RedetectionHarness(tmp_path)
+    other = None
+    try:
+        asset = harness.add_asset("authorization-race.jpg")
+        harness.write_face_document(asset, [record()], spec_revision=contract.FACE_DETAIL_SPEC_REVISION)
+        face = harness.catalog.read_one("SELECT face_id,artifact_id,input_revision FROM faces WHERE asset_id=?", (asset,))
+        with harness.catalog.write() as db:
+            detail_policy.authorize(db, asset_id=asset, input_revision=face["input_revision"], artifact_id=face["artifact_id"], now_ms=1)
+            queue_candidate(db, face_id=face["face_id"], artifact_id=face["artifact_id"], generation_id=generation_id_for(contract.FACE_SPACE_ID, contract.FACE_PROCESSOR_ID, spec_revision=contract.FACE_DETAIL_SPEC_REVISION), now_ms=1)
+            db.execute("INSERT INTO face_detail_association_queue(asset_id,spec_revision,face_revision,queued_at) VALUES(?,?,1,1)", (asset, contract.FACE_DETAIL_SPEC_REVISION))
+        other = Catalog.open(harness.catalog.db_path, data_root=harness.data_root)
+        original = harness.catalog.read_one
+        changed = []
+        def read_then_revoke(query, params=()):
+            row = original(query, params)
+            if not changed and "SELECT d.input_revision,d.artifact_id,d.policy_revision" in query:
+                with other.write() as db:
+                    db.execute("UPDATE face_detail_auto_assets SET policy_revision='obsolete' WHERE asset_id=?", (asset,))
+                changed.append(True)
+            return row
+        monkeypatch.setattr(harness.catalog, "read_one", read_then_revoke)
+        result = rematch_unassigned(harness.catalog, limit=20, publication_limit=20)
+        assert changed and result["processed"] == 0 and result["recovery_pending"]
+        assert original("SELECT 1 FROM face_detail_association_queue WHERE asset_id=?", (asset,))
+        assert original("SELECT ready FROM face_detail_auto_assets WHERE asset_id=?", (asset,))[0] == 0
+        assert original("SELECT 1 FROM face_person_links WHERE face_id=?", (face["face_id"],)) is None
+    finally:
+        if other is not None:
+            other.close()
+        harness.close()

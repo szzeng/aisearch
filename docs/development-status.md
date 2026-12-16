@@ -1,3 +1,7 @@
+## 当前任务：P4-FACE-INDEX-STATUS-RECOVERY-A（2026-12-16）
+
+**IMPLEMENTED / VALIDATION PENDING**：等待与失败提示、普通及自动细节/视频索引有界恢复已实现；受影响 JUnit 127/127，用户反馈浏览器已恢复（范围未逐项说明）；队列阻塞和授权竞态已修并经 Terra High 复核；部分旧人工细节资产自身仍可能持续待处理，推荐 DS-H 审查待完成。[任务卡](tasks/P4-FACE-INDEX-STATUS-RECOVERY-A.md) · [报告](reports/P4-FACE-INDEX-STATUS-RECOVERY-A.md)。
+
 ## 当前任务：P4-UNDO-SIMPLIFY-A（2026-12-16）
 
 **IMPLEMENTED / VALIDATION PENDING**：已移除用户撤销入口、历史管理及补偿路径，保留幂等和资产保护记录；Terra High 受影响面审核发现的识别更新读取 P1 已修；真实旧撤销数据及历史引用独立保护、用户浏览器仍待验。[任务卡](tasks/P4-UNDO-SIMPLIFY-A.md) · [报告](reports/P4-UNDO-SIMPLIFY-A.md)。
