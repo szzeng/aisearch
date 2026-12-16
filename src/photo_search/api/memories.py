@@ -6,6 +6,7 @@ import base64
 import datetime as dt
 import json
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -29,6 +30,7 @@ logger = logging.getLogger("photo_search.api.memories")
 
 ALGORITHM_VERSION = "memories-v1"
 MAX_CACHE_ENTRIES = 32
+PERSIST_LIMIT_BYTES = 65536
 MAX_PREVIEW = 24
 DAY_CANDIDATE_LIMIT = 240
 DAY_TIME_BUCKETS = 4
@@ -260,6 +262,7 @@ class MemoriesRunner:
         self.path = catalog.db_path
         self.data_root = catalog.data_root
         self.max_years = max(1, min(int(max_years), 20))
+        self._cache_file = self.data_root / "cache" / "memories-v1.json"
         # Results are valid for their date, revision tuple and algorithm version;
         # a wall-clock TTL only forces needless rescans within the same session.
         self._condition = threading.Condition()
@@ -315,6 +318,99 @@ class MemoriesRunner:
             self._cache.move_to_end(key)
             return value
 
+    @staticmethod
+    def _card_key(today: dt.date, kind: str, year: int, revision: tuple[int, ...]) -> tuple[Any, ...]:
+        identity = today.isoformat() if kind == "day" else today.strftime("%Y-%m")
+        return (identity, kind, year, revision[0], 0, revision[2], ALGORITHM_VERSION)
+
+    def _database_identity(self) -> list[Any] | None:
+        try:
+            info = self.path.stat()
+            if not info.st_ino:
+                return None
+            return [str(self.path.resolve()), int(info.st_dev), int(info.st_ino),
+                    int(getattr(info, "st_birthtime_ns", info.st_ctime_ns if os.name == "nt" else 0))]
+        except OSError:
+            return None
+
+    def _load_persistent(self, today: dt.date, revision: tuple[int, ...]) -> None:
+        identity = self._database_identity()
+        if identity is None:
+            return
+        try:
+            with self._cache_file.open("rb") as stream:
+                raw = stream.read(PERSIST_LIMIT_BYTES + 1)
+            if len(raw) > PERSIST_LIMIT_BYTES:
+                return
+            data = json.loads(raw)
+            if (data.get("version") != ALGORITHM_VERSION or data.get("database") != identity
+                    or data.get("revision") != [revision[0], revision[2]]):
+                return
+            entries = data.get("entries")
+            if not isinstance(entries, list) or len(entries) > 20:
+                return
+            valid = []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    return
+                kind, year, date = entry.get("kind"), entry.get("year"), entry.get("date")
+                ids = entry.get("ids")
+                if (kind not in {"day", "month"} or type(year) is not int
+                        or year not in range(max(1, today.year - 10), today.year)
+                        or date != (today.isoformat() if kind == "day" else today.strftime("%Y-%m"))
+                        or not isinstance(ids, list) or len(ids) > MAX_PREVIEW
+                        or any(type(item) is not int or item <= 0 for item in ids)):
+                    continue
+                valid.append((kind, year, ids))
+            for kind, year, ids in valid:
+                self._remember(self._card_key(today, kind, year, revision),
+                               self._card_item(today, kind, year, ids))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return
+
+    @staticmethod
+    def _card_item(today: dt.date, kind: str, year: int, ids: list[int]) -> dict[str, Any]:
+        return {"memory_type": kind, "year": year,
+                "title": (f"{today.year-year}年前的今天" if kind == "day" else f"{year}年{today.month}月"),
+                "selected_count": len(ids), "cover_asset_id": ids[0] if ids else None,
+                "_ids": ids}
+
+    def _persist(self, today: dt.date, revision: tuple[int, ...]) -> None:
+        # Called only on the background worker. A single bounded file and its
+        # temporary replacement are the entire persistent cache footprint.
+        identity = self._database_identity()
+        if identity is None:
+            return
+        with self._condition:
+            if self._today != today or self._revision != revision:
+                return
+            entries = []
+            for year in range(today.year - 1, max(0, today.year - 11), -1):
+                for kind in ("day", "month"):
+                    key = self._card_key(today, kind, year, revision)
+                    item = self._cache.get(key)
+                    if item is not None and "_ids" in item:
+                        entries.append({"date": key[0], "kind": kind, "year": year, "ids": item["_ids"]})
+        raw = json.dumps({"version": ALGORITHM_VERSION, "database": identity,
+                          "revision": [revision[0], revision[2]], "entries": entries},
+                         separators=(",", ":")).encode("utf-8")
+        if len(raw) > PERSIST_LIMIT_BYTES:
+            return
+        temporary = self._cache_file.with_suffix(".tmp")
+        try:
+            self._cache_file.parent.mkdir(parents=True, exist_ok=True)
+            with temporary.open("wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self._cache_file)
+        except OSError as error:
+            logger.warning("memories cache write failed: %s", error)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _enqueue(self, task: tuple[Any, ...], *, priority: bool = False) -> None:
         connection = None
         with self._condition:
@@ -351,8 +447,16 @@ class MemoriesRunner:
         with self._condition:
             should_start = False
             if self._today != today or self._revision != revision:
+                previous_revision, previous_day = self._revision, self._today
                 self._today, self._revision = today, revision
-                self._cache.clear()
+                if previous_revision is None or (previous_revision[0], previous_revision[2:]) != (revision[0], revision[2:]):
+                    self._cache.clear()
+                else:
+                    # Keep same-month card entries; previews contain dated UI state.
+                    self._cache = OrderedDict((k, v) for k, v in self._cache.items()
+                        if len(k) == 7 and ((k[1] == "month" and k[0] == today.strftime("%Y-%m"))
+                            or (k[1] == "day" and previous_day == today and k[0] == today.isoformat())))
+                self._load_persistent(today, revision)
                 if (self._pending is not None
                         and (self._pending[1] != today or self._pending[2] != revision)):
                     # A not-yet-started task belongs to the old identity. Drop
@@ -363,6 +467,8 @@ class MemoriesRunner:
                 self._window_end_year = max(1, today.year - self.max_years)
                 self._status = "IDLE"
                 self._error = None
+                self._failed_task = None
+                self._failed_status = None
             if (cursor and start_year != self._window_start_year
                     and self._status in {"MORE", "COMPLETE", "IDLE", "ERROR", "CANCELLED", "STALE"}):
                 self._next_year = start_year
@@ -379,7 +485,14 @@ class MemoriesRunner:
                 self._window_start_year = today.year - 1
                 self._window_end_year = max(1, today.year - self.max_years)
                 self._status = "IDLE"
-            should_start = self._status in {"IDLE", "CANCELLED"}
+            while (self._next_year is not None and self._window_end_year is not None
+                   and self._next_year >= self._window_end_year
+                   and all(self._card_key(today, kind, self._next_year, revision) in self._cache
+                           for kind in ("day", "month"))):
+                self._next_year = self._next_year - 1 if self._next_year > 1 else None
+            should_start = (self._status in {"IDLE", "CANCELLED"}
+                            or (self._status in {"STALE", "PARTIAL"}
+                                and self._active is None and self._pending is None))
             next_year = self._next_year
             window_start = self._window_start_year
             end_year = self._window_end_year
@@ -408,18 +521,27 @@ class MemoriesRunner:
         with self._condition:
             entries = list(self._cache.items())
         for key, entry in entries:
-            if (len(key) == 7 and key[0] == today.isoformat() and tuple(key[3:6]) == tuple(revision[:3])
-                    and key[6] == ALGORITHM_VERSION
+            if (len(key) == 7 and key[0] == (today.isoformat() if key[1] == "day" else today.strftime("%Y-%m"))
+                    and tuple(key[3:6]) == (revision[0], 0, revision[2])
+                    and entry.get("selected_count", 0) > 0 and key[6] == ALGORITHM_VERSION
                     and window_start is not None and end_year is not None
                     and end_year <= int(key[2]) <= window_start):
-                item = entry
+                item = {k: v for k, v in entry.items() if k != "_ids"}
                 result[item["memory_type"]].append(item)
         for group in result.values():
             group.sort(key=lambda item: int(item["year"]), reverse=True)
         with self._condition:
             status, error = self._status, self._error
             cursor_year = self._next_year if status == "MORE" and self._next_year is not None and self._next_year > 0 else None
-        return {"today": today.isoformat(), "cards": result, "status": status, "error": error,
+        with self._condition:
+            section_status = {
+                kind: ("COMPLETE" if window_start is not None and end_year is not None
+                       and all(self._card_key(today, kind, year, revision) in self._cache
+                               for year in range(end_year, window_start + 1)) else status)
+                for kind in ("day", "month")
+            }
+        return {"today": today.isoformat(), "cards": result, "status": status,
+            "section_status": section_status, "error": error,
             "cache_entries": self.cache_size, "catalog_filter_revision": revision[0],
             "favorites_revision": revision[1], "taken_time_rules_version": revision[2],
             "next_cursor": None if cursor_year is None else _cursor_encode(today, cursor_year, revision)}
@@ -434,6 +556,26 @@ class MemoriesRunner:
             revision = _revision(connection)
         key = (today.isoformat(), memory_type, int(year), *revision, ALGORITHM_VERSION)
         value = self._cached(key)
+        card = self._cached(self._card_key(today, memory_type, int(year), revision))
+        if value is None and card is not None and "_ids" in card:
+            ids = card["_ids"]
+            with catalog.read_snapshot() as connection:
+                if _revision(connection) != revision:
+                    raise ApiError("MEMORIES_REVISION_STALE", "图库正在更新，请刷新回忆", status=409)
+                if ids:
+                    marks = ",".join("?" for _ in ids)
+                    favorites = {int(row[0]) for row in connection.execute(
+                        f"SELECT asset_id FROM asset_favorites WHERE asset_id IN ({marks})", tuple(ids))}
+                else:
+                    favorites = set()
+            value = {"memory_type": memory_type, "year": int(year), "title": card["title"],
+                     "selected_count": len(ids),
+                     "assets": [{"asset_id": item, "is_favorite": item in favorites} for item in ids],
+                     "all_range": {"capture_from": (f"{year:04d}-{today.month:02d}-{today.day:02d}"
+                                   if memory_type == "day" else f"{year:04d}-{today.month:02d}-01"),
+                                   "capture_to_exclusive": _all_range_end(today, int(year), memory_type)},
+                     "catalog_filter_revision": revision[0], "favorites_revision": revision[1]}
+            self._remember(key, value)
         if value is not None:
             from photo_search.api.queries import location_summaries_by_asset
 
@@ -484,9 +626,26 @@ class MemoriesRunner:
     def _high_priority_busy(self, connection: sqlite3.Connection) -> bool:
         if catalog_reads.foreground_busy(self.catalog):
             return True
-        scan = connection.execute("SELECT 1 FROM scan_runs WHERE state='RUNNING' LIMIT 1").fetchone()
-        job = connection.execute("SELECT 1 FROM jobs WHERE state='RUNNING' LIMIT 1").fetchone()
-        return scan is not None or job is not None
+        # A persisted RUNNING row can outlive its lease. Missing lease data is
+        # ambiguous and remains protected, as in source deletion's scan guard.
+        now = self.catalog.lease_now_ms()
+        job = connection.execute(
+            "SELECT 1 FROM jobs WHERE state='RUNNING' "
+            "AND (lease_expires_at IS NULL OR lease_expires_at > ?) LIMIT 1", (now,),
+        ).fetchone()
+        if job is not None:
+            return True
+        from photo_search.catalog.store import scan_job_id
+
+        for row in connection.execute("SELECT scan_id FROM scan_runs WHERE state='RUNNING'"):
+            job_id = scan_job_id(connection, scan_id=int(row[0]))
+            if job_id is None:
+                return True
+            scan_job = connection.execute("SELECT state, lease_expires_at FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            if scan_job is None or (scan_job[0] in {"RUNNING", "QUEUED"}
+                    and (scan_job[0] == "QUEUED" or scan_job[1] is None or int(scan_job[1]) > now)):
+                return True
+        return False
 
     def _process(self, task: tuple[Any, ...], cancelled: threading.Event) -> str:
         kind, today, revision = task[:3]
@@ -510,32 +669,31 @@ class MemoriesRunner:
                     if (_revision(conn) != revision or not taken_time_read.rules_version_matches(conn)
                             or self._today != today or self._revision != revision):
                         return "STALE"
-                    day_rows = _day_candidates(conn, year, today.month, today.day,
-                        cancelled=cancelled, foreground_busy=lambda: catalog_reads.foreground_busy(self.catalog))
-                    day_ids = _spread(day_rows)
-                    month_rows = _month_candidates(conn, year, today.month, cancelled=cancelled,
-                        foreground_busy=lambda: catalog_reads.foreground_busy(self.catalog))
-                    month_ids = _spread(month_rows)
+                    values = {}
+                    for kind in ("day", "month"):
+                        key = self._card_key(today, kind, year, revision)
+                        cached = self._cached(key)
+                        if cached is not None:
+                            values[kind] = cached
+                            continue
+                        if kind == "day":
+                            rows = _day_candidates(conn, year, today.month, today.day,
+                                cancelled=cancelled, foreground_busy=lambda: catalog_reads.foreground_busy(self.catalog))
+                        else:
+                            rows = _month_candidates(conn, year, today.month,
+                                cancelled=cancelled, foreground_busy=lambda: catalog_reads.foreground_busy(self.catalog))
+                        values[kind] = self._card_item(today, kind, year, _spread(rows))
                     if cancelled.is_set():
                         return "CANCELLED"
                     if (_revision(conn) != revision or self._today != today or self._revision != revision):
                         return "STALE"
-                    # Serialize publication with cancel(): once cancellation
-                    # wins the condition lock, this year cannot be committed.
                     with self._condition:
-                        if cancelled.is_set():
+                        if cancelled.is_set() or self._today != today or self._revision != revision:
                             return "CANCELLED"
-                        if day_ids:
-                            item = {"memory_type":"day", "year":year,
-                                "title":f"{today.year-year}年前的今天", "selected_count":len(day_ids),
-                                "cover_asset_id":day_ids[0]}
-                            self._remember((today.isoformat(), "day", year, *revision[:3], ALGORITHM_VERSION), item)
-                        if month_ids:
-                            item = {"memory_type":"month", "year":year,
-                                "title":f"{year}年{today.month}月", "selected_count":len(month_ids),
-                                "cover_asset_id":month_ids[0]}
-                            self._remember((today.isoformat(), "month", year, *revision[:3], ALGORITHM_VERSION), item)
+                        for kind, item in values.items():
+                            self._remember(self._card_key(today, kind, year, revision), item)
                         self._next_year = year - 1 if year > 1 else None
+                self._persist(today, revision)
                 return "BATCH_COMPLETE"
             _, _, _, memory_type, year = task
             if not catalog_reads.wait_foreground_idle(self.catalog, cancelled):
@@ -623,6 +781,12 @@ class MemoriesRunner:
                 self._active = None
                 self._cancelled = None
                 self._connection = None
+                if self._today is not None and (self._today != task[1] or self._revision != task[2]):
+                    # A newer request owns the window and its status. The old
+                    # worker may finish after that request has queued new work.
+                    self._status = "QUEUED" if self._pending is not None else "IDLE"
+                    self._condition.notify_all()
+                    continue
                 if was_cancelled:
                     status = "CANCELLED"
                 self._status = status

@@ -31,6 +31,7 @@ from photo_search import photo_collections, photo_smart_collections
 from photo_search.api import random_browse
 from photo_search.api import timeline as timeline_queries
 from photo_search.api.catalog_reads import (
+    run_catalog_memory_status,
     run_catalog_projection,
     run_catalog_read,
     run_catalog_search,
@@ -1141,7 +1142,7 @@ async def get_memory_cards(
 ) -> dict[str, Any]:
     context = context_of(request)
     service = context.service()
-    return await run_catalog_read(service.catalog, context.memories_runner().card_state,
+    return await run_catalog_memory_status(service.catalog, context.memories_runner().card_state,
                                   cursor=cursor, retry=retry)
 
 

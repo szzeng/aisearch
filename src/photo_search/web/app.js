@@ -4778,10 +4778,12 @@
     els.memoriesMore.hidden = !memory.hasMore;
     var count = items.length;
     var busy = ["QUEUED", "RUNNING", "DEFERRED", "PARTIAL", "CANCELLING", "CANCELLED", "STALE"].includes(memory.status);
+    var sectionBusy = busy && (!memory.sectionStatus || memory.sectionStatus[section] !== "COMPLETE");
     els.memoriesRetry.hidden = !["ERROR", "BUDGET"].includes(memory.status);
     els.memoriesStatus.textContent = count
-      ? "已找到 " + count + " 组" + (month ? "那年这个月" : "往年今日") + "回忆。卡片仅展示精选照片。" + (memory.status === "BUDGET" ? " 查询未完成，可手动重试。" : (busy ? " 正在分批寻找更早年份。" : ""))
-      : busy ? "正在分批寻找可信拍摄日期的回忆；尚未完成的年份不会显示为空结果。"
+      ? "已找到 " + count + " 组" + (month ? "那年这个月" : "往年今日") + "回忆。卡片仅展示精选照片。" + (["ERROR", "BUDGET"].includes(memory.status) && (!memory.sectionStatus || memory.sectionStatus[section] !== "COMPLETE") ? " 查询未完成，可手动重试。" : (sectionBusy ? " 正在分批寻找更早年份。" : ""))
+      : sectionBusy ? (memory.status === "DEFERRED" ? "后台任务繁忙，回忆将在空闲时生成。" : "正在寻找往年回忆…")
+        : memory.sectionStatus && memory.sectionStatus[section] === "COMPLETE" && (busy || memory.status === "MORE") ? "最近10年暂无符合条件的回忆。"
         : memory.status === "ERROR" ? "回忆生成遇到问题：" + (memory.error || "可重试")
           : memory.status === "BUDGET" ? "查询达到单批工作预算，当前结果尚未完成；这不表示没有回忆。可点击重试。"
             : memory.status === "MORE" ? "最近检查的年份中，当前分类暂未找到回忆；还可以继续查看更早年份。"
@@ -4810,8 +4812,13 @@
         if (!existing.has(String(item.year))) memory.cards[section].push(item);
       });
     });
-    memory.cursor = body.next_cursor || null;
+    // Keep the requested older-window cursor while its discovery is running.
+    // A null next_cursor means the window is still in progress, not page one.
+    if (body.next_cursor || !append || !["QUEUED", "RUNNING", "DEFERRED", "PARTIAL", "CANCELLING"].includes(String(body.status))) {
+      memory.cursor = body.next_cursor || null;
+    }
     memory.hasMore = Boolean(body.next_cursor);
+    memory.sectionStatus = body.section_status || null;
     memory.status = String(body.status || "COMPLETE");
     memory.error = String(body.error || "");
     renderMemorySection();

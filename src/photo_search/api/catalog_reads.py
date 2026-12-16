@@ -61,7 +61,8 @@ def map_count_cache(catalog: Catalog) -> MapCountCache:
 
 
 class _Request:
-    def __init__(self) -> None:
+    def __init__(self, *, foreground: bool = True) -> None:
+        self.foreground = foreground
         self.cancelled = threading.Event()
         self.lock = threading.Lock()
         self.connection: sqlite3.Connection | None = None
@@ -89,8 +90,8 @@ class _CatalogWorkers:
         self._requests: dict[Future[Any], _Request] = {}
 
     def submit(self, query: Callable[..., Any], args: tuple[Any, ...],
-               kwargs: dict[str, Any], *, projection: bool) -> tuple[Future[Any], _Request]:
-        request = _Request()
+               kwargs: dict[str, Any], *, projection: bool, foreground: bool = True) -> tuple[Future[Any], _Request]:
+        request = _Request(foreground=foreground)
         with self._lock:
             if self._closed:
                 raise CatalogError(CATALOG_UNREADABLE, "catalog workers are closed")
@@ -115,14 +116,14 @@ class _CatalogWorkers:
 
     def foreground_busy(self) -> bool:
         with self._lock:
-            return bool(self._requests)
+            return any(request.foreground for request in self._requests.values())
 
     def wait_foreground_idle(self, cancelled: threading.Event) -> bool:
         """Wait for owned foreground reads to drain; new work wakes low-priority callers."""
         with self._activity:
             while not cancelled.is_set():
                 with self._lock:
-                    if not self._requests:
+                    if not any(request.foreground for request in self._requests.values()):
                         return True
                 self._activity.wait(timeout=0.25)
             return False
@@ -323,8 +324,9 @@ async def _await_catalog_future(future: Future[Any], request: _Request) -> Any:
 
 
 async def _run_catalog_work(catalog: Catalog, query: Callable[..., Any], args: tuple[Any, ...],
-                            kwargs: dict[str, Any], *, projection: bool) -> Any:
-    future, request = _workers(catalog).submit(query, args, kwargs, projection=projection)
+                            kwargs: dict[str, Any], *, projection: bool, foreground: bool = True) -> Any:
+    future, request = _workers(catalog).submit(
+        query, args, kwargs, projection=projection, foreground=foreground)
     return await _await_catalog_future(future, request)
 
 
@@ -332,6 +334,12 @@ async def run_catalog_read(catalog: Catalog, query: Callable[..., Any], *args: A
                            **kwargs: Any) -> Any:
     """Run a query on a thread-owned, genuinely read-only connection."""
     return await _run_catalog_work(catalog, query, args, kwargs, projection=False)
+
+
+async def run_catalog_memory_status(catalog: Catalog, query: Callable[..., Any], *args: Any,
+                                    **kwargs: Any) -> Any:
+    """Read memory state without treating its polling as competing foreground work."""
+    return await _run_catalog_work(catalog, query, args, kwargs, projection=False, foreground=False)
 
 
 async def run_catalog_projection(catalog: Catalog, prepare: Callable[..., Any], *args: Any,

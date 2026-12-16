@@ -1,3 +1,7 @@
+## 当前任务：P4-PHOTO-MEMORIES-STABILITY-B（2026-12-16）
+
+**IMPLEMENTED / USER CHECKED**：修复回忆调度恢复、轮询争用与续页游标；日/月独立及跨重启有界缓存。受影响 JUnit 113/113；Terra High 复核发现超过 16 年的非默认窗口缓存上限问题尚未修复；用户反馈浏览器测试可以，未逐项说明覆盖；真实图库和页面性能未量化。用户授权提交推送。[任务卡](tasks/P4-PHOTO-MEMORIES-STABILITY-B.md) · [报告](reports/P4-PHOTO-MEMORIES-STABILITY-B.md)。
+
 ## 当前任务：P4-PLACE-REGION-ALBUM-A（2026-12-16）
 
 **IMPLEMENTED / USER CHECKED**：城市目录聚合香港、澳门并沿用 country 身份，保留旧细分深链；定向组合 32 + 9 项通过，Ruff、Node 和 diff-check 通过。用户反馈浏览器测试可以，未逐项说明覆盖；未访问真实图库。[任务卡](tasks/P4-PLACE-REGION-ALBUM-A.md) · [报告](reports/P4-PLACE-REGION-ALBUM-A.md)。
