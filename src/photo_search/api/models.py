@@ -901,11 +901,6 @@ class PlaceBatchRequest(BaseModel):
     items: list[PlaceBatchItem]
 
 
-class PlaceUndoRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    request_id: str = Field(min_length=1, max_length=64)
-    expected_operation_revision: int = Field(ge=1)
 
 
 class PlaceOperationItemResponse(BaseModel):
@@ -930,27 +925,8 @@ class PlaceOperationResponse(BaseModel):
     items: list[PlaceOperationItemResponse]
 
 
-class PlaceOperationRecord(BaseModel):
-    contract_version: str
-    operation_id: str
-    request_id: str
-    payload_sha256: str
-    operation_type: str
-    operation_revision: int
-    actor: str
-    atomic: bool
-    status: str
-    undo_of_operation_id: str | None = None
-    catalog_filter_revision: int
-    created_at: int
-    committed_at: int
 
 
-class PlaceOperationListResponse(BaseModel):
-    operations: list[PlaceOperationRecord]
-    limit: int
-    next_cursor: str | None = None
-    has_more: bool
 
 
 # -------------------------------------------------------------------------------- persons
@@ -1084,11 +1060,6 @@ class PersonCollectionFaceMembersRequest(BaseModel):
         return value
 
 
-class PersonUndoRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    request_id: str = Field(min_length=1, max_length=64)
-    expected_operation_revision: int = Field(ge=1)
 
 
 class PersonSplitFaceSelection(BaseModel):
@@ -1217,44 +1188,8 @@ class FaceListResponse(BaseModel):
     person_revision: int | None = None
 
 
-class PersonOperationSummary(BaseModel):
-    """One line of ``GET /api/v1/person-operations``.
-
-    The log itself is the authority for idempotency and history, but a page only needs the
-    identity, the status and *which ids* an operation touched. ``request_id``,
-    ``payload_sha256``, the before/after snapshots, names, aliases and face geometry are
-    deliberately absent. ``expired`` is server-owned; the compensation endpoint remains
-    authoritative for the full conflict matrix.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    operation_id: str
-    operation_type: str
-    operation_revision: int
-    status: Literal["COMMITTED", "UNDONE"]
-    undo_of_operation_id: str | None = None
-    undone_by_operation_id: str | None = None
-    target_person_id: int | None = None
-    changed: bool
-    item_count: int
-    person_ids: list[int] = Field(default_factory=list)
-    face_ids: list[str] = Field(default_factory=list)
-    catalog_filter_revision: int
-    created_at: int
-    committed_at: int
-    expired: bool = False
 
 
-class PersonOperationListResponse(BaseModel):
-    """A bounded page of the append-only person operation log, newest first."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    operations: list[PersonOperationSummary]
-    limit: int
-    next_cursor: str | None = None
-    has_more: bool
 
 
 # ---------------------------------------------------------------------------------- faces
@@ -1850,11 +1785,3 @@ class FeedbackListResponseModel(BaseModel):
     limit: int
     next_cursor: str | None = None
     has_more: bool
-
-
-class PersonOperationRetentionCleanupRequest(BaseModel):
-    """Optional continuation cursor for one bounded expired-snapshot cleanup batch."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    after_operation_revision: int | None = Field(default=None, ge=0)

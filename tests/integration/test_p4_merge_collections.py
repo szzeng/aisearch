@@ -109,7 +109,8 @@ def test_mixed_collection_counts_union_overlap_and_exclude_stale_sources(library
     summaries = {row["collection_id"]: row for row in collections.list_collections(catalog)["collections"]}
     selected_id = selected["collection_id"]
     assert (summaries[selected_id]["member_count"], summaries[selected_id]["face_member_count"]) == (1, 7)
-    assert summaries[selected_id]["photo_count"] == 4
+    # Directory counts include the video asset; the separate photo-only query below does not.
+    assert summaries[selected_id]["photo_count"] == 5
     assert summaries[other["collection_id"]]["photo_count"] == 1
     detail = collections.collection_detail(
         catalog, selected_id, instance_token=selected["instance_token"]

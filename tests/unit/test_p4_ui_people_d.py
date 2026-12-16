@@ -47,8 +47,8 @@ def test_people_search_and_curation_actions_keep_their_existing_paths() -> None:
     assert ".pa-library-heading > .pa-mode-switch { width: auto; }" in styles
     assert ".pa-library-heading > .pa-mode-switch button { flex: 0 0 auto; }" in styles
     assert 'person_ids: [state.person.person_id]' in script
-    assert '"/person-operations/" + encodeURIComponent(operation.operation_id) + "/undo"' in script
-    assert 'operation.operation_type !== "CREATE_PERSON_FROM_FACE"' in script
+    assert '"/person-operations/" + encodeURIComponent(operation.operation_id) + "/undo"' not in script
+    assert 'operation.operation_type !== "CREATE_PERSON_FROM_FACE"' not in script
     assert "可切换到‘待整理’查看未命名人物" in script
     assert "当前筛选下没有找到未命名人物" in script
     assert "可切换到‘待整理’给熟悉的人取名" in script

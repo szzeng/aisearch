@@ -203,14 +203,9 @@ def test_recent_photo_sort_uses_effective_members_and_three_part_cursor(api_env:
     )
     merged_page = people_page(catalog, kind="all", q="", limit=1, cursor=None, sort="photos_recent_desc")
     assert (merged_page["persons"][0]["person_id"], merged_page["persons"][0]["asset_count"]) == (person_a, 4)
-    undone = service.undo(
-        operation_id=merged["operation_id"],
-        request_id="recent-sort-merge-undo",
-        expected_operation_revision=merged["operation_revision"],
-    )
-    assert undone["changed"] is True
-    restored_page = people_page(catalog, kind="all", q="", limit=10, cursor=None, sort="photos_recent_desc")
-    assert [person["person_id"] for person in restored_page["persons"]] == [person_b, person_a, person_tie]
+    assert merged["changed"] is True
+    merged_all = people_page(catalog, kind="all", q="", limit=10, cursor=None, sort="photos_recent_desc")
+    assert [person["person_id"] for person in merged_all["persons"]] == [person_a, person_b]
 
     api_env.add_photo("newest.jpg", noise=42)
     source = catalog.read_one("SELECT source_id FROM source_roots LIMIT 1")
@@ -230,7 +225,7 @@ def test_recent_photo_sort_uses_effective_members_and_three_part_cursor(api_env:
     )
     add_link(catalog, newest_face, person_a)
     added_page = people_page(catalog, kind="all", q="", limit=1, cursor=None, sort="photos_recent_desc")
-    assert (added_page["persons"][0]["person_id"], added_page["persons"][0]["asset_count"]) == (person_a, 3)
+    assert (added_page["persons"][0]["person_id"], added_page["persons"][0]["asset_count"]) == (person_a, 5)
 
 
 def test_inbox_representative_face_projection_is_batched_and_explainable(api_env: ApiEnv) -> None:
@@ -440,7 +435,7 @@ def test_visibility_filter_precedes_photo_count_order_and_limit(api_env: ApiEnv)
     assert [person["person_id"] for person in page["persons"]] == [data["mom"]]
 
 
-def test_visibility_follows_canonical_identity_and_survives_merge_undo(api_env: ApiEnv) -> None:
+def test_visibility_follows_canonical_identity_after_merge(api_env: ApiEnv) -> None:
     catalog = api_env.service.catalog
     service = PersonService.open(catalog)
     source_hidden = add_person(catalog, name="隐藏来源")
@@ -461,14 +456,8 @@ def test_visibility_follows_canonical_identity_and_survives_merge_undo(api_env: 
     service.set_visibility(person_ids=[source_hidden], hidden=True)
     assert people_page(catalog, kind="all", q="", limit=100, cursor=None, visibility="hidden")["persons"] == []
     service.set_visibility(person_ids=[source_hidden], hidden=False)
-    undone = service.undo(
-        operation_id=merged["operation_id"],
-        request_id="hide-merge-undo",
-        expected_operation_revision=merged["operation_revision"],
-    )
-    assert undone["changed"] is True
-    hidden_after_undo = people_page(catalog, kind="all", q="", limit=100, cursor=None, visibility="hidden")
-    assert hidden_after_undo["persons"] == []
+    assert merged["changed"] is True
+    assert people_page(catalog, kind="all", q="", limit=100, cursor=None, visibility="hidden")["persons"] == []
 
     hidden_target = add_person(catalog, name="隐藏目标")
     visible_source = add_person(catalog, name="可见来源")
@@ -690,7 +679,7 @@ def test_album_is_complete_deduplicated_and_cursor_bound_to_person(api_env: ApiE
     api_env.scenario(scenario)
 
 
-def test_merge_shared_photo_is_unique_across_pages_and_undo_restores_membership(api_env: ApiEnv) -> None:
+def test_merge_shared_photo_is_unique_across_pages(api_env: ApiEnv) -> None:
     photos = seed_library(
         api_env,
         {
@@ -773,29 +762,25 @@ def test_merge_shared_photo_is_unique_across_pages_and_undo_restores_membership(
                 "expected_operation_revision": operation["operation_revision"],
             },
         )
-        assert undone.status_code == 200
+        assert undone.status_code == 404
         after_a = (await client.get(f"/api/v1/persons/{person_a}/photos")).json()
         after_b = (await client.get(f"/api/v1/persons/{person_b}/photos")).json()
-        assert after_a["person"]["asset_count"] == 2
-        assert after_b["person"]["asset_count"] == 2
-        assert {item["asset_id"] for item in after_a["assets"]} == {shared_asset_id, a_asset_id}
-        assert {item["asset_id"] for item in after_b["assets"]} == {shared_asset_id, b_asset_id}
-        restored_faces = catalog.read_all(
+        assert {item["asset_id"] for item in after_a["assets"]} == set(merged_ids)
+        assert {item["asset_id"] for item in after_b["assets"]} == set(merged_ids)
+        current_faces = catalog.read_all(
             "SELECT face_id, person_id FROM face_person_links WHERE face_id IN (?, ?, ?, ?) "
             "AND decision = 'CONFIRMED' ORDER BY face_id, person_id",
             (face_a_shared, face_b_shared, face_a_solo, face_b_solo),
         )
-        assert {(row["face_id"], int(row["person_id"])) for row in restored_faces} == {
-            (face_a_shared, person_a),
-            (face_a_solo, person_a),
-            (face_b_shared, person_b),
-            (face_b_solo, person_b),
+        assert {(row["face_id"], int(row["person_id"])) for row in current_faces} == {
+            (face_a_shared, person_a), (face_a_solo, person_a),
+            (face_b_shared, person_a), (face_b_solo, person_a),
         }
 
     api_env.scenario(scenario)
 
 
-def test_safe_name_collision_writes_nothing_then_explicit_merge_and_undo(api_env: ApiEnv) -> None:
+def test_safe_name_collision_writes_nothing_then_explicit_merge(api_env: ApiEnv) -> None:
     data = seed(api_env)
     catalog = api_env.service.catalog
 
@@ -833,10 +818,8 @@ def test_safe_name_collision_writes_nothing_then_explicit_merge_and_undo(api_env
                 "expected_operation_revision": body["operation_revision"],
             },
         )
-        assert undo.status_code == 200
-        assert (await client.get(f"/api/v1/persons/{data['unnamed']}")).json()["person_id"] == data[
-            "unnamed"
-        ]
+        assert undo.status_code == 404
+        assert (await client.get(f"/api/v1/persons/{data['unnamed']}" )).json()["canonical_person_id"] == data["dad"]
 
     api_env.scenario(scenario)
 
@@ -871,7 +854,7 @@ def test_name_replay_and_alias_lookup_preserve_legacy_idempotency(api_env: ApiEn
     api_env.scenario(scenario)
 
 
-def test_single_face_correction_leaves_neighbour_alone_and_undo_restores(api_env: ApiEnv) -> None:
+def test_single_face_correction_leaves_neighbour_alone(api_env: ApiEnv) -> None:
     data = seed(api_env)
     catalog = api_env.service.catalog
     neighbour_before = dict(
@@ -918,17 +901,15 @@ def test_single_face_correction_leaves_neighbour_alone_and_undo_restores(api_env
                 "expected_operation_revision": operation["operation_revision"],
             },
         )
-        assert undone.status_code == 200
+        assert undone.status_code == 404
         faces = (await client.get(f"/api/v1/assets/{asset}/faces")).json()["faces"]
-        assert (
-            next(f for f in faces if f["face_id"] == data["first"])["assigned_person_id"]
-            == data["dad"]
-        )
+        assert next(f for f in faces if f["face_id"] == data["first"])["assigned_person_id"] == data["mom"]
+        assert dict(catalog.read_one("SELECT * FROM face_person_links WHERE face_id = ?", (data["neighbour"],))) == neighbour_before
 
     api_env.scenario(scenario)
 
 
-def test_ignored_assignment_visibility_group_cursor_and_undo(api_env: ApiEnv) -> None:
+def test_ignored_assignment_visibility_group_cursor(api_env: ApiEnv) -> None:
     photos = seed_library(api_env, {
         "ignored-shared.jpg": [(20, 20, 90, 90), (130, 20, 200, 90)],
         "ignored-second.jpg": [(30, 30, 100, 100)],
@@ -1041,21 +1022,13 @@ def test_ignored_assignment_visibility_group_cursor_and_undo(api_env: ApiEnv) ->
             headers=headers,
             json={"request_id": "undo-ignored-assignment", "expected_operation_revision": operation["operation_revision"]},
         )
-        assert undone.status_code == 200
-        restored = (await client.get("/api/v1/faces/inbox/hidden")).json()
-        assert first in {face["face_id"] for face in restored["faces"]}
-        restored_groups = (await client.get("/api/v1/faces/inbox/hidden/groups")).json()
-        restored_candidate = next(
-            card for card in restored_groups["cards"]
-            if card["type"] == "candidate_group" and card["group_key"] == candidate_card["group_key"]
-        )
-        assert restored_candidate["photo_count"] == 2
+        assert undone.status_code == 404
+        current = (await client.get("/api/v1/faces/inbox/hidden")).json()
+        assert first not in {face["face_id"] for face in current["faces"]}
+        assert coface in {face["face_id"] for face in current["faces"]}
         assert catalog.read_one(
             "SELECT ignore_state FROM face_inbox_hidden WHERE face_id=?", (first,)
         )["ignore_state"] == "TEMPORARY"
-        assert coface in {face["face_id"] for face in (await client.get(
-            "/api/v1/faces/inbox/hidden"
-        )).json()["faces"]}
 
     api_env.scenario(scenario)
 

@@ -397,7 +397,7 @@ def test_build_profile_survives_reopen(api_env):
         reopened.close()
 
 
-def test_mapping_confirm_undo_requeues_actual_source_profile(api_env):
+def test_mapping_confirm_queues_actual_source_profile(api_env):
     catalog = api_env.service.catalog
     asset = seed_library(api_env, {"mapping.jpg": []})["mapping.jpg"]["asset_id"]
     old = publish(catalog, asset, [record()])[0]
@@ -436,30 +436,11 @@ def test_mapping_confirm_undo_requeues_actual_source_profile(api_env):
     assert catalog.read_one("SELECT spec_revision FROM face_detail_association_queue WHERE asset_id=?", (asset,))[0] == contract.FACE_DETAIL_SPEC_REVISION
     settle(catalog, asset)
     assert catalog.read_one("SELECT 1 FROM face_detail_association_queue WHERE asset_id=?", (asset,)) is None
-    service.undo(
-        operation_id=result["operation_id"],
-        request_id="96b82f1b-4bf5-48f0-9cf3-f8a90d80a880",
-        expected_operation_revision=result["operation_revision"],
-    )
-    assert (
-        catalog.read_one("SELECT state FROM face_redetection_groups WHERE old_face_id=?", (old,))[0]
-        == "OPEN"
-    )
-    assert (
-        catalog.read_one(
-            "SELECT spec_revision FROM face_detail_association_queue WHERE asset_id=?", (asset,)
-        )[0]
-        == contract.FACE_DETAIL_SPEC_REVISION
-    )
-    outcome = settle(catalog, asset)
-    assert any(item["action"] == "PROVISIONAL_HOLD" for item in outcome["decisions"])
-    assert (
-        catalog.read_one(
-            "SELECT person_id FROM face_person_links WHERE face_id=? AND decision='CONFIRMED'",
-            (old,),
-        )[0]
-        == person
-    )
+    assert result["changed"] is True
+    assert catalog.read_one("SELECT state FROM face_redetection_groups WHERE old_face_id=?", (old,))[0] == "CONFIRMED"
+    assert catalog.read_one(
+        "SELECT person_id FROM face_person_links WHERE face_id=? AND decision='CONFIRMED'", (new,)
+    )[0] == person
 
 
 def test_batch_single_failure_continues_and_retry_only_failed(api_env, monkeypatch):

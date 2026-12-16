@@ -8,7 +8,7 @@ from p3_persons_page_fixtures import add_link, add_person, seed_library, set_con
 
 
 @pytest.mark.parametrize("action", ["assign", "merge", "label"])
-def test_completed_group_leaves_cleanup_and_undo_restores(api_env: ApiEnv, action: str) -> None:
+def test_completed_group_leaves_cleanup(api_env: ApiEnv, action: str) -> None:
     photos = seed_library(api_env, {"合照.jpg": [(20, 20, 90, 90), (150, 30, 220, 100)]})
     first, neighbour = photos["合照.jpg"]["faces"]
     catalog = api_env.service.catalog
@@ -75,10 +75,11 @@ def test_completed_group_leaves_cleanup_and_undo_restores(api_env: ApiEnv, actio
                 "expected_operation_revision": operation["operation_revision"],
             },
         )
-        assert undo.status_code == 200
-        assert await unnamed() == [source]
-        album = (await client.get(f"/api/v1/persons/{source}/photos")).json()
-        assert [f["face_id"] for f in album["assets"][0]["person_faces"]] == [first]
+        assert undo.status_code == 404
+        assert await unnamed() == []
+        assert tuple(catalog.connection.iterdump()) == before_read
+        album = (await client.get(f"/api/v1/persons/{owner}/photos")).json()
+        assert first in {f["face_id"] for f in album["assets"][0]["person_faces"]}
 
     api_env.scenario(scenario)
 
@@ -213,7 +214,7 @@ def test_empty_person_merge_keeps_canonical_members_and_resolves_old_id(api_env:
     api_env.scenario(scenario)
 
 
-def test_video_only_effective_members_do_not_make_a_person_visible(api_env: ApiEnv) -> None:
+def test_video_only_effective_members_make_a_person_visible(api_env: ApiEnv) -> None:
     photos = seed_library(
         api_env,
         {"video-only.jpg": [(20, 20, 90, 90)], "photo-and-video.jpg": [(20, 20, 90, 90)]},
@@ -243,10 +244,11 @@ def test_video_only_effective_members_do_not_make_a_person_visible(api_env: ApiE
             page = (await client.get(path, params={"kind": "named"})).json()
             ids = {person["person_id"] for person in page["persons"]}
             assert mixed_person in ids
-            assert video_person not in ids
+            assert video_person in ids
         sorted_page = (
             await client.get("/api/v1/persons/browse", params={"kind": "named", "sort": "photos_desc"})
         ).json()
-        assert sorted_page["persons"][0]["person_id"] == mixed_person
+        assert {row["person_id"] for row in sorted_page["persons"]} == {mixed_person, video_person}
+        assert all(row["asset_count"] == 1 for row in sorted_page["persons"])
 
     api_env.scenario(scenario)

@@ -302,12 +302,6 @@ class PersonSearchEnv:
             request_id=str(request_id),
         )
 
-    def undo(self, operation_id: str, request_id: str, revision: int) -> dict[str, Any]:
-        return self.persons.undo(
-            operation_id=str(operation_id),
-            request_id=str(request_id),
-            expected_operation_revision=int(revision),
-        )
 
     def close(self) -> None:
         self.search.context.close()

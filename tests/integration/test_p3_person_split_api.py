@@ -290,90 +290,6 @@ def test_the_frozen_split_error_codes_map_to_their_http_statuses(api_env) -> Non
     assert "payload" not in str(result["conflict_details"])
 
 
-def test_the_shared_undo_endpoint_answers_the_split_family_and_replays(api_env) -> None:
-    seeded = seed_group(api_env)
-    person = seeded["person"]
-    target = seeded["faces"][0]
-
-    async def scenario(client: AsyncClient) -> dict[str, Any]:
-        csrf = await api_env.authenticate(client)
-        headers = api_env.post_headers(csrf)
-        split = await client.post(
-            f"/api/v1/persons/{person}/split",
-            json=split_body(target, request_id="family-1"),
-            headers=headers,
-        )
-        split_answer = body_of(split)
-        undone = await client.post(
-            f"/api/v1/person-operations/{split_answer['operation_id']}/undo",
-            json={"request_id": "family-2", "expected_operation_revision": 1},
-            headers=headers,
-        )
-        replay = await client.post(
-            f"/api/v1/person-operations/{split_answer['operation_id']}/undo",
-            json={"request_id": "family-2", "expected_operation_revision": 1},
-            headers=headers,
-        )
-        person_op = await client.put(
-            f"/api/v1/persons/{person}/name",
-            json={"request_id": "family-3", "name": "老爸", "expected_revision": 3},
-            headers=headers,
-        )
-        person_undo = await client.post(
-            f"/api/v1/person-operations/{body_of(person_op)['operation_id']}/undo",
-            json={
-                "request_id": "family-4",
-                "expected_operation_revision": body_of(person_op)["operation_revision"],
-            },
-            headers=headers,
-        )
-        return {
-            "split_replay": body_of(
-                await client.post(
-                    f"/api/v1/persons/{person}/split",
-                    json=split_body(target, request_id="family-1"),
-                    headers=headers,
-                )
-            ),
-            "undone": body_of(undone),
-            "replay": body_of(replay),
-            "person_undo": body_of(person_undo),
-            "text": undone.text + replay.text,
-        }
-
-    result = api_env.scenario(scenario)
-    assert result["split_replay"]["replayed"] is True
-    assert result["undone"]["contract_version"] == CONTRACT_VERSION
-    assert result["undone"]["operation_type"] == "UNDO"
-    assert result["undone"]["undo_of_operation_id"] is not None
-    assert set(result["undone"]["items"][0]) == {
-        "entity_type",
-        "entity_id",
-        "role",
-        "changed",
-        "revision",
-        "merged_into",
-    }
-    assert set(result["undone"]["items"][2]) == {
-        "entity_type",
-        "face_id",
-        "changed",
-        "mode",
-        "revision",
-        "assigned_person_id",
-        "exclusions",
-    }
-    assert result["replay"]["replayed"] is True
-    assert result["replay"]["items"] == result["undone"]["items"]
-    assert result["replay"]["catalog_filter_revision"] == result["undone"][
-        "catalog_filter_revision"
-    ]
-    # The P3-03 person family is untouched by the new branch.
-    assert "contract_version" not in result["person_undo"]
-    assert "entity_id" in result["person_undo"]["items"][0]
-    for fragment in FORBIDDEN_FRAGMENTS:
-        assert fragment not in result["text"], fragment
-    assert "爸爸" not in result["text"]
 
 
 def test_openapi_declares_the_split_path_and_no_private_fact(api_env) -> None:
@@ -383,8 +299,7 @@ def test_openapi_declares_the_split_path_and_no_private_fact(api_env) -> None:
     text = str(split_path)
     for fragment in ("bbox", "landmark", "vector", "confidence", "name_key"):
         assert fragment not in text
-    undo = paths["/api/v1/person-operations/{operation_id}/undo"]
-    assert set(undo) == {"post"}
+    assert "/api/v1/person-operations/{operation_id}/undo" not in paths
     # The request body is closed: an extra key is refused by the model, not ignored.
     schema = api_env.app.openapi()["components"]["schemas"]["PersonSplitRequest"]
     assert schema["additionalProperties"] is False
@@ -402,3 +317,23 @@ def test_openapi_declares_the_split_path_and_no_private_fact(api_env) -> None:
         "FaceExclusionChanges",
     ):
         assert schemas[name]["additionalProperties"] is False
+
+
+def test_removed_operation_routes_refuse_writes(api_env) -> None:
+    async def scenario(client: AsyncClient) -> list[int]:
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        before = api_env.service.catalog.read_one("SELECT COUNT(*) AS n FROM person_operations")["n"]
+        results = [
+            await client.post("/api/v1/person-operations/old-operation/undo", json={
+                "request_id": "disabled", "expected_operation_revision": 1,
+            }, headers=headers),
+            await client.post("/api/v1/person-operations/retention-cleanup", json={}, headers=headers),
+            await client.get("/api/v1/person-operations"),
+            await client.get("/api/v1/person-operations/retention-preview"),
+        ]
+        after = api_env.service.catalog.read_one("SELECT COUNT(*) AS n FROM person_operations")["n"]
+        assert after == before
+        return [response.status_code for response in results]
+
+    assert api_env.scenario(scenario) == [404, 404, 404, 404]

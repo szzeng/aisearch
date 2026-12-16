@@ -248,31 +248,20 @@ def test_conflicts_write_no_partial_authority(env, conflict):
     assert list(h.catalog.connection.iterdump()) == before
 
 
-def test_undo_restores_faces_and_refuses_later_manual_changes(env):
+def test_regroup_replay_preserves_later_manual_changes(env):
     h = env
     source, faces = setup(h)
     body = payload(h, source, faces)
     result = h.service.regroup_faces(**body)
-    h.undo(result["operation_id"], "undo-regroup", result["operation_revision"])
-    assert all(
-        h.effective_link(f)["person_id"] == source and source not in h.active_exclusions(f)
-        for f in faces
-    )
-    assert all(h.control_revision(f) == 2 for f in faces)
-    assert h.service.regroup_faces(**body)["status"] == "UNDONE"
-    result = h.service.regroup_faces(**payload(h, source, faces, "regroup-2"))
+    replay = h.service.regroup_faces(**body)
+    assert replay["replayed"] is True and replay["items"] == result["items"]
     target = h.add_person(name="人工决定")
-    h.edit(
-        faces[-1],
-        "assign",
-        expected_revision=h.control_revision(faces[-1]),
-        target_person_id=target,
-    )
+    h.edit(faces[-1], "assign", expected_revision=h.control_revision(faces[-1]), target_person_id=target)
     before = list(h.catalog.connection.iterdump())
-    with pytest.raises(CatalogError) as error:
-        h.undo(result["operation_id"], "stale-undo", result["operation_revision"])
-    assert error.value.code == "FACE_OPERATION_NOT_UNDOABLE"
+    replay_after_edit = h.service.regroup_faces(**body)
+    assert replay_after_edit["items"] == result["items"]
     assert list(h.catalog.connection.iterdump()) == before
+    assert h.effective_link(faces[-1])["person_id"] == target
 
 
 def test_regroup_api_uses_session_csrf_and_private_response(api_env, env):
@@ -302,7 +291,7 @@ def test_regroup_api_uses_session_csrf_and_private_response(api_env, env):
     api_env.scenario(scenario)
 
 
-def test_new_mapping_candidate_hold_and_later_hold_on_undo(env):
+def test_new_mapping_candidate_hold_blocks_regroup(env):
     h = env
     source = h.add_person(name="映射源人物")
     asset = h.add_asset("held")
@@ -318,20 +307,6 @@ def test_new_mapping_candidate_hold_and_later_hold_on_undo(env):
     before = list(h.catalog.connection.iterdump())
     with pytest.raises(CatalogError) as error:
         regroup.apply(h.catalog, **payload(h, source, [new]))
-    assert error.value.details["reason"] == "provisional_hold"
-    assert list(h.catalog.connection.iterdump()) == before
-    # A later OPEN mapping cannot be bypassed by compensating an earlier regroup.
-    source, faces = setup(h)
-    result = h.service.regroup_faces(**payload(h, source, faces))
-    with h.catalog.write() as c:
-        asset = c.execute("SELECT asset_id FROM faces WHERE face_id=?", (faces[0],)).fetchone()[0]
-        c.execute(
-            "INSERT INTO face_redetection_groups(old_face_id,asset_id,old_spec_revision,state,candidate_state,revision,created_at,updated_at) VALUES (?,?,'old','OPEN','NO_CANDIDATE',1,1,1)",
-            (faces[0], asset),
-        )
-    before = list(h.catalog.connection.iterdump())
-    with pytest.raises(CatalogError) as error:
-        h.undo(result["operation_id"], "held-undo", result["operation_revision"])
     assert error.value.details["reason"] == "provisional_hold"
     assert list(h.catalog.connection.iterdump()) == before
 
@@ -352,25 +327,19 @@ def test_existing_same_photo_person_is_only_a_suggestion(env):
     assert face_correction.read_control_bundle(h.catalog.connection, other) == before
 
 
-def test_undo_keeps_a_generated_persons_later_manual_member(env):
+def test_regroup_replay_keeps_generated_persons_later_manual_member(env):
     h = env
     source, faces = setup(h)
-    result = h.service.regroup_faces(**payload(h, source, faces))
+    body = payload(h, source, faces)
+    result = h.service.regroup_faces(**body)
     generated = h.effective_link(faces[0])["person_id"]
     newcomer = store(h, "later manual face", [vector(1)])[0]
     h.edit(newcomer, "assign", expected_revision=0, target_person_id=generated)
     manual = face_correction.read_control_bundle(h.catalog.connection, newcomer)
-    h.undo(result["operation_id"], "undo-keep-later-member", result["operation_revision"])
     assert face_correction.read_control_bundle(h.catalog.connection, newcomer) == manual
-    assert all(h.effective_link(f)["person_id"] == source for f in faces)
-    # Retention must not prune the outcome metadata needed for historical replay.
-    from photo_search.persons import operations, retention
-
-    row = operations.operation_row(h.catalog.connection, result["operation_id"])
-    assert (
-        retention._unsupported_reason(h.catalog.connection, row)
-        == "operation_family_not_enabled_for_cleanup"
-    )
+    replay = h.service.regroup_faces(**body)
+    assert replay["replayed"] is True and replay["items"] == result["items"]
+    assert face_correction.read_control_bundle(h.catalog.connection, newcomer) == manual
 
 
 def test_compatible_detail_representative_outbox_is_resumed(env):

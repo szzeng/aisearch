@@ -53,7 +53,7 @@ const context={URLSearchParams,URL,crypto:{randomUUID:()=>String(++uuid)},setTim
   return ok({faces:[],cards:[],has_more:false});
  }};
 let code=fs.readFileSync('src/photo_search/web/persons-albums.js','utf8');
-code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,renderInboxFace,renderInboxGroup,renderFaceManagement,loadInbox,undo,submitEdit,setOpenAlbum(fn){openAlbum=fn;}};\n  if (document.readyState === "loading")');
+code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,renderInboxFace,renderInboxGroup,renderFaceManagement,loadInbox,submitEdit,setOpenAlbum(fn){openAlbum=fn;}};\n  if (document.readyState === "loading")');
 vm.createContext(context);vm.runInContext(code,context);const ui=context.ui;
 const writes=()=>calls.filter(c=>c.url.endsWith('/assignment'));
 const descendants=e=>[e,...e.children.flatMap(descendants)];
@@ -127,7 +127,7 @@ const descendants=e=>[e,...e.children.flatMap(descendants)];
  assert.equal(first.confirmButton.textContent,'✓ 已确认是妈妈');assert.equal(first.confirmButton.attributes['aria-pressed'],'true');
  assert.equal(first.otherPersonButton.disabled,true);assert.equal(get('inbox-cards').children[0],groups[0]);
  assert.equal(groups[0].querySelector('.pa-inbox-group-faces').children[0],first);assert.equal(calls.length,baseline+1,'confirmation triggers no list GETs');
- assert.equal(storage.has('aisearch.persons.changed'),true);assert(ui.state.operation,'undo is retained');
+ assert.equal(storage.has('aisearch.persons.changed'),true);assert.equal('undoTimer' in ui.state,false);
  assert.equal(get('inbox-more').disabled,true,'outer stale cursor waits for collapse');
  await ui.loadInbox(true);assert.equal(calls.length,baseline+1);
  const request=writes()[0],body=JSON.parse(request.options.body);
@@ -153,10 +153,10 @@ const descendants=e=>[e,...e.children.flatMap(descendants)];
  assert(calls.slice(beforeClose).some(c=>c.url.includes('/faces/inbox/groups?')),'collapse refreshes the inbox');
  assert(calls.slice(beforeClose).some(c=>c.url.includes('/persons/browse?')),'collapse updates person counts');
  assert.equal(ui.state.inboxConfirmationsPending,false);
- await ui.undo();await flush();
+ // A newly available candidate can be saved while its group is collapsed.
+ saved.delete(faces[0].face_id);await ui.loadInbox(false);await flush();
  const restored=get('inbox-cards').children[0];restored.open=true;restored.fire('toggle');await flush();
- assert.equal(restored.querySelector('.pa-inbox-group-faces').children[0].confirmButton.disabled,false,'undo gets fresh unconfirmed controls');
- // A collapse while saving must wait until the authoritative save succeeds.
+ assert.equal(restored.querySelector('.pa-inbox-group-faces').children[0].confirmButton.disabled,false);
  delay=true;const last=restored.querySelector('.pa-inbox-group-faces').children[0].confirmButton.fire('click');await flush();
  const whileSaving=calls.length;restored.open=false;restored.fire('toggle');await flush();
  assert.equal(calls.length,whileSaving);delay=false;release();await last;await flush();

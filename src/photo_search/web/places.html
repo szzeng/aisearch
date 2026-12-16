@@ -81,7 +81,6 @@
           <button type="button" data-place-panel="panel-directory">管理地名</button>
           <button type="button" data-place-panel="panel-create">新建地点</button>
           <button type="button" data-place-panel="panel-datasets">高级维护</button>
-          <button type="button" data-place-panel="panel-operations">历史与撤销</button>
         </nav>
         <p class="hint" id="place-intro">
           机器识别结果只有经你确认后才会成为人工地点归属。整理操作由你主动提交；若地点信息已更新，页面会提醒重新读取。
@@ -301,21 +300,7 @@
         <ul id="batch-log" class="log" aria-label="批量与单条结果"></ul>
       </section>
 
-      <section id="panel-operations" class="panel" aria-labelledby="operations-title">
-        <h2 id="operations-title">操作日志与撤销</h2>
-        <p class="hint">
-          操作日志只追加、不删除；撤销会新增一条补偿记录，最新记录显示在最下方。
-          操作已被撤销、或它的目标已被后续编辑时，整批返回 PLACE_OPERATION_NOT_UNDOABLE，不会覆盖新状态。
-        </p>
-        <p>
-          <button type="button" id="operations-load">加载 / 刷新操作日志</button>
-          <button type="button" id="operations-more" disabled>加载更多操作</button>
-        </p>
-        <div id="operations-status" class="state-block" role="status" aria-live="polite"></div>
-        <ul id="operations-list" class="place-list" aria-label="地点操作日志"></ul>
-        <h3>撤销结果</h3>
-        <ul id="undo-log" class="log" aria-label="撤销结果"></ul>
-      </section>
+
 
       </section>
     </main>

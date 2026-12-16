@@ -19,11 +19,10 @@ from photo_search.places import datasets as dataset_module
 from photo_search.places import directory
 from photo_search.places import filter as filter_module
 from photo_search.places import revision as revision_module
-from photo_search.places.contracts import CONTRACT_VERSION, fail, place_view
+from photo_search.places.contracts import fail, place_view
 
 #: Place-list cursor prefix; the token carries the directory revision it was minted under.
 PLACE_CURSOR_PREFIX = "pl1"
-OPERATION_CURSOR_PREFIX = "op1"
 DEFAULT_PLACE_PAGE_LIMIT = 50
 MAX_PLACE_PAGE_LIMIT = 200
 
@@ -155,37 +154,6 @@ class PlaceService:
         self._require_asset(int(asset_id))
         return filter_module.geo_fact_view(self.catalog.connection, int(asset_id))
 
-    def list_operations(self, *, limit: int, cursor: str | None = None) -> dict[str, Any]:
-        connection = self.catalog.connection
-        after = 0
-        if cursor:
-            raw = str(cursor).strip()
-            try:
-                decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode("ascii")
-                prefix, _, value = decoded.partition(":")
-                if prefix != OPERATION_CURSOR_PREFIX:
-                    raise ValueError(prefix)
-                after = int(value)
-            except (binascii.Error, UnicodeDecodeError, ValueError) as error:
-                raise fail("INVALID_CURSOR", "the pagination cursor is not valid") from error
-        rows = assignment_module.list_operations(
-            connection, limit=int(limit) + 1, after_revision=after
-        )
-        has_more = len(rows) > int(limit)
-        rows = rows[: int(limit)]
-        operations = [_operation_record(row) for row in rows]
-        next_cursor = None
-        if has_more and rows:
-            payload = f"{OPERATION_CURSOR_PREFIX}:{int(rows[-1]['operation_revision'])}"
-            next_cursor = (
-                base64.urlsafe_b64encode(payload.encode("ascii")).decode("ascii").rstrip("=")
-            )
-        return {
-            "operations": operations,
-            "limit": int(limit),
-            "next_cursor": next_cursor,
-            "has_more": has_more,
-        }
 
     # ------------------------------------------------------------------ writes
     def create_place(
@@ -313,23 +281,6 @@ class PlaceService:
                 verified_geo_ids=verified_geo_ids,
             )
 
-    def undo(
-        self,
-        *,
-        operation_id: str,
-        request_id: str,
-        expected_operation_revision: int,
-    ) -> dict[str, Any]:
-        now_ms = int(self.clock())
-        with self.catalog.write() as connection:
-            return assignment_module.undo_operation(
-                connection,
-                operation_id=str(operation_id),
-                request_id=request_id,
-                expected_operation_revision=int(expected_operation_revision),
-                now_ms=now_ms,
-                refresh=self.refresh,
-            )
 
     # ---------------------------------------------------------------- internals
     def _require_asset(self, asset_id: int) -> None:
@@ -340,23 +291,3 @@ class PlaceService:
                 f"asset {int(asset_id)} does not exist",
                 asset_ids=[int(asset_id)],
             )
-
-
-def _operation_record(row: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        "contract_version": CONTRACT_VERSION,
-        "operation_id": str(row["operation_id"]),
-        "request_id": str(row["request_id"]),
-        "payload_sha256": str(row["payload_sha256"]),
-        "operation_type": str(row["operation_type"]),
-        "operation_revision": int(row["operation_revision"]),
-        "actor": str(row["actor"]),
-        "atomic": bool(int(row["atomic"])),
-        "status": str(row["status"]),
-        "undo_of_operation_id": (
-            None if row["undo_of_operation_id"] is None else str(row["undo_of_operation_id"])
-        ),
-        "catalog_filter_revision": int(row["catalog_filter_revision"]),
-        "created_at": int(row["created_at"]),
-        "committed_at": int(row["committed_at"]),
-    }

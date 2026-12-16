@@ -51,7 +51,7 @@ def test_unified_choices_prioritize_verified_osm_fold_linked_city_and_fallback_t
         env.library.close()
 
 
-def test_manual_osm_district_assignment_uses_existing_lock_membership_undo_and_rejects_bypass(
+def test_manual_osm_district_assignment_uses_existing_lock_and_rejects_bypass(
     tmp_path: Any,
 ) -> None:
     env = build_search_env(tmp_path)
@@ -170,7 +170,7 @@ def test_manual_osm_district_assignment_uses_existing_lock_membership_undo_and_r
                 json={"request_id": "unified-batch-undo", "expected_operation_revision": batch_operation["operation_revision"]},
                 headers=headers,
             )
-            assert batch_undo.status_code == 200, batch_undo.text
+            assert batch_undo.status_code == 404, batch_undo.text
 
             # A legacy place_id request cannot bypass source provenance.
             with env.catalog.write() as connection:
@@ -227,17 +227,16 @@ def test_manual_osm_district_assignment_uses_existing_lock_membership_undo_and_r
                 json={"request_id": "unified-osm-undo", "expected_operation_revision": operation["operation_revision"]},
                 headers=headers,
             )
-            assert undone.status_code == 200, undone.text
-            return operation, undone.json(), proxy_id
+            assert undone.status_code == 404, undone.text
+            return operation, proxy_id
 
-        operation, undone, proxy_id = env.scenario(scenario)
+        operation, proxy_id = env.scenario(scenario)
         assert operation["changed"] is True
         assignment = env.catalog.read_one(
             "SELECT place_id,mode,revision FROM asset_place_assignments WHERE asset_id=?",
             (asset_id,),
         )
-        assert assignment["mode"] == "AUTO_ALLOWED" and assignment["place_id"] is None
-        assert undone["changed"] is True
+        assert assignment["mode"] == "MANUAL_ASSIGNED" and assignment["place_id"] == proxy_id
 
         # The operation used the frozen Place row only as an FK carrier; OSM region IDs
         # determine province, city, and district membership during the assignment.
@@ -246,10 +245,10 @@ def test_manual_osm_district_assignment_uses_existing_lock_membership_undo_and_r
             ids = [int(row["asset_id"]) for row in env.catalog.read_all(
                 f"SELECT asset_id FROM ({sql}) ORDER BY asset_id", params
             )]
-            assert ids == []
+            assert ids == sorted([asset_id, gps_asset_id])
         proxy_count = env.catalog.read_one("SELECT COUNT(*) AS n FROM cn_admin_place_refs")["n"]
         assert int(proxy_count) == 1
-        assert albums.albums(env.catalog, env.data_root, kind="district")["albums"] == []
+        assert albums.albums(env.catalog, env.data_root, kind="district")["albums"]
         visible = directory.list_places(env.catalog.connection, limit=200)
         assert all(int(item["place_id"]) != proxy_id for item in visible)
     finally:

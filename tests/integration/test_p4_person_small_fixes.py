@@ -193,7 +193,7 @@ def test_removing_merged_member_preserves_ignores_and_explicit_restore_resolves_
     assert service.set_visibility(person_ids=[target], hidden=False)["changed"] == 0
 
 
-def test_collection_reads_follow_correction_merge_and_undo(api_env: ApiEnv) -> None:
+def test_collection_reads_follow_correction_and_merge(api_env: ApiEnv) -> None:
     catalog = api_env.service.catalog
     photos = seed_library(api_env, {f"{i}.jpg": [(20, 20, 90, 90)] for i in range(3)})
     source, target = add_person(catalog), add_person(catalog, name="目标")
@@ -228,8 +228,7 @@ def test_collection_reads_follow_correction_merge_and_undo(api_env: ApiEnv) -> N
     )
     assert counts() == [(target, 2)]
     assert asset_ids() == expected_assets
-    service.undo(operation_id=merged["operation_id"], expected_operation_revision=merged["operation_revision"],
-                 request_id="collection-refresh-undo")
-    assert counts() == [(source, 1), (target, 1)]
+    assert merged["changed"] is True
+    assert counts() == [(target, 2)]
     assert asset_ids() == expected_assets
     assert catalog.read_one("SELECT COUNT(*) FROM person_collection_members WHERE collection_id=?", (cid,))[0] == 2

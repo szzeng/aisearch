@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 
-def test_assignment_notice_expires_preserves_undo_and_does_not_clear_new_message() -> None:
+def test_assignment_notice_expires_and_does_not_clear_new_message() -> None:
     node = shutil.which("node")
     assert node is not None, "Node is required for the personal-page interaction check"
     script = r'''
@@ -65,12 +65,11 @@ function assign() {
   assert.equal(get("pa-edit").open,false);
   assert.equal(get("pa-status").textContent,'已归到“有力气”');
   assert.equal(get("pa-status").hidden,false);
-  assert.equal(get("pa-undo-bar").hidden,false);
   advance(2999); assert.equal(get("pa-status").hidden,false);
   advance(1); assert.equal(get("pa-status").hidden,true);
   assert.equal(get("pa-status").textContent,"");
-  assert.equal(get("pa-undo-bar").hidden,false); assert.equal(ui.state.operation.operation_id,"synthetic-op");
-  advance(7000); assert.equal(get("pa-undo-bar").hidden,true);
+  assert.equal("undoTimer" in ui.state,false);
+  advance(7000);
   assign(); await flush(); advance(2000);
   assign(); await flush(); advance(1000);
   assert.equal(get("pa-status").hidden,false); // Previous timer cannot clear the new success.

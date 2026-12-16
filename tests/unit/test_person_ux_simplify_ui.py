@@ -75,7 +75,7 @@ def test_unrecognized_page_keeps_low_frequency_tools_inside_collapsed_more_menu(
     assert not tree.duplicate_ids
     assert tree.nodes["pa-organize-tools"][0] == "details"
     assert tree.nodes["pa-inbox-content"][0] == "div"
-    for node_id in ("pa-quality-tools", "pt-review-entry", "pt-history-entry", "pa-inbox-help", "pa-recognition-tools"):
+    for node_id in ("pa-quality-tools", "pt-review-entry", "pa-inbox-help", "pa-recognition-tools"):
         parent_id = tree.nodes[node_id][1]
         ancestors = {parent_id}
         while parent_id and parent_id in tree.nodes:

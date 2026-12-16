@@ -77,16 +77,8 @@ def test_collection_labels_and_unassigned_filter_are_canonical_paged_and_version
         catalog, kind="named", q="", limit=100, cursor=None, collection_state="none"
     )
     assert target not in {person["person_id"] for person in merged_none["persons"]}
-    service.undo(
-        operation_id=merged["operation_id"],
-        request_id="collection-manage-undo",
-        expected_operation_revision=merged["operation_revision"],
-    )
-    undone_none = albums.people_page(
-        catalog, kind="named", q="", limit=100, cursor=None, collection_state="none"
-    )
-    undone_unassigned = {person["person_id"] for person in undone_none["persons"]}
-    assert source not in undone_unassigned and target not in undone_unassigned
+    assert merged["changed"] is True
+    assert source not in {person["person_id"] for person in merged_none["persons"]}
 
     stale = albums.people_page(
         catalog, kind="named", q="", limit=1, cursor=None, collection_state="none"

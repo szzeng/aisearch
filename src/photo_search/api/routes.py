@@ -111,13 +111,10 @@ from photo_search.api.models import (
     PersonListResponse,
     PersonMergeRequest,
     PersonNameRequest,
-    PersonOperationListResponse,
     PersonOperationResponse,
-    PersonOperationRetentionCleanupRequest,
     PersonRecord,
     PersonSplitOperationResponse,
     PersonSplitRequest,
-    PersonUndoRequest,
     PersonVisibilityRequest,
     PersonVisibilityResponse,
     PhotoCollectionAppendFromSearchRequest,
@@ -140,12 +137,10 @@ from photo_search.api.models import (
     PlaceCreateRequest,
     PlaceDatasetStateResponse,
     PlaceListResponse,
-    PlaceOperationListResponse,
     PlaceOperationResponse,
     PlacePatchRequest,
     PlaceRecord,
     PlaceStateFilter,
-    PlaceUndoRequest,
     ScanRequestResponse,
     SchedulerStateResponse,
     SearchProfileActivateRequest,
@@ -243,7 +238,6 @@ from photo_search.persons.read import (
 )
 from photo_search.persons.read import (
     face_page,
-    operation_page,
     person_page,
 )
 from photo_search.persons.service import PersonService
@@ -3030,30 +3024,8 @@ async def post_place_batch(request: Request, payload: PlaceBatchRequest) -> dict
     return places_of(request).write_batch(items=items, request_id=payload.request_id)
 
 
-@router.get(
-    "/place-operations",
-    response_model=PlaceOperationListResponse,
-    summary="The append-only place operation log",
-)
-async def list_place_operations(
-    request: Request, limit: int | None = None, cursor: str | None = None
-) -> dict[str, Any]:
-    return places_of(request).list_operations(limit=clamp_place_limit(limit), cursor=cursor)
 
 
-@router.post(
-    "/place-operations/{operation_id}/undo",
-    response_model=PlaceOperationResponse,
-    summary="Compensate one committed place operation",
-)
-async def undo_place_operation(
-    request: Request, operation_id: str, payload: PlaceUndoRequest
-) -> dict[str, Any]:
-    return places_of(request).undo(
-        operation_id=str(operation_id),
-        request_id=payload.request_id,
-        expected_operation_revision=int(payload.expected_operation_revision),
-    )
 
 
 # ------------------------------------------------------------------------------ search
@@ -3144,47 +3116,10 @@ async def list_faces(
     )
 
 
-@router.get(
-    "/person-operations",
-    response_model=PersonOperationListResponse,
-    summary="The append-only person operation log, newest first",
-)
-async def list_person_operations(
-    request: Request, limit: int | None = None, cursor: str | None = None
-) -> dict[str, Any]:
-    """Read-only history of rename/merge/split/face-control operations and their undos.
-
-    The page gets the ``operation_id``/``operation_revision`` the shared compensation
-    endpoint needs, and nothing it must not see: no ``request_id``, no payload hash, no
-    before/after snapshot, no name, alias or face geometry. Whether an operation can still be
-    compensated is decided by the server, never predicted here.
-    """
-    return operation_page(
-        service_of(request).catalog,
-        limit=clamp_person_limit(limit),
-        cursor=cursor,
-    )
 
 
-@router.get(
-    "/person-operations/retention-preview",
-    summary="Preview expired person-operation snapshots eligible for manual cleanup",
-)
-async def person_operation_retention_preview(request: Request) -> dict[str, Any]:
-    return persons_of(request).retention_preview()
 
 
-@router.post(
-    "/person-operations/retention-cleanup",
-    summary="Manually remove one bounded batch of expired person-operation snapshots",
-)
-async def person_operation_retention_cleanup(
-    request: Request, payload: PersonOperationRetentionCleanupRequest
-) -> dict[str, Any]:
-    return await context_of(request).run_person_write(
-        "retention_cleanup",
-        after_operation_revision=payload.after_operation_revision
-    )
 
 
 @router.get(
@@ -3752,31 +3687,6 @@ async def post_person_split(
     )
 
 
-@router.post(
-    "/person-operations/{operation_id}/undo",
-    response_model=(
-        PersonOperationResponse
-        | FaceOperationResponse
-        | PersonSplitOperationResponse
-        | MappingOperationResponse
-    ),
-    summary="Compensate one committed person operation, or refuse it whole",
-)
-async def undo_person_operation(
-    request: Request, operation_id: str, payload: PersonUndoRequest
-) -> dict[str, Any]:
-    """The one compensation endpoint of ADR-0006 and ADR-0007: either family.
-
-    The answer shape follows the family of the operation being compensated - a person
-    bundle item or a ``FACE_CONTROL`` item - and both branches carry the same frozen
-    ``operation_id``/``status``/``changed``/``catalog_filter_revision`` envelope.
-    """
-    return await context_of(request).run_person_write(
-        "undo",
-        operation_id=str(operation_id),
-        request_id=payload.request_id,
-        expected_operation_revision=int(payload.expected_operation_revision),
-    )
 
 
 # ------------------------------------------------------------------------ face control

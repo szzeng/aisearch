@@ -56,8 +56,9 @@ const context={URLSearchParams,URL,setTimeout:()=>1,clearTimeout(){},crypto:{ran
   return ok({faces:[],sources:[],has_more:false});
  }};
 let code=fs.readFileSync('src/photo_search/web/persons-albums.js','utf8');
- code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,boot,setLibraryView,editBase,editFace,editMerge,writeFace,undo,refreshAfterWrite,backToLibrary,loadCollectionPeople,removeCollectionSelection};\n  if (document.readyState === "loading")');
+ code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,boot,setLibraryView,editBase,editFace,editMerge,writeFace,refreshAfterWrite,backToLibrary,loadCollectionPeople,removeCollectionSelection};\n  if (document.readyState === "loading")');
 if (!context.window) context.window={location:{search:"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(){}}};
+context.window.AIPhotoTime={showCachedVersion(){return true;}};
 vm.createContext(context);vm.runInContext(code,context);const ui=context.ui,flush=()=>new Promise(setImmediate);
 (async()=>{
  // Candidate and ignored-face directories are mutually exclusive in the real UI.
@@ -117,9 +118,7 @@ vm.createContext(context);vm.runInContext(code,context);const ui=context.ui,flus
  ui.backToLibrary();await flush();
  assert.equal(get('collection-people').children.length,1);assert.equal(get('collection-people-actions').hidden,false);
  assert.equal(get('collection-people-tab').attributes['aria-pressed'],'true');
- await ui.undo();await flush();
- assert.equal(get('collection-people').children.length,2,'undo restores both collection avatars');
- assert(get('collection-people').textContent.includes('4 张照片'));
+ assert.equal(get('collection-people').children.length,1,'merged collection remains canonical');
  get('collection-photos-tab').fire('click');await flush();
  ui.state.collectionSelectedPeople.add(7);
  const beforeFocus=calls.length;storage.set('aisearch.persons.changed','external-correction');events.focus();await flush();

@@ -76,10 +76,9 @@
     },
     selection: {},
     selectionAnchor: null,
-    operations: { cursor: null, hasMore: false, loading: false },
     requestCounter: 0,
   };
-  var panelLoaded = { datasets: false, directory: false, operations: false };
+  var panelLoaded = { datasets: false, directory: false };
 
   var els = {};
 
@@ -140,9 +139,7 @@
     if (code === "PLACE_ASSIGNMENT_CONFLICT") {
       return "这张照片的地点归属已变化，请重新加载后再试";
     }
-    if (code === "PLACE_OPERATION_NOT_UNDOABLE") {
-      return "相关地点后来再次变化，无法撤销这项操作";
-    }
+
     if (code === "PLACE_IDEMPOTENCY_CONFLICT") {
       return "这次操作与已有记录不一致，请先重新加载并核对状态";
     }
@@ -1189,7 +1186,6 @@
         state.suggested.frozen = null;
         loadSuggested(true, false);
         loadDirectory(true);
-        loadOperations(true);
       })
       .catch(function (failure) {
         clear(holder);
@@ -1436,7 +1432,6 @@
         state.suggested.frozen = null;
         loadSuggested(true, false);
         loadDirectory(true);
-        loadOperations(true);
       })
       .catch(function (failure) {
         setError(els.batchError, "批量操作失败：" + describe(failure));
@@ -1472,134 +1467,6 @@
   function appendResultLog(message, failed) {
     els.batchLog.appendChild(element("li", failed ? "error" : null, message));
   }
-  // ------------------------------------------------------------------ operations
-  function loadOperations(reset) {
-    if (state.operations.loading) {
-      return;
-    }
-    state.operations.loading = true;
-    if (reset) {
-      state.operations.cursor = null;
-      state.operations.hasMore = false;
-      clear(els.operationsList);
-    }
-    setStatus(els.operationsStatus, "正在读取操作日志…");
-    var params = new URLSearchParams();
-    params.set("limit", String(DEFAULT_LIMIT));
-    if (state.operations.cursor) {
-      params.set("cursor", state.operations.cursor);
-    }
-    request("/place-operations?" + params.toString())
-      .then(function (result) {
-        var body = result.body || {};
-        var operations = body.operations || [];
-        operations.forEach(function (operation) {
-          els.operationsList.appendChild(buildOperationRow(operation));
-        });
-        state.operations.cursor = body.next_cursor || null;
-        state.operations.hasMore = Boolean(body.has_more);
-        state.operations.loading = false;
-        panelLoaded.operations = true;
-        els.operationsMore.disabled = !state.operations.hasMore;
-        setStatus(
-          els.operationsStatus,
-          operations.length
-            ? "已加载 " + operations.length + " 条操作" + (body.has_more ? "，还有更多。" : "。")
-            : "还没有地点操作记录。"
-        );
-      })
-      .catch(function (failure) {
-        state.operations.loading = false;
-        panelLoaded.operations = false;
-        els.operationsMore.disabled = true;
-        setStatus(els.operationsStatus, "读取操作日志失败：" + describe(failure), "error");
-      });
-  }
-
-  function buildOperationRow(operation) {
-    var item = element("li", "card place-row");
-    var head = element("p", "place-head");
-    head.appendChild(element("span", "chip", String(operation.operation_type)));
-    head.appendChild(element("span", "chip chip-id", "rev " + operation.operation_revision));
-    head.appendChild(element("span", "chip", String(operation.status)));
-    if (operation.undo_of_operation_id) {
-      head.appendChild(element("span", "chip", "撤销自 " + operation.undo_of_operation_id));
-    }
-    item.appendChild(head);
-
-    var facts = element("dl", "media-list");
-    [
-      ["operation_id", String(operation.operation_id)],
-      ["request_id", String(operation.request_id)],
-      ["提交时间", formatMoment(operation.committed_at || operation.created_at)],
-      ["catalog_filter_revision", "#" + operation.catalog_filter_revision],
-      [
-        "撤销了",
-        operation.undo_of_operation_id ? String(operation.undo_of_operation_id) : "不是撤销操作",
-      ],
-    ].forEach(function (pair) {
-      facts.appendChild(element("dt", null, pair[0]));
-      facts.appendChild(element("dd", null, pair[1]));
-    });
-    item.appendChild(facts);
-
-    var actions = element("p", "row-actions");
-    var undo = element("button", null, "撤销此操作");
-    undo.type = "button";
-    undo.addEventListener("click", function () {
-      undoOperation(operation);
-    });
-    actions.appendChild(undo);
-    item.appendChild(actions);
-    return item;
-  }
-
-  function undoOperation(operation) {
-    appendUndoLog(
-      "正在撤销操作记录 #" + String(operation.operation_id) + "…",
-      false
-    );
-    request("/place-operations/" + encodeURIComponent(operation.operation_id) + "/undo", {
-      method: "POST",
-      body: {
-        request_id: newRequestId("ui-undo"),
-        expected_operation_revision: Number(operation.operation_revision),
-      },
-    })
-      .then(function (result) {
-        var body = result.body || {};
-        appendUndoLog(
-          "已撤销操作记录 #" + String(operation.operation_id) +
-            "；新记录 #" + String(body.operation_id) + " 已保存。",
-          false
-        );
-        loadDirectory(true);
-        loadSuggested(true, false);
-        loadOperations(true);
-      })
-      .catch(function (failure) {
-        appendUndoLog("撤销失败：" + describe(failure), true);
-        if (failure.code === "PLACE_OPERATION_NOT_UNDOABLE") {
-          appendUndoLog(
-            "该操作已被撤销，或相关地点后来再次变化，因此不能重复撤销。旧记录保留，" +
-              "不会覆盖新状态。已刷新目录与建议。",
-            true
-          );
-          loadDirectory(true);
-          loadSuggested(true, false);
-        } else if (failure.code === "PLACE_IDEMPOTENCY_CONFLICT") {
-          appendUndoLog(
-            "这次撤销请求与已有记录不一致，请重新点击撤销。",
-            true
-          );
-        }
-      });
-  }
-
-  function appendUndoLog(message, failed) {
-    els.undoLog.appendChild(element("li", failed ? "error" : null, message));
-  }
-
   // ---------------------------------------------------------------------- picker
   function searchPlacesForPicker() {
     var name = els.pickerName.value.trim();
@@ -1696,11 +1563,6 @@
       batchRestore: document.getElementById("batch-restore"),
       batchError: document.getElementById("batch-error"),
       batchLog: document.getElementById("batch-log"),
-      operationsLoad: document.getElementById("operations-load"),
-      operationsMore: document.getElementById("operations-more"),
-      operationsStatus: document.getElementById("operations-status"),
-      operationsList: document.getElementById("operations-list"),
-      undoLog: document.getElementById("undo-log"),
     };
 
     els.directoryFilters.addEventListener("submit", function (event) {
@@ -1756,12 +1618,7 @@
     els.batchRestore.addEventListener("click", function () {
       runBatch("restore_auto");
     });
-    els.operationsLoad.addEventListener("click", function () {
-      loadOperations(true);
-    });
-    els.operationsMore.addEventListener("click", function () {
-      loadOperations(false);
-    });
+
 
     state.directory.limit = Number(els.dirLimit.value) || DEFAULT_LIMIT;
     state.suggested.limit = Number(els.suggestedLimit.value) || DEFAULT_LIMIT;
@@ -1774,7 +1631,6 @@
     var panels = [
       { id: "panel-datasets", key: "datasets", observe: true, load: function () { if (!panelLoaded.datasets) loadDatasets(); } },
       { id: "panel-directory", key: "directory", observe: false, load: function () { if (!panelLoaded.directory) loadDirectory(true); } },
-      { id: "panel-operations", key: "operations", observe: true, load: function () { if (!panelLoaded.operations) loadOperations(true); } },
     ];
     function loadForHash() {
       if (!document.body || (document.body.dataset.placeAlbumView !== "list" && document.body.dataset.placeAlbumView !== "manage")) return;

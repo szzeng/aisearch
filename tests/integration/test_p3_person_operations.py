@@ -8,6 +8,7 @@ everything or refuses the whole request.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -328,3 +329,23 @@ def test_an_exclusion_naming_a_merged_person_still_resolves_to_the_target(
         "SELECT decision, reason FROM face_person_links WHERE face_id = ?", (source_faces[0],)
     )
     assert (str(link["decision"]), str(link["reason"])) == ("SUGGESTED", "HUMAN_CONFLICT")
+
+
+def test_old_compacted_receipt_replays_original_result_after_new_edit(persons_env: PersonHarness) -> None:
+    h = persons_env
+    person, faces = group_with_faces(h, None, 1)
+    first = h.rename(person, "first", "legacy-receipt", 1)
+    with h.catalog.write() as connection:
+        connection.execute(
+            "INSERT INTO person_operation_retention "
+            "(operation_id, expired_at, summary_json, replay_json, item_count, snapshot_bytes, receipt_bytes) "
+            "VALUES (?, 1, ?, ?, ?, 10000, 1)",
+            (first["operation_id"], json.dumps({"c": True, "n": len(first["items"]),
+             "p": [person], "f": faces}), json.dumps(first["items"]), len(first["items"])),
+        )
+        connection.execute("DELETE FROM person_operation_items WHERE operation_id = ?", (first["operation_id"],))
+    h.rename(person, "second", "later-receipt", h.revision_of(person))
+    replay = h.rename(person, "first", "legacy-receipt", 1)
+    assert replay["replayed"] is True
+    assert replay["items"] == first["items"]
+    assert h.catalog.read_one("SELECT name FROM persons WHERE person_id = ?", (person,))["name"] == "second"

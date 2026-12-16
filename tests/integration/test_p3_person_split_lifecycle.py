@@ -497,12 +497,11 @@ def test_a_split_survives_a_restart_and_the_created_id_keeps_resolving(
     )
     assert replay["replayed"] is True and replay["items"] == answer["items"]
 
-    undone = env.undo(answer["operation_id"], "restart-2", answer["operation_revision"])
-    assert undone["operation_type"] == "UNDO"
     env.reopen()
-    assert env.canonical(new_person) == dad
-    assert env.members(dad) == {target, seeded["faces"][1]}
-    assert env.control(target)["mode"] == "AUTO_ALLOWED"
+    assert env.canonical(new_person) == new_person
+    assert env.members(new_person) == {target}
+    assert env.members(dad) == {seeded["faces"][1]}
+    assert env.control(target)["mode"] == "MANUAL_ASSIGNED"
 
 
 def test_an_old_source_id_is_split_into_its_canonical_person(env: SplitHarness) -> None:

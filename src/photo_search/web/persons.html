@@ -84,7 +84,6 @@
             <div id="pa-quality-tools" class="row-actions"><label><input id="pa-quality-toggle" type="checkbox" />显示疑似低质量人脸</label></div>
             <button id="pt-review-entry" type="button" hidden>识别更新待确认</button>
             <button id="pt-review-summary-retry" type="button" hidden>重试待确认数量</button>
-            <button id="pt-history-entry" type="button">操作历史</button>
             <details id="pa-inbox-help"><summary>整理说明</summary><p class="hint">仅加入合集只收藏这次选择，不代表确认同一个人。确认人物后，符合现有识别条件的新照片才可能归入；加入人物合集后照片会动态增加。</p></details>
             <details id="pa-recognition-tools"><summary>识别与补匹配工具</summary><div class="row-actions">
               <button id="pa-rematch" type="button">补匹配未归类人脸</button>
@@ -196,7 +195,6 @@
       </section>
       <p id="pa-status" class="notice" role="status" aria-live="polite" hidden></p>
       <button id="pa-write-retry" type="button" hidden>重试上次保存</button>
-      <div id="pa-undo-bar" class="pa-undo" hidden><span id="pa-undo-text"></span><button id="pa-undo" type="button">撤销</button><button id="pa-undo-dismiss" type="button" aria-label="收起撤销提示">收起</button></div>
       <dialog id="pa-preview" class="pa-dialog pa-preview"><div class="pa-heading"><h2>查看照片</h2><button id="pa-preview-close" type="button">关闭</button></div><img id="pa-preview-image" alt="整张照片" /><aside id="pa-preview-photo-info" class="photo-info-panel"></aside><nav id="pa-preview-nav" class="pa-preview-nav" aria-label="切换人物照片" hidden><button id="pa-preview-prev" type="button" disabled>← 上一张</button><span id="pa-preview-position" class="hint" role="status" aria-live="polite"></span><button id="pa-preview-next" type="button" disabled>下一张 →</button></nav><p id="pa-preview-note" class="hint" role="status"></p><button id="pa-face-detail" type="button" hidden>尝试原图细节识别</button><div id="pa-preview-faces" class="pa-face-row"></div><button id="pa-review" type="button" hidden>查看识别更新待确认</button></dialog>
       <dialog id="pa-edit" class="pa-dialog"><h2 id="pa-edit-title"></h2><p id="pa-edit-note" class="hint"></p>
         <form id="pa-edit-form"><label for="pa-edit-query" id="pa-edit-label">名字</label><input id="pa-edit-query" maxlength="200" autocomplete="off" /><button id="pa-edit-find" type="button" hidden>查找人物</button><div id="pa-choices" class="pa-choices"></div><button id="pa-choice-more" type="button" hidden>更多人物</button><button id="pa-create-person" type="button" hidden>新建未命名人物（仅这张脸）</button><p id="pa-create-person-note" hidden>只用这张脸建立人物</p><p id="pa-edit-error" class="error" role="alert"></p><div class="row-actions"><button id="pa-edit-submit">保存</button><button id="pa-edit-cancel" type="button">取消</button></div></form>
@@ -207,15 +205,7 @@
         <p id="pt-review-status" role="status" aria-live="polite"></p><button id="pt-review-retry" type="button">刷新 / 重试</button>
         <div id="pt-review-list" class="pa-people-grid"></div><button id="pt-review-more" type="button" hidden>更多待确认</button>
       </dialog>
-      <dialog id="pt-history" class="pa-dialog pt-dialog">
-        <div class="pa-heading"><h2>操作历史</h2><button id="pt-history-close" type="button">关闭</button></div>
-        <p class="hint">撤销由服务器检查后续修改；快捷提示收起后仍可在这里找到操作。</p>
-        <p id="pt-history-status" role="status" aria-live="polite"></p><button id="pt-history-retry" type="button">刷新 / 重试</button>
-        <div id="pt-history-list"></div><button id="pt-history-more" type="button" hidden>更早的操作</button>
-        <details><summary>清理旧记录</summary><p class="hint">仅清理严格超过 30 天且不在最近 200 条内的安全撤销快照，每批最多 100 条；拆分与映射等受保护记录跳过。清理后无法恢复撤销能力。</p>
-          <button id="pt-retention-preview" type="button">预览可清理记录</button><button id="pt-retention-confirm" type="button" disabled>确认清理一批</button><p id="pt-retention-status" role="status" aria-live="polite"></p>
-        </details>
-      </dialog>
+
     </main>
 </div><!-- .app-workspace -->
 

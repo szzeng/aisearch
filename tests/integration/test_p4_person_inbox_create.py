@@ -12,7 +12,7 @@ from httpx import AsyncClient
 from photo_search.catalog import schema
 from photo_search.face.contract import FACE_SPEC_REVISION
 from photo_search.face.detail_policy import POLICY_REVISION
-from photo_search.persons import operations, retention
+from photo_search.persons import operations
 from photo_search.persons import read as person_read
 from photo_search.persons.create_from_face import CONTRACT_VERSION
 from photo_search.persons.service import PersonService
@@ -186,8 +186,7 @@ def test_create_is_one_face_idempotent_non_undoable_and_preserves_other_facts(ap
     assert result["replay"]["operation_id"] == result["created"]["operation_id"]
     assert result["replay"]["replayed"] is True
     assert result["different_status"] == 409
-    assert result["undo_status"] == 409
-    assert result["undo"]["code"] == "PERSON_OPERATION_NOT_UNDOABLE"
+    assert result["undo_status"] == 404
     new_person = result["created"]["new_person_id"]
     assert catalog.read_one(
         "SELECT 1 FROM persons WHERE person_id=? AND name IS NULL AND name_key IS NULL "
@@ -333,24 +332,13 @@ def test_manual_unassigned_low_quality_and_atomic_failure(api_env, monkeypatch) 
     # Retention can replace the large snapshot with its replay receipt without losing the
     # stable created-person identity or the one selected face.
     with service.catalog.write() as connection:
-        operation = connection.execute(
-            "SELECT * FROM person_operations WHERE operation_id=?", (result["operation_id"],)
-        ).fetchone()
-        summary, replay_items, snapshot_bytes, receipt_bytes = retention._receipt_for(
-            connection, operation
-        )
-        assert snapshot_bytes > receipt_bytes
+        replay_items = replay["items"]
         connection.execute(
             "INSERT INTO person_operation_retention(operation_id, expired_at, summary_json, "
             "replay_json, item_count, snapshot_bytes, receipt_bytes) VALUES (?, 1, ?, ?, ?, ?, ?)",
-            (
-                result["operation_id"],
-                json.dumps(summary, ensure_ascii=False),
-                json.dumps(replay_items, ensure_ascii=False),
-                len(replay_items),
-                snapshot_bytes,
-                receipt_bytes,
-            ),
+            (result["operation_id"], json.dumps({"c": True, "n": len(replay_items),
+             "p": [result["new_person_id"]], "f": [manual_unassigned]}),
+             json.dumps(replay_items, ensure_ascii=False), len(replay_items), 10000, 1),
         )
         connection.execute(
             "DELETE FROM person_operation_items WHERE operation_id=?",

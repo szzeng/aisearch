@@ -45,7 +45,7 @@ const context={URL,URLSearchParams,Date,Map,Set,crypto:{randomUUID:()=>String(re
     return response({collections:Array.from({length:start?1:40},(_,i)=>({collection_id:start+i+1,instance_token:'tok'+(start+i),revision:1,name:'合集'+(start+i+1),member_count:1,photo_count:2})),has_more:!start,next_cursor:start?null:'40'});
   }
   if(url.startsWith('/api/v1/faces/inbox/hidden/groups?'))return response({cards:[],has_more:false,next_cursor:null});
-  if(scenario==='collection_choices' && url.includes('/faces/inbox/groups/candidate%3A'))return response({faces:[f(3),f(4)],has_more:false});
+  if(scenario==='collection_choices' && url.includes('/faces/inbox/groups/candidate%3A'))return response({group_key:'candidate:1',faces:[f(3),f(4)],has_more:false});
   if(url.includes('/persons/browse')){const q=new URLSearchParams(url.split('?')[1]);const second=q.has('cursor');return response({persons:q.get('limit')==='20'?people.slice(0,20):people.slice(second?40:0,second?45:40),has_more:!second,next_cursor:second?null:'next'});}
   if(url.includes('/persons/collections/1/tok/people'))return response({collection:{collection_id:1,instance_token:'tok',revision:1},people:people.slice(0,2),has_more:false,next_cursor:null});
   if(url==='/api/v1/persons/1')return response({...people[0],revision:personRevision});
@@ -58,6 +58,7 @@ const context={URL,URLSearchParams,Date,Map,Set,crypto:{randomUUID:()=>String(re
   if(url==='/api/v1/capabilities')return response({faces:{open_face_mappings:1}});
   return response({persons:[],faces:[],groups:[],has_more:false});
  }};
+context.window.AIPhotoTime={showCachedVersion(){return true;}};
 context.window.history={
  pushState(_state,_title,path){const url=new URL(path,context.window.location.href);context.window.location={href:url.href,search:url.search,hash:url.hash};},
  replaceState(_state,_title,path){this.pushState(_state,_title,path);}
@@ -322,12 +323,9 @@ const button=(root,text)=>{const found=descendants(root).find(e=>e.tag==='button
   await button(list,'不是同一张脸，拒绝这条映射').fire('click');await flush();assert.deepEqual(mutations.at(-1).body.decisions[0].targets,[]);
  }
  if(scenario==='history'){
-  tools.openHistory();await flush();const list=get('pt-history-list');assert(list.textContent.includes('批量合并人物'));
-  assert.equal(descendants(list).filter(e=>e.tag==='button').length,2,'create, UNDO, expiry have no undo action');
-  conflict=true;await button(list,'撤销此操作').fire('click');await flush();assert(get('pt-history-status').textContent.includes('撤销未完成'));
-  get('pt-retention-confirm').fire('click');assert.equal(mutations.length,1,'cleanup without a preview is refused');
-  await get('pt-retention-preview').fire('click');await flush();assert.equal(get('pt-retention-confirm').disabled,false);
-  conflict=false;await get('pt-retention-confirm').fire('click');await flush();assert.equal(mutations.at(-1).url,'/api/v1/person-operations/retention-cleanup');
+  context.window.location.hash='#panel-operations';tools.route();await flush();
+  assert(!requests.some(r=>r.url.includes('/person-operations')),'old link opens people without loading history');
+  assert.equal(typeof tools.openHistory,'undefined');
  }
  if(scenario==='retry'){
   failSave=true;const body={contract_version:'p3-face-correction-contracts.v1',items:[{face_id:f(1).face_id,expected_revision:3,action:'unassign',target_person_id:null}]};

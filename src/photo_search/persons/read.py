@@ -22,15 +22,12 @@ from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.catalog.errors import FACE_MAPPING_NOT_FOUND, CatalogError
 from photo_search.catalog.video import media_asset_sql
 from photo_search.persons import mapping as mapping_module
-from photo_search.persons import operations as operation_module
-from photo_search.persons.contracts import ENTITY_TYPE_FACE_CONTROL
 from photo_search.persons.identity import resolve_canonical_person_id, resolve_redirect
 from photo_search.persons.members import MEMBER_PREDICATE, member_counts
 
 #: One token space per list: ``pp1`` persons, ``pf1`` faces, ``po1`` person operations.
 PERSON_CURSOR_PREFIX = "pp1"
 FACE_CURSOR_PREFIX = "pf1"
-OPERATION_CURSOR_PREFIX = "po1"
 #: ADR-0010 §8.1: the mapping review list pages in its own independent cursor space.
 MAPPING_CURSOR_PREFIX = "fm1"
 
@@ -90,8 +87,6 @@ def encode_face_cursor(face_id: str) -> str:
     return _encode(FACE_CURSOR_PREFIX, (str(face_id),))
 
 
-def encode_operation_cursor(operation_revision: int) -> str:
-    return _encode(OPERATION_CURSOR_PREFIX, (str(int(operation_revision)),))
 
 
 def encode_mapping_cursor(old_face_id: str) -> str:
@@ -121,17 +116,6 @@ def decode_face_cursor(text: str | None) -> str | None:
     return value
 
 
-def decode_operation_cursor(text: str | None) -> int | None:
-    values = _decode(text, prefix=OPERATION_CURSOR_PREFIX, arity=1)
-    if values is None:
-        return None
-    try:
-        value = int(values[0])
-    except ValueError as error:
-        raise ApiError(INVALID_CURSOR, "the pagination cursor is not valid") from error
-    if value < 1:
-        raise ApiError(INVALID_CURSOR, "the pagination cursor is not valid")
-    return value
 
 
 def decode_mapping_cursor(text: str | None) -> str | None:
@@ -493,7 +477,6 @@ def mapping_group(catalog: Any, old_face_id: str) -> dict[str, Any]:
     return mapping_module.group_detail(catalog.connection, row)
 
 
-# ---------------------------------------------------------------------- operations log
 def asset_mapping_page(
     catalog: Any, asset_id: int, *, limit: Any = None, cursor: str | None = None
 ) -> dict[str, Any]:
@@ -543,128 +526,6 @@ def asset_mapping_page(
     }
 
 
-# ---------------------------------------------------------------------- operations log
-_OPERATION_COLUMNS = (
-    "operation_id, type, state, operation_revision, undo_of_operation_id, undone_by, "
-    "target_person_id, catalog_filter_revision, created_at, committed_at"
-)
-
-_ITEM_COLUMNS = (
-    "operation_id, item_index, entity_type, entity_id, entity_key, before_value_json, "
-    "after_value_json, after_revision"
-)
-
-
-def _items_of(
-    connection: sqlite3.Connection, operation_ids: list[str]
-) -> dict[str, list[Any]]:
-    grouped: dict[str, list[Any]] = {str(value): [] for value in operation_ids}
-    if not operation_ids:
-        return grouped
-    placeholders = ", ".join("?" for _ in operation_ids)
-    rows = connection.execute(
-        f"SELECT {_ITEM_COLUMNS} FROM person_operation_items "
-        f"WHERE operation_id IN ({placeholders}) ORDER BY operation_id, item_index",
-        tuple(str(value) for value in operation_ids),
-    ).fetchall()
-    for row in rows:
-        grouped.setdefault(str(row["operation_id"]), []).append(row)
-    return grouped
-
-
-def operation_summary(
-    connection: sqlite3.Connection, row: Any, items: list[Any]
-) -> dict[str, Any]:
-    """One operation line: identity, status and the *ids* the operation touched.
-
-    The before/after snapshots are read only to answer ``changed`` through the same
-    projections the write path already uses; a name, an alias, a face box or a similarity
-    never leaves this function. ``request_id`` and ``payload_sha256`` are deliberately not
-    part of the projection either.
-    """
-    from photo_search.persons import retention as retention_module
-
-    retained = retention_module.history_projection(
-        connection, str(row["operation_id"]), row
-    )
-    if retained is not None:
-        return retained
-    person_ids: set[int] = set()
-    face_ids: set[str] = set()
-    changed = False
-    for item in items:
-        projection = operation_module.item_projection(item)
-        if bool(projection.get("changed")):
-            changed = True
-        if str(item["entity_type"]) == ENTITY_TYPE_FACE_CONTROL:
-            if item["entity_key"] is not None:
-                face_ids.add(str(item["entity_key"]))
-        elif item["entity_id"] is not None:
-            person_ids.add(int(item["entity_id"]))
-    return {
-        "operation_id": str(row["operation_id"]),
-        "operation_type": str(row["type"]),
-        "operation_revision": int(row["operation_revision"]),
-        "status": "UNDONE" if str(row["state"]) == "UNDONE" else "COMMITTED",
-        "undo_of_operation_id": (
-            None if row["undo_of_operation_id"] is None else str(row["undo_of_operation_id"])
-        ),
-        "undone_by_operation_id": None if row["undone_by"] is None else str(row["undone_by"]),
-        "target_person_id": (
-            None if row["target_person_id"] is None else int(row["target_person_id"])
-        ),
-        "changed": changed,
-        "item_count": len(items),
-        "person_ids": sorted(person_ids),
-        "face_ids": sorted(face_ids),
-        "catalog_filter_revision": int(row["catalog_filter_revision"]),
-        "created_at": int(row["created_at"]),
-        "committed_at": int(row["committed_at"]),
-        "expired": False,
-    }
-
-
-def operation_page(
-    catalog: Any, *, limit: int, cursor: str | None = None
-) -> dict[str, Any]:
-    """One bounded page of the append-only person operation log, newest first.
-
-    ``next_cursor`` carries the ``operation_revision`` of the last row of the page, so a
-    continuation can only ever move to *older* operations and can never repeat one.
-    """
-    after = decode_operation_cursor(cursor)
-    conditions: list[str] = []
-    parameters: list[Any] = []
-    if after is not None:
-        conditions.append("operation_revision < ?")
-        parameters.append(int(after))
-    parameters.append(int(limit) + 1)
-    where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
-    rows = list(
-        catalog.read_all(
-            f"SELECT {_OPERATION_COLUMNS} FROM person_operations{where} "
-            "ORDER BY operation_revision DESC LIMIT ?",
-            tuple(parameters),
-        )
-    )
-    has_more = len(rows) > int(limit)
-    rows = rows[: int(limit)]
-    items = _items_of(catalog.connection, [str(row["operation_id"]) for row in rows])
-    return {
-        "operations": [
-            operation_summary(catalog.connection, row, items.get(str(row["operation_id"]), []))
-            for row in rows
-        ],
-        "limit": int(limit),
-        "next_cursor": (
-            encode_operation_cursor(int(rows[-1]["operation_revision"]))
-            if has_more and rows
-            else None
-        ),
-        "has_more": has_more,
-    }
-
-
 __all__ = [
     "DEFAULT_PAGE_LIMIT",
     "FACE_CURSOR_PREFIX",
@@ -673,7 +534,6 @@ __all__ = [
     "MAPPING_CURSOR_PREFIX",
     "MAPPING_STATES",
     "MAX_PAGE_LIMIT",
-    "OPERATION_CURSOR_PREFIX",
     "PERSON_CURSOR_PREFIX",
     "PERSON_KINDS",
     "VIEW_MANUAL_UNASSIGNED",
@@ -682,18 +542,14 @@ __all__ = [
     "check_mapping_limit",
     "decode_mapping_cursor",
     "decode_face_cursor",
-    "decode_operation_cursor",
     "decode_person_cursor",
     "encode_mapping_cursor",
     "encode_face_cursor",
-    "encode_operation_cursor",
     "encode_person_cursor",
     "face_page",
     "face_summary",
     "mapping_group",
     "mapping_page",
-    "operation_page",
-    "operation_summary",
     "person_page",
     "person_summary",
 ]

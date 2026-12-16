@@ -1,3 +1,7 @@
+## 当前任务：P4-UNDO-SIMPLIFY-A（2026-12-16）
+
+**IMPLEMENTED / VALIDATION PENDING**：已移除用户撤销入口、历史管理及补偿路径，保留幂等和资产保护记录；Terra High 受影响面审核发现的识别更新读取 P1 已修；真实旧撤销数据及历史引用独立保护、用户浏览器仍待验。[任务卡](tasks/P4-UNDO-SIMPLIFY-A.md) · [报告](reports/P4-UNDO-SIMPLIFY-A.md)。
+
 ## 当前任务：P4-LIBRARY-RETENTION-UX-COMPAT-A（2026-12-16）
 
 **新需求进行中 / 尚未实现**：用户已授权满足现有 30 天及扫描复核后自动清除该照片关联的人工信息，涉及跨照片批量操作和撤销安全，现有实现仍会保留这些记录。详见[任务卡](tasks/P4-LIBRARY-RETENTION-UX-COMPAT-A.md)。

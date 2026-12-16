@@ -640,13 +640,13 @@ def test_zero_location_manual_person_avatar_blocks_and_revokes_barrier(api_env) 
     assert catalog.read_one("SELECT 1 FROM asset_retention_barriers WHERE asset_id=2402") is None
 
 
-def test_zero_location_preserves_person_rename_undo_history(api_env, monkeypatch) -> None:
+def test_zero_location_preserves_person_rename_history_and_replay(api_env, monkeypatch) -> None:
     from photo_search.catalog.errors import CatalogError
     from photo_search.library_retention import (
         begin_asset_retention_cleanup,
         library_retention_preview,
     )
-    from photo_search.persons.operations import rename_person, undo_person_operation
+    from photo_search.persons.operations import rename_person
 
     catalog = api_env.service.catalog
     _seed_asset(catalog, 2403)
@@ -682,11 +682,97 @@ def test_zero_location_preserves_person_rename_undo_history(api_env, monkeypatch
     with pytest.raises(CatalogError, match="not currently safe"):
         begin_asset_retention_cleanup(catalog, asset_id=2403, now_ms=200, zero_location=True)
     with catalog.write() as connection:
-        undone = undo_person_operation(connection, operation_id=operation["operation_id"],
-                                       request_id="orphan-undo", expected_operation_revision=operation["operation_revision"], now_ms=300)
-    assert undone["status"] == "COMMITTED"
+        replay = rename_person(connection, person_id=person_id, name="Family", request_id="orphan-rename",
+                               expected_revision=1, now_ms=300)
+    assert replay["replayed"] is True and replay["items"] == operation["items"]
     assert catalog.read_one("SELECT 1 FROM faces WHERE face_id=?", (face_id,)) is not None
 
+
+
+def test_legacy_undo_records_and_compact_receipt_preserve_replay_and_protection(api_env) -> None:
+    from photo_search.catalog.db import Catalog
+    from photo_search.catalog.errors import CatalogError
+    from photo_search.library_retention import begin_asset_retention_cleanup
+    from photo_search.persons.service import PersonService
+    from photo_search.places.service import PlaceService
+
+    catalog = api_env.service.catalog
+    _seed_asset(catalog, 2410)
+    _seed_asset(catalog, 2411)
+    face_id = hashlib.sha256(b"legacy-undo-reference").hexdigest()
+    with catalog.write() as connection:
+        connection.execute(
+            "INSERT INTO faces(face_id,asset_id,spec_revision,detector_id,ordinal,input_revision,location_id,"
+            "bbox_json,landmarks_json,det_score,face_pixels,blur_variance,quality_state,artifact_id,face_revision,created_at,updated_at) "
+            "VALUES(?,2410,'face-v1','detector',0,?,NULL,'[0,0,10,10]','[]',0.9,100,10,'OK','derived',1,1,1)",
+            (face_id, f"{2410:064x}"),
+        )
+        person = int(connection.execute("INSERT INTO persons(revision,created_at,updated_at) VALUES(1,1,1)").lastrowid)
+        connection.execute(
+            "INSERT INTO face_person_links(face_id,person_id,assignment_kind,decision,confidence,revision,created_at,updated_at) "
+            "VALUES(?,?,'AUTO','CONFIRMED',1,1,1,1)", (face_id, person),
+        )
+        second_person = int(connection.execute("INSERT INTO persons(revision,created_at,updated_at) VALUES(1,1,1)").lastrowid)
+    persons = PersonService(catalog)
+    original = persons.rename(person_id=person, name="旧整理", request_id="old-renamed", expected_revision=1)
+    receipt = persons.rename(person_id=second_person, name="旧回执", request_id="old-receipt", expected_revision=1)
+    place = PlaceService(catalog).write_assignment(
+        asset_id=2411, action="UNASSIGN", target_place_id=None, request_id="old-place", expected_revision=0,
+    )
+    with catalog.write() as connection:
+        rev = int(connection.execute("SELECT MAX(operation_revision) FROM person_operations").fetchone()[0]) + 1
+        connection.execute(
+            "INSERT INTO person_operations(operation_id,request_id,payload_sha256,type,source_person_ids_json,"
+            "target_person_id,state,operation_revision,undo_of_operation_id,catalog_filter_revision,created_at,committed_at) "
+            "VALUES('legacy-undo-person','legacy-undo-person',?,'UNDO','[]',?,'COMMITTED',?,?,1,1,1)",
+            ("0" * 64, person, rev, original["operation_id"]),
+        )
+        connection.execute("UPDATE person_operations SET state='UNDONE',undone_by='legacy-undo-person' WHERE operation_id=?", (original["operation_id"],))
+        connection.execute(
+            "INSERT INTO person_operation_retention(operation_id,expired_at,summary_json,replay_json,item_count,snapshot_bytes,receipt_bytes) "
+            "VALUES(?,1,?,?,?,10000,1)",
+            (receipt["operation_id"], json.dumps({"c": True, "n": len(receipt["items"]), "p": [second_person], "f": []}),
+             json.dumps(receipt["items"]), len(receipt["items"])),
+        )
+        connection.execute("DELETE FROM person_operation_items WHERE operation_id=?", (receipt["operation_id"],))
+        connection.execute(
+            "INSERT INTO place_operations(operation_id,request_id,payload_sha256,operation_type,operation_revision,actor,atomic,status,"
+            "undo_of_operation_id,catalog_filter_revision,created_at,committed_at) VALUES('legacy-undo-place','legacy-undo-place',?,'UNDO',?,'LOCAL_USER',1,'COMMITTED',?,0,1,1)",
+            ("1" * 64, place["operation_revision"] + 1, place["operation_id"]),
+        )
+        connection.execute("UPDATE place_operations SET status='REVERSED' WHERE operation_id=?", (place["operation_id"],))
+    reopened = Catalog.open(catalog.db_path, data_root=catalog.data_root)
+    try:
+        reopened_persons = PersonService(reopened)
+        replay_person = reopened_persons.rename(person_id=person, name="旧整理", request_id="old-renamed", expected_revision=1)
+        replay_receipt = reopened_persons.rename(person_id=second_person, name="旧回执", request_id="old-receipt", expected_revision=1)
+        replay_place = PlaceService(reopened).write_assignment(
+            asset_id=2411, action="UNASSIGN", target_place_id=None, request_id="old-place", expected_revision=0,
+        )
+        assert replay_person["replayed"] and replay_person["items"] == original["items"]
+        assert replay_receipt["replayed"] and replay_receipt["items"] == receipt["items"]
+        assert replay_place["replayed"] and replay_place["items"] == place["items"]
+        assert replay_person["status"] == "UNDONE"
+        assert replay_place["status"] == "REVERSED"
+        before_conflicts = tuple(reopened.connection.iterdump())
+        with pytest.raises(CatalogError) as person_conflict:
+            reopened_persons.rename(person_id=person, name="不同名字", request_id="old-renamed", expected_revision=1)
+        assert person_conflict.value.code == "PERSON_IDEMPOTENCY_CONFLICT"
+        with pytest.raises(CatalogError) as place_conflict:
+            PlaceService(reopened).write_assignment(
+                asset_id=2411, action="RESTORE_AUTO", target_place_id=None, request_id="old-place", expected_revision=0,
+            )
+        assert place_conflict.value.code == "PLACE_IDEMPOTENCY_CONFLICT"
+        assert tuple(reopened.connection.iterdump()) == before_conflicts
+        assert reopened.read_one("SELECT name FROM persons WHERE person_id=?", (person,))[0] == "旧整理"
+        assert reopened.read_one("SELECT mode FROM asset_place_assignments WHERE asset_id=2411")[0] == "MANUAL_UNASSIGNED"
+        for asset_id in (2410, 2411):
+            with pytest.raises(CatalogError, match="not currently safe"):
+                begin_asset_retention_cleanup(reopened, asset_id=asset_id, now_ms=300, zero_location=True)
+        assert reopened.read_one("PRAGMA integrity_check")[0] == "ok"
+        assert not reopened.read_all("PRAGMA foreign_key_check")
+    finally:
+        reopened.close()
 
 def test_retention_one_click_scans_past_first_preview_page(api_env) -> None:
     from photo_search.library_retention import create_library_retention_run

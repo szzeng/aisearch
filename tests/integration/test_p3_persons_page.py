@@ -238,23 +238,13 @@ def test_the_page_flow_reads_names_merges_edits_splits_and_undoes(api_env) -> No
         dad_after_split = await face_rows(client, seeded["dad"])
         new_person_faces = await face_rows(client, split_body["new_person_id"])
 
-        # 8. The operation log lists everything, and the page undoes one operation.
-        log = await client.get("/api/v1/person-operations", params={"limit": 50})
-        split_row = next(
-            row
-            for row in log.json()["operations"]
-            if row["operation_id"] == split_body["operation_id"]
-        )
+        log = await client.get("/api/v1/person-operations")
         undone = await client.post(
             f"/api/v1/person-operations/{split_body['operation_id']}/undo",
-            json={
-                "request_id": "p3-06-page-undo-1",
-                "expected_operation_revision": split_row["operation_revision"],
-            },
+            json={"request_id": "removed", "expected_operation_revision": split_body["operation_revision"]},
             headers=headers,
         )
-        after_undo = await client.get("/api/v1/person-operations", params={"limit": 50})
-        dad_members_restored = await face_rows(client, seeded["dad"])
+        dad_after_attempt = await face_rows(client, seeded["dad"])
         return {
             "named_view": named_view,
             "unnamed_view": unnamed_view,
@@ -275,8 +265,7 @@ def test_the_page_flow_reads_names_merges_edits_splits_and_undoes(api_env) -> No
             "new_person_faces": new_person_faces,
             "log": log,
             "undone": undone,
-            "after_undo": after_undo,
-            "dad_members_restored": dad_members_restored,
+            "dad_after_attempt": dad_after_attempt,
         }
 
     result = api_env.scenario(scenario)
@@ -284,9 +273,7 @@ def test_the_page_flow_reads_names_merges_edits_splits_and_undoes(api_env) -> No
         "named_view",
         "unnamed_view",
         "queue",
-        "log",
         "after_merge",
-        "after_undo",
     ):
         assert result[key].status_code == 200, (key, result[key].text)
         assert_page_safe(result[key].json())
@@ -349,18 +336,9 @@ def test_the_page_flow_reads_names_merges_edits_splits_and_undoes(api_env) -> No
     # Only the selected face moved: the sibling on the same person stayed where it was.
     assert [row["face_id"] for row in result["dad_after_split"]] == [faces["third_face"]]
 
-    # The undo is a new operation, and the member is back on the source person.
-    undone = result["undone"]
-    assert undone.status_code == 200, undone.text
-    assert undone.json()["operation_type"] == "UNDO"
-    assert undone.json()["undo_of_operation_id"] == split_body["operation_id"]
-    statuses = {
-        row["operation_id"]: row["status"] for row in result["after_undo"].json()["operations"]
-    }
-    assert statuses[split_body["operation_id"]] == "UNDONE"
-    assert sorted(row["face_id"] for row in result["dad_members_restored"]) == sorted(
-        [faces["group_face"], faces["third_face"]]
-    )
+    assert result["log"].status_code == 404
+    assert result["undone"].status_code == 404
+    assert [row["face_id"] for row in result["dad_after_attempt"]] == [faces["third_face"]]
 
 
 def test_a_stale_revision_and_a_replayed_request_id_never_overwrite(api_env) -> None:
@@ -472,88 +450,6 @@ def test_a_stale_revision_and_a_replayed_request_id_never_overwrite(api_env) -> 
     assert after["assigned_person_id"] is None
 
 
-def test_a_refused_undo_reports_the_server_code(api_env) -> None:
-    seeded = seed_people(api_env)
-    faces = seeded["faces"]
-
-    async def scenario(client: AsyncClient) -> dict:
-        csrf = await api_env.authenticate(client)
-        headers = api_env.post_headers(csrf)
-        current = await face_control(client, faces["group_face"])
-        first = await client.put(
-            f"/api/v1/faces/{faces['group_face']}/assignment",
-            json={
-                "contract_version": FACE_CONTRACT,
-                "request_id": "p3-06-undo-a",
-                "action": "unassign",
-                "target_person_id": None,
-                "expected_revision": current["revision"],
-            },
-            headers=headers,
-        )
-        after_unassign = await face_control(client, faces["group_face"])
-        # A later human edit moves the same face, so the first operation is no longer
-        # compensable - and the page must show the server's own code.
-        later = await client.put(
-            f"/api/v1/faces/{faces['group_face']}/assignment",
-            json={
-                "contract_version": FACE_CONTRACT,
-                "request_id": "p3-06-undo-b",
-                "action": "assign",
-                "target_person_id": seeded["dad"],
-                "expected_revision": after_unassign["revision"],
-            },
-            headers=headers,
-        )
-        refused = await client.post(
-            f"/api/v1/person-operations/{first.json()['operation_id']}/undo",
-            json={
-                "request_id": "p3-06-undo-c",
-                "expected_operation_revision": first.json()["operation_revision"],
-            },
-            headers=headers,
-        )
-        good = await client.post(
-            f"/api/v1/person-operations/{later.json()['operation_id']}/undo",
-            json={
-                "request_id": "p3-06-undo-d",
-                "expected_operation_revision": later.json()["operation_revision"],
-            },
-            headers=headers,
-        )
-        replay = await client.post(
-            f"/api/v1/person-operations/{later.json()['operation_id']}/undo",
-            json={
-                "request_id": "p3-06-undo-d",
-                "expected_operation_revision": later.json()["operation_revision"],
-            },
-            headers=headers,
-        )
-        final = await face_control(client, faces["group_face"])
-        return {"first": first, "refused": refused, "good": good, "replay": replay, "final": final}
-
-    result = api_env.scenario(scenario)
-    refused = result["refused"]
-    assert refused.status_code == 409, refused.text
-    assert refused.json()["code"] == "FACE_OPERATION_NOT_UNDOABLE"
-    assert refused.json()["details"]["operation_id"] == result["first"].json()["operation_id"]
-
-    good = result["good"]
-    assert good.status_code == 200, good.text
-    assert good.json()["operation_type"] == "UNDO"
-    assert good.json()["undo_of_operation_id"] != result["first"].json()["operation_id"]
-
-    # Replaying the same undo request_id answers the recorded UNDO instead of double-writing.
-    replay = result["replay"]
-    assert replay.status_code == 200, replay.text
-    assert replay.json()["replayed"] is True
-    assert replay.json()["operation_id"] == good.json()["operation_id"]
-
-    # The compensation restored the member the human had taken out.
-    # Undoing the manual assignment restores the state that preceded it: the face is back
-    # under the human "cancelled" lock with no effective link (ADR-0007 §3).
-    assert result["final"]["mode"] == "MANUAL_UNASSIGNED"
-    assert result["final"]["assigned_person_id"] is None
 
 
 def test_the_write_paths_need_a_session_csrf_origin_and_a_local_host(api_env) -> None:
@@ -611,12 +507,7 @@ def test_the_write_paths_need_a_session_csrf_origin_and_a_local_host(api_env) ->
     assert result["cross_origin"].json()["code"] == "ORIGIN_NOT_ALLOWED"
     assert result["foreign_host"].status_code == 403
     assert result["foreign_host"].json()["code"] == "HOST_NOT_ALLOWED"
-    # A well-formed write against an operation that does not exist is a structured 404.
-    assert result["missing"].status_code in (404, 409), result["missing"].text
-    assert result["missing"].json()["code"] in (
-        "PERSON_NOT_FOUND",
-        "PERSON_OPERATION_NOT_UNDOABLE",
-    )
+    assert result["missing"].status_code == 404
     # Every refusal wrote nothing: the face still reports its original state.
     assert result["before"] == result["after"]
 
@@ -683,11 +574,8 @@ def test_the_page_reads_the_same_data_after_a_restart(api_env, tmp_path) -> None
     assert [row["person_id"] for row in people] == [seeded["dad"], seeded["mom"], seeded["unnamed"]]
     assert people[0]["name"] == "爸爸"
     assert people[2]["name"] == "小舅"
-    # The operation log survived the restart with the same operation identity.
-    assert (
-        after["operations"].json()["operations"][0]["operation_id"]
-        == written["operations"].json()["operations"][0]["operation_id"]
-    )
+    assert written["operations"].status_code == 404
+    assert after["operations"].status_code == 404
     assert after["faces"].status_code == 200, after["faces"].text
     assert [row["face_id"] for row in after["faces"].json()["faces"]] == [
         seeded["faces"]["group_neighbour"]

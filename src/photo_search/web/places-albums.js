@@ -25,7 +25,7 @@
   var albumViewOrder = [];
   var ALBUM_KINDS = ["city", "province", "district", "country"];
   var MANAGEMENT_IDS = ["panel-datasets", "panel-directory", "panel-create", "panel-edit",
-    "panel-suggestions", "panel-operations"];
+    "panel-suggestions"];
   var MANAGEMENT_HASHES = MANAGEMENT_IDS;
   var setSearchScopeAction = window.SearchScopeEntry ? window.SearchScopeEntry.configure({
     button: document.getElementById("global-search-scope"),

@@ -974,7 +974,7 @@ def test_a_person_filter_under_a_profile_never_engages_the_encoder_or_the_vector
 # ------------------------------------ 7. session invalidation after every person edit
 @pytest.mark.parametrize(
     "mutation",
-    ["rename", "merge", "split", "face-correction", "undo"],
+    ["rename", "merge", "split", "face-correction", "rename-twice"],
 )
 def test_every_person_edit_makes_the_old_session_stale_and_researching_works(
     tmp_path: Path, mutation: str
@@ -1009,14 +1009,8 @@ def test_every_person_edit_makes_the_old_session_stale_and_researching_works(
             state.env.face_control(state.f_sunset_a, "unassign", request_id="req-unassign")
             bumps = 1
         else:
-            outcome = state.env.rename(state.a, "Alice", "req-rename-undo")
-            state.env.undo(
-                str(outcome["operation_id"]),
-                "req-undo",
-                int(outcome["operation_revision"]),
-            )
-            # A rename and its compensation are two separate committed operations, so the
-            # shared counter moves once for each (ADR-0006 §8).
+            state.env.rename(state.a, "Alice", "req-rename-first")
+            state.env.rename(state.a, "Alice updated", "req-rename-second")
             bumps = 2
 
         assert state.env.filter_revision() == before + bumps

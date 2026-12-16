@@ -450,16 +450,16 @@ def test_manual_places_and_assignment_work_with_a_missing_package(harness: Harne
         request_id="legacy-cancel",
     )
     assert cancelled["changed"] is True
-    restored = service.undo(
-        operation_id=cancelled["operation_id"], request_id="legacy-cancel-undo",
-        expected_operation_revision=cancelled["operation_revision"],
+    replay = service.write_assignment(
+        asset_id=asset_id, action="UNASSIGN", target_place_id=None, expected_revision=1,
+        request_id="legacy-cancel",
     )
-    assert restored["changed"] is True
+    assert replay["replayed"] is True and replay["items"] == cancelled["items"]
     row = harness.catalog.read_one(
         "SELECT place_id, mode, manual_lock FROM asset_place_assignments WHERE asset_id=?",
         (asset_id,),
     )
-    assert tuple(row) == (place_id, "MANUAL_ASSIGNED", 1)
+    assert tuple(row) == (None, "MANUAL_UNASSIGNED", 1)
 
 
 def test_an_interrupted_resolution_transaction_rolls_back_completely(

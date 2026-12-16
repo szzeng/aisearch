@@ -11,7 +11,7 @@ def test_detail_batch_ui_scope_progress_and_retry():
     script = r"""
 const fs=require("fs"), vm=require("vm"), assert=require("assert/strict");
 class Element {
-  constructor(tag){this.tag=tag;this.children=[];this.events={};this.value="";this.classList={add(){}};}
+  constructor(tag){this.tag=tag;this.children=[];this.events={};this.dataset={};this.value="";this.classList={add(){}};}
   set textContent(v){this.text=v;this.children=[];} get textContent(){return this.text||"";}
   append(...v){this.children.push(...v);} replaceChildren(...v){this.children=v;}
   setAttribute(){} focus(){} addEventListener(k,v){this.events[k]=v;}
@@ -51,6 +51,7 @@ code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={b
 if (!context.window) context.window={location:{search:"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(){}}};
 const navigate=(_state,_title,path)=>{const url=new URL(path,context.window.location.href);Object.assign(context.window.location,{href:url.href,search:url.search,hash:url.hash});};
 context.window.history={pushState:navigate,replaceState:navigate};
+context.window.AIPhotoTime={showCachedVersion(){return true;}};
 vm.createContext(context);vm.runInContext(code,context);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const tick=async()=>{const t=timers.find(x=>!x.cancelled&&!x.ran);assert.ok(t);t.ran=true;await t.fn();await flush();};

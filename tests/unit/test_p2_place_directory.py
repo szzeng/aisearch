@@ -24,7 +24,6 @@ from photo_search.catalog.errors import (
     PLACE_BATCH_TOO_LARGE,
     PLACE_IDEMPOTENCY_CONFLICT,
     PLACE_NOT_FOUND,
-    PLACE_OPERATION_NOT_UNDOABLE,
     PLACE_PARENT_CYCLE,
     PLACE_REFERENCED,
     CatalogError,
@@ -484,87 +483,9 @@ def test_batch_is_atomic_with_a_500_bound(catalog: Catalog, service: PlaceServic
     assert catalog.read_one("SELECT COUNT(*) FROM asset_place_assignments")[0] == 4
 
 
-def test_undo_compensates_or_refuses_the_whole_operation(catalog: Catalog, service: PlaceService) -> None:
-    assets = seed_assets(catalog, 2)
-    city = install_source_places(catalog)["hangzhou"]
-    applied = service.write_batch(
-        items=[
-            {"asset_id": asset_id, "action": "ASSIGN", "target_place_id": city,
-             "expected_revision": 0}
-            for asset_id in assets
-        ],
-        request_id="undo-source",
-    )
-    revision_before_undo = applied["catalog_filter_revision"]
-
-    undone = service.undo(
-        operation_id=applied["operation_id"],
-        request_id="undo-1",
-        expected_operation_revision=applied["operation_revision"],
-    )
-    assert undone["operation_type"] == "UNDO"
-    assert undone["undo_of_operation_id"] == applied["operation_id"]
-    assert undone["catalog_filter_revision"] == revision_before_undo + 1
-    for item in undone["items"]:
-        # The item had no control row before, so the compensation writes the equivalent
-        # AUTO_ALLOWED state with a strictly larger revision.
-        assert item["assignment"]["mode"] == "AUTO_ALLOWED"
-        assert item["assignment"]["revision"] == 2
-        assert item["changed"] is True
-    assert service.asset_place(assets[0])["place"] is None
-    assert catalog.read_one(
-        "SELECT status FROM place_operations WHERE operation_id = ?", (applied["operation_id"],)
-    )["status"] == "REVERSED"
-
-    # Repeating the same undo request is an idempotent replay.
-    again = service.undo(
-        operation_id=applied["operation_id"],
-        request_id="undo-1",
-        expected_operation_revision=applied["operation_revision"],
-    )
-    assert again["replayed"] is True and again["operation_id"] == undone["operation_id"]
-
-    # A second, independent undo of the same operation is refused: it is already reversed.
-    with pytest.raises(CatalogError) as twice:
-        service.undo(
-            operation_id=applied["operation_id"],
-            request_id="undo-2",
-            expected_operation_revision=applied["operation_revision"],
-        )
-    assert twice.value.code == PLACE_OPERATION_NOT_UNDOABLE
-
-    # A later edit of one target makes the whole batch non-undoable and keeps its history.
-    second_op = service.write_batch(
-        items=[
-            {"asset_id": asset_id, "action": "ASSIGN", "target_place_id": city,
-             "expected_revision": 2}
-            for asset_id in assets
-        ],
-        request_id="undo-source-2",
-    )
-    service.write_assignment(
-        asset_id=assets[1],
-        action="UNASSIGN",
-        target_place_id=None,
-        request_id="later-edit",
-        expected_revision=3,
-    )
-    history_before = catalog.read_one("SELECT COUNT(*) FROM asset_place_assignment_history")[0]
-    with pytest.raises(CatalogError) as blocked:
-        service.undo(
-            operation_id=second_op["operation_id"],
-            request_id="undo-3",
-            expected_operation_revision=second_op["operation_revision"],
-        )
-    assert blocked.value.code == PLACE_OPERATION_NOT_UNDOABLE
-    assert blocked.value.details["asset_ids"] == [assets[1]]
-    assert catalog.read_one("SELECT COUNT(*) FROM asset_place_assignment_history")[0] == history_before
-    assert catalog.read_one(
-        "SELECT status FROM place_operations WHERE operation_id = ?", (second_op["operation_id"],)
-    )["status"] == "COMMITTED"
 
 
-def test_operation_log_is_append_only_and_listed(catalog: Catalog, service: PlaceService) -> None:
+def test_operation_records_remain_append_only(catalog: Catalog, service: PlaceService) -> None:
     assets = seed_assets(catalog, 1)
     city = install_source_places(catalog)["hangzhou"]
     service.write_assignment(
@@ -574,13 +495,8 @@ def test_operation_log_is_append_only_and_listed(catalog: Catalog, service: Plac
         request_id="log-1",
         expected_revision=0,
     )
-    page = service.list_operations(limit=10)
-    assert set(page) == {"operations", "limit", "next_cursor", "has_more"}
-    assert len(page["operations"]) == 1
-    # The list projection is the frozen PlaceOperation minus its item list, plus the
-    # filter revision the operation committed under.
-    expected = (REQUIRED["PlaceOperation"] | {"catalog_filter_revision"}) - {"items"}
-    assert set(page["operations"][0]) == expected
+    row = catalog.read_one("SELECT operation_type, status FROM place_operations WHERE request_id=?", ("log-1",))
+    assert (row["operation_type"], row["status"]) == ("ASSIGN", "COMMITTED")
     with pytest.raises(sqlite3.IntegrityError):
         with catalog.write() as connection:
             connection.execute("DELETE FROM place_operations")

@@ -9,8 +9,7 @@ generation, or touches the image vector index.
 Split adds no second log and no new fact table: ``0013`` only widens the two *closed* CHECK
 vocabularies of the shared operation tables (``SPLIT`` and ``SPLIT_GROUP``). The request
 therefore reuses the global ``person_operations.request_id`` idempotency key, the
-monotone ``operation_revision`` counter and the single
-``POST /api/v1/person-operations/{operation_id}/undo`` endpoint of ADR-0006/ADR-0007.
+monotone ``operation_revision`` counter. User-facing compensating undo has been removed.
 
 Two properties are deliberately *not* re-implemented here:
 
@@ -39,10 +38,8 @@ from photo_search.catalog.errors import (
     MAX_PERSON_BATCH_SIZE,
     PERSON_BATCH_TOO_LARGE,
     PERSON_OPERATION_NOT_UNDOABLE,
-    PERSON_REDIRECT_CYCLE,
     PERSON_REVISION_CONFLICT,
     PERSON_SPLIT_CONFLICT,
-    CatalogError,
 )
 from photo_search.persons import contracts
 from photo_search.persons import face_correction as face_module
@@ -331,27 +328,6 @@ def group_bundle_differences(
     return differences
 
 
-def group_conflict_reason(
-    live: Mapping[str, Any], recorded: Mapping[str, Any]
-) -> str | None:
-    """The frozen conflict reason of one group, or ``None`` when nothing relevant moved.
-
-    The order is the ADR-0008 §7 table: a changed redirect is reported before anything else
-    (a merge both moves ``merged_into`` and advances the revision), a person-level edit is
-    reported as ``group_changed``, and a pure member-set movement - which the automatic
-    association can produce without touching the person revision - is reported honestly as
-    ``effective_members_changed``.
-    """
-    if live.get("merged_into") != recorded.get("merged_into"):
-        return "group_redirected"
-    for field in ("name", "name_key", "avatar_face_id", "revision"):
-        if live.get(field) != recorded.get(field):
-            return "group_changed"
-    if _alias_pairs(live) != _alias_pairs(recorded):
-        return "group_changed"
-    if _member_keys(live) != _member_keys(recorded):
-        return "effective_members_changed"
-    return None
 
 
 def group_item_answer(
@@ -949,254 +925,11 @@ def split_operation_result(
 
 
 # ------------------------------------------------------------------------- compensation
-def _validate_split_items(
-    connection: sqlite3.Connection, operation_id: str
-) -> tuple[Any, Any, list[Any]]:
-    """The frozen item shape of a split: source group, created group, sorted face items."""
-    rows = stored_items(connection, operation_id)
-
-    def refuse(reason: str) -> Exception:
-        return fail(
-            PERSON_OPERATION_NOT_UNDOABLE,
-            "this operation does not carry the frozen split snapshot",
-            operation_id=str(operation_id),
-            reason=str(reason),
-        )
-
-    if len(rows) < 3 or len(rows) > MAX_SPLIT_FACES + 2:
-        raise refuse("item_count")
-    if [int(row["item_index"]) for row in rows] != list(range(len(rows))):
-        # The order is part of the frozen snapshot family. Merely sorting whatever rows
-        # remain would let a missing/renumbered item pass as a valid operation.
-        raise refuse("item_order")
-    source_row, created_row = rows[0], rows[1]
-    if (
-        str(source_row["entity_type"]) != ENTITY_TYPE_SPLIT_GROUP
-        or str(created_row["entity_type"]) != ENTITY_TYPE_SPLIT_GROUP
-        or source_row["entity_id"] is None
-        or created_row["entity_id"] is None
-    ):
-        raise refuse("group_items")
-    source_role = str(load_group_bundle(source_row["after_value_json"]).get("role"))
-    created_role = str(load_group_bundle(created_row["after_value_json"]).get("role"))
-    if source_role != ROLE_SOURCE or created_role != ROLE_CREATED:
-        raise refuse("group_roles")
-    faces = list(rows[2:])
-    face_ids = [str(row["entity_key"]) for row in faces]
-    if any(str(row["entity_type"]) != str(contracts.ENTITY_TYPE_FACE_CONTROL) for row in faces):
-        raise refuse("face_items")
-    if face_ids != sorted(face_ids) or len(set(face_ids)) != len(face_ids):
-        raise refuse("face_order")
-    return source_row, created_row, faces
 
 
-def _probe_redirect(connection: sqlite3.Connection, person_id: int) -> None:
-    """ADR-0008 §7: a broken/looping redirect chain keeps its own frozen code.
-
-    The comparison of a group uses the person row itself, so the chain has to be walked
-    explicitly - otherwise a cycle would quietly look like "somebody edited the group" and
-    the caller would lose the honest ``PERSON_REDIRECT_CYCLE`` answer.
-    """
-    try:
-        resolve_canonical_person_id(connection, int(person_id))
-    except CatalogError as error:
-        if str(error.code) == PERSON_REDIRECT_CYCLE:
-            raise
         # A missing person is reported as the group conflict below, with zero writes.
 
 
-def undo_split_operation(
-    connection: sqlite3.Connection,
-    *,
-    original: Any,
-    request_id: str,
-    digest: str,
-    expected_operation_revision: int,
-    now_ms: int,
-    refresh: revision_module.ProjectionRefresh | None = None,
-) -> dict[str, Any]:
-    """Compensate one committed split, or refuse the whole request with zero writes."""
-    original_id = str(original["operation_id"])
-    if (
-        str(original["type"]) != contracts.OPERATION_TYPE_SPLIT
-        or str(original["state"]) != "COMMITTED"
-        or original["undone_by"] is not None
-        or int(original["operation_revision"]) != int(expected_operation_revision)
-    ):
-        raise fail(
-            PERSON_OPERATION_NOT_UNDOABLE,
-            "this operation is already reversed, is an undo itself, or its revision changed",
-            operation_id=original_id,
-            expected_revision=int(expected_operation_revision),
-            current_revision=int(original["operation_revision"]),
-        )
-    source_row, created_row, face_rows = _validate_split_items(connection, original_id)
-    source_id = int(source_row["entity_id"])
-    created_id = int(created_row["entity_id"])
-    _probe_redirect(connection, source_id)
-    _probe_redirect(connection, created_id)
-    source_after = load_group_bundle(source_row["after_value_json"])
-    source_before = load_group_bundle(source_row["before_value_json"])
-    created_after = load_group_bundle(created_row["after_value_json"])
-
-    conflicts: list[dict[str, Any]] = []
-
-    def live_group(person_id: int, *, role: str) -> dict[str, Any] | None:
-        try:
-            return read_group_bundle(connection, int(person_id), role=role)
-        except CatalogError as error:
-            if str(error.code) == PERSON_REDIRECT_CYCLE:
-                # A broken redirect chain is a corrupt authority fact, not "somebody edited a
-                # group": it keeps its own frozen code instead of becoming a generic refusal.
-                raise
-            conflicts.append(
-                {
-                    "entity_type": ENTITY_TYPE_SPLIT_GROUP,
-                    "entity_id": int(person_id),
-                    "reason": "person_missing",
-                }
-            )
-            return None
-
-    live_source = live_group(source_id, role=ROLE_SOURCE)
-    if live_source is not None:
-        reason = group_conflict_reason(live_source, source_after)
-        if reason is not None:
-            conflicts.append(
-                {
-                    "entity_type": ENTITY_TYPE_SPLIT_GROUP,
-                    "entity_id": int(source_id),
-                    "reason": reason,
-                }
-            )
-    live_created = live_group(created_id, role=ROLE_CREATED)
-    if live_created is not None:
-        reason = group_conflict_reason(live_created, created_after)
-        if reason is not None:
-            conflicts.append(
-                {
-                    "entity_type": ENTITY_TYPE_SPLIT_GROUP,
-                    "entity_id": int(created_id),
-                    "reason": reason,
-                }
-            )
-    live_faces: list[dict[str, Any]] = []
-    for row in face_rows:
-        face_id = str(row["entity_key"])
-        recorded_after = face_module.load_control_bundle(row["after_value_json"])
-        recorded_before = face_module.load_control_bundle(row["before_value_json"])
-        if (
-            connection.execute(
-                "SELECT 1 FROM faces WHERE face_id = ?", (face_id,)
-            ).fetchone()
-            is None
-        ):
-            conflicts.append(
-                {
-                    "entity_type": str(contracts.ENTITY_TYPE_FACE_CONTROL),
-                    "face_id": face_id,
-                    "reason": "face_missing",
-                }
-            )
-            continue
-        live = face_module.read_control_bundle(connection, face_id)
-        differences = face_module.control_bundle_differences(live, recorded_after)
-        if differences:
-            conflicts.append(
-                {
-                    "entity_type": str(contracts.ENTITY_TYPE_FACE_CONTROL),
-                    "face_id": face_id,
-                    "reason": "face_control_changed",
-                }
-            )
-            continue
-        live_faces.append(
-            {
-                "face_id": face_id,
-                "live": live,
-                "wanted": recorded_before,
-            }
-        )
-    if conflicts:
-        raise fail(
-            PERSON_OPERATION_NOT_UNDOABLE,
-            "a target of this split was edited afterwards",
-            operation_id=original_id,
-            conflicts=conflicts,
-        )
-
-    new_operation_id = operation_id_for(request_id)
-    new_operation_revision = _insert_operation(
-        connection,
-        operation_id=new_operation_id,
-        request_id=str(request_id),
-        digest=str(digest),
-        operation_type="UNDO",
-        source_person_ids=[int(json.loads(str(original["source_person_ids_json"]))[0])],
-        target_person_id=int(created_id),
-        undo_of_operation_id=original_id,
-        now_ms=int(now_ms),
-    )
-    face_results: list[dict[str, Any]] = []
-    for entry in live_faces:
-        face_module.restore_control_bundle(
-            connection,
-            face_id=str(entry["face_id"]),
-            live=entry["live"],
-            wanted=entry["wanted"],
-            operation_id=new_operation_id,
-            now_ms=int(now_ms),
-        )
-        face_results.append(
-            {
-                "face_id": str(entry["face_id"]),
-                "before": entry["live"],
-                "after": face_module.read_control_bundle(connection, str(entry["face_id"])),
-            }
-        )
-    live_source_row = require_person_row(connection, int(source_id))
-    connection.execute(
-        "UPDATE persons SET avatar_face_id = ?, revision = ?, updated_at = ? "
-        "WHERE person_id = ?",
-        (
-            source_before["avatar_face_id"],
-            int(live_source_row["revision"]) + 1,
-            int(now_ms),
-            int(source_id),
-        ),
-    )
-    live_created_row = require_person_row(connection, int(created_id))
-    # ADR-0008 §7 item 3: the created person is never deleted. Its stable id is kept and
-    # redirected to the source, so every id a client may have recorded keeps resolving.
-    connection.execute(
-        "UPDATE persons SET avatar_face_id = NULL, merged_into = ?, revision = ?, "
-        "updated_at = ? WHERE person_id = ?",
-        (int(source_id), int(live_created_row["revision"]) + 1, int(now_ms), int(created_id)),
-    )
-    connection.execute(
-        "UPDATE person_operations SET state = 'UNDONE', undone_by = ? WHERE operation_id = ?",
-        (str(new_operation_id), original_id),
-    )
-    source_restored = read_group_bundle(connection, int(source_id), role=ROLE_SOURCE)
-    created_restored = read_group_bundle(connection, int(created_id), role=ROLE_CREATED)
-    return _close_split_operation(
-        connection,
-        operation_id=new_operation_id,
-        operation_revision=int(new_operation_revision),
-        operation_type="UNDO",
-        undo_of_operation_id=original_id,
-        requested_source_person_id=int(
-            json.loads(str(original["source_person_ids_json"]))[0]
-        ),
-        canonical_source_person_id=int(source_id),
-        new_person_id=int(created_id),
-        source_before=live_source,
-        source_after=source_restored,
-        created_before=live_created,
-        created_after=created_restored,
-        face_results=face_results,
-        now_ms=int(now_ms),
-    )
 
 
 __all__ = [
@@ -1213,7 +946,6 @@ __all__ = [
     "effective_member_face_ids",
     "group_bundle_differences",
     "group_bundle_json",
-    "group_conflict_reason",
     "group_item_answer",
     "load_group_bundle",
     "normalize_selection",
@@ -1224,5 +956,4 @@ __all__ = [
     "split_operation_result",
     "split_person",
     "stored_items",
-    "undo_split_operation",
 ]

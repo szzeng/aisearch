@@ -203,7 +203,7 @@ def test_a_name_is_saved_and_an_old_id_answers_with_its_canonical_person(api_env
     assert result["missing_code"] == "PERSON_NOT_FOUND"
 
 
-def test_the_merge_and_undo_endpoints_round_trip(api_env) -> None:
+def test_merge_and_removed_undo_endpoint(api_env) -> None:
     ensure_source_root(api_env)
     target, _ = seed_person(api_env, name="爸爸")
     source, _ = seed_person(api_env)
@@ -250,11 +250,9 @@ def test_the_merge_and_undo_endpoints_round_trip(api_env) -> None:
     assert result["merged"] == 200
     assert result["merged_body"]["operation_type"] == "MERGE"
     assert result["merged_body"]["changed"] is True
-    assert result["undo"] == 200
-    assert result["undo_body"]["operation_type"] == "UNDO"
-    assert result["undo_body"]["undo_of_operation_id"] == result["merged_body"]["operation_id"]
-    assert result["twice"] == 409
-    assert result["twice_body"]["code"] == "PERSON_OPERATION_NOT_UNDOABLE"
+    assert result["undo"] == 404
+    assert result["twice"] == 404
+    assert api_env.service.catalog.read_one("SELECT merged_into FROM persons WHERE person_id=?", (source,))["merged_into"] == target
 
 
 def test_the_person_errors_keep_their_frozen_codes_and_statuses(api_env) -> None:

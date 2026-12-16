@@ -69,10 +69,7 @@ const face=(id,suggestion)=>({face_id:id.repeat(64),asset_id:1,thumbnail_url:"/a
   control_revision:0,assigned_person_id:null,organization_reason:suggestion?"BORDERLINE":"NO_MATCH",
   suggestions:suggestion?[{person_id:9,name:"候选",thumbnail_url:null}]:[]});
 (async()=>{
-  ui.state.operation={operation_id:"old",operation_revision:1,changed:true};
   ui.state.libraryView="faces";ui.state.organize=true;
-  ui.state.undoTimer=testSetTimeout(()=>{},10000);get("undo-bar").hidden=false;
-  const previousUndoTimer=ui.state.undoTimer;
   for(const f of [face("a",false),face("b",true)]){
     const host=new Element("div");ui.renderInboxFace(host,f,false);
     const entry=host.children[0].children.filter(x=>x.tag==="button").at(-1);
@@ -92,8 +89,7 @@ const face=(id,suggestion)=>({face_id:id.repeat(64),asset_id:1,thumbnail_url:"/a
       const secondRequest=calls.filter(x=>x.url.includes("/create-person")).at(-1);
       assert.equal(secondRequest.body.request_id,firstRequest.body.request_id,"unknown outcome retries same intent id");
       releaseSecond();await retry;
-      assert.equal(ui.state.operation,null);assert.equal(ui.state.undoTimer,null);assert.equal(get("undo-bar").hidden,true);
-      assert(!pendingTimers.has(previousUndoTimer),"creation cancels the previous undo timer");
+      assert.equal("undoTimer" in ui.state,false);
       assert.equal(get("edit").open,false);assert.notEqual(get("status").textContent,"");
     assert(calls.some(x=>x.url.startsWith("/api/v1/persons/browse?")),"people list refreshes after creation");
       assert(calls.some(x=>x.url.startsWith("/api/v1/faces/inbox/groups?")),"pending inbox refreshes after creation");
@@ -105,9 +101,7 @@ const face=(id,suggestion)=>({face_id:id.repeat(64),asset_id:1,thumbnail_url:"/a
     get("edit").close();
   }
   const history=fs.readFileSync("src/photo_search/web/persons.js","utf8");
-  assert(history.includes("CREATE_PERSON_FROM_FACE:"));
-  assert(history.includes('operation.operation_type === "CREATE_PERSON_FROM_FACE"'));
-  assert(history.includes('ui.mutate("/person-operations/" + operation.operation_id + "/undo"'),"existing operation undo remains wired");
+  assert(!history.includes('/person-operations/'),"creation does not restore a history or undo entry");
 })().finally(disposeTimers).catch(e=>{console.error(e);process.exitCode=1;});
 """
     result = subprocess.run(

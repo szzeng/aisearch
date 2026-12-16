@@ -134,7 +134,7 @@ def test_cover_uses_canonical_person_and_falls_back_after_face_is_removed(api_en
     api_env.scenario(scenario)
 
 
-def test_previous_undo_cannot_overwrite_later_cover_choice(api_env: ApiEnv):
+def test_removed_undo_cannot_overwrite_later_cover_choice(api_env: ApiEnv):
     data = seed_cover(api_env)
 
     async def scenario(client):
@@ -162,7 +162,7 @@ def test_previous_undo_cannot_overwrite_later_cover_choice(api_env: ApiEnv):
                 "expected_operation_revision": operation["operation_revision"],
             },
         )
-        assert undo.status_code == 409
+        assert undo.status_code == 404
         assert tuple(api_env.service.catalog.connection.iterdump()) == before
 
     api_env.scenario(scenario)

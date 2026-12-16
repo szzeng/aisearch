@@ -63,10 +63,10 @@ def test_collection_directory_counts_keep_controls_redirects_and_distinct_photos
                     "VALUES(?,?,'synthetic-detail',?,1,1)", (asset, revision, POLICY_REVISION),
                 )
 
-        # Four photos: shared (three faces), normal, human-protected and zero-location legacy.
+        # Five assets: shared, normal, human-protected, video and zero-location legacy.
         # Both redirect anchors resolve to first; hidden people remain collection members.
         page = collections.list_collections(catalog, limit=1)
-        assert page["collections"][0]["photo_count"] == 4
+        assert page["collections"][0]["photo_count"] == 5
         assert page["collections"][0]["member_count"] == 3
         assert page["has_more"]
         tail = collections.list_collections(catalog, limit=1, cursor=page["next_cursor"])
@@ -83,13 +83,13 @@ def test_collection_directory_counts_keep_controls_redirects_and_distinct_photos
             connection.execute("UPDATE face_detail_auto_assets SET ready=0 WHERE asset_id=?", (superseded_asset,))
         refreshed = collections.list_collections(catalog, limit=1)["collections"][0]
         assert refreshed["collection_id"] == collection["collection_id"]
-        assert refreshed["photo_count"] == 7
+        assert refreshed["photo_count"] == 8
         assert refreshed["member_count"] == 3
     finally:
         harness.close()
 
 
-def test_collection_directory_counts_follow_formal_merge_and_undo(tmp_path):
+def test_collection_directory_counts_follow_formal_merge(tmp_path):
     harness = PersonHarness(tmp_path)
     try:
         source, target = harness.add_person(), harness.add_person()
@@ -109,11 +109,8 @@ def test_collection_directory_counts_follow_formal_merge_and_undo(tmp_path):
             sources=[{"person_id": source, "expected_revision": 1}], request_id="count-merge",
         )
         assert (summary()["member_count"], summary()["photo_count"]) == (1, 2)
-        harness.service.undo(
-            operation_id=merged["operation_id"], request_id="count-undo",
-            expected_operation_revision=merged["operation_revision"],
-        )
-        assert (summary()["member_count"], summary()["photo_count"]) == (2, 2)
+        assert merged["changed"] is True
+        assert (summary()["member_count"], summary()["photo_count"]) == (1, 2)
     finally:
         harness.close()
 

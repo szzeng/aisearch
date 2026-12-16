@@ -252,7 +252,7 @@ def test_place_directory_endpoints(api_env) -> None:
     assert str(api_env.library) not in json.dumps(result["listing"], ensure_ascii=False)
 
 
-def test_assignment_batch_and_undo_over_the_api(api_env) -> None:
+def test_assignment_batch_replay_and_removed_undo_over_the_api(api_env) -> None:
     from p2_search_fixtures import install_source_places
 
     assets = prepare(api_env)
@@ -335,6 +335,17 @@ def test_assignment_batch_and_undo_over_the_api(api_env) -> None:
             },
             headers=api_env.post_headers(csrf),
         )
+        changed_later = await client.put(
+            f"/api/v1/assets/{assets[0]}/place-assignment",
+            json={"action": "unassign", "request_id": "api-later", "expected_revision": 1},
+            headers=api_env.post_headers(csrf),
+        )
+        replay_after_change = await client.put(
+            f"/api/v1/assets/{assets[0]}/place-assignment",
+            json={"action": "assign", "target_place_id": place_id,
+                  "request_id": "api-assign-1", "expected_revision": 0},
+            headers=api_env.post_headers(csrf),
+        )
         too_large = await client.post(
             "/api/v1/place-assignments/batch",
             json={
@@ -365,14 +376,16 @@ def test_assignment_batch_and_undo_over_the_api(api_env) -> None:
         return {
             "assign": assign.json(),
             "replay": replay.json(),
+            "changed_later": changed_later.json(),
+            "replay_after_change": replay_after_change.json(),
             "idempotent_conflict": idempotent_conflict.json(),
             "stale": stale.json(),
             "unknown_place": unknown_place.json(),
             "unknown_asset": unknown_asset.json(),
             "batch": body,
             "too_large": too_large.json(),
-            "undo": undo.json(),
-            "operations": operations["body"],
+            "undo_status": undo.status_code,
+            "operations_status": operations["status"],
             "asset_place": asset_place["body"],
             "place_id": place_id,
         }
@@ -382,6 +395,9 @@ def test_assignment_batch_and_undo_over_the_api(api_env) -> None:
     assert result["assign"]["changed"] is True and result["assign"]["replayed"] is False
     assert result["replay"]["replayed"] is True
     assert result["replay"]["operation_id"] == result["assign"]["operation_id"]
+    assert result["changed_later"]["items"][0]["assignment"]["mode"] == "MANUAL_UNASSIGNED"
+    assert result["replay_after_change"]["items"] == result["assign"]["items"]
+    assert result["replay_after_change"]["replayed"] is True
     assert result["idempotent_conflict"]["code"] == "PLACE_IDEMPOTENCY_CONFLICT"
     assert result["stale"]["code"] == "PLACE_ASSIGNMENT_CONFLICT"
     assert set(result["stale"]["details"]) <= SAFE_DETAIL_KEYS
@@ -393,24 +409,19 @@ def test_assignment_batch_and_undo_over_the_api(api_env) -> None:
     assert len(result["batch"]["items"]) == len(assets)
     assert result["too_large"]["code"] == "PLACE_BATCH_TOO_LARGE"
     assert result["too_large"]["details"] == {"max_batch_size": 500}
-    assert result["undo"]["operation_type"] == "UNDO"
-    assert result["undo"]["undo_of_operation_id"] == result["batch"]["operation_id"]
-    assert [item["assignment"]["mode"] for item in result["undo"]["items"]] == [
-        "MANUAL_ASSIGNED",
-        "AUTO_ALLOWED",
-        "AUTO_ALLOWED",
-    ]
-    assert [item["operation_type"] for item in result["operations"]["operations"]] == [
-        "ASSIGN",
-        "BATCH_ASSIGN",
-        "UNDO",
-    ]
-    assert result["asset_place"]["assignment"]["mode"] == "MANUAL_ASSIGNED"
-    assert result["asset_place"]["place"]["place_id"] == result["place_id"]
+    assert result["undo_status"] == 404
+    assert result["operations_status"] == 404
+    assert result["asset_place"]["assignment"]["mode"] == "MANUAL_UNASSIGNED"
+    assert result["asset_place"]["place"] is None
     assert result["asset_place"]["gps_state"] == "NOT_EXTRACTED"
     assert result["asset_place"]["suggested"]["state"] == "no_resolution"
     assert result["asset_place"]["suggested"]["candidates"] == []
-    assert result["asset_place"]["exclusions"] == []
+    assert result["asset_place"]["exclusions"]
+    snapshot = api_env.service.catalog.read_one(
+        "SELECT before_assignment_json FROM place_operation_items "
+        "WHERE operation_id = ?", (result["changed_later"]["operation_id"],)
+    )["before_assignment_json"]
+    assert set(json.loads(snapshot)) == {"revision", "mode", "place_id", "origin"}
 
 
 def test_asset_place_filter_and_coordinate_privacy(api_env) -> None:

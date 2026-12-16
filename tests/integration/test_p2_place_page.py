@@ -404,17 +404,6 @@ async def current_assignment(client: AsyncClient, asset_id: int) -> tuple[int, s
     return int(assignment["revision"]), str(assignment["mode"])
 
 
-async def undo_operation(
-    client: AsyncClient, env: Any, operation: dict[str, Any], *, request_id: str
-) -> Any:
-    return await client.post(
-        f"/api/v1/place-operations/{operation['operation_id']}/undo",
-        json={
-            "request_id": request_id,
-            "expected_operation_revision": int(operation["operation_revision"]),
-        },
-        headers=env.post_headers(env.csrf_token),
-    )
 
 
 def test_the_suggested_page_binds_the_suggestion_revision(api_env) -> None:
@@ -611,125 +600,6 @@ def test_batch_confirm_is_atomic_bounded_and_replay_safe(api_env) -> None:
     assert too_large.json()["details"]["max_batch_size"] == 500
 
 
-def test_undo_compensates_and_refuses_after_a_later_edit(api_env) -> None:
-    async def scenario(client: AsyncClient) -> dict:
-        await api_env.authenticate(client)
-        install_package(api_env)
-        assets = prepare_gps_assets(api_env, {"a.jpg": HANGZHOU_POSITION})
-        asset_id = assets[0]
-        target = await first_local_candidate(client, asset_id)
-
-        confirmed = await confirm_suggestion(client, api_env, asset_id, target=target, expected=0)
-        assert confirmed.status_code == 200, confirmed.text
-        first_operation = confirmed.json()
-        undone = await undo_operation(
-            client, api_env, first_operation, request_id="p2-03c-undo-1"
-        )
-        after_undo = await client.get(f"/api/v1/assets/{asset_id}/place")
-        suggested_again = await client.get(
-            "/api/v1/assets",
-            params={"place_state": "suggested", "order": "asset_id", "limit": 50},
-        )
-
-        # A second confirmation, then a *later* edit of the same asset.
-        revision, _mode = await current_assignment(client, asset_id)
-        second = await confirm_suggestion(
-            client,
-            api_env,
-            asset_id,
-            target=target,
-            expected=revision,
-            request_id="p2-03c-confirm-2",
-        )
-        second_operation = second.json()
-        assert second.status_code == 200, second.text
-        other_id = int(api_env.service.catalog.read_one(
-            "SELECT place_id FROM geo_dataset_place_refs WHERE external_id='city-suzhou'"
-        )["place_id"])
-        revision, _mode = await current_assignment(client, asset_id)
-        later = await client.put(
-            f"/api/v1/assets/{asset_id}/place-assignment",
-            json={
-                "action": "assign",
-                "target_place_id": other_id,
-                "request_id": "p2-03c-later-edit",
-                "expected_revision": revision,
-            },
-            headers=api_env.post_headers(api_env.csrf_token),
-        )
-        assert later.status_code == 200, later.text
-        later_operation = later.json()
-        refused = await undo_operation(
-            client, api_env, second_operation, request_id="p2-03c-undo-2"
-        )
-        wrong_revision = await client.post(
-            f"/api/v1/place-operations/{later_operation['operation_id']}/undo",
-            json={"request_id": "p2-03c-undo-3", "expected_operation_revision": 999},
-            headers=api_env.post_headers(api_env.csrf_token),
-        )
-        good_undo = await undo_operation(
-            client, api_env, later_operation, request_id="p2-03c-undo-4"
-        )
-        conflict = await client.post(
-            f"/api/v1/place-operations/{later_operation['operation_id']}/undo",
-            json={
-                "request_id": "p2-03c-undo-4",
-                "expected_operation_revision": int(later_operation["operation_revision"]) + 1,
-            },
-            headers=api_env.post_headers(api_env.csrf_token),
-        )
-        return {
-            "first_operation": first_operation,
-            "undone": undone,
-            "after_undo": after_undo,
-            "suggested_again": suggested_again,
-            "second_operation": second_operation,
-            "later": later,
-            "refused": refused,
-            "wrong_revision": wrong_revision,
-            "good_undo": good_undo,
-            "conflict": conflict,
-        }
-
-    result = api_env.scenario(scenario)
-
-    first_operation = result["first_operation"]
-    assert first_operation["operation_type"] == "ASSIGN"
-    undone = result["undone"]
-    assert undone.status_code == 200, undone.text
-    assert undone.json()["operation_type"] == "UNDO"
-    assert undone.json()["undo_of_operation_id"] == first_operation["operation_id"]
-    assert undone.json()["changed"] is True
-
-    # The compensation restores the pre-assignment semantics and the visible suggestion.
-    after_undo = result["after_undo"].json()
-    assert after_undo["place"] is None
-    assert after_undo["assignment"] is None or after_undo["assignment"]["mode"] == "AUTO_ALLOWED"
-    assert after_undo["assignment"] is None or after_undo["assignment"]["manual_lock"] is False
-    again = result["suggested_again"]
-    assert again.status_code == 200, again.text
-    assert [row["asset_id"] for row in again.json()["assets"]] != []
-
-    second_operation = result["second_operation"]
-    assert result["later"].status_code == 200, result["later"].text
-    assert second_operation["operation_id"] != first_operation["operation_id"]
-
-    refused = result["refused"]
-    assert refused.status_code == 409, refused.text
-    assert refused.json()["code"] == "PLACE_OPERATION_NOT_UNDOABLE"
-    assert refused.json()["details"]["operation_id"] == second_operation["operation_id"]
-
-    wrong_revision = result["wrong_revision"]
-    assert wrong_revision.status_code == 409, wrong_revision.text
-    assert wrong_revision.json()["code"] == "PLACE_OPERATION_NOT_UNDOABLE"
-
-    good_undo = result["good_undo"]
-    assert good_undo.status_code == 200, good_undo.text
-    assert good_undo.json()["operation_type"] == "UNDO"
-
-    conflict = result["conflict"]
-    assert conflict.status_code == 409, conflict.text
-    assert conflict.json()["code"] == "PLACE_IDEMPOTENCY_CONFLICT"
 
 
 def test_a_missing_package_reports_itself_and_manual_curation_keeps_working(api_env) -> None:
@@ -906,7 +776,7 @@ def test_page_responses_carry_no_coordinates_and_writes_need_csrf(api_env) -> No
 
     result = api_env.scenario(scenario)
 
-    for key in ("directory", "datasets", "place_state", "operations"):
+    for key in ("directory", "datasets", "place_state"):
         response = result[key]
         assert response.status_code == 200, response.text
         assert_no_coordinates(response.json())
@@ -926,4 +796,5 @@ def test_page_responses_carry_no_coordinates_and_writes_need_csrf(api_env) -> No
 
     # Both refusals wrote nothing at all.
     assert result["after"] == result["before"]
-    assert result["operations_after"].json()["operations"] == []
+    assert result["operations"].status_code == 404
+    assert result["operations_after"].status_code == 404

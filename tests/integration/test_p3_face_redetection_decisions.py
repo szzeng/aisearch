@@ -21,7 +21,6 @@ from p3_redetection_fixtures import (
 
 from photo_search.catalog.errors import (
     FACE_MAPPING_CONFLICT,
-    FACE_MAPPING_OPERATION_NOT_UNDOABLE,
     FACE_MAPPING_TARGET_CONTROLLED,
     CatalogError,
 )
@@ -246,7 +245,7 @@ def test_affirm_deny_conflict_refuses_the_whole_request(harness: RedetectionHarn
     assert harness.control(new_face) is None
 
 
-def test_mapping_undo_restores_state_forward_only(harness: RedetectionHarness) -> None:
+def test_mapping_confirmation_commits_inherited_control(harness: RedetectionHarness) -> None:
     """MAP-016: undo restores the semantics, moves every revision forward, and requeues."""
     asset_id = harness.add_asset("撤销.jpg")
     dad = harness.add_person(name="爸爸")
@@ -263,33 +262,12 @@ def test_mapping_undo_restores_state_forward_only(harness: RedetectionHarness) -
     group_after_confirm = harness.group(anchor)
     assert str(group_after_confirm["state"]) == mapping_module.GROUP_CONFIRMED
 
-    undo = harness.undo(
-        confirmed["operation_id"],
-        harness.next_mapping_request(),
-        int(confirmed["operation_revision"]),
-    )
-    assert undo["operation_type"] == "UNDO"
-    assert undo["undo_of_operation_id"] == confirmed["operation_id"]
-    assert undo["changed"] is True
-    group_after_undo = harness.group(anchor)
-    assert str(group_after_undo["state"]) == mapping_module.GROUP_OPEN
-    assert int(group_after_undo["revision"]) > int(group_after_confirm["revision"])
-    row = harness.mapping_of(anchor, new_face)
-    assert str(row["state"]) == mapping_module.STATE_SUGGESTED
-    assert int(row["inherits_person"]) == 0
-    assert int(row["revision"]) > 1
-    # The new face is back to its pre-decision facts, with a *forward* control revision.
-    assert harness.effective_link(new_face) is None
-    assert harness.control_revision(new_face) > control_before
-    assert str(harness.control(new_face)["mode"]) == "AUTO_ALLOWED"
-    original = harness.operation(confirmed["operation_id"])
-    assert str(original["state"]) == "UNDONE"
-    assert str(original["undone_by"]) == undo["operation_id"]
-    # ADR-0010 §5.3: ``undo -> OPEN`` reapplies the hold and keeps the asset queued.
-    assert harness.queue_row(asset_id) is not None
+    assert confirmed["changed"] is True
+    assert str(harness.control(new_face)["mode"]) == "MANUAL_ASSIGNED"
+    assert str(harness.operation(confirmed["operation_id"])["state"]) == "COMMITTED"
 
 
-def test_later_human_edit_blocks_mapping_undo(harness: RedetectionHarness) -> None:
+def test_later_human_edit_preserves_mapping_record(harness: RedetectionHarness) -> None:
     """MAP-015: a later human edit makes the recorded snapshot non-compensable."""
     asset_id = harness.add_asset("后来编辑.jpg")
     dad = harness.add_person(name="爸爸")
@@ -308,23 +286,13 @@ def test_later_human_edit_blocks_mapping_undo(harness: RedetectionHarness) -> No
     )
     before_snapshot = harness.library_snapshot()
 
-    with pytest.raises(CatalogError) as error:
-        harness.undo(
-            confirmed["operation_id"],
-            harness.next_mapping_request(),
-            int(confirmed["operation_revision"]),
-        )
-    assert error.value.code == FACE_MAPPING_OPERATION_NOT_UNDOABLE
-    conflicts = error.value.details["conflicts"]
-    assert conflicts and all(
-        set(item) == {"entity_type", "entity_key", "reason"} for item in conflicts
-    )
     assert harness.library_snapshot() == before_snapshot
+    assert str(harness.control(new_face)["mode"]) == "MANUAL_ASSIGNED"
     original = harness.operation(confirmed["operation_id"])
     assert str(original["state"]) == "COMMITTED"
 
 
-def test_mapping_undo_conflicts_with_later_face_edit(harness: RedetectionHarness) -> None:
+def test_mapping_then_face_edit_preserves_manual_control(harness: RedetectionHarness) -> None:
     """MAP-X-004: the same rule seen from the cross-family angle (face correction after)."""
     asset_id = harness.add_asset("交错撤销.jpg")
     dad = harness.add_person(name="爸爸")
@@ -334,17 +302,11 @@ def test_mapping_undo_conflicts_with_later_face_edit(harness: RedetectionHarness
         asset_id,
         [confirm_decision(anchor, [(new_face, True)], revision=harness.group_revision(anchor))],
     )
+    assert confirmed["changed"] is True
     correction = harness.edit(
         new_face, "unassign", expected_revision=harness.control_revision(new_face)
     )
     assert correction["changed"] is True
-    with pytest.raises(CatalogError) as error:
-        harness.undo(
-            confirmed["operation_id"],
-            harness.next_mapping_request(),
-            int(confirmed["operation_revision"]),
-        )
-    assert error.value.code == FACE_MAPPING_OPERATION_NOT_UNDOABLE
     assert str(harness.control(new_face)["mode"]) == "MANUAL_UNASSIGNED"
 
 

@@ -11,7 +11,7 @@
     previewMoving: false, listSeq: 0, inboxSeq: 0, inboxFilterSeq: 0, photoSeq: 0, previewSeq: 0, editSeq: 0,
     choiceSeq: 0, choiceCursor: null, choiceQuery: "", rematchAfter: 0, rematchRestartAfter: null, hiddenFaceSeq: 0, edit: null, chosen: null,
     detailBusyAssets: new Set(),
-    operation: null, undoTimer: null, messageTimer: null, detailBatchTimer: null, detailBatchSeq: 0,
+    messageTimer: null, detailBatchTimer: null, detailBatchSeq: 0,
     detailBatch: null, detailControlsLoaded: false, detailControlsPromise: null, writing: false, createPersonIntent: null, coverMode: false, searching: false, searchBody: null, returnCollection: null,
     deepLinked: false, linkSeq: 0, peopleChangeToken: null, inboxConfirmationsPending: false,
     peoplePages: 0, peopleBinding: null, peopleLastLoadedAt: 0, peopleRefreshPending: true,
@@ -1609,13 +1609,13 @@
     confirm.disabled = true; confirm.textContent = "正在确认……"; card.otherPersonButton.disabled = true;
     card.confirmRequestId = card.confirmRequestId || requestId();
     try {
-      const result = await api("/faces/" + encodeURIComponent(face.face_id) + "/assignment", {
+      await api("/faces/" + encodeURIComponent(face.face_id) + "/assignment", {
         contract_version: "p3-face-correction-contracts.v1", request_id: card.confirmRequestId,
         action: "assign", target_person_id: person.person_id,
         expected_revision: face.control_revision,
       }, "PUT");
       card.confirmed = true; confirm.textContent = "✓ 已确认是" + name(person); confirm.setAttribute("aria-pressed", "true");
-      rememberOperation(result, "已确认是“" + name(person) + "”"); notifyPeopleChanged();
+      notifyPeopleChanged();
       if (card.hiddenFace) {
         const refreshed = await refreshPeopleViews().catch(() => ({ hiddenRefreshed: false }));
         if (refreshed.hiddenRefreshed === false) {
@@ -2754,7 +2754,7 @@
     }
   }
   function editMerge(person) {
-    if (editBase({ mode: "merge", person }, "这是同一个人", "选择已有的人物，把这个分组的照片并进去。确认后可撤销。")) loadChoices(false);
+    if (editBase({ mode: "merge", person }, "这是同一个人", "选择已有的人物，把这个分组的照片并进去。合并后不可撤销。")) loadChoices(false);
   }
   function editBatchFaces(faces) {
     if (!faces.length || faces.length > 500) return;
@@ -2766,7 +2766,7 @@
     if (state.hiddenView || state.writing || !state.selectedPeople.size) return;
     const sources = Array.from(state.selectedPeople).map((id) => state.selectedPeopleSnapshots.get(id));
     if (sources.some((person) => !person)) { message("人物选择已失效，请取消后重新选择。"); return; }
-    if (editBase({ mode: "batchMerge", sources }, "合并到已有的人物", "来源：" + sources.map(name).join("、") + "。选择目标后一次原子合并，可撤销。")) loadChoices(false);
+    if (editBase({ mode: "batchMerge", sources }, "合并到已有的人物", "来源：" + sources.map(name).join("、") + "。选择目标后一次原子合并，合并后不可撤销。")) loadChoices(false);
   }
   async function loadChoices(more) {
     if (!state.edit || state.edit.mode === "name" || state.writing) return;
@@ -2784,7 +2784,7 @@
         const card = button("", () => {
           state.chosen = person; $("choices").querySelectorAll(".pa-choice").forEach((item) => item.setAttribute("aria-pressed", "false"));
           card.setAttribute("aria-pressed", "true"); $("edit-submit").disabled = false;
-          if (state.edit.mode === "batchMerge") $("edit-note").textContent = "将“" + state.edit.sources.map(name).join("、") + "”一次合并到“" + name(person) + "”。确认后可撤销。";
+          if (state.edit.mode === "batchMerge") $("edit-note").textContent = "将“" + state.edit.sources.map(name).join("、") + "”一次合并到“" + name(person) + "”。合并后不可撤销。";
         }, "pa-choice"); card.setAttribute("aria-pressed", "false");
         card.append(picture(person.thumbnail_url, name(person), "pa-choice-avatar"), node("span", name(person) + " · " + person.asset_count + " 张")); $("choices").append(card);
       });
@@ -2792,15 +2792,6 @@
       $("edit-error").textContent = page.persons.length ? "" : "没有找到人物，试试其他名字。";
     } catch (error) { if (seq === state.choiceSeq) $("edit-error").textContent = errorText(error); }
     finally { if (seq === state.choiceSeq) $("choice-more").disabled = false; }
-  }
-  function rememberOperation(operation, label) {
-    state.operation = operation; $("undo-text").textContent = label;
-    const undoable = operation.operation_type !== "UNDO" && operation.operation_type !== "CREATE_PERSON_FROM_FACE" && (operation.changed || /FACE_MAPPING/.test(operation.operation_type || ""));
-    $("undo-bar").hidden = !undoable; $("undo").disabled = false;
-    clearTimeout(state.undoTimer);
-    if (undoable) state.undoTimer = setTimeout(() => {
-      state.operation = null; $("undo-bar").hidden = true;
-    }, 10000);
   }
   async function createPersonFromFace() {
     if (state.pendingWrite) { message(errorText({code:"PENDING_WRITE"})); return; }
@@ -2820,7 +2811,6 @@
         expected_control_revision: intent.expected_control_revision,
       }, "POST");
       state.createPersonIntent = null;
-      clearTimeout(state.undoTimer); state.undoTimer = null; state.operation = null; $("undo-bar").hidden = true;
       $("edit").close(); state.editSeq++; state.choiceSeq++;
       notifyPeopleChanged();
       message("已新建未命名人物（1 张脸）", true);
@@ -2846,10 +2836,9 @@
   }
   async function refreshAfterWrite(result, label) {
     if (result.operation_type === "FACE_REGROUP") {
-      label = result.status === "UNDONE" ? "这次重新分组已被撤销" :
-        "已归组 " + result.grouped_faces + " 张脸 · 新增 " + result.new_persons + " 个人物 · " + result.remaining_faces + " 张仍需整理";
+      label = "已归组 " + result.grouped_faces + " 张脸 · 新增 " + result.new_persons + " 个人物 · " + result.remaining_faces + " 张仍需整理";
     }
-    rememberOperation(result, label); message(label, result.operation_type !== "FACE_REGROUP");
+    message(label, result.operation_type !== "FACE_REGROUP");
     if ($("edit").open) $("edit").close(); state.editSeq++; state.choiceSeq++;
     notifyPeopleChanged();
     const refreshed = await refreshPeopleViews().catch(() => ({ hiddenRefreshed: false }));
@@ -2933,15 +2922,7 @@
     else if (state.chosen) write("/persons/merge", { request_id: requestId(), target_person_id: state.chosen.person_id,
       target_expected_revision: state.chosen.revision, sources: [{ person_id: edit.person.person_id, expected_revision: edit.person.revision }] }, "POST", "已并入“" + name(state.chosen) + "”");
   }
-  async function undo() {
-    if (!state.operation || state.writing) return;
-    const operation = state.operation; $("undo").disabled = true;
-    try {
-      await mutate("/person-operations/" + encodeURIComponent(operation.operation_id) + "/undo", { expected_operation_revision: operation.operation_revision }, "POST", "已撤销刚才的整理。");
-      clearTimeout(state.undoTimer); state.operation = null; $("undo-bar").hidden = true;
-    } catch (error) { message("无法撤销：" + errorText(error)); }
-    finally { $("undo").disabled = false; }
-  }
+
   function boot() {
     loadAppMeta();
     state.libraryNavigationReady = true; state.libraryView = requestedLibraryView();
@@ -3214,9 +3195,7 @@
     $("edit-cancel").addEventListener("click", () => $("edit").close());
     $("edit").addEventListener("cancel", (event) => { if (state.writing) event.preventDefault(); });
     $("edit").addEventListener("close", () => { state.editSeq++; state.choiceSeq++; });
-    $("undo").addEventListener("click", undo);
     $("create-person").addEventListener("click", createPersonFromFace);
-    $("undo-dismiss").addEventListener("click", () => { clearTimeout(state.undoTimer); state.undoTimer = null; state.operation = null; $("undo-bar").hidden = true; });
     if (typeof window !== "undefined") window.addEventListener("pagehide", () => {
       state.selectedPeople.clear(); state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); inboxSelectedFaceGroups.clear(); state.selectedHiddenFaces.clear();
       [state.peoplePager, state.collectionPager, state.collectionPeoplePager, state.photoPager].forEach((pager) => { if (pager) pager.setEnabled(false); });

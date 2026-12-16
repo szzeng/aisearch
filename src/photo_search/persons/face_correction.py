@@ -32,7 +32,6 @@ from photo_search.catalog.errors import (
     FACE_BATCH_TOO_LARGE,
     FACE_IDEMPOTENCY_CONFLICT,
     FACE_NOT_FOUND,
-    FACE_OPERATION_NOT_UNDOABLE,
     FACE_STATE_CONFLICT,
     MAX_FACE_BATCH_SIZE,
 )
@@ -1196,122 +1195,6 @@ def restore_control_bundle(
     return True
 
 
-def undo_face_operation(
-    connection: sqlite3.Connection,
-    *,
-    original: Any,
-    request_id: str,
-    digest: str,
-    expected_operation_revision: int,
-    now_ms: int,
-    refresh: revision_module.ProjectionRefresh | None = None,
-) -> dict[str, Any]:
-    """Compensate one committed face operation, or refuse the whole request with zero writes."""
-    original_id = str(original["operation_id"])
-    if (
-        str(original["type"]) not in (contracts.FACE_OPERATION_TYPES + contracts.REGROUP_OPERATION_TYPES)
-        or str(original["state"]) != "COMMITTED"
-        or original["undone_by"] is not None
-        or int(original["operation_revision"]) != int(expected_operation_revision)
-    ):
-        raise fail(
-            FACE_OPERATION_NOT_UNDOABLE,
-            "this operation is already reversed, is an undo itself, or its revision changed",
-            operation_id=original_id,
-            expected_revision=int(expected_operation_revision),
-            current_revision=int(original["operation_revision"]),
-            status=str(original["state"]),
-        )
-    if str(original["type"]) == "FACE_REGROUP":
-        from photo_search.persons.regroup import require_no_hold
-
-        require_no_hold(connection, [str(row["entity_key"]) for row in stored_items(connection, original_id)])
-    pending: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
-    conflicts: list[dict[str, Any]] = []
-    for row in stored_items(connection, original_id):
-        if str(row["entity_type"]) != contracts.ENTITY_TYPE_FACE_CONTROL:
-            raise fail(
-                FACE_OPERATION_NOT_UNDOABLE,
-                "this operation mixes person and face items",
-                operation_id=original_id,
-            )
-        face_id = str(row["entity_key"])
-        recorded_after = load_control_bundle(row["after_value_json"])
-        recorded_before = load_control_bundle(row["before_value_json"])
-        if connection.execute(
-            "SELECT 1 FROM faces WHERE face_id = ?", (face_id,)
-        ).fetchone() is None:
-            conflicts.append(
-                {
-                    "entity_type": contracts.ENTITY_TYPE_FACE_CONTROL,
-                    "face_id": face_id,
-                    "reason": "face_missing",
-                }
-            )
-            continue
-        live = read_control_bundle(connection, face_id)
-        differences = control_bundle_differences(live, recorded_after)
-        if differences:
-            conflicts.append(
-                {
-                    "entity_type": contracts.ENTITY_TYPE_FACE_CONTROL,
-                    "face_id": face_id,
-                    "reason": ",".join(differences),
-                }
-            )
-            continue
-        pending.append((face_id, live, recorded_before))
-    if conflicts:
-        raise fail(
-            FACE_OPERATION_NOT_UNDOABLE,
-            "a target of this operation was edited afterwards",
-            operation_id=original_id,
-            conflicts=conflicts,
-        )
-    new_operation_id = operation_id_for(request_id)
-    new_operation_revision = _open_operation(
-        connection,
-        operation_id=new_operation_id,
-        request_id=request_id,
-        digest=digest,
-        operation_type="UNDO",
-        target_person_id=(
-            None if original["target_person_id"] is None else int(original["target_person_id"])
-        ),
-        undo_of_operation_id=original_id,
-        now_ms=int(now_ms),
-    )
-    results: list[dict[str, Any]] = []
-    for face_id, live, recorded_before in pending:
-        restore_control_bundle(
-            connection,
-            face_id=face_id,
-            live=live,
-            wanted=recorded_before,
-            operation_id=new_operation_id,
-            now_ms=int(now_ms),
-        )
-        results.append(
-            {
-                "face_id": face_id,
-                "before": live,
-                "after": read_control_bundle(connection, face_id),
-            }
-        )
-    connection.execute(
-        "UPDATE person_operations SET state = 'UNDONE', undone_by = ? WHERE operation_id = ?",
-        (str(new_operation_id), str(original_id)),
-    )
-    return _close_face_operation(
-        connection,
-        operation_id=new_operation_id,
-        operation_type="UNDO",
-        operation_revision=new_operation_revision,
-        undo_of_operation_id=original_id,
-        results=results,
-        now_ms=int(now_ms),
-        refresh=refresh,
-    )
 
 
 __all__ = [
@@ -1348,5 +1231,4 @@ __all__ = [
     "require_face",
     "restore_control_bundle",
     "stored_items",
-    "undo_face_operation",
 ]

@@ -415,11 +415,11 @@ def test_the_persons_page_carries_the_redetection_review_view() -> None:
     """The on-demand dialog preserves explicit mapping decisions and privacy."""
     shell, script, style = _persons_documents()
     for element_id in ("pt-review", "pt-review-entry", "pt-review-list", "pt-review-status",
-                       "pt-review-retry", "pt-review-more", "pt-history"):
+                       "pt-review-retry", "pt-review-more"):
         assert 'id="' + element_id + '"' in shell
     assert 'id="pt-review-entry" type="button" hidden' in shell
     for endpoint in ("/face-mappings?state=", "/face-mappings/",
-                     "/face-mappings/decisions", "/person-operations/"):
+                     "/face-mappings/decisions"):
         assert endpoint in script
     assert "open_face_mappings" in script and "if (!ui.isOrganizing()) return;" in script
     assert 'const selected = new Map();' in script
@@ -463,12 +463,12 @@ def test_the_places_page_keeps_the_frozen_place_vocabulary() -> None:
     assert "CONFIRMED_SUGGESTION" in script
     assert 'origin: "CONFIRMED_SUGGESTION",' in script
     assert "restore_auto" in script
-    assert "PLACE_OPERATION_NOT_UNDOABLE" in script
+    assert "PLACE_OPERATION_NOT_UNDOABLE" not in script
     assert "PLACE_IDEMPOTENCY_CONFLICT" in script
     assert "PLACE_ASSIGNMENT_CONFLICT" in script
     assert "PLACE_BATCH_TOO_LARGE" in script
     assert "expected_revision: revision," in script
-    assert "expected_operation_revision" in script
+    assert "expected_operation_revision" not in script
     assert "MAX_BATCH = 500" in script
     # A candidate is never shown as a conclusion.
     assert "SUGGESTION_ONLY" in script
@@ -759,7 +759,7 @@ def test_the_persons_page_route_never_shadows_the_person_api() -> None:
     assert "/api/v1/persons" in api_paths
     assert "/api/v1/faces" in api_paths
     assert "/api/v1/faces/{face_id}/thumbnail" in api_paths
-    assert "/api/v1/person-operations" in api_paths
+    assert "/api/v1/person-operations" not in api_paths
     assert "/persons" not in api_paths
 
 
@@ -840,7 +840,7 @@ def test_the_persons_page_reaches_data_only_through_the_protected_api() -> None:
     assert 'await ui.api(' in script and 'await ui.mutate(' in script
     assert "sqlite" not in script.lower() and "catalog.db" not in script
     for path in ("/persons", "/faces", "/face-assignments/batch",
-                 "/person-operations", "/capabilities"):
+                 "/capabilities"):
         assert '"' + path in script, path
     assert 'picture(person.thumbnail_url' in script
     assert 'picture(face.thumbnail_url' in script
@@ -848,7 +848,7 @@ def test_the_persons_page_reaches_data_only_through_the_protected_api() -> None:
     for fragment in ("/geo", "latitude", "normalized_wgs84", "root_path",
                      "bbox", "landmark", "similarity", "confidence", "name_key"):
         assert fragment not in script, fragment
-    assert "page.estimated_net_savings_bytes" in script
+    assert "page.estimated_net_savings_bytes" not in script
     assert "body.snapshot =" not in script and "snapshot_json" not in script
 
 
@@ -861,13 +861,13 @@ def test_the_persons_page_keeps_the_frozen_person_vocabulary() -> None:
     for token in ("p3-person-split-contracts.v1", "p3-face-correction-contracts.v1",
                   "restore_auto", '"assign"', '"unassign"', "expected_revision",
                   "source_expected_revision", "expected_control_revision",
-                  "expected_assignment_revision", "expected_operation_revision", "request_id"):
+                  "expected_assignment_revision", "request_id"):
         assert token in script, token
     assert "faces.length > 500" in script
     assert "state.selected.size < 500" in script
-    assert "MANUAL_UNASSIGNED" in script and "同名合并" in script
+    assert "MANUAL_UNASSIGNED" in script and "NAME_IN_USE" in script
     assert "选择精确到这张脸，合照中其他人保持原来的归属" in shell
-    assert "撤销由服务器检查后续修改" in shell
+    assert "撤销由服务器检查后续修改" not in shell
     assert "搜索模型尚未就绪" in script
     assert "人脸" in shell and "thumbnail_url" in script
 

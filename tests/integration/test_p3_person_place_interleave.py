@@ -82,7 +82,7 @@ def test_authorities_do_not_overwrite_each_other(harness: RedetectionHarness) ->
     assert str(harness.control(face)["mode"]) == "MANUAL_ASSIGNED"
 
 
-def test_undo_across_families_is_independent(harness: RedetectionHarness) -> None:
+def test_person_and_place_writes_preserve_each_others_facts(harness: RedetectionHarness) -> None:
     """X-003: a person undo and a place undo do not touch each other's facts."""
     places = _place_service(harness)
     place = {"place_id": install_source_places(harness.catalog)["west_lake"]}
@@ -100,22 +100,12 @@ def test_undo_across_families_is_independent(harness: RedetectionHarness) -> Non
         request_id="interleave-place-undo",
         expected_revision=0,
     )
-    person_undo = harness.undo(
-        rename["operation_id"], "interleave-undo-person", rename["operation_revision"]
-    )
-    place_undo = places.undo(
-        operation_id=str(placed["operation_id"]),
-        request_id="interleave-undo-place",
-        expected_operation_revision=int(placed["operation_revision"]),
-    )
-    assert person_undo["changed"] is True
-    assert place_undo["changed"] is True
-    # The person went back to unnamed and the asset back to unassigned; neither family's
-    # compensation touched the other's rows.
-    assert harness.person(person)["name"] is None
-    restored_place = places.asset_place(asset_id)["assignment"]
-    assert restored_place is None or int(restored_place["place_id"] or 0) == 0
-    assert not bool(restored_place and restored_place["manual_lock"])
+    assert rename["changed"] is True
+    assert placed["changed"] is True
+    assert harness.person(person)["name"] == "妈妈"
+    assignment = places.asset_place(asset_id)["assignment"]
+    assert int(assignment["place_id"]) == int(place["place_id"])
+    assert assignment["manual_lock"]
     assert int(harness.effective_link(face)["revision"]) >= 2
 
 

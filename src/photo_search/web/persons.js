@@ -5,12 +5,7 @@
   const $ = (id) => document.getElementById("pt-" + id);
   const state = { installed: false, faceSeq: 0, faceBusy: false, person: null, faceCursor: null,
     selected: new Map(), faceAnchor: null, reviewSeq: 0, reviewBusy: false, assetId: null, reviewCursor: null,
-    historySeq: 0, historyBusy: false, historyCursor: null, summarySeq: 0,
-    retention: null, retentionAfter: null, retentionBusy: false, retentionSeq: 0 };
-  const names = { RENAME: "改名字", MERGE_BY_NAME: "同名合并", MERGE: "合并人物", BATCH_MERGE: "批量合并人物",
-    FACE_ASSIGN: "更正人脸归属", FACE_UNASSIGN: "移出人物", FACE_RESTORE_AUTO: "恢复自动判断", FACE_REGROUP: "移出并重新智能分组",
-    BATCH_FACE_EDIT: "批量更正人脸", SPLIT: "拆出新人物", FACE_MAPPING_CONFIRM: "确认识别更新",
-    FACE_MAPPING_REJECT: "拒绝识别更新", CREATE_PERSON_FROM_FACE: "从一张脸新建人物", UNDO: "撤销操作" };
+    summarySeq: 0 };
   function status(id, text) { $(id).textContent = text; }
   function errorText(error) {
     const reasons = { source_would_be_empty: "原人物必须保留至少一张有效人脸",
@@ -110,8 +105,8 @@
     if (ui.isWriting() || !state.selected.size) return;
     const faces = Array.from(state.selected.values());
     if (action === "assign") { ui.editBatchFaces(faces); return; }
-    if (!window.confirm(action === "split" ? "将所选 " + faces.length + " 张脸拆成一个新的未命名人物？原人物须保留有效成员，可撤销。" :
-      action === "regroup" ? "移出所选脸并用已有向量重新智能分组？保留对此人物的排除；低质量、歧义或没有可靠匹配的脸仍需整理。每次操作独立保存，可撤销。" :
+    if (!window.confirm(action === "split" ? "将所选 " + faces.length + " 张脸拆成一个新的未命名人物？原人物须保留有效成员，不可撤销。" :
+      action === "regroup" ? "移出所选脸并用已有向量重新智能分组？保留对此人物的排除；低质量、歧义或没有可靠匹配的脸仍需整理。每次操作独立保存，不可撤销。" :
       action === "unassign" ? "仅移出所选脸并留待整理？不会自动归组。" : "恢复所选脸的自动判断？人工排除保留，不会立即重新检测。")) return;
     let path, body;
     if (action === "split" || action === "regroup") {
@@ -231,69 +226,14 @@
           decision: targets.length ? "confirm" : "reject", targets }] }, "POST", targets.length ? "已确认识别更新" : "已拒绝映射，未指定人物");
     } catch (error) { status("review-status", errorText(error)); }
   }
-  function openHistory() { if (ui.isWriting()) return; show($("history")); loadHistory(false); }
-  async function loadHistory(more) {
-    if (more && state.historyBusy) return;
-    const seq = ++state.historySeq;
-    if (!more) { state.historyCursor = null; $("history-list").replaceChildren(); }
-    state.historyBusy = true; $("history-more").disabled = true; status("history-status", "正在读取操作历史……");
-    try {
-      const page = await ui.api("/person-operations?limit=30" + (more && state.historyCursor ? "&cursor=" + encodeURIComponent(state.historyCursor) : ""));
-      if (seq !== state.historySeq || !$("history").open) return;
-      page.operations.forEach((operation) => {
-        const row = ui.node("article", undefined, "pt-operation");
-        const nonUndoable = operation.operation_type === "CREATE_PERSON_FROM_FACE" || operation.operation_type === "UNDO";
-        const text = operation.status === "UNDONE" ? "已撤销" : operation.expired ? "已过期 / 快照已清理，不可撤销" : nonUndoable ? "已完成，不支持撤销" : "已完成，撤销时检查后续冲突";
-        row.append(ui.node("strong", names[operation.operation_type] || "人物整理"), ui.node("p", new Date(operation.committed_at).toLocaleString() + " · " + text),
-          ui.node("p", "影响 " + (operation.face_ids || []).length + " 张脸、" + (operation.person_ids || []).length + " 个人物 · " + operation.item_count + " 项记录"));
-        if (!nonUndoable && !operation.expired && operation.status === "COMMITTED") row.append(ui.button("撤销此操作", async () => {
-          if (ui.isWriting()) return;
-          try { await ui.mutate("/person-operations/" + operation.operation_id + "/undo", { expected_operation_revision: operation.operation_revision }, "POST", "已撤销操作"); }
-          catch (error) { const reason = "撤销未完成：" + errorText(error); row.append(ui.node("p", reason, "error")); status("history-status", reason); }
-        }));
-        $("history-list").append(row);
-      });
-      state.historyCursor = page.next_cursor; $("history-more").hidden = !page.has_more;
-      status("history-status", page.operations.length ? "历史来自服务器，不能撤销的记录仍然保留。" : "还没有操作记录。");
-    } catch (error) { if (seq === state.historySeq) status("history-status", errorText(error)); }
-    finally { if (seq === state.historySeq) { state.historyBusy = false; $("history-more").disabled = false; } }
-  }
-  async function retentionPreview(preserve) {
-    if (state.retentionBusy) return;
-    if (!preserve) state.retentionAfter = null;
-    const seq = ++state.retentionSeq;
-    state.retention = null; $("retention-confirm").disabled = true;
-    try {
-      const page = await ui.api("/person-operations/retention-preview");
-      if (seq !== state.retentionSeq || !$("history").open) return;
-      state.retention = page;
-      status("retention-status", "候选 " + page.candidate_operation_count + " 条，可清理 " + page.safe_operation_count + " 条，受保护跳过 " + page.skipped_operation_count + " 条；预计净节省 " + page.estimated_net_savings_bytes + " 字节。");
-      $("retention-confirm").disabled = !(page.safe_operation_count > 0);
-    } catch (error) { if (seq === state.retentionSeq) status("retention-status", errorText(error)); }
-  }
-  async function retentionCleanup() {
-    if (state.retentionBusy || ui.isWriting() || !state.retention || !state.retention.safe_operation_count) return;
-    if (!window.confirm("确认清理一批过期撤销快照？清理后这些操作不能再撤销。")) return;
-    state.retentionBusy = true; $("retention-confirm").disabled = true;
-    try {
-      const result = await ui.api("/person-operations/retention-cleanup", { after_operation_revision: state.retentionAfter });
-      if (!result.failed_operations) state.retentionAfter = result.next_after_operation_revision || null;
-      state.retention = null;
-      status("retention-status", "本批清理 " + result.cleaned_operations + " 条，跳过 " + result.skipped_operations + " 条，失败 " + result.failed_operations + " 条。" + (result.has_more ? "预览后可继续确认下一批。" : "当前批次完成。"));
-      loadHistory(false);
-    } catch (error) { state.retention = null; status("retention-status", "清理结果未确认，请重新预览：" + errorText(error)); }
-    finally { state.retentionBusy = false; }
-  }
   function refreshVisible() {
-    state.retention = null; $("retention-confirm").disabled = true;
     if (state.person && !$("faces").hidden) loadFaces(false);
     if ($("review").open) loadReviews(false);
-    if ($("history").open) loadHistory(false);
     if (ui.isOrganizing()) summary();
   }
   function route() {
     const hash = window.location.hash;
-    if (hash === "#panel-operations") openHistory();
+    if (hash === "#panel-operations") ui.peopleView();
     else if (hash === "#panel-mappings") { const id = Number(new URLSearchParams(window.location.search).get("asset_id")); openReview(id > 0 ? id : null); }
     else if (hash === "#panel-faces") { if (ui.currentPerson()) openFaces(ui.currentPerson()); else ui.organizeView(); }
     else if (hash === "#panel-persons" || hash === "#panel-name" || hash === "#panel-merge") ui.peopleView();
@@ -306,20 +246,17 @@
     $("face-clear-all").addEventListener("click", cancelSelection);
     ["assign", "unassign", "regroup", "split", "restore"].forEach((action) => $("face-" + action).addEventListener("click", () => faceAction(action === "restore" ? "restore_auto" : action)));
     $("review-entry").addEventListener("click", () => openReview(null)); $("review-summary-retry").addEventListener("click", summary);
-    $("history-entry").addEventListener("click", openHistory);
     $("review-retry").addEventListener("click", () => loadReviews(false)); $("review-more").addEventListener("click", () => loadReviews(true));
-    $("history-retry").addEventListener("click", () => loadHistory(false)); $("history-more").addEventListener("click", () => loadHistory(true));
-    $("retention-preview").addEventListener("click", () => retentionPreview(true)); $("retention-confirm").addEventListener("click", retentionCleanup);
-    ["review", "history"].forEach((kind) => {
-      const dialog = $(kind); $(kind + "-close").addEventListener("click", () => { if (!ui.isWriting() && !state.retentionBusy) dialog.close(); });
-      dialog.addEventListener("cancel", (event) => { if (ui.isWriting() || state.retentionBusy) event.preventDefault(); });
-      dialog.addEventListener("close", () => { state[kind + "Seq"]++; if (kind === "history") { state.retentionSeq++; state.retention = null; } });
+    ["review"].forEach((kind) => {
+      const dialog = $(kind); $(kind + "-close").addEventListener("click", () => { if (!ui.isWriting()) dialog.close(); });
+      dialog.addEventListener("cancel", (event) => { if (ui.isWriting()) event.preventDefault(); });
+      dialog.addEventListener("close", () => { state[kind + "Seq"]++; });
     });
     window.addEventListener("beforeunload", (event) => {
       if (ui.isWriting()) { event.preventDefault(); event.returnValue = ""; }
     });
     window.addEventListener("hashchange", route); updateSelection(); route();
   }
-  window.AIPersonTools = { install, openFaces, hideFaces, openReview, openHistory, summary, refreshVisible, route,
+  window.AIPersonTools = { install, openFaces, hideFaces, openReview, summary, refreshVisible, route,
     writeStateChanged: updateSelection };
 })();

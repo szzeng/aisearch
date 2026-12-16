@@ -341,99 +341,6 @@ def test_a_face_with_an_active_exclusion_leaves_the_member_list(api_env) -> None
     assert result["detail"].json()["face_count"] == 0
 
 
-def test_the_operation_log_is_newest_first_and_carries_no_payload(api_env) -> None:
-    seeded = seed_people(api_env)
-
-    async def scenario(client: AsyncClient) -> dict:
-        csrf = await api_env.authenticate(client)
-        headers = api_env.post_headers(csrf)
-        first = await client.put(
-            f"/api/v1/persons/{seeded['unnamed']}/name",
-            json={
-                "request_id": "p3-06-log-1",
-                "name": "小舅",
-                "expected_revision": 1,
-            },
-            headers=headers,
-        )
-        second = await client.put(
-            f"/api/v1/faces/{seeded['faces']['third_second']}/assignment",
-            json={
-                "contract_version": "p3-face-correction-contracts.v1",
-                "request_id": "p3-06-log-2",
-                "action": "assign",
-                "target_person_id": seeded["unnamed"],
-                "expected_revision": 0,
-            },
-            headers=headers,
-        )
-        log = await client.get("/api/v1/person-operations", params={"limit": 50})
-        page_one = await client.get("/api/v1/person-operations", params={"limit": 1})
-        page_two = await client.get(
-            "/api/v1/person-operations",
-            params={"limit": 1, "cursor": page_one.json()["next_cursor"]},
-        )
-        undone = await client.post(
-            f"/api/v1/person-operations/{second.json()['operation_id']}/undo",
-            json={
-                "request_id": "p3-06-log-3",
-                "expected_operation_revision": second.json()["operation_revision"],
-            },
-            headers=headers,
-        )
-        after_undo = await client.get("/api/v1/person-operations", params={"limit": 50})
-        stale_cursor = await client.get(
-            "/api/v1/person-operations", params={"cursor": "not-a-cursor"}
-        )
-        return {
-            "first": first,
-            "second": second,
-            "log": log,
-            "page_one": page_one,
-            "page_two": page_two,
-            "undone": undone,
-            "after_undo": after_undo,
-            "stale_cursor": stale_cursor,
-        }
-
-    result = api_env.scenario(scenario)
-    assert result["first"].status_code == 200, result["first"].text
-    assert result["second"].status_code == 200, result["second"].text
-    log = result["log"]
-    assert log.status_code == 200, log.text
-    body = log.json()
-    revisions = [row["operation_revision"] for row in body["operations"]]
-    assert revisions == sorted(revisions, reverse=True)
-    assert revisions[0] == result["second"].json()["operation_revision"]
-    newest = body["operations"][0]
-    assert newest["operation_type"] == "FACE_ASSIGN"
-    assert newest["status"] == "COMMITTED"
-    assert newest["changed"] is True
-    assert newest["face_ids"] == [seeded["faces"]["third_second"]]
-    assert newest["item_count"] == 1
-    assert newest["committed_at"] > 0
-    rename_row = next(row for row in body["operations"] if row["operation_type"] == "RENAME")
-    assert rename_row["person_ids"] == [seeded["unnamed"]]
-    assert rename_row["face_ids"] == []
-    assert_private_free(body)
-
-    # Paging can only move to older operations and never repeats one.
-    assert result["page_one"].json()["operations"][0]["operation_id"] == newest["operation_id"]
-    assert (
-        result["page_two"].json()["operations"][0]["operation_id"]
-        != newest["operation_id"]
-    )
-    assert result["page_two"].json()["operations"][0]["operation_revision"] < revisions[0]
-    assert result["stale_cursor"].status_code == 422
-    assert result["stale_cursor"].json()["code"] == "INVALID_CURSOR"
-
-    # The compensation is a new operation and the original flips to UNDONE.
-    assert result["undone"].status_code == 200, result["undone"].text
-    statuses = {
-        row["operation_id"]: row["status"] for row in result["after_undo"].json()["operations"]
-    }
-    assert statuses[newest["operation_id"]] == "UNDONE"
-    assert statuses[result["undone"].json()["operation_id"]] == "COMMITTED"
 
 
 def test_the_read_surface_is_session_protected(api_env) -> None:
@@ -460,12 +367,11 @@ def test_openapi_closes_the_new_read_schemas(api_env) -> None:
     assert set(paths["/api/v1/persons"]) == {"get"}
     assert set(paths["/api/v1/faces"]) == {"get"}
     assert set(paths["/api/v1/faces/{face_id}/thumbnail"]) == {"get"}
-    assert set(paths["/api/v1/person-operations"]) == {"get"}
+    assert "/api/v1/person-operations" not in paths
     for path in (
         "/api/v1/persons",
         "/api/v1/faces",
         "/api/v1/faces/{face_id}/thumbnail",
-        "/api/v1/person-operations",
     ):
         text = str(paths[path]).casefold()
         for fragment in ("bbox", "landmark", "vector", "confidence", "name_key", "similarity"):
@@ -477,8 +383,6 @@ def test_openapi_closes_the_new_read_schemas(api_env) -> None:
         "PersonListResponse",
         "FaceSummary",
         "FaceListResponse",
-        "PersonOperationSummary",
-        "PersonOperationListResponse",
     ):
         assert schemas[name]["additionalProperties"] is False, name
         for key in schemas[name].get("properties", {}):
@@ -498,12 +402,8 @@ def test_openapi_closes_the_new_read_schemas(api_env) -> None:
         item["name"] for item in paths["/api/v1/persons"]["get"]["parameters"]
     }
     face_params = {item["name"] for item in paths["/api/v1/faces"]["get"]["parameters"]}
-    operation_params = {
-        item["name"] for item in paths["/api/v1/person-operations"]["get"]["parameters"]
-    }
     assert person_params == {"kind", "limit", "cursor"}
     assert face_params == {"person_id", "assignment_state", "limit", "cursor"}
-    assert operation_params == {"limit", "cursor"}
     # The face view is a closed vocabulary, not a free string.
     state_schema = next(
         item

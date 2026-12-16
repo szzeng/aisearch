@@ -90,7 +90,7 @@ def test_stale_is_decided_before_the_hold_set(harness: RedetectionHarness) -> No
     assert str(harness.group(anchor)["candidate_state"]) == mapping_module.CANDIDATE_NONE
 
 
-def test_undo_reapplies_the_hold_and_requeues(harness: RedetectionHarness) -> None:
+def test_confirmation_releases_hold_but_keeps_manual_control(harness: RedetectionHarness) -> None:
     """MAP-032: ``undo -> OPEN`` restores the hold; it is never a release."""
     seeded = _open_review(harness)
     asset_id = int(seeded["asset_id"])
@@ -108,22 +108,13 @@ def test_undo_reapplies_the_hold_and_requeues(harness: RedetectionHarness) -> No
         ],
     )
     assert str(harness.control(new_face)["mode"]) == "MANUAL_ASSIGNED"
-    undo = harness.undo(
-        confirmed["operation_id"],
-        harness.next_mapping_request(),
-        int(confirmed["operation_revision"]),
-    )
-    assert harness.group(anchor)["state"] == mapping_module.GROUP_OPEN
-    assert mapping_module.hold_face_ids(harness.catalog.connection, asset_id=asset_id) == {
-        new_face
-    }
-    assert harness.queue_row(asset_id) is not None
-    # The very next association pass must skip the restored candidate again.
+    assert confirmed["changed"] is True
+    assert harness.group(anchor)["state"] == mapping_module.GROUP_CONFIRMED
+    assert new_face not in mapping_module.hold_face_ids(harness.catalog.connection, asset_id=asset_id)
     decisions = harness.reconcile_asset(asset_id)
     actions = {str(item["face_id"]): str(item["action"]) for item in decisions}
-    assert actions.get(new_face) == "PROVISIONAL_HOLD"
-    assert harness.effective_link(new_face) is None
-    assert undo["catalog_filter_revision"] >= confirmed["catalog_filter_revision"]
+    assert actions.get(new_face) != "PROVISIONAL_HOLD"
+    assert str(harness.control(new_face)["mode"]) == "MANUAL_ASSIGNED"
 
 
 def test_an_open_review_keeps_its_hold_across_a_second_pass(harness: RedetectionHarness) -> None:

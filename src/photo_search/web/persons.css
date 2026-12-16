@@ -3,7 +3,7 @@
 
 /* The everyday album comes first; maintenance tools open only when requested. */
 .pa-shell { padding: clamp(1rem, 3vw, 2rem); }
-.pa-shell[hidden], .pa-shell [hidden], .pa-dialog [hidden], .pa-undo[hidden] { display: none; }
+.pa-shell[hidden], .pa-shell [hidden], .pa-dialog [hidden] { display: none; }
 .pa-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .pa-heading h2 { margin: 0.5rem 0; font-size: 1.45rem; }
 .pa-heading .hint { margin: 0.2rem 0 1rem; }
@@ -62,7 +62,6 @@ button.pa-person-card[aria-pressed="true"] { outline: 2px solid var(--accent); b
 .pa-preview > img { display: block; max-width: 100%; width: auto; max-height: 60dvh; margin: 0 auto; object-fit: contain; }
 .pa-preview-nav { display: flex; justify-content: center; align-items: center; gap: 1rem; flex-wrap: wrap; margin: 1rem 0; }
 .pa-face-row { display: flex; gap: 0.8rem; flex-wrap: wrap; }
-.pa-undo { position: sticky; bottom: 1rem; display: flex; justify-content: space-between; gap: 1rem; align-items: center; width: fit-content; max-width: 100%; margin: 1rem auto; padding: 0.8rem 1.2rem; border: 1px solid var(--line); background: var(--panel); border-radius: 1rem; box-shadow: 0 0.4rem 1.5rem rgb(0 0 0 / 15%); z-index: 2; }
 #advanced-tools { margin-top: 2rem; }
 #advanced-tools > summary { padding: 1rem; cursor: pointer; color: var(--fg-muted); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -125,7 +124,6 @@ button.pa-person-card[aria-pressed="true"] { border-color: var(--accent); outlin
 .pa-timeline .pa-photo-location { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #pa-timeline[data-collection-expired="true"] .photo-timeline__retry,
 #pa-timeline[data-collection-gone="true"] .photo-timeline__retry { display: none; }
-.pa-undo { z-index: 3; }
 @media (max-width: 640px) {
   .pa-library-heading, .pa-album-heading { align-items: flex-start; }
   .pa-library-heading > div:first-child, .pa-album-identity { width: 100%; }
@@ -408,7 +406,6 @@ button.pa-person-card[aria-pressed="true"] { border-color: var(--accent); outlin
 .pt-dialog { width: min(900px, 94vw); max-height: 90vh; overflow: auto; }
 .pt-candidates { display: grid; gap: 12px; width: 100%; }
 .pt-candidates label { display: block; margin: 8px 0; }
-.pt-operation { border-bottom: 1px solid var(--border, #ddd); padding: 14px 0; }
 #pt-faces { padding: 16px 0; }
 #pt-face-list button { white-space: normal; }
 

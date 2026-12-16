@@ -257,12 +257,6 @@ class PersonHarness:
             request_id=str(request_id),
         )
 
-    def undo(self, operation_id: str, request_id: str, revision: int) -> dict[str, Any]:
-        return self.service.undo(
-            operation_id=str(operation_id),
-            request_id=str(request_id),
-            expected_operation_revision=int(revision),
-        )
 
     # --------------------------------------------------------------------- readers
     def person(self, person_id: int) -> Any:

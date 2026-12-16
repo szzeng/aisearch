@@ -25,11 +25,9 @@ _WRITE_OPERATIONS = frozenset({
     "merge",
     "regroup_faces",
     "rename",
-    "retention_cleanup",
     "set_face_assignment",
     "set_visibility",
     "split",
-    "undo",
 })
 
 

@@ -73,10 +73,12 @@ def test_own_case_change_updates_display_and_exact_save_is_noop(h):
     assert not noop["changed"] and h.revision_of(person) == 2
     assert h.filter_revision() == before_filter
     assert [tuple(row) for row in h.queue_rows()] == queues
-    undone = h.undo(changed["operation_id"], "undo-display", changed["operation_revision"])
-    assert undone["changed"] and h.revision_of(person) == 3
-    assert h.person(person)["name"] == "Alice"
-    assert h.person(person)["name_key"] == "nfc1:Alice"
+    replay = h.service.rename(
+        person_id=person, name="ALICE", request_id="case-display",
+        expected_revision=1, merge_by_name=False,
+    )
+    assert replay["replayed"] and replay["items"] == changed["items"]
+    assert h.person(person)["name"] == "ALICE"
 
 
 @pytest.mark.parametrize("submitted, expected_index", [("alice", 1), ("aLiCe", 0)])
@@ -105,7 +107,7 @@ def test_legacy_duplicates_have_deterministic_target_and_do_not_mask_self(
     assert tuple(h.catalog.connection.iterdump()) == before
 
 
-def test_merge_undo_restores_legacy_spelling_links_and_manual_denials(h):
+def test_merge_preserves_legacy_spelling_and_manual_denials(h):
     target, source = h.add_person(name="Alice"), h.add_person(name="alice")
     faces = [h.add_face(h.add_asset(f"{i}.jpg")) for i in range(3)]
     for face in faces:
@@ -114,34 +116,23 @@ def test_merge_undo_restores_legacy_spelling_links_and_manual_denials(h):
     h.set_exclusion(faces[1], target)
     controls = [tuple(row) for row in h.catalog.read_all("SELECT * FROM face_assignment_controls")]
     exclusions = [tuple(row) for row in h.catalog.read_all("SELECT * FROM face_exclusions")]
-    merged = h.rename(source, "alice", "legacy-merge", 1)
+    h.rename(source, "alice", "legacy-merge", 1)
     links = {row["face_id"]: row for row in h.links()}
     assert links[faces[0]]["reason"] == "MANUAL_UNASSIGNED"
     assert links[faces[1]]["reason"] == "HUMAN_CONFLICT"
     assert links[faces[2]]["decision"] == "CONFIRMED"
     assert h.view(source)["asset_count"] == 1
-    h.undo(merged["operation_id"], "legacy-undo", merged["operation_revision"])
-    assert h.person(source)["merged_into"] is None
+    assert h.person(source)["merged_into"] == target
     assert h.person(target)["name_key"] == "nfc1:Alice"
-    assert h.person(source)["name_key"] == "nfc1:alice"
-    assert h.revision_of(source) == 3
-    # A target with no restored person fields may keep its merge revision; never rewind.
-    assert h.revision_of(target) >= 2
-    assert all(row["person_id"] == source and row["decision"] == "CONFIRMED"
-               and row["assignment_kind"] == "MANUAL" for row in h.links())
     assert [tuple(row) for row in h.catalog.read_all("SELECT * FROM face_assignment_controls")] == controls
     assert [tuple(row) for row in h.catalog.read_all("SELECT * FROM face_exclusions")] == exclusions
 
 
-def test_case_merge_later_edit_blocks_undo_and_stale_save_writes_nothing(h):
+def test_case_merge_later_edit_rejects_stale_save_without_writes(h):
     target, source = h.add_person(name="Alice"), h.add_person()
-    merged = h.rename(source, "ALICE", "merge", 1)
+    h.rename(source, "ALICE", "merge", 1)
     h.rename(target, "New", "later", 2)
     before = tuple(h.catalog.connection.iterdump())
-    with pytest.raises(CatalogError) as error:
-        h.undo(merged["operation_id"], "blocked-undo", merged["operation_revision"])
-    assert error.value.code == "PERSON_OPERATION_NOT_UNDOABLE"
-    assert tuple(h.catalog.connection.iterdump()) == before
     with pytest.raises(CatalogError) as error:
         h.rename(source, "NEW", "stale", 1)
     assert error.value.code == "PERSON_REVISION_CONFLICT"
@@ -183,7 +174,7 @@ def test_alias_and_merged_source_names_do_not_own_active_names(h):
     assert h.person(target)["name"] == "Target"
 
 
-def test_personal_label_case_collision_then_explicit_merge_and_undo(api_env: ApiEnv):
+def test_personal_label_case_collision_then_explicit_merge(api_env: ApiEnv):
     photo = seed_library(api_env, {"synthetic.jpg": [(20, 20, 90, 90)]})["synthetic.jpg"]
     catalog = api_env.service.catalog
     target, source = add_person(catalog, name="Alice"), add_person(catalog, name="alice")
@@ -213,11 +204,12 @@ def test_personal_label_case_collision_then_explicit_merge_and_undo(api_env: Api
             f"/api/v1/person-operations/{body['operation_id']}/undo", headers=headers,
             json={"request_id": "ui-undo", "expected_operation_revision": body["operation_revision"]},
         )
-        assert undo.status_code == 200, undo.text
+        assert undo.status_code == 404, undo.text
+        legacy_source = add_person(catalog)
         # The legacy name endpoint uses exactly the same Unicode collision lookup.
         legacy = await client.put(
-            f"/api/v1/persons/{source}/name", headers=headers,
-            json={"request_id": "legacy-api", "name": "aLiCe", "expected_revision": 3},
+            f"/api/v1/persons/{legacy_source}/name", headers=headers,
+            json={"request_id": "legacy-api", "name": "aLiCe", "expected_revision": 1},
         )
         assert legacy.status_code == 200, legacy.text
         assert legacy.json()["operation_type"] == "MERGE_BY_NAME"

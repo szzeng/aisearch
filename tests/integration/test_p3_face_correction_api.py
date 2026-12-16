@@ -247,7 +247,6 @@ def test_the_read_projection_and_the_operation_answer_carry_no_private_fact(api_
 def test_the_frozen_error_codes_map_to_their_http_statuses(api_env) -> None:
     seeded = seed_face_photo(api_env)
     face = seeded["faces"][0]
-    untouched = seeded["faces"][1]
 
     async def scenario(client: AsyncClient) -> dict[str, Any]:
         csrf = await api_env.authenticate(client)
@@ -352,8 +351,7 @@ def test_the_frozen_error_codes_map_to_their_http_statuses(api_env) -> None:
             "too_large_details": body_of(too_large)["details"],
             "duplicate": (duplicate.status_code, body_of(duplicate)["code"]),
             "second": second.status_code,
-            "not_undoable": (not_undoable.status_code, body_of(not_undoable)["code"]),
-            "not_undoable_details": body_of(not_undoable)["details"],
+            "not_undoable": not_undoable.status_code,
         }
 
     result = api_env.scenario(scenario)
@@ -365,94 +363,16 @@ def test_the_frozen_error_codes_map_to_their_http_statuses(api_env) -> None:
     assert result["too_large_details"]["max_batch_size"] == 500
     assert result["duplicate"] == (422, "VALIDATION_ERROR")
     assert result["second"] == 200
-    assert result["not_undoable"][0] == 409
-    assert result["not_undoable"][1] == "FACE_OPERATION_NOT_UNDOABLE"
-    assert result["not_undoable_details"]["conflicts"][0]["entity_type"] == "FACE_CONTROL"
-    assert untouched not in str(result["not_undoable_details"])
+    assert result["not_undoable"] == 404
 
 
-def test_the_shared_undo_endpoint_answers_in_the_family_of_the_operation(api_env) -> None:
-    seeded = seed_face_photo(api_env)
-    face = seeded["faces"][0]
-
-    async def scenario(client: AsyncClient) -> dict[str, Any]:
-        csrf = await api_env.authenticate(client)
-        headers = api_env.post_headers(csrf)
-        face_op = await client.put(
-            f"/api/v1/faces/{face}/assignment",
-            json={
-                "contract_version": CONTRACT_VERSION,
-                "request_id": "family-1",
-                "action": "unassign",
-                "target_person_id": None,
-                "expected_revision": 0,
-            },
-            headers=headers,
-        )
-        face_undo = await client.post(
-            f"/api/v1/person-operations/{face_op.json()['operation_id']}/undo",
-            json={"request_id": "family-2", "expected_operation_revision": 1},
-            headers=headers,
-        )
-        face_undo_replay = await client.post(
-            f"/api/v1/person-operations/{face_op.json()['operation_id']}/undo",
-            json={"request_id": "family-2", "expected_operation_revision": 1},
-            headers=headers,
-        )
-        person_op = await client.put(
-            f"/api/v1/persons/{seeded['persons']['爸爸']}/name",
-            json={"request_id": "family-3", "name": "老爸", "expected_revision": 1},
-            headers=headers,
-        )
-        person_undo = await client.post(
-            f"/api/v1/person-operations/{person_op.json()['operation_id']}/undo",
-            json={
-                "request_id": "family-4",
-                "expected_operation_revision": int(person_op.json()["operation_revision"]),
-            },
-            headers=headers,
-        )
-        return {
-            "face_undo_status": face_undo.status_code,
-            "face_undo": body_of(face_undo),
-            "face_undo_replay_status": face_undo_replay.status_code,
-            "face_undo_replay": body_of(face_undo_replay),
-            "person_undo_status": person_undo.status_code,
-            "person_undo": body_of(person_undo),
-        }
-
-    result = api_env.scenario(scenario)
-    assert result["face_undo_status"] == 200
-    assert result["face_undo"]["contract_version"] == CONTRACT_VERSION
-    assert result["face_undo"]["operation_type"] == "UNDO"
-    assert set(result["face_undo"]["items"][0]) == {
-        "entity_type",
-        "face_id",
-        "changed",
-        "mode",
-        "revision",
-        "assigned_person_id",
-        "exclusions",
-    }
-    assert result["face_undo_replay_status"] == 200
-    assert result["face_undo_replay"]["contract_version"] == CONTRACT_VERSION
-    assert result["face_undo_replay"]["replayed"] is True
-    assert result["face_undo_replay"]["items"] == result["face_undo"]["items"]
-    assert result["face_undo_replay"]["catalog_filter_revision"] == result["face_undo"][
-        "catalog_filter_revision"
-    ]
-    assert result["person_undo_status"] == 200
-    assert "contract_version" not in result["person_undo"]
-    assert result["person_undo"]["operation_type"] == "UNDO"
-    assert "entity_id" in result["person_undo"]["items"][0]
-    assert "face_id" not in result["person_undo"]["items"][0]
 
 
 def test_openapi_declares_the_face_correction_paths(api_env) -> None:
     paths = api_env.app.openapi()["paths"]
     assert set(paths["/api/v1/faces/{face_id}/assignment"]) == {"get", "put"}
     assert "post" in paths["/api/v1/face-assignments/batch"]
-    assert "post" in paths["/api/v1/person-operations/{operation_id}/undo"]
+    assert "/api/v1/person-operations/{operation_id}/undo" not in paths
     for path, methods in paths.items():
         if "faces/" not in path and "face-assignments" not in path:
             continue

@@ -30,10 +30,8 @@ from photo_search.media.face_crop import (
 from photo_search.persons.read import (
     clamp_page_limit,
     decode_face_cursor,
-    decode_operation_cursor,
     decode_person_cursor,
     encode_face_cursor,
-    encode_operation_cursor,
     encode_person_cursor,
 )
 
@@ -45,10 +43,9 @@ def _blob(text: str) -> str:
 # --------------------------------------------------------------------------------- cursors
 def test_the_three_cursor_spaces_round_trip() -> None:
     assert decode_person_cursor(encode_person_cursor(7)) == 7
-    assert decode_operation_cursor(encode_operation_cursor(12)) == 12
     face_id = "a" * 64
     assert decode_face_cursor(encode_face_cursor(face_id)) == face_id
-    for decode in (decode_person_cursor, decode_operation_cursor, decode_face_cursor):
+    for decode in (decode_person_cursor, decode_face_cursor):
         assert decode(None) is None
         assert decode("") is None
 
@@ -56,16 +53,12 @@ def test_the_three_cursor_spaces_round_trip() -> None:
 def test_a_cursor_never_crosses_a_list() -> None:
     person_cursor = encode_person_cursor(7)
     face_cursor = encode_face_cursor("a" * 64)
-    operation_cursor = encode_operation_cursor(3)
-    assert len({person_cursor, face_cursor, operation_cursor}) == 3
+    assert person_cursor != face_cursor
     with pytest.raises(ApiError) as failure:
         decode_face_cursor(person_cursor)
     assert failure.value.code == "INVALID_CURSOR"
     with pytest.raises(ApiError) as failure:
-        decode_person_cursor(operation_cursor)
-    assert failure.value.code == "INVALID_CURSOR"
-    with pytest.raises(ApiError) as failure:
-        decode_operation_cursor(face_cursor)
+        decode_person_cursor(face_cursor)
     assert failure.value.code == "INVALID_CURSOR"
 
 
@@ -83,7 +76,7 @@ def test_a_cursor_never_crosses_a_list() -> None:
     ],
 )
 def test_malformed_cursors_are_refused(cursor: str) -> None:
-    for decode in (decode_person_cursor, decode_face_cursor, decode_operation_cursor):
+    for decode in (decode_person_cursor, decode_face_cursor):
         with pytest.raises(ApiError) as failure:
             decode(cursor)
         assert failure.value.code == "INVALID_CURSOR"

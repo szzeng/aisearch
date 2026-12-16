@@ -29,7 +29,6 @@ from photo_search.catalog.errors import (
     FACE_MAPPING_CONFLICT,
     FACE_MAPPING_IDEMPOTENCY_CONFLICT,
     FACE_MAPPING_NOT_FOUND,
-    FACE_MAPPING_OPERATION_NOT_UNDOABLE,
     FACE_MAPPING_STALE,
     FACE_MAPPING_TARGET_CONTROLLED,
     CatalogError,
@@ -210,13 +209,6 @@ def test_error_details_are_a_closed_set(harness: RedetectionHarness) -> None:
         FACE_MAPPING_TARGET_CONTROLLED: {"new_face_id", "old_face_id"},
         FACE_MAPPING_IDEMPOTENCY_CONFLICT: {"asset_id", "old_face_id"},
         FACE_MAPPING_BATCH_TOO_LARGE: {"max_decisions", "max_targets"},
-        FACE_MAPPING_OPERATION_NOT_UNDOABLE: {
-            "operation_id",
-            "expected_operation_revision",
-            "current_operation_revision",
-            "status",
-            "conflicts",
-        },
         "VALIDATION_ERROR": {"reason", "old_face_id", "new_face_id", "asset_id"},
     }
     required = {
@@ -230,7 +222,6 @@ def test_error_details_are_a_closed_set(harness: RedetectionHarness) -> None:
         FACE_MAPPING_TARGET_CONTROLLED: {"new_face_id"},
         FACE_MAPPING_IDEMPOTENCY_CONFLICT: {"asset_id"},
         FACE_MAPPING_BATCH_TOO_LARGE: {"max_decisions"},
-        FACE_MAPPING_OPERATION_NOT_UNDOABLE: {"operation_id", "conflicts"},
         "VALIDATION_ERROR": {"reason"},
     }
     seeded = _review(harness, second=True)
@@ -325,14 +316,7 @@ def test_error_details_are_a_closed_set(harness: RedetectionHarness) -> None:
         expected_revision=harness.control_revision(first),
         target_person_id=int(other_person),
     )
-    with pytest.raises(CatalogError) as not_undoable:
-        harness.undo(
-            confirmed["operation_id"],
-            harness.next_mapping_request(),
-            int(confirmed["operation_revision"]),
-        )
-    record(not_undoable.value)
-    assert not_undoable.value.code == FACE_MAPPING_OPERATION_NOT_UNDOABLE
+    assert str(harness.control(first)["mode"]) == "MANUAL_ASSIGNED"
 
     # The controlled-target refusal needs its own (un-decided) review.
     other = _review(harness, tag="二")

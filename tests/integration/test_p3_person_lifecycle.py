@@ -1,10 +1,10 @@
-"""P3-03 end to end on the real P3-02 fixture library: group, name, merge, undo, status.
+"""P3-03 end to end on the real P3-02 fixture library: group, name, merge, status.
 
 The pictures are the same public-domain fixtures the P3-02 suite uses (``skimage``'s NASA
 astronaut, InsightFace's own group photo and tight portrait, plus scripted variants) and every
 file lives in ``%TEMP%``. The run exercises the *product* path: real detection and association
 produce the unnamed groups, and this task's naming, same-name merge, explicit merge,
-compensation and read-only projection are then applied on top of the real rows.
+and read-only projection are then applied on top of the real rows.
 
 Single-face correction ("this is not 爸爸") is P3-04's write entry point. What P3-03 owns - and
 what is asserted here - is that a face a human has already taken out of the automatic pool is
@@ -96,7 +96,6 @@ def test_the_whole_person_flow_runs_on_real_faces(harness: Harness) -> None:
     astronaut_person = person_of(h, "astronaut.png")
     portrait_person = person_of(h, "portrait.png")
     assert astronaut_person != portrait_person
-    portrait_before = service.get_person(portrait_person)
 
     # ---------------------------------------------------------------- 1. naming
     named = service.rename(
@@ -128,21 +127,16 @@ def test_the_whole_person_flow_runs_on_real_faces(harness: Harness) -> None:
     )
     assert [int(row["person_id"]) for row in active] == [astronaut_person]
 
-    # ------------------------------------------------- 3. undo the same-name merge
-    undone = service.undo(
-        operation_id=merged["operation_id"],
-        request_id="life-undo-1",
-        expected_operation_revision=merged["operation_revision"],
+    # Select a distinct existing group for the explicit merge and human-control check.
+    other = h.catalog.read_one(
+        "SELECT p.person_id, l.face_id FROM persons p JOIN face_person_links l "
+        "ON l.person_id=p.person_id WHERE p.merged_into IS NULL AND l.decision='CONFIRMED' "
+        "AND p.person_id NOT IN (?, ?) ORDER BY p.person_id, l.face_id LIMIT 1",
+        (astronaut_person, portrait_person),
     )
-    assert undone["changed"] is True
-    assert person_row(h, portrait_person)["merged_into"] is None
-    restored_portrait = service.get_person(portrait_person)
-    assert restored_portrait["name"] is None
-    assert restored_portrait["face_count"] == portrait_before["face_count"]
-    assert restored_portrait["asset_count"] == portrait_before["asset_count"]
-
-    # --------------------------- 4. a human-held face is not regrouped by a merge
-    held_face = face_of(h, "portrait.png")
+    assert other is not None
+    explicit_source = int(other["person_id"])
+    held_face = str(other["face_id"])
     with h.catalog.write() as connection:
         connection.execute(
             "INSERT INTO face_assignment_controls(face_id, mode, revision, last_operation_id, "
@@ -155,8 +149,8 @@ def test_the_whole_person_flow_runs_on_real_faces(harness: Harness) -> None:
         target_expected_revision=person_revision(h, astronaut_person),
         sources=[
             {
-                "person_id": portrait_person,
-                "expected_revision": person_revision(h, portrait_person),
+                "person_id": explicit_source,
+                "expected_revision": person_revision(h, explicit_source),
             }
         ],
         request_id="life-merge-1",
@@ -180,19 +174,7 @@ def test_the_whole_person_flow_runs_on_real_faces(harness: Harness) -> None:
     assert index.index_state()["outbox"].get("PENDING", 0) == 0
     assert published >= 1
 
-    # ------------------------------------------------------- 5. undo the merge
-    restored = service.undo(
-        operation_id=explicit["operation_id"],
-        request_id="life-undo-2",
-        expected_operation_revision=explicit["operation_revision"],
-    )
-    assert restored["changed"] is True
-    assert person_row(h, portrait_person)["merged_into"] is None
-    link = h.catalog.read_one(
-        "SELECT decision, assignment_kind FROM face_person_links WHERE face_id = ?",
-        (held_face,),
-    )
-    assert str(link["decision"]) == "CONFIRMED"
+    assert person_row(h, explicit_source)["merged_into"] == astronaut_person
     control = h.catalog.read_one(
         "SELECT mode FROM face_assignment_controls WHERE face_id = ?", (held_face,)
     )
@@ -202,10 +184,10 @@ def test_the_whole_person_flow_runs_on_real_faces(harness: Harness) -> None:
     summary = h.summary()
     assert summary["named_persons"] == named_before + 1
     # The very same group moved from the unnamed side to the named side.
-    assert summary["unnamed_persons"] == unnamed_before - 1
-    # RENAME, MERGE_BY_NAME, UNDO, MERGE, UNDO.
-    assert summary["recent_operations"] == 5
-    assert summary["pending_confirmation"] == 0
+    assert summary["unnamed_persons"] == unnamed_before - 3
+    # RENAME, MERGE_BY_NAME, MERGE.
+    assert summary["recent_operations"] == 3
+    assert summary["pending_confirmation"] >= 1
     assert "\u5b87\u822a\u5458" not in str(summary)
     assert "nfc1:" not in str(summary)
 

@@ -78,7 +78,7 @@ SPLIT_OPERATION_TYPES = ("SPLIT",)
 MAPPING_OPERATION_TYPES = ("FACE_MAPPING_CONFIRM", "FACE_MAPPING_REJECT")
 # P4 person inbox creation has history and request identity, but is never undoable.
 CREATE_PERSON_OPERATION_TYPES = ("CREATE_PERSON_FROM_FACE",)
-#: Everything the shared ``/person-operations/{id}/undo`` endpoint may compensate.
+#: Legacy frozen vocabulary retained for old operation-record compatibility; no undo endpoint exists.
 OPERATION_TYPE_SPLIT = SPLIT_OPERATION_TYPES[0]
 UNDOABLE_OPERATION_TYPES = WRITE_OPERATION_TYPES + FACE_OPERATION_TYPES
 
