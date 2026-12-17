@@ -1,15 +1,15 @@
 # P4-UI-PERSONAL-ALBUM-SIMPLIFY-C 报告
 
-状态：**PENDING，实施未完成**（2026-12-17）。未提交、未推送，未访问真实图库。用户自行浏览器验收；本报告不把未验收项目视为通过。
+状态：**PENDING，验收及独立复核未完成**（2026-12-18）。前期 `7b43f1d` 已提交推送；本轮修复尚未提交，未访问真实图库。用户自行浏览器验收；本报告不把未验收项目视为通过。
 
 ## C01–C12
 
 | 项目 | 状态 | 当前情况 |
 |---|---|---|
 | C01 | PENDING | 显示现有图库数量和最近任务状态；无法从多图库计数可靠推导去重照片、视频总数，明确显示无法确定，整体状态标未全面核验。浏览器待验。 |
-| C02 | PENDING | 首次说明可手动展开；无图库或未配置活动模型且 Qwen 缺失时主动展开，保留模型状态。其他必要配置边界和浏览器待验。 |
+| C02 | PENDING | 首次说明可手动展开；无图库或未配置活动模型且 Qwen 缺失时主动展开，保留模型状态。修复模型状态先返回、来源后返回时说明被收起的顺序问题；浏览器待验。 |
 | C03 | PENDING | 添加入口、路径标签和提交按钮已统一文案，沿用原表单；交互待用户验收。 |
-| C04 | PENDING | 复用既有刷新状态及身份匹配的图库进度：明确未完成时显示继续建库，未知或读取失败时显示状态刷新；不改调度。浏览器及独立审查待验。 |
+| C04 | PENDING | 复用既有刷新状态及身份匹配的图库进度：明确未完成时显示继续建库，未知或读取失败时显示状态刷新；不改调度。来源或任务状态未读到、刷新中及路径失败时不沿用过期结论；路径失败时重试路径。浏览器及独立审查待验。 |
 | C05 | PENDING | 路径省略并提供悬停全文；完整紧凑布局及可访问性待验。 |
 | C06 | PENDING | 技术覆盖明细折叠；模型可用性、索引异常、检查结果、失败与操作保留直接显示；交互待验。 |
 | C07 | PENDING | 现有选项及来源说明默认折叠，删除提示未更改；需逐项核验。 |
@@ -39,8 +39,8 @@ A/B 实现与逐项证据以 [A 报告](P4-UI-PERSONAL-ALBUM-SIMPLIFY-A.md) 和 
 | A12 | PENDING：常规原图/缓存/缩放不显示重复状态；低清、离线及错误继续提示，真实离线与媒体场景待验。（复用 A 报告，未追加浏览器证据） |
 | A13 | PENDING：文件完整路径下排列原文件、定位、复制按钮；路径来源校验和失败提示保留；浏览器待验。（复用 A 报告，未追加浏览器证据） |
 | A14 | PENDING：OCR 默认显示数行并可展开收起，复制完整结果；默认 128 KiB 截断时，仅点击复制才请求完整受管产物，沿用 16 MiB 上限、身份复核和并发控制；浏览器待验。（复用 A 报告，未追加浏览器证据） |
-| A15 | PENDING：查看器侧栏继续显示常用资料，原独立详情技术字段复用到默认折叠的更多信息中，人物、地点及整理继续使用原组件；浏览器待验。（复用 A 报告，未追加浏览器证据） |
-| A16 | PENDING：详情在查看器内展开且默认收起；复用当前详情响应及原技术字段，切图代次校验，展开不重载媒体；旧路由保留。快速切图、视频及返回有合成探针，实际交互待验。（复用 A 报告，未追加浏览器证据） |
+| A15 | PENDING：查看器侧栏保留常用资料及技术字段、人物地点整理；依据 A 报告后续用户确认，查看器内点击完整详情后直接显示内容，不再增加二次折叠；浏览器覆盖未逐项确认。（复用 A 报告，未追加浏览器证据） |
+| A16 | PENDING：详情在查看器内展开，点击后直接显示内容；复用当前详情响应及原技术字段，切图代次校验，展开不重载媒体；旧路由保留。快速切图、视频及返回有合成探针，实际交互待验。（复用 A 报告，未追加浏览器证据） |
 | B01 | PENDING：常驻介绍和普通结果说明收入帮助；模型不可用、索引异常和不完整提示保留。 浏览器待验。（复用 B 报告，未追加浏览器证据） |
 | B02 | PENDING：图库管理高级维护按需加载搜索性能测试，沿用模型身份、标准测试和报告导出；索引状态仍在搜索。 浏览器待验。（复用 B 报告，未追加浏览器证据） |
 | B03 | PENDING：普通条件自动检索、400 ms 防抖、去重、取消/代次及草稿关键词隔离；上传图仅支持既有接口定义的筛选，详见限制。 浏览器待验。（复用 B 报告，未追加浏览器证据） |
@@ -135,3 +135,27 @@ K15 建库任务与统计明细和 K16 管理整体分区未有意改动；其�
 最后增量将正在刷新或统计期间的来源进度视为未知；`personal-album-c-14.xml` 7 passed、0 skipped、退出 0，Node 语法和 diff-check 通过。与前述组合有重叠。
 
 127 项组合复现（同前述本地环境变量）：`.venv\Scripts\python.exe -m pytest -q tests/unit/test_personal_album_c_management.py tests/unit/test_p4_storage_ui.py tests/unit/test_embedding_management_status.py tests/unit/test_p4_embedding_check_ux.py tests/unit/test_source_statistics_cache.py tests/integration/test_p4_library_retention.py tests/integration/test_p4_storage_ui.py tests/integration/test_p4_02y_i_source_build.py tests/integration/test_p4_source_build_pause_face.py --basetemp=.pytest-tmp\personal-album-c-full-reproduce --junitxml=test-results\personal-album-c-full-reproduce.xml --tb=short`。
+
+## 2026-12-18 续做
+
+- 修复首次使用说明初始化的响应顺序：未配置活动模型且 Qwen 缺失时先展开，后到的已登记来源结果不再把它收起；保留用户可手动收起。建库状态读取失败或刷新中不再使用过期的来源进度判断是否有未完成任务；来源路径读取失败时，点击重试会重取路径并沿已有流程读取状态，不扫描照片目录。
+- 管理界面统一“画面搜索索引”“新模型建库”等文案；来源统计缓存中的历史键仍保持兼容，展示时转换名称。未改变模型检查、清理资格、备份及任务调度。
+- `personal-album-c-resume-2.xml`：127 项中 1 项失败，为来源统计显示文案变更后旧断言仍匹配原文；保留失败结果，更新显示文字断言后 `personal-album-c-resume-3.xml` 127 passed、0 skipped，退出 0。
+- `personal-album-c-resume-safety.xml`：任务状态、关联清理及备份组合 61 passed、0 skipped，退出 0；此后重试入口小修的相关增量 `personal-album-c-resume-4.xml` 36 passed 和 `personal-album-c-resume-5.xml` 21 passed，均退出 0，批次有重叠。新增探针覆盖模型与来源响应顺序、状态失败、刷新中、路径失败和来源失败重试。所有回归为隔离数据；未复跑整个仓库。
+- Node 语法、受影响 Python 测试 Ruff 和 diff-check 通过。复现主组合见上方 127 项命令；安全组合为 `.venv\Scripts\python.exe -m pytest -q tests/unit/test_api_refresher_queue.py tests/unit/test_build_status_accuracy.py tests/integration/test_p4_retention_associated_cleanup.py tests/integration/test_p4_05_backup_restore.py tests/unit/test_p4_05_backup_restore.py --basetemp=.pytest-tmp\personal-album-c-resume-safety-reproduce --junitxml=test-results\personal-album-c-resume-safety-reproduce.xml --tb=short`，项目内环境变量同前。
+- K01–K16 已以既有 A/B 报告、相关入口文本和 C 变更范围做静态交叉核对：未发现本次移除对应入口或改变指定层级；这不构成实际浏览器交互或完整独立审查。A01–A16、B01–B40 延用各自报告的实现和测试证据，不能将历史未逐项验收推定为 PASS。C01–C12 浏览器与任务状态边界仍待验证，C01 总媒体数量无可靠去重汇总，显示无法确定；空间与失效统计也不拼凑无法可靠汇总的数字。
+- 原 1 项合成符号链接测试因 Windows 权限跳过仍未验证，未改权限。用户已指定独立 Sol 轻量复核替代 DS-H，复核修复与复看见下文。用户浏览器验收待完成，因此整个任务保持 PENDING。
+
+## 用户指定独立 Sol 轻量复核与首次说明布局
+
+用户指定独立 GPT-6.2 Sol / low 轻量复核替代 DS-H。审查者只读检查 C 任务提交及本轮改动、相关调用和测试，没有使用浏览器或真实图库；不声称 DS-H 全面工程审查。
+
+发现并修复：重启后虽有有效来源统计缓存但缺少本会话建库进度时，复用已有批量统计接口补读一次，避免一直显示未知；接口没有返回进度时保留未知，避免反复自动请求。已处理且无适用资产的空阶段（NOT_STARTED、total=0）不再误报状态未知。模型状态读取失败时首次说明显示失败与重试提示。深度空间检查成功或锁忙时保留数据库和最近成功扫描明细；较晚返回的旧快速概览不能覆盖较新的深扫结果。审查者指出的单图库刷新疑点，经复看确认收尾会重绘，予以撤回。
+
+用户反馈首次使用说明折叠后占位过大；已将收起态改为紧凑一行帮助入口，展开态保留完整内容。实际宽窄窗口外观和操作由用户浏览器验收。
+
+CLI：受影响组合 `test-results/personal-album-c-review-7.xml` 29 passed、0 skipped、退出 0，覆盖缓存恢复、空阶段、模型读取失败、深扫成功/锁忙/快读后返回顺序及相关直接消费者；初次新增并发探针 `personal-album-c-review-4.xml` 因测试 VM 桩未传入变量失败，已修正并重测。复现：`.venv\Scripts\python.exe -m pytest -q tests/unit/test_source_statistics_cache.py tests/unit/test_personal_album_c_management.py tests/unit/test_api_refresher_queue.py tests/unit/test_p4_embedding_check_ux.py tests/integration/test_p4_storage_ui.py --basetemp=.pytest-tmp\personal-album-c-review-reproduce --junitxml=test-results\personal-album-c-review-reproduce.xml --tb=short`，环境变量同前。浏览器、符号链接权限跳过和 A/B 未逐项验收仍待完成。
+
+## 用户浏览器反馈（2026-12-18）
+
+用户反馈“浏览器测试OK”，未逐项说明覆盖范围；本次反馈不能推断 A/B/C 每个条目、窄窗口、异常状态及之前跳过的符号链接场景均已验证。用户授权提交推送。

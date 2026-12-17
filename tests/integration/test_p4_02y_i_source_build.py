@@ -1119,7 +1119,7 @@ def test_the_sources_page_carries_the_unified_build_and_sync_entries(tmp_path: P
         assert "semantic-backlog" in served["script"]
         assert "semantic-confirmed-nothing" in served["script"]
         assert "已扫描，无可索引图片" in served["script"]
-        assert "无法建立语义索引" in served["script"]
+        assert "无法建立画面搜索索引" in served["script"]
         assert "张当前有效照片编码失败" in served["script"]
         assert "历史失效任务" in served["script"]
         # A stage that has run no task is rendered 未开始, and outstanding-but-idle work is

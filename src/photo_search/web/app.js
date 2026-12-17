@@ -174,6 +174,10 @@
     detailUrls: null,
     observer: null,
     storageBackupLoaded: false,
+    storageOverviewCatalog: null,
+    storageOverviewScan: null,
+    storageQuickDetails: "",
+    storageDeepDetails: "",
       libraryRetention: { cursor: 0, overview: null, items: [] },
       libraryRetentionRunId: null,
   };
@@ -693,7 +697,7 @@
 
   function maybeRefreshSourceStatistics() {
     if (!state.sourcesLoaded || state.sourcesLoading || !state.sourcePathsLoaded || !state.sourceStatisticsRestoreReady || !state.sourceStatisticsStatusKnown || state.sourceStatisticsStartPending || state.sourceStatisticsActive || state.refreshRunning || state.sourceStatisticsBatch || !state.sources.length) return;
-    if (!state.sources.some(function (source) { var item = visibleSourceStatistics(String(source.source_id)); return !item || item.stale; })) return;
+    if (!state.sources.some(function (source) { var id = String(source.source_id), item = visibleSourceStatistics(id); return !item || item.stale || !Object.prototype.hasOwnProperty.call(state.sourceBuildProgress, id); })) return;
     var version = state.sourcesRequestVersion, epoch = state.sourceStatisticsStaleEpoch;
     var promise = request("/sources").then(function (result) {
       if (version !== state.sourcesRequestVersion || epoch !== state.sourceStatisticsStaleEpoch || state.refreshRunning) return;
@@ -753,6 +757,10 @@
       .then(function (result) {
         var payload = result.body || {};
         var catalog = payload.catalog || {};
+        state.storageOverviewCatalog = catalog;
+        var previousScan = state.storageOverviewScan;
+        var incomingScan = payload.last_deep_scan;
+        if (incomingScan && (!previousScan || Number(incomingScan.completed_at_ms || 0) >= Number(previousScan.completed_at_ms || 0))) state.storageOverviewScan = incomingScan;
         var rows = [
           "目录数据库：" + (catalog.exists ? formatBytes(catalog.physical_bytes || 0) : "尚未创建"),
         ];
@@ -768,17 +776,21 @@
         if (catalog.logical_blob_breakdown && Object.keys(catalog.logical_blob_breakdown).length) {
           rows.push("人脸向量 BLOB 为数据库内部逻辑分解，不重复计入目录空间。");
         }
-        if (payload.last_deep_scan && payload.last_deep_scan.completed_at_ms) {
-          rows.push("最近深度扫描：" + new Date(payload.last_deep_scan.completed_at_ms).toLocaleString() + (payload.last_deep_scan.partial ? "（部分结果）" : ""));
-          Object.keys(payload.last_deep_scan.directories || {}).forEach(function (key) {
-            var item = payload.last_deep_scan.directories[key] || {};
+        state.storageQuickDetails = rows.join("\n") + (catalog.partial ? "\n数据库细项读取不完整。" : "");
+        var scanStart = rows.length;
+        var lastScan = state.storageOverviewScan;
+        if (lastScan && lastScan.completed_at_ms) {
+          rows.push("最近深度扫描：" + new Date(lastScan.completed_at_ms).toLocaleString() + (lastScan.partial ? "（部分结果）" : ""));
+          Object.keys(lastScan.directories || {}).forEach(function (key) {
+            var item = lastScan.directories[key] || {};
             rows.push(key + "：" + formatBytes(item.bytes || 0) + "，" + (item.files || 0) + " 个文件");
           });
         } else {
           rows.push("尚无深度扫描记录。");
         }
-        text(document.getElementById("storage-summary-details"), rows.join("\n") + (catalog.partial ? "\n数据库细项读取不完整。" : ""));
-        setStatus(els.storageSummary, storageOverview(catalog, payload.last_deep_scan) + (catalog.partial ? "\n数据库细项读取不完整。" : ""));
+        state.storageDeepDetails = rows.slice(scanStart).join("\n");
+        text(document.getElementById("storage-summary-details"), state.storageQuickDetails + "\n" + state.storageDeepDetails);
+        setStatus(els.storageSummary, storageOverview(catalog, state.storageOverviewScan) + (catalog.partial ? "\n数据库细项读取不完整。" : ""));
       })
       .catch(function (failure) {
         setStatus(els.storageSummary, "读取空间概览失败：" + describe(failure), "error");
@@ -920,8 +932,14 @@
     });
     var catalog = result.catalog || {};
     if (catalog.physical_bytes !== undefined) rows.push("数据库及 WAL：" + formatBytes(catalog.physical_bytes));
-    text(document.getElementById("storage-summary-details"), rows.join("\n"));
-    setStatus(els.storageSummary, storageOverview(result.catalog || {}, result) + "\n" + rows[0] + (result.status === "busy" ? "；已有扫描占用检查锁，请稍后再试。" : ""));
+    if (result.status === "ok" && result.directories && (!state.storageOverviewScan || Number(result.completed_at_ms || 0) >= Number(state.storageOverviewScan.completed_at_ms || 0))) {
+      state.storageOverviewScan = result;
+      state.storageDeepDetails = rows.join("\n");
+    }
+    var details = [state.storageQuickDetails, state.storageDeepDetails];
+    if (result.status !== "ok") details.push(rows.join("\n"));
+    text(document.getElementById("storage-summary-details"), details.filter(Boolean).join("\n\n"));
+    setStatus(els.storageSummary, storageOverview(state.storageOverviewCatalog, state.storageOverviewScan) + "\n" + rows[0] + (result.status === "busy" ? "；已有扫描占用检查锁，请稍后再试。" : ""));
   }
 
   function runStorageDeepCheck() {
@@ -1158,7 +1176,7 @@
       var overviewLabels = ["语义索引", "语义状态"].concat(ENRICHMENT_LABELS.map(function (pair) { return pair[1]; }));
       overviewLabels.forEach(function (label) {
         var row = snapshot && (snapshot.detail_rows || []).find(function (item) { return item[0] === label; });
-        overview.appendChild(element("dt", null, label));
+        overview.appendChild(element("dt", null, label === "语义索引" ? "画面搜索索引" : label));
         overview.appendChild(element("dd", null, row ? row[1] : "未知"));
       });
       card.appendChild(overview);
@@ -1512,7 +1530,7 @@
           "缺失位置",
           String(counts.locations_missing === undefined ? "未知" : counts.locations_missing),
         ],
-        ["语义索引", semanticProgressText(progress)],
+        ["画面搜索索引", semanticProgressText(progress)],
         ["语义状态", semanticStateText(progress)],
       );
       if (!historical) ENRICHMENT_LABELS.forEach(function (pair) {
@@ -1531,7 +1549,7 @@
         ],
       );
       rows.forEach(function (pair) {
-        list.appendChild(element("dt", null, pair[0]));
+        list.appendChild(element("dt", null, pair[0] === "语义索引" ? "画面搜索索引" : pair[0]));
         list.appendChild(element("dd", null, pair[1]));
       });
       container.appendChild(list);
@@ -1625,10 +1643,11 @@
     var noSources = state.sourcesLoaded && !state.sourcesLoadFailed && !state.sources.length;
     var refresh = state.refreshStatus || {};
     var known = state.sourcesLoaded && !state.sourcesLoading && !state.sourcesLoadFailed && state.sourceStatisticsStatusKnown && !state.refreshStatusReadFailed && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending;
-    var unfinished = refresh.mode === "build" && (refresh.running || refresh.state === "FAILED" || refresh.state === "PARTIAL_FAILED" || (refresh.failed_stages || []).length > 0);
-    unfinished = unfinished || Boolean(refresh.pending_all_build || (refresh.pending_builds || []).length);
+    var statusUsable = state.sourcesLoaded && !state.sourcesLoading && !state.sourcesLoadFailed && state.sourceStatisticsStatusKnown && !state.refreshStatusReadFailed;
+    var progressUsable = statusUsable && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending;
+    var unfinished = statusUsable && (refresh.mode === "build" && (refresh.running || refresh.state === "FAILED" || refresh.state === "PARTIAL_FAILED" || (refresh.failed_stages || []).length > 0) || Boolean(refresh.pending_all_build || (refresh.pending_builds || []).length));
     state.sources.forEach(function (source) {
-      var progress = state.sourceBuildProgress[String(source.source_id)];
+      var progress = progressUsable ? state.sourceBuildProgress[String(source.source_id)] : null;
       var semantic = progress && progress.stages && progress.stages.semantic;
       if (!semantic || !semantic.state || semantic.state === "UNAVAILABLE") { known = false; return; }
       if (semantic.state === "UNINDEXABLE") known = false;
@@ -1638,7 +1657,7 @@
       }))) unfinished = true;
       if (progress.built && Object.keys(progress.stages).some(function (key) {
         var stage = progress.stages[key];
-        return key !== "semantic" && (!stage || !stage.state || ["BLOCKED", "UNAVAILABLE", "NOT_STARTED"].indexOf(stage.state) >= 0 || (stage.state === "PENDING" && !Number(stage.pending) && !Number(stage.unattempted)));
+        return key !== "semantic" && (!stage || !stage.state || ["BLOCKED", "UNAVAILABLE"].indexOf(stage.state) >= 0 || (stage.state === "NOT_STARTED" && (stage.total == null || Number(stage.total) > 0)) || (stage.state === "PENDING" && !Number(stage.pending) && !Number(stage.unattempted)));
       })) known = false;
       if (["UNBUILT", "NO_IMAGES", "UNINDEXABLE", "BUILDING", "SEARCHABLE"].indexOf(semantic.state) < 0) known = false;
     });
@@ -1649,6 +1668,15 @@
     if (retry) retry.hidden = noSources || known;
     if (unknown) unknown.hidden = noSources || known;
     els.refreshLibrary.disabled = !state.sources.length || state.refreshRunning;
+  }
+
+  function retryBuildStatus() {
+    markSourceStatisticsStale();
+    if (state.sourcesLoadFailed || !state.sourcesLoaded) loadSources();
+    else if (!sourcePathsCoverSources()) loadSourcePaths(true);
+    pollRefresh();
+    maybeRefreshSourceStatistics();
+    updateGlobalRefreshActions();
   }
 
   function updateSourceActions(container) {
@@ -1705,8 +1733,8 @@
   var SEMANTIC_STATE_TEXT = {
     UNBUILT: "未建库",
     NO_IMAGES: "已扫描，无可索引图片",
-    UNINDEXABLE: "无法建立语义索引",
-    BUILDING: "正在建立语义索引",
+    UNINDEXABLE: "无法建立画面搜索索引",
+    BUILDING: "正在建立画面搜索索引",
     SEARCHABLE: "✓ 可以语义搜索",
     UNAVAILABLE: "语义通道不可用",
   };
@@ -1781,7 +1809,7 @@
     }
     if (semantic.state === "UNINDEXABLE") {
       return (
-        "无法建立语义索引：" + String(semantic.total) +
+        "无法建立画面搜索索引：" + String(semantic.total) +
         " 张当前有效照片编码失败（检查文件或模型后重试）"
       );
     }
@@ -1939,7 +1967,7 @@
     // A registered source indicates the initial setup has already begun, even
     // when optional models are missing or a different search model is active.
     if (state.sourcesLoaded && !state.sourcesLoadFailed && !state.firstUseGuideInitialized) {
-      guide.open = state.sources.length === 0;
+      if (state.sources.length === 0) guide.open = true;
       state.firstUseGuideInitialized = true;
     }
     if (!state.embeddingManagementStatus) return;
@@ -1965,7 +1993,7 @@
   var REFRESH_STATE_TEXT = {
     IDLE: "尚未刷新",
     SCANNING: "正在扫描照片",
-    INDEXING: "正在建立语义索引",
+    INDEXING: "正在建立画面搜索索引",
     SEARCH_READY: "可搜索：新增内容已进入搜索",
     ENRICHING: "正在整理照片信息",
     COMPLETE: "建库完成",
@@ -1983,10 +2011,10 @@
   //: avoid, so the run line names the gate it stopped at (review F3 of the P4-02Y-I
   //: re-review).
   var SEARCH_GATE_TEXT = {
-    "semantic-backlog": "还有语义索引项待处理",
-    "semantic-confirmed-nothing": "没有图片能建立语义索引",
-    "semantic-nothing-to-index": "无需建立语义索引（没有可索引图片）",
-    "semantic-pending": "语义索引尚未确认完成",
+    "semantic-backlog": "还有画面搜索索引项待处理",
+    "semantic-confirmed-nothing": "没有图片能建立画面搜索索引",
+    "semantic-nothing-to-index": "无需建立画面搜索索引（没有可索引图片）",
+    "semantic-pending": "画面搜索索引尚未确认完成",
     GENERATION_NOT_PUBLISHED: "该向量空间还没有任何已发布的图像索引",
     MANIFEST_UNCONFIGURED: "未配置语义模型",
     MODEL_UNAVAILABLE: "无法加载图像编码器",
@@ -1998,7 +2026,7 @@
   };
   var REFRESH_ACTIVITY_TITLE = {
     scanning: "正在扫描照片",
-    semantic: "正在建立语义索引",
+    semantic: "正在建立画面搜索索引",
     face: "正在人脸识别",
     ocr: "正在识别照片文字",
     enrichment: "正在整理照片信息",
@@ -2007,7 +2035,7 @@
     preparing_scan: "准备扫描",
     listing_files: "检查照片文件",
     hashing_files: "确认照片内容",
-    preparing_index: "准备建立语义索引",
+    preparing_index: "准备建立画面搜索索引",
     classifying_images: "整理待建库照片",
     loading_model: "加载模型",
     waiting_model: "等待模型资源",
@@ -2245,7 +2273,7 @@
         ? "部分来源扫描失败，本轮仍在进行"
         : "部分来源扫描失败（可重试）")
       : (unfinished
-        ? "尚未完成建立语义索引（可再次点击继续）"
+        ? "尚未完成建立画面搜索索引（可再次点击继续）"
         : (refusedAll
           ? "当前有效照片编码失败（检查文件或模型后重试）"
           : (REFRESH_STATE_TEXT[status.state] || String(status.state || ""))));
@@ -2261,7 +2289,7 @@
     var stateNote = sourcesFailed > 0
       ? (status.running ? "部分来源扫描失败，本轮仍在进行" : "部分来源扫描失败（可重试）")
       : (unfinished
-        ? "尚未完成建立语义索引（可再次点击继续）"
+        ? "尚未完成建立画面搜索索引（可再次点击继续）"
         : (refusedAll
           ? "当前有效照片编码失败（检查文件或模型后重试）"
           : ""));
@@ -2286,7 +2314,7 @@
     var semantic = status.stages && status.stages.semantic ? status.stages.semantic : null;
     if (!activityLines && semantic && semantic.backlog_total !== undefined) {
       parts.push(
-        "语义索引 " + String(semantic.backlog_confirmed) + " / " + String(semantic.backlog_total) +
+        "画面搜索索引 " + String(semantic.backlog_confirmed) + " / " + String(semantic.backlog_total) +
         "（待处理 " + String(semantic.backlog_pending) + "）"
       );
     }
@@ -2545,11 +2573,11 @@
     var root = els.sourceRoot.value.trim();
     els.sourceFormError.hidden = true;
     if (!name || !root) {
-      text(els.sourceFormError, "显示名和来源根目录都不能为空。");
+      text(els.sourceFormError, "显示名和照片文件夹都不能为空。");
       els.sourceFormError.hidden = false;
       return;
     }
-    setStatus(els.sourcesStatus, "正在注册来源…");
+    setStatus(els.sourcesStatus, "正在添加图库…");
     request("/sources", {
       method: "POST",
       body: { display_name: name, root_path: root },
@@ -2558,18 +2586,18 @@
         els.sourceForm.reset();
         setStatus(
           els.sourcesStatus,
-          "来源已注册。点「开始建库」即可扫描、建立语义索引并进入可搜索状态。"
+          "图库已添加。点「开始建库」即可扫描、建立画面搜索索引并进入可搜索状态。"
         );
         return loadSources();
       })
       .catch(function (failure) {
         var hint = "";
         if (failure.code === "SOURCE_OVERLAP") {
-          hint = "该目录与已登记来源重叠；请合并使用，或改登记来源根目录。";
+          hint = "该目录与已登记来源重叠；请合并使用，或改用其他照片文件夹。";
         } else if (failure.code === "DATA_ROOT_INSIDE_SOURCE") {
           hint = "程序数据目录位于这个来源内部，请选择别的目录。";
         }
-        text(els.sourceFormError, "注册失败：" + describe(failure) + (hint ? "\n" + hint : ""));
+        text(els.sourceFormError, "添加失败：" + describe(failure) + (hint ? "\n" + hint : ""));
         els.sourceFormError.hidden = false;
         setStatus(els.sourcesStatus, "");
       });
@@ -4192,7 +4220,7 @@
   }
   function candidateBuildResultText(task) {
     var progress = task.job_progress || {};
-    var parts = ["候选建库结果：" + task.status];
+    var parts = ["新模型建库结果：" + task.status];
     if (task.last_error) parts.push(String(task.last_error.code || "未知错误"));
     if (Number(progress.failed) > 0) {
       parts.push("当前有效照片编码失败 " + Number(progress.failed) + " 张");
@@ -4267,7 +4295,7 @@
     } else if (!activeTask) {
       button.textContent = "开始建库";
       button.addEventListener("click", function () {
-        if (!window.confirm("候选建库将临时独占模型资源；语义搜索可能等待或返回繁忙。确认开始？")) return;
+        if (!window.confirm("新模型建库将临时独占模型资源；语义搜索可能等待或返回繁忙。确认开始？")) return;
         var requestId = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : String(Date.now()) + "-" + Math.random().toString(16).slice(2);
         request("/embedding-management/providers/" + encodeURIComponent(provider.provider_id) + "/candidate-build", {
           method:"POST", body:{request_id:requestId,exclusive_model_use_confirmed:true},
@@ -4336,7 +4364,7 @@
         if (active && activeProvider) {
           var indexLabels = {CHECK_REQUIRED: "待检查", PARTIAL: "部分完成或待修复", NO_GENERATION: "未建索引", ORPHAN_TABLE: "旧索引残留"};
           activeEl.textContent += "；索引状态：" + (indexLabels[activeProvider.index_state] || "未知") +
-            "；有效向量：" + Number(activeProvider.generation.confirmed || 0);
+            "；已建立索引的数量：" + Number(activeProvider.generation.confirmed || 0);
         }
         }
         function renderProviders(target, providers) {
@@ -4363,7 +4391,7 @@
           var detail = document.createElement("p");
           detail.className = "hint";
           var generation = provider.generation;
-          detail.textContent = "有效向量：" + (generation ? generation.confirmed : 0) +
+          detail.textContent = "已建立索引的数量：" + (generation ? generation.confirmed : 0) +
             "；图库覆盖：待检查；切换资格：未核验";
           var checked = embeddingChecks[provider.provider_id];
           if (checked && !embeddingCheckIsCurrent(checked, provider)) {
@@ -4371,7 +4399,7 @@
             checked = checked.state === "checking" ? embeddingChecks[provider.provider_id] : null;
           }
           if (checked && checked.state !== "idle" && checked.state !== "checking") {
-            detail.textContent = "有效向量：" + (generation ? generation.confirmed : 0) +
+            detail.textContent = "已建立索引的数量：" + (generation ? generation.confirmed : 0) +
               (checked.body ? embeddingCoverageText(checked.body.coverage) : "；图库覆盖：待检查");
           }
           var checkStatus = document.createElement("p");
@@ -4514,8 +4542,11 @@
         } else stopEmbeddingTaskPoll();
       })
       .catch(function (failure) {
-        if (candidateRefresh !== true) activeEl.textContent = "读取模型状态失败：" + describe(failure);
-        else {
+        if (candidateRefresh !== true) {
+          activeEl.textContent = "读取模型状态失败：" + describe(failure);
+          var firstUseStatus = document.getElementById("first-use-model-status");
+          if (firstUseStatus) firstUseStatus.textContent = "模型状态读取失败：" + describe(failure) + "；请重新打开图库管理重试。";
+        } else {
           embeddingCandidateRefreshPending = true;
           (state.embeddingManagementStatus && state.embeddingManagementStatus.providers || []).forEach(function (provider) {
             var area = document.getElementById("candidate-task-" + encodeURIComponent(provider.provider_id));
@@ -6510,13 +6541,7 @@
     els.buildAllLibrary.addEventListener("click", function () {
       refreshLibrary(null, "build");
     });
-    document.getElementById("build-status-retry").addEventListener("click", function () {
-      markSourceStatisticsStale();
-      if (state.sourcesLoadFailed || !state.sourcesLoaded) loadSources();
-      pollRefresh();
-      maybeRefreshSourceStatistics();
-      updateGlobalRefreshActions();
-    });
+    document.getElementById("build-status-retry").addEventListener("click", retryBuildStatus);
     document.getElementById("storage-summary-refresh").addEventListener("click", loadStorageSummary);
     document.getElementById("storage-deep-check").addEventListener("click", runStorageDeepCheck);
     var perfTools = document.getElementById("storage-search-perf");

@@ -1,9 +1,9 @@
 ## 当前任务：P4-RELEASE-SMOKE-SYNC-A（2026-12-17）
 
 **IMPLEMENTED / VALIDATION PENDING**：修复打包冒烟契约并增加失败诊断；用户反馈测试可以（未逐项确认），定向 78 passed、PowerShell 分支故障注入通过；首轮 2 项旧数据安全测试失败未闭合，完整发布故障注入及独立复核待完成。验证增量未提交。[任务卡](tasks/P4-RELEASE-SMOKE-SYNC-A.md) · [报告](reports/P4-RELEASE-SMOKE-SYNC-A.md)。
-## 当前任务：P4-UI-PERSONAL-ALBUM-SIMPLIFY-C（2026-12-17）
+## 当前任务：P4-UI-PERSONAL-ALBUM-SIMPLIFY-C（2026-12-18）
 
-**PENDING / 实施未完成**：完成部分图库管理文案、概况、首次说明、模型校验明细、路径、空间与失效统计展示；受影响 JUnit 127/127 加增量 23/23（有重叠），另有安全回归 66 通过/1 权限跳过，旧文案测试基线失败未关闭。C01–C12 仍有未实施或待验项，A/B/C 及保护项累计复核、用户浏览器和独立复核待完成；未提交推送。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md) · [报告](reports/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md)。
+**PENDING / 验收及独立复核未完成**：修复首次说明响应顺序、建库状态过期与路径重试，统一管理文案；隔离 JUnit 127/127、相关安全 61/61，重试增量 21/21（批次有重叠）；先前一项符号链接测试因权限跳过。A/B/C 和 K 项已结合既有报告及入口静态核对，用户指定独立 Sol 轻量复核替代 DS-H，发现问题已修并复看；首次说明收起态已缩小；用户反馈浏览器测试 OK（未逐项说明覆盖），符号链接权限跳过仍未验证。前期 `7b43f1d` 已推送，本轮改动未提交。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md) · [报告](reports/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md)。
 
 ## 当前任务：P4-UI-PERSONAL-ALBUM-SIMPLIFY-B（2026-12-17）
 

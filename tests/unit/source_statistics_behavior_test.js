@@ -29,6 +29,11 @@ function refresh(id){return find(card(id), x=>x.attrs && x.attrs['data-statistic
 function advanced(id){return find(card(id), x=>x.tag==='details' && x.children.some(y=>y.tag==='summary' && y.textContent.startsWith('更多操作')));}
 const flush=()=>new Promise(setImmediate);
 (async()=>{
+ // Model status can arrive before source identities; a missing model must stay visible.
+ ui.state.embeddingManagementStatus={first_run_models:{components:{qwen:{state:'missing'}}},providers:[]};
+ ui.state.sourcesLoaded=false;ui.updateFirstUseGuide();assert.equal(guide.open,true);
+ ui.state.sourcesLoaded=true;ui.state.sources=[{source_id:1}];ui.updateFirstUseGuide();assert.equal(guide.open,true);
+ ui.state.firstUseGuideInitialized=false;ui.state.firstUseModelGuideInitialized=false;ui.state.embeddingManagementStatus=null;guide.open=undefined;
  ui.state.sourcesLoaded=false;ui.updateFirstUseGuide();assert.equal(guide.open,undefined);
  ui.state.sourcesLoaded=true;ui.state.sources=[];ui.updateFirstUseGuide();assert.equal(guide.open,true);
  guide.open=false; ui.updateFirstUseGuide(); assert.equal(guide.open,false);
@@ -54,7 +59,7 @@ const flush=()=>new Promise(setImmediate);
  refresh(1).click(); refresh(1).click(); assert.equal(calls.length,1); refresh(2).click(); assert.equal(calls.length,1);
  calls[0].resolve({body:{counts:{assets:3,locations_present:3,locations_missing:0},progress:{stages:{semantic:{state:'SEARCHABLE',confirmed:3,total:3},gps:{state:'COMPLETE'}}}}}); await flush();
  assert.equal(calls.length,2); assert.equal(calls[1].path,'/sources/2');
- assert.equal(ui.state.sourceStatisticsSnapshots['1'].counts.assets,3); assert.match(allText(card(1)),/3 张资产/); assert.match(allText(card(1)),/语义索引 3 \/ 3/); assert.match(allText(card(1)),/定位信息 完成/); assert.equal(advanced(1).open,true);
+ assert.equal(ui.state.sourceStatisticsSnapshots['1'].counts.assets,3); assert.match(allText(card(1)),/3 张资产/); assert.match(allText(card(1)),/画面搜索索引 3 \/ 3/); assert.match(allText(card(1)),/定位信息 完成/); assert.equal(advanced(1).open,true);
  calls[1].reject({code:'TEMP',message:'failed'}); await flush();
  refresh(1).click(); assert.equal(calls.length,3); calls[2].reject({code:'TEMP',message:'failed'}); await flush();
  assert.equal(ui.state.sourceStatisticsSnapshots['1'].counts.assets,3);

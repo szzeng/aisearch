@@ -266,7 +266,7 @@ const shared = render({state:"ENRICHING",running:true,mode:"build",source_ids:[1
   [{source_id:1,display_name:"图库 A"},{source_id:2,display_name:"图库 B"}]);
 assert.match(shared, /建库范围：图库 A、图库 B/);
 assert.doesNotMatch(shared, /当前扫描图库/);
-assert.match(semanticActivity, /正在建立语义索引/);
+assert.match(semanticActivity, /正在建立画面搜索索引/);
 assert.match(semanticActivity, /当前阶段：图片编码/);
 assert.match(semanticActivity, /已完成：1200 \/ 5000/);
 assert.match(semanticActivity, /最近进度：35 秒前/);

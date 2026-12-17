@@ -881,13 +881,23 @@ main {
   margin: 0 0 1rem;
 }
 .gallery-management-page .first-use-guide {
-  margin: 0 0 1rem;
-  padding: 1rem 1.1rem;
+  margin: 0 0 0.75rem;
+}
+.gallery-management-page .first-use-guide > summary {
+  display: inline-block;
+  cursor: pointer;
+  color: var(--fg-muted);
+  padding: 0.25rem 0;
+}
+.gallery-management-page .first-use-guide > summary::before { content: "▸ "; }
+.gallery-management-page .first-use-guide[open] {
+  padding: 0.75rem 1rem;
   border: 1px solid var(--border, #cbd5e1);
   border-radius: 0.75rem;
   background: var(--tint);
 }
-.gallery-management-page .first-use-guide h3 { margin: 0 0 0.5rem; }
+.gallery-management-page .first-use-guide[open] > summary { margin-bottom: 0.5rem; }
+.gallery-management-page .first-use-guide[open] > summary::before { content: "▾ "; }
 .gallery-management-page .first-use-guide ol { margin: 0; padding-left: 1.4rem; }
 .gallery-management-page .first-use-guide li { margin: 0.45rem 0; line-height: 1.55; }
 .gallery-management-page .first-use-guide code { overflow-wrap: anywhere; }

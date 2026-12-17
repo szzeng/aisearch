@@ -21,7 +21,7 @@ function allText(n){return [n.textContent,...(n.children||[]).map(allText)].join
 (async()=>{
  ui.restoreSourceStatistics(0);await flush();assert.equal(calls.length,1);assert.equal(calls[0].path,'/sources');
  calls[0].resolve({body:{sources:[full(1,3),full(2,5)]}});await flush();
- assert.equal(stored.length,2);assert.match(allText(list.children[0]),/语义索引 3 \/ 3/);assert.match(allText(list.children[1]),/定位信息 待处理/);assert.match(allText(list.children[1]),/人物 处理中/);assert.match(allText(list.children[0]),/可能 GPU 故障转 CPU 1 张/);assert.match(allText(list.children[1]),/无法确认是否兜底/);assert.match(allText(list.children[0]), /上次读取：[^ ·]+[^·]*[0-9]{2}:[0-9]{2}:[0-9]{2}/);assert.doesNotMatch(allText(list.children[0]),/2026-01-01T00:00:00/);
+ assert.equal(stored.length,2);assert.match(allText(list.children[0]),/画面搜索索引 3 \/ 3/);assert.match(allText(list.children[1]),/定位信息 待处理/);assert.match(allText(list.children[1]),/人物 处理中/);assert.match(allText(list.children[0]),/可能 GPU 故障转 CPU 1 张/);assert.match(allText(list.children[1]),/无法确认是否兜底/);assert.match(allText(list.children[0]), /上次读取：[^ ·]+[^·]*[0-9]{2}:[0-9]{2}:[0-9]{2}/);assert.doesNotMatch(allText(list.children[0]),/2026-01-01T00:00:00/);
  ui.state.sourceStatisticsSnapshots={};ui.restoreSourceStatistics(0);await flush();assert.equal(calls.length,1);assert.equal(ui.state.sourceStatisticsSnapshots['2'].counts.assets,5);assert.match(allText(list.children[0]),/可能 GPU 故障转 CPU 1 张/);
  delete ui.state.sourceStatisticsSnapshots['2'];stored=stored.filter(x=>x.source_id!=='2');ui.restoreSourceStatistics(0);await flush();assert.equal(calls.length,2);
  calls[1].reject({code:'TEMP',message:'failed'});await flush();assert.equal(ui.state.sourceStatisticsSnapshots['1'].counts.assets,3);
@@ -68,5 +68,10 @@ function allText(n){return [n.textContent,...(n.children||[]).map(allText)].join
  calls[firstPost].resolve({body:{accepted:false,running:false}});await flush();assert.equal(ui.state.sourceStatisticsStartPending,1);assert.equal(ui.state.sourceStatisticsActive,false);assert.equal(ui.state.refreshRunning,false);
  find(list.children[0],x=>x.attrs && x.attrs['data-statistics-refresh']==='1').click();detail=calls.length-1;calls[detail].resolve({body:full(1,100)});await flush();assert.equal(stored.find(x=>x.source_id==='1').stale,true);
  calls[secondPost].resolve({body:{accepted:true,running:true,mode:'build',source_ids:[2]}});await flush();assert.equal(ui.state.sourceStatisticsStartPending,0);
+ // Fresh persisted counts do not carry live build progress across a restart.
+ ui.state.refreshRunning=false;ui.state.sourceStatisticsActive=false;ui.state.sourceStatisticsStatusKnown=true;ui.state.sourceBuildProgress={};
+ stored=stored.map(x=>({...x,stale:false}));ui.state.sourceStatisticsSnapshots={};
+ const prior=calls.length;ui.restoreSourceStatistics(0);await flush();assert.equal(calls.length,prior+1);assert.equal(calls[prior].path,'/sources');
+ calls[prior].resolve({body:{sources:[full(1,21),full(2,22)]}});await flush();assert.ok(ui.state.sourceBuildProgress['1']);ui.maybeRefreshSourceStatistics();assert.equal(calls.length,prior+1);
  assert.ok(calls.every(x=>x.path==='/sources'||x.path==='/sources/1'||x.path==='/library/refresh'));
 })().catch(e=>{console.error(e);process.exitCode=1});

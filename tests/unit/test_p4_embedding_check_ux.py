@@ -59,7 +59,10 @@ const checkBody=(eligible,covered=4,required=4,offline=0)=>({status:"ok",provide
  coverage:{covered,required,percent:required?covered*100/required:null,missing:required-covered,offline_assets:offline},
  selection_error:eligible?null:{code:"SELECTION_NOT_READY",details:{reason:"PENDING_REPAIR"}}});
 (async()=>{
-  await ui.load();
+  nextStatus={promise:Promise.reject({code:"NETWORK_ERROR",message:"offline"})};await ui.load();
+  assert.match(get("first-use-model-status").textContent,/模型状态读取失败/);
+  status.first_run_models={components:{qwen:{state:"missing"}}};
+  await ui.load();assert.match(get("first-use-model-status").textContent,/缺失/);
   assert.match(statusText(),/点击检查/);
   assert.doesNotMatch(card().findAll(node=>node.tag==="p")[2].textContent,/可切换/,"status API default false is never presented as a checked result");
 
@@ -130,7 +133,7 @@ const checkBody=(eligible,covered=4,required=4,offline=0)=>({status:"ok",provide
   status.candidate_task={task_id:"task1",provider_id:"qwen",status:"COMPLETED",
     job_progress:{failed:0,historical_failed:6974,errors:{}}};
   await ui.load();
-  assert.match(taskText(),/候选建库结果：COMPLETED，历史失效任务 6974 条/);
+  assert.match(taskText(),/新模型建库结果：COMPLETED，历史失效任务 6974 条/);
   assert.doesNotMatch(taskText(),/当前有效照片编码失败/);
   assert.doesNotMatch(activeModel(),/候选建库/);
   status.providers=[Object.assign(identity(),{generation:null,profile_id:null,index_state:"NO_GENERATION"})];
@@ -146,7 +149,7 @@ const checkBody=(eligible,covered=4,required=4,offline=0)=>({status:"ok",provide
   const activeBefore=activeModel();
   ui.poll(); await flush();
   assert.ok(statusReads>readsBefore,"completion refreshes authoritative provider identity");
-  assert.match(card().findAll(node=>node.tag==="details")[0].children[1].textContent,/有效向量：4/);
+  assert.match(card().findAll(node=>node.tag==="details")[0].children[1].textContent,/已建立索引的数量：4/);
   assert.equal(activeModel(),activeBefore,"candidate polling does not rewrite active status");
   status.candidate_task=null; await ui.load();
   const priorStatus=deferred(); nextStatus=priorStatus; const staleLoad=ui.load();
