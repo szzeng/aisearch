@@ -291,3 +291,88 @@ assert.equal(cancelled.content_query,"太阳");assert.equal(cancelled.text,"太�
         [node, "-e", script], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=10
     )
     assert result.returncode == 0, result.stderr
+
+@pytest.mark.parametrize("query", [
+    "日落", "日落照片", "日落的照片", "日落的图片", "日落视频", "日落的视频",
+    "晚霞的图片", "小狗的照片", "美食的照片", "海边的照片", "红色的照片",
+    "黑白风格的照片", "森林的风景", "城市夜景", "在海边拍的照片", "在家里拍的照片",
+])
+def test_ordinary_content_does_not_infer_unknown_place(query: str) -> None:
+    result = parse_place_query(query, CHOICES)
+    assert result["state"] is None
+    assert result["notice"] is None
+
+@pytest.mark.parametrize("query", ["和平风格的照片", "长城脚下的日落"])
+def test_place_name_substrings_do_not_force_a_filter(query: str) -> None:
+    choices = [
+        {"kind": "district", "key": "peace", "name": "和平", "parent": "甲市", "aliases": []},
+        {"kind": "city", "key": "wall", "name": "长城", "parent": "乙省", "aliases": []},
+    ]
+    assert parse_place_query(query, choices)["state"] is None
+
+@pytest.mark.parametrize("query", ["商业区的照片", "未来城市的照片", "在工业区拍的照片"])
+def test_generic_scene_with_geographic_suffix_is_content(query: str) -> None:
+    assert parse_place_query(query, CHOICES)["state"] is None
+
+
+def test_explicit_unknown_location_survives_an_unrelated_place_hit() -> None:
+    result = parse_place_query("在未知地点拍的济南日落", CHOICES)
+    assert result["state"] == "unresolved"
+
+@pytest.mark.parametrize("query", ["在热门旅游地点拍的照片", "海报上写着在指定地点拍的照片"])
+def test_generic_or_quoted_location_words_are_content(query: str) -> None:
+    assert parse_place_query(query, CHOICES)["state"] is None
+
+
+@pytest.mark.parametrize("query", ["不在火星区拍的照片", "不在火星区拍的视频"])
+def test_unknown_negative_shooting_clause_is_not_silently_dropped(query: str) -> None:
+    assert parse_place_query(query, CHOICES)["state"] == "unresolved"
+
+@pytest.mark.parametrize("query", ["海报上写着不在火星区拍的视频", "海报上写着不在火星区拍的照片"])
+def test_quoted_negative_location_is_content(query: str) -> None:
+    assert parse_place_query(query, CHOICES)["state"] is None
+
+
+def test_earlier_text_reference_does_not_mask_later_unknown_location() -> None:
+    assert parse_place_query("文字标识，在未知地点拍的照片", CHOICES)["state"] == "unresolved"
+
+@pytest.mark.parametrize("query", ["海报上写着在济南拍的视频", "海报上写着不在济南拍的视频"])
+def test_quoted_known_place_does_not_become_filter(query: str) -> None:
+    assert parse_place_query(query, CHOICES)["state"] is None
+
+
+def test_quoted_negative_does_not_mask_later_negative() -> None:
+    query = "海报上写着不在火星区拍的视频，不在月球市拍的视频"
+    assert parse_place_query(query, CHOICES)["state"] == "unresolved"
+
+@pytest.mark.parametrize("query", [
+    "在火星区或月球市拍的视频", "在火星区或者月球市拍的照片",
+    "在济南或月球市拍的照片", "在火星区或济南拍的视频",
+])
+def test_multiple_location_clauses_do_not_select_or_drop_unknown_places(query: str) -> None:
+    result = parse_place_query(query, CHOICES)
+    assert result["state"] == "unresolved"
+    assert not result["choices"]
+
+
+@pytest.mark.parametrize("query", [
+    "在家里或海边拍的照片", "在商业区或工业区拍的视频",
+    "海报上写着在火星区或月球市拍的视频",
+])
+def test_ordinary_or_quoted_scene_alternatives_remain_content(query: str) -> None:
+    assert parse_place_query(query, CHOICES)["state"] is None
+
+@pytest.mark.parametrize("query", ["在夜市或商业区拍的视频", "在集市和美食区拍的照片"])
+def test_common_scene_pairs_with_city_suffix_are_content(query: str) -> None:
+    assert parse_place_query(query, [])['state'] is None
+
+
+@pytest.mark.parametrize("query", [
+    "在火星区或在月球市拍的视频", "在火星区、月球市拍的视频", "在火星市与月球市拍的视频",
+])
+def test_unknown_administrative_place_joiner_variants_are_refused(query: str) -> None:
+    assert parse_place_query(query, [])['state'] == 'unresolved'
+
+@pytest.mark.parametrize("query", ["在农贸集市或商业区拍的视频", "在地下夜市或商业区拍的视频"])
+def test_modified_common_market_scenes_remain_content(query: str) -> None:
+    assert parse_place_query(query, [])['state'] is None

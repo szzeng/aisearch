@@ -150,11 +150,16 @@ def _original_boundary(offsets: list[int], text: str, normalized_offset: int) ->
     return offsets[normalized_offset]
 
 
+def _is_quoted_context(text: str, start: int) -> bool:
+    prefix = re.split(r"[，,。；;！？!?]", text[:start])[-1]
+    return bool(re.search(r"(?:写着|写有|标着|文字)", prefix))
+
+
 def _is_explicit_multi_or_negative(text: str, normalized: str, hits: list[_Hit]) -> bool:
     for hit in hits:
         before = normalized[: hit.start]
         after = normalized[hit.end :]
-        if any(before.endswith(_norm(word)) for word in _NEGATIVE) and any(
+        if not _is_quoted_context(normalized, hit.start) and any(before.endswith(_norm(word)) for word in _NEGATIVE) and any(
             after.startswith(_norm(marker)) for marker in _PLACE_MARKERS
         ):
             return True
@@ -181,7 +186,34 @@ def parse_place_query(
     """Return a recognized place plan, or preserve the original query without hard filtering."""
     raw = str(text)
     normalized, offsets = _normalize_with_map(raw)
-    hits = _spelling_hits(raw, choices)
+    hits = [hit for hit in _spelling_hits(raw, choices)
+            if not _is_quoted_context(normalized, hit.start)]
+    # A location-designating shooting clause must not disappear merely because
+    # another part of the sentence happens to contain a known place name.
+    negatives = re.finditer(r"(?:不是在|不在|没有在|并非在)[^，,。；;]{1,28}(?:拍摄的|拍的|拍摄)", normalized)
+    if any(not _is_quoted_context(normalized, match.start()) for match in negatives):
+        return {"state": "unresolved", "choices": [], "content_query": None,
+                "notice": "这句话包含否定地点，请改写查询或使用手动地点筛选。"}
+    for clause in re.finditer(r"在((?:未知|指定|某个)地点)(?:拍摄的|拍的|拍摄)", normalized):
+        if (not _is_quoted_context(normalized, clause.start())
+                and not any(hit.start == clause.start(1) and hit.end == clause.end(1) for hit in hits)):
+            return {"state": "unresolved", "choices": [], "content_query": None,
+                    "notice": "当前地点目录没有可确认的地点，请改写查询或使用手动地点筛选。"}
+    # Two unlisted administrative-looking names in a shooting clause cannot
+    # safely be reduced to one filter or silently treated as a global search.
+    # District-only pairs are indistinguishable from ordinary scene phrases.
+    for clause in re.finditer(
+        r"在([^，,。；;在拍或和与、]{2,16})(?:或者|或|以及|和|与|、)(?:在)?([^，,。；;在拍或和与、]{2,16})(?:拍摄的|拍的|拍摄)",
+        normalized,
+    ):
+        left, right = clause.group(1), clause.group(2)
+        names = (left, right)
+        if (not _is_quoted_context(normalized, clause.start())
+                and all(len(name) >= 3 and name.endswith(("省", "市", "县", "区")) and not name.endswith(("城市", "夜市", "集市"))
+                        for name in names)
+                and any(name.endswith(("省", "市", "县")) for name in names)):
+            return {"state": "unresolved", "choices": [], "content_query": None,
+                    "notice": "这句话可能包含多个地点，暂不支持联合筛选；请改写查询或使用手动地点筛选。"}
     if _is_explicit_multi_or_negative(raw, normalized, hits):
         return {"state": "unresolved", "choices": [], "content_query": None,
                 "notice": "这句话包含否定或多个地点，尚未形成地点筛选；请改写或使用显式地点条件。"}
@@ -293,7 +325,7 @@ def parse_place_query(
             ]
         if not parsed and qualified_spans:
             return {"state": "unresolved", "choices": [], "content_query": None,
-                    "notice": "当前地点目录无法确认这段地点层级；仍按原句检索，没有添加地点条件。"}
+                    "notice": "当前地点目录无法确认这段地点层级，请改写查询或使用手动地点筛选。"}
     if parsed:
         parsed.sort(key=lambda item: (item[0].end - item[0].start, item[0].start), reverse=True)
         best_span = parsed[0][0].end - parsed[0][0].start
@@ -392,36 +424,6 @@ def parse_place_query(
         for hit in hits
     ):
         return {"state": "unresolved", "choices": [], "content_query": None,
-                "notice": "当前地点目录无法确认这段地点层级；仍按原句检索，没有添加地点条件。"}
-
-    if not hits:
-        probe_chars = list(raw)
-        for start, end in contextual_prefix_spans or []:
-            if 0 <= start < end <= len(probe_chars):
-                probe_chars[start:end] = " " * (end - start)
-        probe = _norm("".join(probe_chars))
-        for marker in _PLACE_MARKERS:
-            marker_at = probe.find(_norm(marker))
-            if marker_at < 0:
-                continue
-            before_marker = probe[:marker_at]
-            location_at = before_marker.rfind("在")
-            if location_at >= 0 and marker_at - location_at <= 28:
-                return {"state": "unresolved", "choices": [], "content_query": None,
-                        "notice": "当前地点目录没有可确认的地点；仍按原句检索，没有添加地点条件。"}
-
-        # A short leading ``X的照片/夜景/海边`` form is commonly an explicit place
-        # request. With no local directory match, keep the text query intact and say why
-        # no location filter was applied. This is informational only; it never invents a
-        # place or changes the retrieval scope.
-        of = probe.find("的")
-        if 0 < of <= 12 and probe[of + 1 :].startswith(
-            ("照片", "图片", "夜景", "海边", "风景", "旅游", "旅行")
-        ):
-            leading = probe[:of]
-            if (leading and not any(leading.startswith(_norm(token)) for token in _CONTENT_PROTECTED)
-                    and not re.search(r"(?:风格|技术|生成|拍)$", leading)):
-                return {"state": "unresolved", "choices": [], "content_query": None,
-                        "notice": "当前地点目录没有可确认的地点；仍按原句检索，没有添加地点条件。"}
+                "notice": "当前地点目录无法确认这段地点层级，请改写查询或使用手动地点筛选。"}
 
     return {"state": None, "choices": [], "content_query": None, "notice": None}

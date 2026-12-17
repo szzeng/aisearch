@@ -1,3 +1,7 @@
+## 当前任务：P4-SEARCH-INTENT-ROBUSTNESS-A（2026-12-17）
+
+**IMPLEMENTED / VALIDATION PENDING**：多地点原例及连接词变体现提示不支持；独立 Sol low 复核后修复部分普通场景误判，CLI 180 + 28 通过。其他场景词可能误阻断，短地名或复杂并列可能漏判；用户浏览器待验，不标 PASS。[任务卡](tasks/P4-SEARCH-INTENT-ROBUSTNESS-A.md) · [报告](reports/P4-SEARCH-INTENT-ROBUSTNESS-A.md)。未提交推送。
+
 ## 当前任务：P4-UI-RESPONSIVE-LAYOUT-A（2026-12-17）
 
 **IMPLEMENTED PARTIAL / VALIDATION PENDING**：浏览区、搜索网格及查看器自适应已调整，地图范围浏览按用户补充取消宽度上限；地图定向 CLI 72 passed / 1 基线失败；用户反馈整体与地图效果可以，深滚动缩放、视频缩放及查看器返回测试无问题；CLI 主组合 171 passed / 3 基线失败，追加 85 passed / 3 基线失败，查看器增量 15/15；Sol low 独立轻量复核指出 resize 重复计算已修并复看，增量 15/15；极端深滚动占位、修复后浏览器、请求及资源仍待验。[任务卡](tasks/P4-UI-RESPONSIVE-LAYOUT-A.md) · [报告](reports/P4-UI-RESPONSIVE-LAYOUT-A.md)。

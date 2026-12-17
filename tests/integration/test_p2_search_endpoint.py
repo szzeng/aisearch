@@ -1081,3 +1081,41 @@ def test_place_aware_filter_location_projection_preserves_authoritative_members(
                    for hit in located_body["hits"])
         assert located_body["total_candidates"] == plain_body["total_candidates"]
     search_env.scenario(scenario)
+
+
+def test_chinese_content_search_reaches_encoder_once_and_preserves_manual_filter(
+    search_env: SearchEnv,
+) -> None:
+    search_env.encoder._vectors["日落的照片"] = [1.0, 0.0, 0.0]
+
+    async def scenario(client: Any) -> None:
+        csrf = await search_env.authenticate(client)
+        headers = SearchEnv.post_headers(csrf)
+        body = {"request_id": "intent-chinese", "retrieval_mode": "combined",
+                "original_query": "日落的照片", "text": "日落的照片",
+                "place_state": "assigned", **search_env.explicit_binding()}
+        response = await client.post("/api/v1/search/place-aware", json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert not result.get("unsupported_intent")
+        assert result["intent_plan"]["place_key"] is None
+        assert result["channels"]["vector"]["engaged"] is True
+        assert result["filters"]["place_state"] == "assigned"
+        assert search_env.encoder.calls == ["日落的照片"]
+        rejected = await client.post("/api/v1/search/place-aware", json={
+            **body, "request_id": "intent-unknown", "original_query": "在未知地点拍的照片",
+            "text": "在未知地点拍的照片",
+        }, headers=headers)
+        assert rejected.status_code == 200, rejected.text
+        assert rejected.json()["unsupported_intent"] is True
+        assert search_env.encoder.calls == ["日落的照片"]
+        multi = await client.post("/api/v1/search/place-aware", json={
+            **body, "request_id": "intent-multi-unknown", "original_query": "在火星区或月球市拍的视频",
+            "text": "在火星区或月球市拍的视频",
+        }, headers=headers)
+        assert multi.status_code == 200, multi.text
+        assert multi.json()["unsupported_intent"] is True
+        assert "多个地点" in multi.json()["notice"]
+        assert search_env.encoder.calls == ["日落的照片"]
+
+    search_env.scenario(scenario)

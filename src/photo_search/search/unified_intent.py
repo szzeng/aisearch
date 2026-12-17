@@ -12,7 +12,7 @@ import unicodedata
 from datetime import date
 from typing import Any
 
-from photo_search.places.natural_search import parse_place_query
+from photo_search.places.natural_search import _is_quoted_context, parse_place_query
 from photo_search.search.intent_plan import MAX_CANDIDATES, PLAN_VERSION
 from photo_search.search.natural_intent import (
     _person_choices,
@@ -329,6 +329,10 @@ def parse_unified_intent(
                                      or chosen_time.get("value") is None else chosen_time["value"][1]),
             "content_query": _erase(raw, candidates),
         }
+    if place.get("state") == "unresolved":
+        return {"plan_version": PLAN_VERSION, "state": "unsupported", "original_query": raw,
+                **pending_fields(), "content_query": None, "candidates": candidates,
+                "notice": place.get("notice")}
     if conflicts:
         for items in conflicts:
             for item in items:
@@ -340,21 +344,8 @@ def parse_unified_intent(
         return {"plan_version": PLAN_VERSION, "state": "needs_choice", "original_query": raw,
                 **pending_fields(), "candidates": candidates, "notice": "名称对应多个对象，请选择后再搜索。"}
 
-    matched_place_ids = {
-        (str(item.get("kind")), str(item.get("key")))
-        for item in (place_choices or [])
-        if any(_span(raw, str(spelling)) for spelling in [item.get("name", ""), *item.get("aliases", [])])
-    }
-    explicit_place_negative = bool(matched_place_ids) and bool(
-        re.search(r"(?:不是在|不在|没有在|并非在|排除|不要).{0,12}(?:地点|城市|城市名)?", raw)
-    )
-    unsupported = bool(re.search(r"(?:排除|不要|不是|不在).{0,12}(?:人物|地点|照片)", raw))
-    unsupported = unsupported or (place.get("state") == "unresolved" and (
-        (len(matched_place_ids) > 1 and bool(re.search(r"(?:或者|或|以及|和)", raw)))
-        or explicit_place_negative or not any(
-            item["type"] in {"collection", "person", "source"} for item in candidates
-        )
-    ))
+    negatives = re.finditer(r"(?:排除|不要|不是|不在)[^，,。；;]{0,12}(?:人物|地点|照片)", raw)
+    unsupported = any(not _is_quoted_context(raw, match.start()) for match in negatives)
     time_candidates = [item for item in candidates if item["type"] == "time"]
     explicit_times = list(re.finditer(r"(?<!\d)(?:19|20)\d{2}(?:年|-(?:1[0-2]|0?[1-9]))|(?:去年|前年|今年)(?:(?:春|夏|秋|冬)(?:天|季)?)?", raw))
     multiple_explicit_times = len(explicit_times) > 1 and not (

@@ -274,9 +274,10 @@ def test_duplicate_osm_names_keep_full_parent_disambiguation_and_paris_style_is_
         ordinary = parse_place_query("巴黎风格", _source_rows(env, "巴黎风格"))
         assert ordinary["state"] is None
         missing = parse_place_query("火星区的照片", _source_rows(env, "火星区的照片"))
-        assert missing["state"] == "unresolved"
+        # An unknown suffix alone cannot distinguish a district from a scene.
+        assert missing["state"] is None
         assert missing["choices"] == []
-        assert "没有可确认的地点" in missing["notice"]
+        assert missing["notice"] is None
     finally:
         env.context.close()
         env.library.close()

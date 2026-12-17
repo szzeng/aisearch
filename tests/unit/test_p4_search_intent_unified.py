@@ -4,6 +4,8 @@ import sqlite3
 from datetime import date
 from typing import Any
 
+import pytest
+
 from photo_search.search.intent_plan import validate_plan_shape
 from photo_search.search.personal_search import PersonalSearchCoordinator
 from photo_search.search.unified_intent import parse_unified_intent
@@ -273,3 +275,31 @@ def test_person_match_choice_keeps_capture_status_filter() -> None:
     assert plan["capture_status"] == "unknown"
     assert plan["capture_from"] is None
     assert plan["capture_to_exclusive"] is None
+
+@pytest.mark.parametrize("query", ["日落的照片", "日落的图片", "日落的视频", "在海边拍的照片", "美女的照片"])
+def test_ordinary_content_reaches_unified_search_without_a_place(query: str) -> None:
+    plan = parse(query)
+    assert plan["state"] == "none"
+    assert plan["place_key"] is None
+    assert plan["content_query"] == query
+
+
+def test_unknown_explicit_place_is_not_dropped_when_another_condition_matches() -> None:
+    plan = parse("张三在未知地点拍的照片")
+    assert plan["state"] == "unsupported"
+    assert plan["notice"] and "改写查询" in plan["notice"]
+
+
+def test_unknown_explicit_place_is_not_dropped_by_person_choice() -> None:
+    plan = parse("张三和李四在未知地点拍的照片")
+    assert plan["state"] == "unsupported"
+
+@pytest.mark.parametrize("query", ["海报上写着不在火星区拍的视频", "海报上写着不在火星区拍的照片"])
+def test_quoted_negative_location_does_not_block_search(query: str) -> None:
+    assert parse(query)["state"] == "none"
+
+@pytest.mark.parametrize("query", ["在火星区或月球市拍的视频", "在火星区或者月球市拍的照片"])
+def test_unknown_multi_place_stops_before_search(query: str) -> None:
+    plan = parse(query)
+    assert plan["state"] == "unsupported"
+    assert plan["notice"]
