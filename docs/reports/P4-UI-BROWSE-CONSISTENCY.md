@@ -48,3 +48,11 @@ Live 状态复用原批量接口，每批最多 100，最多一个批次在途�
 地图照片时间与路径间距跟进：原日期行固定高 2.4rem，移除拍摄时间前缀后单行内容下方留下空白；日期单独使用 1.5rem 单行省略，路径行保留原有样式，超出宽度仍可复用溢出提示。`browse-review-spacing.xml` 17/17、exit 0；Terra High 增量复看未发现确定问题，浏览器视觉及虚拟滚动实测待用户验收。
 
 用户确认浏览器效果“还行”，并授权本次本地提交及推送；未提供逐项验收记录，不改变上述证据边界。
+
+## 查看器 Live 标识跟进
+
+查看器底部缩略图左上角显示简化 `Live`，复用现有批量 Live 状态读取；已知视频仍显示播放符号，普通照片不显示媒体标识。批量请求按现有 100 项和单请求并发约束，查看器只排入当前窗口（最多 31 项）；已移除或关闭的缩略图不会被迟到响应标记。更新公共脚本/CSS 版本以避开浏览器旧缓存。
+
+`.venv\Scripts\python.exe -m pytest -q tests/unit/test_p4_browse_consistency_ui.py tests/unit/test_photo_view_info_ui.py tests/unit/test_photo_window.py tests/unit/test_live_photo_candidates.py tests/integration/test_live_photo_discovery.py --basetemp=.pytest-tmp/viewer-live-badge --junitxml=test-results/viewer-live-badge.xml`：88/88，exit 0；覆盖批量 Live/普通/视频、回收后迟到响应、查看器导航及已有 Live 状态逻辑。Node 语法和 diff-check 通过。依用户此前要求由用户自行浏览器验收，用户反馈“可以了”；未提供逐项测试记录。未由助手访问真实图库，不作规模时延结论。
+
+用户确认查看器 Live 标识显示可以，并授权提交推送。

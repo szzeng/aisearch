@@ -155,7 +155,7 @@
         var present = new Set((body.asset_ids || []).map(String));
         batch.forEach(function (item) {
           if (present.has(item.id) && item.container.isConnected !== false && item.container._liveBadgeAssetId === item.id && item.container._liveBadgeSerial === item.serial) {
-            var badge = node("small", "Live", "video-badge");
+            var badge = node("small", "Live", item.className || "video-badge");
             item.container._mediaBadgeNode = badge; item.container.appendChild(badge);
           }
         });
@@ -169,11 +169,11 @@
     if (container._mediaBadgeNode && container._mediaBadgeNode.remove) container._mediaBadgeNode.remove();
     container._mediaBadgeNode = null;
   }
-  function liveBadge(assetId, container) {
+  function liveBadge(assetId, container, className) {
     clearMediaBadge(container);
     container._liveBadgeAssetId = String(assetId);
     container._liveBadgeSerial = (container._liveBadgeSerial || 0) + 1;
-    pendingLiveBadges.push({ id: String(assetId), container: container, serial: container._liveBadgeSerial });
+    pendingLiveBadges.push({ id: String(assetId), container: container, serial: container._liveBadgeSerial, className: className });
     scheduleLiveBadges();
   }
   function mediaBadge(item, container) {
@@ -1364,7 +1364,7 @@
       thumb.append(img);
       if (item.media_type === "video") {
         var mark = node("span", "▶", "photo-viewer-thumb-media"); mark.setAttribute("aria-label", "视频"); thumb.append(mark);
-      }
+      } else liveBadge(id, thumb, "photo-viewer-thumb-media");
       thumb.addEventListener("click", function () { if (id !== String(currentAssetId)) runNavigation(options.navigation.select, id); });
       return thumb;
     }

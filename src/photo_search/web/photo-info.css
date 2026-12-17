@@ -107,7 +107,7 @@
 }
 .photo-timeline__card > .video-badge, .pa-photo-card > .video-badge { top: .45rem; left: .45rem; }
 
-.photo-viewer-thumb-media { position:absolute; top:2px; left:2px; padding:0 .15rem; border-radius:.2rem; color:#fff; background:rgba(0,0,0,.7); font-size:.65rem; line-height:1.2; }
+.photo-viewer-thumb-media { pointer-events:none; position:absolute; top:2px; left:2px; padding:0 .15rem; border-radius:.2rem; color:#fff; background:rgba(0,0,0,.7); font-size:.65rem; line-height:1.2; }
 
 .media-thumbnail-frame { display:block; position:relative; min-width:0; }
 .media-thumbnail-frame > .video-badge { position:absolute; z-index:1; top:.45rem; left:.45rem; pointer-events:none; }

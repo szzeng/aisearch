@@ -3,6 +3,7 @@ class Element {
   constructor(tag) { this.tagName=tag; this.children=[]; this.dataset={}; this.attributes={}; this.events={}; this.isConnected=true; this.hidden=false; this.parentNode=null; this.classList={add(){}}; }
   set textContent(v) { this.text=String(v); } get textContent() { return this.text || ''; }
   appendChild(n) { n.parentNode=this; this.children.push(n); return n; }
+  append(...nodes) { nodes.forEach(n=>this.appendChild(n)); }
   get firstChild() { return this.children[0] || null; }
   removeChild(n) { const i=this.children.indexOf(n); if(i>=0)this.children.splice(i,1); n.parentNode=null; }
   setAttribute(k,v) { this.attributes[k]=String(v); } getAttribute(k) { return this.attributes[k] ?? null; }
@@ -45,6 +46,20 @@ async function main() {
   timers.shift()(); assert.equal(liveRequests.length,3); assert(!liveRequests[2].includes('300'));
   assert(liveRequests[2].includes('301'),'a visible pending item is retained');
   resolveLive({ok:true,json:async()=>({asset_ids:[]})}); await new Promise(resolve=>setImmediate(resolve));
+
+  const viewerSource=fs.readFileSync('src/photo_search/web/photo-info.js','utf8');
+  const stripCtx={node:(tag,text,cls)=>{const n=new Element(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;},
+    liveBadge:window.AIPhotoInfo.liveBadge, API:'/api/v1', options:{navigation:{select(){}}},currentAssetId:'400',runNavigation(){},String,encodeURIComponent};
+  vm.createContext(stripCtx);vm.runInContext(viewerSource.slice(viewerSource.indexOf('    function stripThumb(item) {'),viewerSource.indexOf('    function applyStripWindow(items, center) {')),stripCtx);
+  const liveThumb=stripCtx.stripThumb({asset_id:400}), ordinaryThumb=stripCtx.stripThumb({asset_id:401}), videoThumb=stripCtx.stripThumb({asset_id:402,media_type:'video'});
+  timers.shift()();const stripQuery=liveRequests.at(-1);
+  assert(stripQuery.includes('400') && stripQuery.includes('401') && !stripQuery.includes('402'),'viewer uses one batch for non-video thumbnails');
+  resolveLive({ok:true,json:async()=>({asset_ids:[400]})});await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(liveThumb.children[1].textContent,'Live');assert.equal(liveThumb.children[1].className,'photo-viewer-thumb-media');
+  assert.equal(ordinaryThumb.children.length,1);assert.equal(videoThumb.children[1].textContent,'▶');
+  const closedThumb=stripCtx.stripThumb({asset_id:403});timers.shift()();closedThumb.isConnected=false;
+  resolveLive({ok:true,json:async()=>({asset_ids:[403]})});await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(closedThumb.children.length,1,'a late response cannot mark a closed or recycled thumbnail');
 
   const appSource=fs.readFileSync('src/photo_search/web/app.js','utf8');
   const artifactFrame=new Element('button'); artifactFrame.dataset.assetId='45';
