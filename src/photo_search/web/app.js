@@ -423,7 +423,7 @@
     if (asset && asset.current_location && asset.current_location.relative_path) {
       return asset.current_location.relative_path;
     }
-    return "资产 #" + ((asset && asset.asset_id) || "?");
+    return "位置不可用";
   }
 
   function availabilityBadge(frame, originalAvailable) {
@@ -431,7 +431,7 @@
     if (!missing) {
       return;
     }
-    addBadge(frame, "badge badge-original-missing", "原文件不可用");
+    addBadge(frame, "badge badge-original-missing", "原文件离线");
   }
 
   function paintThumbnail(frame) {
@@ -456,25 +456,24 @@
             objectUrlStore(false).release(frame);
             clearFrame(frame);
             frame.dataset.state = "failed";
-            noteInFrame(frame, "tile-note", "缩略图无法显示（IMAGE_UNREADABLE）");
+            frame.dataset.thumbnailError = "IMAGE_UNREADABLE";
+            noteInFrame(frame, "tile-note", "缩略图不可用");
           });
           image.src = result.url;
           frame.appendChild(image);
           availabilityBadge(frame, result.originalAvailable);
           return false;
         }
-        addBadge(frame, "badge badge-code", result.code);
-        noteInFrame(
-          frame,
-          "tile-note",
-          "缩略图不可用：" + result.code + "（请求编号 " + (result.request_id || "无") + "）"
-        );
+        frame.dataset.thumbnailError = result.code || "";
+        frame.dataset.thumbnailRequestId = result.request_id || "";
+        noteInFrame(frame, "tile-note", "缩略图不可用");
       })
       .catch(function () {
         if (frame.isConnected === false) return;
         clearFrame(frame);
         frame.dataset.state = "failed";
-        noteInFrame(frame, "tile-note", "缩略图请求失败（NETWORK_ERROR）");
+        frame.dataset.thumbnailError = "NETWORK_ERROR";
+        noteInFrame(frame, "tile-note", "缩略图不可用");
       });
   }
 
@@ -2839,12 +2838,10 @@
     var filename = item.filename || "文件信息不可用";
     var directory = window.PhotoTimeline.locationLabel(item);
     var name = element("span", "photo-timeline__filename", filename);
-    card.append(image, name);
-    if (item.media_type === "video") card.append(element("small", "video-badge", "▶ " + (item.duration_ms != null ? (Number(item.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
-    if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && item.media_type !== "video") window.AIPhotoInfo.liveBadge(item.asset_id, card);
+    var imageFrame = window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, item) : image;
+    card.append(imageFrame, name);
     card.dataset.assetId = String(item.asset_id);
     if (directory) card.append(element("small", "photo-timeline__directory", directory));
-    if (directory) card.title = directory;
     return card;
   }
 
@@ -3374,16 +3371,15 @@
     frame.addEventListener("click", function () { showDetail(asset.asset_id, asset); });
     frame.dataset.assetId = String(asset.asset_id); frame.dataset.mediaType = asset.media_type || "";
     frame.dataset.relativeLabel = relativeLabel(asset);
-    if (asset.availability === "missing") {
+    if (asset.availability === "missing" && Number(asset.location_count) > 0) {
       frame.dataset.originalMissing = "true";
     }
     observeThumbnail(frame);
-    tile.appendChild(frame);
+    var thumbWrap = element("div", "thumbnail-container"); thumbWrap.appendChild(frame); tile.appendChild(thumbWrap);
     if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(asset.asset_id));
 
     var caption = element("div", "tile-caption");
-    if (asset.media_type === "video") caption.appendChild(element("span", "video-badge", "▶ " + (asset.duration_ms != null ? (Number(asset.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
-    if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && asset.media_type !== "video") window.AIPhotoInfo.liveBadge(asset.asset_id, caption);
+    if (window.AIPhotoInfo && window.AIPhotoInfo.mediaBadge) window.AIPhotoInfo.mediaBadge(asset, tile);
     var currentSource = asset.current_location
       ? state.sources.find(function (source) {
           return String(source.source_id) === String(asset.current_location.source_id);
@@ -3398,20 +3394,22 @@
     if (state.browse.mode !== "random" && window.PhotoTimeline && window.PhotoTimeline.locationLabel) {
       locationLine = window.PhotoTimeline.locationLabel(asset);
     }
-    caption.appendChild(element("span", null, locationLine));
+    var filename = window.PhotoTimeline && window.PhotoTimeline.filenameLabel ? window.PhotoTimeline.filenameLabel(asset) : "";
+    if (filename) caption.appendChild(element("span", "tile-filename", filename));
     var meta = element("span", "meta", state.browse.mode === "random"
       ? (asset.display_time && asset.display_time.value
         ? (asset.display_time.source === "capture" ? "拍摄时间 " : "创建时间 ") + window.AIPhotoTime.format(asset.display_time.value)
         : "时间未知") + " · " + asset.location_count + " 个位置"
-      : "资产 #" + asset.asset_id + " · 加入时间 " + formatMoment(asset.created_at) + " · " + asset.location_count + " 个位置");
-    caption.appendChild(meta);
+      : "加入图库时间 " + formatMoment(asset.created_at));
     if (state.browse.mode !== "random" && captureConditionActive()) {
       var timeLine = element("span", "tile-time", captureLine(asset.taken_time || null));
       timeLine.setAttribute("data-capture-time", String(asset.asset_id));
       caption.appendChild(timeLine);
     }
+    caption.appendChild(meta);
+    caption.appendChild(element("span", "location-label", locationLine));
     if (state.browse.mode !== "random") {
-      var open = element("button", "tile-link", asset.availability === "missing" ? "查看离线详情" : "查看详情");
+      var open = element("button", "tile-link", asset.availability === "missing" && Number(asset.location_count) > 0 ? "查看离线详情" : "查看详情");
       open.type = "button";
       open.addEventListener("click", function () {
         showDetail(asset.asset_id);
@@ -3738,9 +3736,10 @@
         return window.AIPhotoInfo.navigateToDetails(id, "home");
       },
       onFavoriteChanged: function (id, result) {
+        if (state.currentView !== "browse") return;
         if (state.browse.scope !== "favorites" && window.PhotoFavorites) {
-          window.PhotoFavorites.invalidate(els.assetGrid);
-          window.PhotoFavorites.invalidate(els.browseTimeline);
+          window.PhotoFavorites.applyChange(els.assetGrid, result);
+          window.PhotoFavorites.applyChange(els.browseTimeline, result);
         }
         if (state.browse.scope !== "favorites" || result.is_favorite) return;
         var scrollY = Math.max(0, Number(window.scrollY || window.pageYOffset) || 0);
@@ -4857,6 +4856,22 @@
     body.assets.forEach(function (asset) {
       els.memoriesAssets.appendChild(window.PhotoMemoriesUI.tile(asset, function (item) { openMemoryAsset(item); }));
     });
+    var returnAnchor = state.memories.returnAnchor;
+    state.memories.returnAnchor = null;
+    if (returnAnchor && returnAnchor.memoryType === body.memory_type && Number(returnAnchor.year) === Number(body.year)) window.requestAnimationFrame(function () {
+      if (state.currentView !== "memories" || state.memories.preview !== body) return;
+      var card = Array.prototype.find.call(els.memoriesAssets.children, function (item) { return item.dataset.assetId === String(returnAnchor.assetId); });
+      if (card && card.scrollIntoView) card.scrollIntoView({block:"center", inline:"nearest"});
+    });
+    if (window.PhotoFavorites) window.PhotoFavorites.mount(els.memoriesAssets, function () {
+      if (state.memories.preview !== body || state.currentView !== "memories") return;
+      var scrollY = window.scrollY || 0;
+      var pending = loadMemoryPreview(body.memory_type, body.year, true), version = state.memories.previewRequestVersion;
+      pending.then(function (ready) {
+        if (ready && state.currentView === "memories" && state.memories.previewRequestVersion === version && state.memories.preview === ready)
+          window.scrollTo(0, scrollY);
+      });
+    });
   }
 
   function openMemoryPreview(card) {
@@ -4917,7 +4932,7 @@
     })
       .then(function (result) {
         if (version !== state.memories.previewRequestVersion || state.currentView !== "memories") return;
-        if (result.body.status === "READY") renderMemoryPreview(result.body);
+        if (result.body.status === "READY") { renderMemoryPreview(result.body); return result.body; }
         else if (["ERROR", "BUDGET"].includes(result.body.status)) {
           els.memoriesPreviewTitle.textContent = targetLabel + (result.body.status === "BUDGET" ? " · 精选查询未完成" : " · 精选生成失败");
           els.memoriesStatus.textContent = result.body.status === "BUDGET"
@@ -4968,18 +4983,50 @@
 
   function openMemoryAsset(asset) {
     if (!window.AIPhotoInfo) return;
-    var memory = state.memories.preview;
+    var memory = state.memories.preview, dirty = false, closed = false, lastId = String(asset.asset_id);
     var navigation = memory && memory.assets ? loadedViewerNavigation(function () { return memory.assets; },
       function () { return state.memories.preview === memory && state.currentView === "memories"; }) : null;
+    function target(id) {
+      return Array.prototype.find.call(els.memoriesAssets.children, function (card) {
+        return card.dataset && card.dataset.assetId === String(id);
+      });
+    }
+    function restore(id, moved) {
+      var card = target(id), button = card && card.querySelector(".memory-asset__open");
+      if (moved && card && card.scrollIntoView) card.scrollIntoView({block:"center", inline:"nearest"});
+      if (button && button.focus) button.focus();
+      return button;
+    }
+    function refreshAfterFavorite(id) {
+      if (!memory || state.currentView !== "memories" || !state.memories.previewTarget ||
+          state.memories.previewTarget.memory_type !== memory.memory_type || Number(state.memories.previewTarget.year) !== Number(memory.year)) return;
+      var moved = String(id) !== String(asset.asset_id);
+      var pending = loadMemoryPreview(memory.memory_type, memory.year, true), version = state.memories.previewRequestVersion;
+      pending.then(function (ready) {
+        if (ready && state.currentView === "memories" && state.memories.previewRequestVersion === version && state.memories.preview === ready)
+          restore(id, moved);
+      });
+    }
     window.AIPhotoInfo.open(String(asset.asset_id), {mediaType:asset.media_type,
       navigation: navigation || undefined,
       onAssetChange: function (id, viewer) { if (navigation) navigation.changed(id, viewer); },
-      title: "回忆照片", alt: "照片 #" + asset.asset_id,
+      title: "回忆照片", alt: "回忆照片",
+      returnFocus: function (id) {
+        if (state.currentView !== "memories" || state.memories.preview !== memory) return null;
+        var card = target(id); return card && card.querySelector(".memory-asset__open");
+      },
       onOpenFullDetails: function (id) { return window.AIPhotoInfo.navigateToDetails(id, "home"); },
-      onFavoriteChanged: function () {
-        var current = state.memories.preview;
-        if (current) loadMemoryPreview(current.memory_type, current.year, true);
-        else loadMemoryCards(false);
+      onFavoriteChanged: function (_id, result) {
+        dirty = true;
+        if (window.PhotoFavorites && window.PhotoFavorites.applyChange) window.PhotoFavorites.applyChange(els.memoriesAssets, result);
+        if (closed) refreshAfterFavorite(lastId);
+      },
+      onClose: function (id) {
+        closed = true; lastId = String(id);
+        if (!memory || state.currentView !== "memories" || state.memories.preview !== memory) return;
+        var moved = String(id) !== String(asset.asset_id);
+        if (!dirty) { if (moved) restore(id, true); return; }
+        refreshAfterFavorite(id);
       }
     });
   }
@@ -5243,6 +5290,20 @@
     updatePhotoSmartPager();
   }
 
+  function photoSmartFavoriteChanged(result) {
+    if (window.PhotoFavorites) window.PhotoFavorites.applyChange(els.photoSmartAssets, result);
+    var smart = state.photoSmart;
+    if (state.currentView !== "photoSmartCollection" || !smart.rule || !smart.rule.request ||
+        !smart.rule.request.favorites_only || !result || !result.changed || smart.view === "excluded") return;
+    var viewer = document.querySelector && document.querySelector("dialog.photo-viewer-dialog[open]");
+    if (viewer || smart.mutationInFlight) {
+      smart.pageNeedsReload = true; smart.pendingReload = true;
+      els.photoSmartDetailStatus.textContent = "收藏范围已变化，关闭照片后更新结果。";
+      return;
+    }
+    resetPhotoSmartView(smart.view, smart.order); loadPhotoSmartAssets(false);
+  }
+
   function renderPhotoSmartTile(asset, excluded, pageKey) {
     var tile = element("div", "card-tile smart-collection-tile");
     tile.dataset.assetId = String(asset.asset_id); tile.dataset.mediaType = asset.media_type || "";
@@ -5251,7 +5312,7 @@
     open.setAttribute("aria-label", (excluded ? "查看已排除照片 #" : "查看照片 #") + asset.asset_id);
     var frame = element("span", "smart-thumbnail-frame");
     var placeholder = element("span", "smart-thumbnail-placeholder", excluded && !asset.thumbnail_url
-      ? "原图当前不可用" : "缩略图加载中…");
+      ? "缩略图不可用" : "缩略图加载中…");
     placeholder.setAttribute("role", "img");
     placeholder.setAttribute("aria-label", placeholder.textContent);
     frame.appendChild(placeholder);
@@ -5265,15 +5326,18 @@
       thumb.addEventListener("error", function () {
         thumb.hidden = true;
         placeholder.hidden = false;
-        placeholder.textContent = "缩略图不可用或原图离线";
+        placeholder.textContent = "缩略图不可用";
         placeholder.setAttribute("aria-label", placeholder.textContent);
       });
       frame.appendChild(thumb);
       placeholder.textContent = "缩略图加载中…";
     }
+    if (window.AIPhotoInfo && window.AIPhotoInfo.decorateThumbnail) window.AIPhotoInfo.decorateThumbnail(frame, thumb || null, asset, true);
     open.appendChild(frame);
-    open.appendChild(element("span", "tile-label", !excluded && state.photoSmart.order === "rank" && asset.smart_rank
-      ? "相关度第 " + asset.smart_rank + " 位" : "照片 #" + asset.asset_id));
+    var smartName = window.PhotoTimeline && window.PhotoTimeline.filenameLabel ? window.PhotoTimeline.filenameLabel(asset) : "";
+    open.appendChild(element("span", "tile-filename", smartName || "照片"));
+    if (!excluded && state.photoSmart.order === "rank" && asset.smart_rank)
+      open.appendChild(element("span", "tile-label", "相关度第 " + asset.smart_rank + " 位"));
     if (window.PhotoTimeline && window.PhotoTimeline.locationLabel)
       open.appendChild(element("small", "collection-location", window.PhotoTimeline.locationLabel(asset)));
     open.addEventListener("click", function () {
@@ -5289,15 +5353,20 @@
         if (owner) state.photoSmart.windowViewerTile = tile;
         window.AIPhotoInfo.open(String(asset.asset_id), {mediaType:asset.media_type,title:excluded ? "已排除照片" : "智能合集照片", alt:"照片 #" + asset.asset_id,
           navigation:navigation, onAssetChange:function (id, viewer) { navigation.changed(id, viewer); },
+          onFavoriteChanged:function (_id, result) { photoSmartFavoriteChanged(result); },
           onClose:function () {
-            if (!owner) return;
-            var last = navigation.current(), stillValid = valid() && state.photoSmart.windowMount === owner;
-            navigation.dispose(); if (state.photoSmart.windowMount === owner) state.photoSmart.windowViewerTile = null;
-            if (stillValid && last && last.isConnected !== false && String(last.dataset.assetId) !== String(asset.asset_id)) {
-              last.scrollIntoView({block:"center", inline:"nearest"});
-              recheckPhotoReturn({viewerFocusTarget:function () { return last; }}, last.dataset.assetId, true, valid);
+            if (owner) {
+              var last = navigation.current(), stillValid = valid() && state.photoSmart.windowMount === owner;
+              navigation.dispose(); if (state.photoSmart.windowMount === owner) state.photoSmart.windowViewerTile = null;
+              if (stillValid && last && last.isConnected !== false && String(last.dataset.assetId) !== String(asset.asset_id)) {
+                last.scrollIntoView({block:"center", inline:"nearest"});
+                recheckPhotoReturn({viewerFocusTarget:function () { return last; }}, last.dataset.assetId, true, valid);
+              }
+              owner.schedule();
             }
-            owner.schedule();
+            if (state.currentView === "photoSmartCollection" && state.photoSmart.pendingReload && !state.photoSmart.mutationInFlight) {
+              resetPhotoSmartView(state.photoSmart.view, state.photoSmart.order); loadPhotoSmartAssets(false);
+            }
           }});
       }
     });
@@ -5337,6 +5406,7 @@
       });
     });
     tile.appendChild(action);
+    if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(asset.asset_id));
     return tile;
   }
 
@@ -5597,6 +5667,7 @@
           },
           renderAsset:function (asset) { return renderPhotoSmartTile(asset, view === "excluded", pageKey); },
           onUpdate:function (body) { if (!isContextLive()) return;
+            if (window.PhotoFavorites) window.PhotoFavorites.mount(els.photoSmartAssets, photoSmartFavoriteChanged);
             if (view === "excluded") { smart.exclusionCursor = body.next_cursor || null; smart.exclusionHasMore = Boolean(body.has_more); }
             else { smart.assetCursor = body.next_cursor || null; smart.assetHasMore = Boolean(body.has_more); }
             smart.pageNeedsReload = false;
@@ -5684,6 +5755,7 @@
         if (view === "excluded") { smart.exclusionCursor = nextCursor; smart.exclusionHasMore = hasMore; }
         else { smart.assetCursor = nextCursor; smart.assetHasMore = hasMore; }
         assets.forEach(function (asset) { els.photoSmartAssets.appendChild(renderPhotoSmartTile(asset, view === "excluded", pageKey)); });
+        if (window.PhotoFavorites) window.PhotoFavorites.mount(els.photoSmartAssets, photoSmartFavoriteChanged);
         if (view === "excluded") {
           els.photoSmartDetailStatus.textContent = assets.length ? "这些排除记录会保留，直到你逐项恢复。" : "没有已排除照片。";
         } else els.photoSmartDetailStatus.textContent = photoSmartRefreshStatus(collection, body);
@@ -5768,7 +5840,8 @@
     var tile = element("div", "card-tile"); tile.dataset.assetId = String(asset.asset_id); tile.dataset.mediaType = asset.media_type || "";
     var open = element("button", "collection-asset-open"); open.type = "button";
     var thumb = element("img", "thumbnail"); thumb.src = API + "/assets/" + encodeURIComponent(asset.asset_id) + "/thumbnail";
-    thumb.alt = "照片 #" + asset.asset_id; thumb.loading = "lazy"; open.appendChild(thumb);
+    thumb.alt = "照片 #" + asset.asset_id; thumb.loading = "lazy";
+    open.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(thumb, asset) : thumb);
     open.appendChild(element("span", "tile-label", "第 " + asset.collection_position + " 张"));
     open.appendChild(element("small", "collection-location", window.PhotoTimeline && window.PhotoTimeline.locationLabel
       ? window.PhotoTimeline.locationLabel(asset) : "位置不可用"));
@@ -5781,6 +5854,7 @@
       state.photoCollections.windowViewerTile = tile;
       window.AIPhotoInfo.open(String(asset.asset_id), {mediaType:asset.media_type,title:"查看照片", alt:"照片 #" + asset.asset_id,
         navigation:navigation, onAssetChange:function (id, viewer) { navigation.changed(id, viewer); },
+        onFavoriteChanged:function (_id, result) { if (window.PhotoFavorites) window.PhotoFavorites.applyChange(els.photoCollectionAssets, result); },
         onClose:function () { var last = navigation.current(), stillValid = valid(); navigation.dispose();
           state.photoCollections.windowViewerTile = null;
           if (stillValid && last && last.isConnected !== false && String(last.dataset.assetId) !== String(asset.asset_id)) {
@@ -5802,7 +5876,9 @@
         loadPhotoCollectionAssets(false);
       }).catch(function (failure) { showCollectionFailure(failure, els.photoCollectionDetailStatus); });
     });
-    tile.appendChild(remove); return tile;
+    tile.appendChild(remove);
+    if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(asset.asset_id));
+    return tile;
   }
 
   function loadPhotoCollectionAssets(append, viewerRequest) {
@@ -5833,6 +5909,7 @@
         renderAsset:function (asset) { return renderPhotoCollectionTile(asset, cid, owner, bindingInstance, bindingRevision); },
         onUpdate:function (body) {
           if (version !== state.photoCollections.requestVersion) return;
+          if (window.PhotoFavorites) window.PhotoFavorites.mount(els.photoCollectionAssets);
           state.photoCollections.memberHasMore = Boolean(body.has_more);
           state.photoCollections.memberCursor = body.next_cursor || null;
           els.photoCollectionMore.hidden = true;
@@ -5880,6 +5957,7 @@
             var viewer = window.AIPhotoInfo.open(String(item.asset_id), {
               mediaType:item.media_type, title:"查看合集照片", alt:"照片 #" + item.asset_id, navigation:navigation || undefined,
               returnFocus:function (id) { return owner && owner.viewerFocusTarget ? owner.viewerFocusTarget(id) : null; },
+              onFavoriteChanged:function (_id, result) { if (window.PhotoFavorites) window.PhotoFavorites.applyChange(els.photoCollectionTimeline, result); },
               onClose:function () { var last = navigation && navigation.current(), valid = navigation && navigation.valid();
                 var moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(item.asset_id));
                 if (navigation) navigation.dispose();
@@ -5956,6 +6034,14 @@
             }
             else if (showedDetailReturnWarning) showNotice("原来源状态已失效或不可用；已安全返回照片页。");
             if (detailReturn && !detailReturn.invalid && detailReturn.source !== "home") { window.location.replace(detailReturn.path); return; }
+            if (detailReturn && !detailReturn.invalid && detailReturn.source === "home") {
+              var returnUrl = new URL(detailReturn.path, window.location.origin);
+              if (returnUrl.searchParams.get("view") === "memories") {
+                state.memories.returnAnchor = {assetId:match[1], memoryType:returnUrl.searchParams.get("type"), year:returnUrl.searchParams.get("year")};
+                window.history.replaceState({}, "", detailReturn.path);
+                handleHash(); return;
+              }
+            }
             var fromSearch = false;
             try { fromSearch = window.sessionStorage.getItem(SEARCH_RETURN_SOURCE_KEY) === "search"; if (fromSearch) window.sessionStorage.removeItem(SEARCH_RETURN_SOURCE_KEY); } catch (_error) {}
             if (fromSearch) { window.location.href = "/search"; return; }

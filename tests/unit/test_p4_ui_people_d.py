@@ -13,22 +13,23 @@ def test_person_and_collection_albums_load_the_shared_timeline() -> None:
     script = (WEB / "persons-albums.js").read_text(encoding="utf-8")
 
     assert 'id="pa-timeline"' in document
-    assert 'src="/web/photo-timeline.js?v=p4-live-photo-a-1"' in document
-    assert 'href="/web/photo-timeline.css?v=p4-favorites-ux-b-1"' in document
+    assert 'src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1"' in document
+    assert 'href="/web/photo-timeline.css?v=p4-auto-restore-a-1"' in document
     assert 'kind: "person", person_id:' in script
     assert 'kind: "collection", collection_id:' in script
     assert '"/api/v1/timeline/assets?"' in script
     assert "state.timeline.setScope(scope)" in script
     assert 'body.code === "INVALID_CURSOR"' in script
-    assert 'responseScope.collection_instance !== state.collection.instance_token' in script
-    assert 'Number(responseScope.collection_revision) !== Number(state.collection.revision)' in script
+    assert 'responseScope.collection_instance !== requestCollection.instance' in script
+    assert 'Number(responseScope.collection_revision) !== requestCollection.revision' in script
     assert 'const current = state.collectionById.get(String(collectionId))' in script
     assert 'await reloadCollections()' in script
     assert 'state.photoCursor = body.next_cursor || null' in script
     assert 'else (body.assets || []).forEach(item => rememberTimelineAsset(item.asset_id))' in script
     assert 'item.date_state === "unknown"' in script
     assert 'item.date_state === "pending"' in script
-    assert 'item.time_label === "capture" ? "可信拍摄时间"' in script
+    assert 'item.time_label === "capture" ? ""' in script
+    assert 'time.label === "capture" ? "" : "文件时间 "' in script
     assert 'item.time_label === "file_time" ? "文件时间"' in script
     assert '"collection-expired"' in script or 'collectionExpired = "true"' in script
     assert "state.photoIds.length > 400" in script

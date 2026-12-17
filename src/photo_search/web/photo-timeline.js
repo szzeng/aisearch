@@ -21,6 +21,13 @@
     return label;
   }
 
+  function filenameLabel(item) {
+    var location = item && item.current_location;
+    var path = item && item.filename || location && location.relative_path || "";
+    if (typeof path !== "string" || /^(?:[a-z]:|[\\/])/i.test(path) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(path)) return "";
+    return path.split(/[\\/]/).filter(Boolean).pop() || "";
+  }
+
   function readPreferences() {
     try {
       var value = JSON.parse(root.localStorage.getItem(PREFERENCE_KEY) || "null");
@@ -310,9 +317,8 @@
         image.decoding = "async"; image.src = item.thumbnail_url;
         var label = element("span", "photo-timeline__date", window.AIPhotoTime.format(item.display_time || item.time_label, true));
         var source = element("small", "photo-timeline__source", item.time_label || "");
-        card.append(image, label, source);
-        if (item.media_type === "video") card.append(element("small", "video-badge", "▶ " + (item.duration_ms != null ? (Number(item.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
-        if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && item.media_type !== "video") window.AIPhotoInfo.liveBadge(item.asset_id, card);
+        var imageFrame = window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, item) : image;
+        card.append(imageFrame, label, source);
       }
       if (typeof adapter.onOpen === "function") {
         card.addEventListener("click", function (event) {
@@ -1388,6 +1394,6 @@
     }, cancel);
   }
 
-  root.PhotoTimeline = { mount: create, locationLabel: locationLabel, recheckReturn: recheckReturn, PAGE_SIZE: PAGE_SIZE,
+  root.PhotoTimeline = { mount: create, locationLabel: locationLabel, filenameLabel: filenameLabel, recheckReturn: recheckReturn, PAGE_SIZE: PAGE_SIZE,
     limits: { activePages: ACTIVE_PAGES, detailPages: DETAIL_PAGES, anchorPages: ANCHOR_PAGES } };
 })(window);

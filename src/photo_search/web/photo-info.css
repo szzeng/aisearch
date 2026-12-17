@@ -96,6 +96,27 @@
 .photo-viewer-figure:has(.photo-viewer-strip) { grid-template-rows: minmax(0, 1fr) auto auto auto; }
 .photo-viewer-strip { display: flex; gap: .35rem; overflow-x: auto; overflow-y: hidden; overscroll-behavior: contain; overflow-anchor: none; padding: .3rem .5rem; min-width: 0; width: 100%; max-width: 1100px; height: 78px; box-sizing: border-box; }
 .photo-viewer-strip[hidden] { display: none; }
-.photo-viewer-thumb { flex: 0 0 56px; height: 56px; padding: 0; overflow: hidden; border: 2px solid transparent; border-radius: .3rem; background: var(--bg); }
+.photo-viewer-thumb { position: relative; flex: 0 0 56px; height: 56px; padding: 0; overflow: hidden; border: 2px solid transparent; border-radius: .3rem; background: var(--bg); }
 .photo-viewer-thumb[aria-current="true"] { border-color: var(--accent, #247967); box-shadow: 0 0 0 1px var(--accent, #247967); }
 .photo-viewer-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+/* Media labels sit over the image, independent of caption height. */
+.card-tile, .photo-timeline__card, .pa-photo-card { position: relative; }
+.card-tile > .video-badge, .album-photo > .video-badge, .photo-timeline__card > .video-badge, .pa-photo-card > .video-badge {
+  position: absolute; z-index: 1; top: .85rem; left: .85rem; pointer-events: none;
+}
+.photo-timeline__card > .video-badge, .pa-photo-card > .video-badge { top: .45rem; left: .45rem; }
+
+.photo-viewer-thumb-media { position:absolute; top:2px; left:2px; padding:0 .15rem; border-radius:.2rem; color:#fff; background:rgba(0,0,0,.7); font-size:.65rem; line-height:1.2; }
+
+.media-thumbnail-frame { display:block; position:relative; min-width:0; }
+.media-thumbnail-frame > .video-badge { position:absolute; z-index:1; top:.45rem; left:.45rem; pointer-events:none; }
+.media-thumbnail-frame img[hidden] { display:none !important; }
+.media-thumbnail-placeholder { display:grid; width:100%; aspect-ratio:4/3; min-height:7rem; place-items:center; color:var(--fg-muted); background:var(--tint); font-size:.8rem; }
+.media-original-offline { position:absolute; z-index:1; left:.45rem; bottom:.45rem; padding:.1rem .4rem; border-radius:.35rem; color:#fff; background:#30343b; font-size:.8rem; pointer-events:none; }
+.media-original-offline[hidden] { display:none !important; }
+
+.pa-picture.media-thumbnail-frame { display:grid; }
+.pa-picture.media-thumbnail-frame > .video-badge, .pa-picture.media-thumbnail-frame > .media-original-offline { z-index:2; }
+
+.tile .media-thumbnail-placeholder, #photo-collection-assets .media-thumbnail-placeholder { aspect-ratio:1; }

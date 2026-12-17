@@ -80,7 +80,7 @@
       const img = node("img"); img.alt = label; img.loading = priority ? "eager" : "lazy";
       if (priority) img.fetchPriority = "high";
       img.addEventListener("load", () => wrap.classList.add("pa-image-ready"));
-      img.addEventListener("error", () => { img.hidden = true; fallback.textContent = className && className.includes("reference-avatar") ? "暂无参考头像" : className && className.includes("avatar") ? "头像暂时无法加载" : "图片暂时无法加载"; }); img.src = mediaURL(url); wrap.append(img);
+      img.addEventListener("error", () => { img.hidden = true; fallback.textContent = className && className.includes("reference-avatar") ? "暂无参考头像" : className && className.includes("avatar") ? "头像暂时无法加载" : className === "pa-photo" ? "缩略图不可用" : "图片暂时无法加载"; }); img.src = mediaURL(url); wrap.append(img);
     }
     return wrap;
   }
@@ -442,7 +442,7 @@
     card.collectionLabels.replaceChildren();
     (Array.isArray(person.collections) ? person.collections : []).forEach((collection) => {
       const label = node("span", collection.name, "pa-person-collection");
-      label.title = collection.name; label.setAttribute("aria-label", "所属合集：" + collection.name);
+      label.setAttribute("aria-label", "所属合集：" + collection.name);
       card.collectionLabels.append(label);
     });
     card.collectionLabels.hidden = !card.collectionLabels.children.length;
@@ -2065,8 +2065,10 @@
       const card = button("", event => preview(id, event.currentTarget, null, windowed ? item : null, item.media_type), "pa-photo-card");
       card.dataset.assetId = String(id); card.dataset.mediaType = item.media_type || "";
       card.setAttribute("aria-label", "查看照片 " + id);
-      card.append(picture(photoURL(id, "thumbnail"), "照片 " + id, "pa-photo", !windowed && state.photoIds.length < 3));
-      if (item.media_type === "video") card.append(node("span", "▶ 视频", "video-badge"));
+      const photo = picture(photoURL(id, "thumbnail"), "照片 " + id, "pa-photo", !windowed && state.photoIds.length < 3);
+      card.append(photo);
+      if (window.AIPhotoInfo && window.AIPhotoInfo.decorateThumbnail)
+        window.AIPhotoInfo.decorateThumbnail(photo, photo.querySelector ? photo.querySelector("img") : null, Object.assign({}, item, {asset_id:id}), true);
       if (item.person_faces && item.person_faces.length) {
         const faces = node("span", undefined, "pa-photo-person");
         if (state.collection) faces.append(node("span", "这张照片包含合集成员"));
@@ -2085,16 +2087,25 @@
         card.append(faces);
       }
       const time = item.taken_time;
-      if (time && time.taken_at) card.append(node("span", time.taken_at.slice(0, 10) + (time.label === "capture" ? "" : " · 文件时间"), "pa-photo-date"));
+      if (time && time.taken_at) card.append(node("span", (time.label === "capture" ? "" : "文件时间 ") + window.AIPhotoTime.format(time.taken_at, true), "pa-photo-date"));
       if (Object.prototype.hasOwnProperty.call(item, "current_location") && window.PhotoTimeline && window.PhotoTimeline.locationLabel)
         card.append(node("small", window.PhotoTimeline.locationLabel(item), "pa-photo-source pa-photo-location"));
       return card;
   }
+  function personPhotoWithFavorite(item, windowed) {
+    const card = buildPersonPhotoCard(item, windowed);
+    if (!window.PhotoFavorites || state.coverMode) return card;
+    const container = node("div", undefined, "pa-photo-cell");
+    container.dataset.assetId = card.dataset.assetId; container.dataset.mediaType = card.dataset.mediaType;
+    container.append(card, window.PhotoFavorites.button(card.dataset.assetId));
+    return container;
+  }
   function renderPhotos(items) {
     items.forEach((item) => {
       const id = photoId(item); if (state.photoIds.includes(id)) return;
-      state.photoIds.push(id); $("photos").append(buildPersonPhotoCard(item, false));
+      state.photoIds.push(id); $("photos").append(personPhotoWithFavorite(item, false));
     });
+    if (window.PhotoFavorites) window.PhotoFavorites.mount($("photos"));
   }
   function timelineScope() {
     return state.collection && state.collectionMode === "photos"
@@ -2175,10 +2186,12 @@
           const id = Number(item.asset_id);
           const card = button("", event => preview(id, event.currentTarget, null, item), "pa-photo-card");
           card.setAttribute("aria-label", "查看照片 " + id);
-          card.append(picture(photoURL(id, "thumbnail"), "照片 " + id, "pa-photo"));
-          if (item.media_type === "video") card.append(node("span", "▶ 视频", "video-badge"));
+          const photo = picture(photoURL(id, "thumbnail"), "照片 " + id, "pa-photo");
+          card.append(photo);
+          if (window.AIPhotoInfo && window.AIPhotoInfo.decorateThumbnail)
+            window.AIPhotoInfo.decorateThumbnail(photo, photo.querySelector ? photo.querySelector("img") : null, Object.assign({}, item, {asset_id:id}), true);
           const sourceLabel = item.time_basis === "library" ? "加入图库时间"
-            : item.time_label === "capture" ? "可信拍摄时间"
+            : item.time_label === "capture" ? ""
               : item.time_label === "file_time" ? "文件时间" : item.time_label;
           const dateLabel = window.AIPhotoTime.format(item.display_time || (item.date_state === "unknown"
             ? "日期未知 · 按加入图库日期" : item.date_state === "pending"
@@ -2337,10 +2350,11 @@
         if (timeMode && rulesVersion === null) rulesVersion = body.taken_time_rules_version;
         return !timeMode || rulesVersion === body.taken_time_rules_version;
       },
-      renderAsset:item => { const card = buildPersonPhotoCard(timeMode ? {...item, taken_time:item.capture_time} : item, true);
+      renderAsset:item => { const card = personPhotoWithFavorite(timeMode ? {...item, taken_time:item.capture_time} : item, true);
         card.searchHit = item; return card; },
       onChanged:() => { if (state.photoWindow === owner) state.photoIds = owner.tiles().map(item => Number(item.dataset.assetId)); },
       onUpdate:body => { if (state.photoWindow !== owner) return;
+        if (window.PhotoFavorites) window.PhotoFavorites.mount($("photos"));
         state.photoCursor = body.next_cursor || null; state.photoHasMore = Boolean(body.has_more);
         $("photos-more").hidden = true;
         $("photo-note").textContent = body.assets && body.assets.length ? "搜索结果仅包含这个人的照片。点“全部照片”返回相册。" +
@@ -2504,7 +2518,8 @@
     state.previewHandle = window.AIPhotoInfo.open(assetId, {
       mediaType: mediaType, title: "人物照片", alt: "人物相册照片", extension: extension, returnFocus: id => {
         const owner = viewerTimelineNavigation && viewerTimelineNavigation.owner ? viewerTimelineNavigation.owner() : viewerTimelineOwner;
-        return owner && owner.viewerFocusTarget ? owner.viewerFocusTarget(id) : returnFocus;
+        const target = owner && owner.viewerFocusTarget ? owner.viewerFocusTarget(id) : returnFocus;
+        return target && target.querySelector ? (target.querySelector(".pa-photo-card") || target) : target;
       }, people: false,
       onNavigationReopen: (id, handle) => {
         const reopenOwner = viewerTimelineNavigation && viewerTimelineNavigation.owner ? viewerTimelineNavigation.owner() : viewerTimelineOwner;
@@ -2517,6 +2532,7 @@
         state.previewUI = viewerUI; viewerUI.dialog = handle.dialog; updatePreviewNavigation();
       },
       onOpenFullDetails: function (id) { window.AIPhotoInfo.navigateToDetails(id, "persons"); },
+      onFavoriteChanged: (_id, result) => { if (window.PhotoFavorites) { window.PhotoFavorites.applyChange($("timeline"), result); window.PhotoFavorites.applyChange($("photos"), result); } },
       onFaces: function (id, page) {
         if (Number(id) !== Number(state.previewAssetId) || !state.previewHandle || !state.previewHandle.dialog.open) return;
         renderPreviewFaces(page, Number(id), state.previewSeq, state.previewFocusFace);
@@ -2636,7 +2652,7 @@
     state.previewAssetId = id; state.previewListSeq = state.photoListSeq; state.previewFocusFace = focusFace || null;
     if (!state.previewHandle && timelineItem && state.photoWindow && (state.coverMode || state.searching)) {
       state.previewTimelineOwner = state.photoWindow;
-      state.previewTimelineNavigation = personWindowNavigation(state.photoWindow, returnFocus, id);
+      state.previewTimelineNavigation = personWindowNavigation(state.photoWindow, state.photoWindow.viewerFocusTarget(id) || returnFocus, id);
     } else if (!state.previewHandle && timelineItem && state.timeline && state.timeline.viewerNavigation) {
       state.previewTimelineOwner = state.timeline;
       state.previewTimelineNavigation = state.timeline.viewerNavigation(timelineItem, item => { preview(Number(item.asset_id), null, null, null, item.media_type); return true; },

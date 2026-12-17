@@ -1254,3 +1254,39 @@ os._exit(23)
             refresh_id=retry["refresh_id"], rule_revision=retry["rule_revision"]) is not None
     finally:
         recovered_catalog.close()
+
+
+def test_smart_collection_video_fields_preserve_order_and_ignore_stale_facts(catalog):
+    class Cache:
+        def artifact_path(self, **kwargs):
+            return kwargs["sha256"]
+
+        def is_published(self, _path):
+            return False
+
+    smart = _create(catalog)["collection"]
+    with catalog.write() as connection:
+        digest = connection.execute("SELECT sha256 FROM assets WHERE asset_id=1").fetchone()[0]
+        for asset_id, revision, duration in ((1, digest, 12500), (2, "f" * 64, 99000)):
+            connection.execute(
+                "INSERT INTO asset_video_metadata(asset_id,input_revision,probe_status,duration_ms,time_source,"
+                "time_confidence,geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,"
+                "processor_id,updated_at) VALUES(?,?,'READY',?,'FILE_MTIME','LOW','ABSENT','ABSENT',?, ?,1,'test',1)",
+                (asset_id, revision, duration, "a" * 64, f"video-{asset_id}"),
+            )
+    publish_candidates(catalog, smart["smart_id"], [1, 2, 3], signature=_signature(catalog))
+    statements = []
+    catalog.connection.set_trace_callback(lambda sql: statements.append(sql) if "FROM photo_smart_cache_entries e JOIN assets" in sql else None)
+    try:
+        first = ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"], limit=1)
+        second = ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"], limit=2, cursor=first["next_cursor"])
+    finally:
+        catalog.connection.set_trace_callback(None)
+    rows = first["assets"] + second["assets"]
+    assert [row["asset_id"] for row in rows] == [1, 2, 3]
+    assert (rows[0]["media_type"], rows[0]["duration_ms"]) == ("video", 12500)
+    assert (rows[1]["media_type"], rows[1]["duration_ms"]) == ("photo", None)
+    assert statements
+    plan = [row["detail"] for row in catalog.read_all("EXPLAIN QUERY PLAN " + statements[0])]
+    assert any(" v " in part and "INTEGER PRIMARY KEY" in part for part in plan)
+    assert not any("TEMP B-TREE FOR ORDER BY" in part for part in plan)

@@ -378,6 +378,8 @@ def test_default_map_list_prefers_capture_then_uses_file_creation_time(api_env) 
         by_id = {asset["asset_id"]: asset for asset in page["assets"]}
         assert by_id[captured_id]["display_time"] == time_contract.normalize_bound(capture_sort)
         assert by_id[fallback_id]["display_time"] == expected_creation_time
+        assert by_id[captured_id]["display_time_source"] == "capture"
+        assert by_id[fallback_id]["display_time_source"] == "creation"
         points_response = await client.get(
             "/api/v1/map/points", params={"include_display_time": "true"}
         )
@@ -386,6 +388,8 @@ def test_default_map_list_prefers_capture_then_uses_file_creation_time(api_env) 
         point_by_id = {feature["properties"]["asset_id"]: feature["properties"] for feature in points["features"]}
         assert point_by_id[captured_id]["display_time"] == time_contract.normalize_bound(capture_sort)
         assert point_by_id[fallback_id]["display_time"] == expected_creation_time
+        assert point_by_id[captured_id]["display_time_source"] == "capture"
+        assert point_by_id[fallback_id]["display_time_source"] == "creation"
 
     api_env.scenario(scenario)
 
@@ -719,8 +723,8 @@ def test_map_page_and_points_batch_time_without_filesystem(api_env, monkeypatch)
         finally:
             catalog.connection.set_trace_callback(None)
     assert len(page["assets"]) == 48
-    assert all("display_time" not in item for item in page["assets"])
-    assert all("display_time" not in item["properties"] for item in points["features"])
+    assert all("display_time" not in item and "display_time_source" not in item for item in page["assets"])
+    assert all("display_time" not in item["properties"] and "display_time_source" not in item["properties"] for item in points["features"])
     assert all("capture_sort" in item["properties"] for item in points["features"])
     assert "catalog_filter_revision" in points and "time_rules_version" in points
     assert sum("JOIN file_location_creation_times" in sql for sql in statements) == 2

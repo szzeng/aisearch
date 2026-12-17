@@ -31,7 +31,8 @@ def test_places_page_versions_assets_and_scopes_hidden_views() -> None:
     assert 'data-place-panel="panel-create"' in page
     assert 'id="place-advanced-tools"' in page and 'id="panel-limits"' not in page
     assert "#album-list-view[hidden]" in styles and "#album-detail-view[hidden]" in styles
-    assert "#panel-directory[hidden]" in styles and "#panel-operations[hidden]" in styles
+    assert "#panel-directory[hidden]" in styles and "#panel-suggestions[hidden]" in styles
+    assert 'data-place-panel="panel-suggestions"' in page
 
 
 DOM = r"""

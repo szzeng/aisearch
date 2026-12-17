@@ -295,3 +295,40 @@ def test_search_append_write_lock_conflict_retries_atomically(catalog):
         "SELECT COUNT(*) FROM photo_collection_members WHERE collection_id=?",
         (collection["collection_id"],),
     )[0] == 1
+
+
+def test_collection_video_facts_are_bounded_and_revision_bound(catalog):
+    from photo_search.photo_collections import assets_page
+
+    class Cache:
+        def artifact_path(self, **kwargs):
+            return kwargs["sha256"]
+
+        def is_published(self, _path):
+            return False
+
+    collection = create_collection(catalog, "Media", "media-facts", asset_ids=[1, 2, 3])["collection"]
+    with catalog.write() as connection:
+        digest = connection.execute("SELECT sha256 FROM assets WHERE asset_id=1").fetchone()[0]
+        for asset_id, revision, duration in ((1, digest, 12500), (2, "f" * 64, 99000)):
+            connection.execute(
+                "INSERT INTO asset_video_metadata(asset_id,input_revision,probe_status,duration_ms,time_source,"
+                "time_confidence,geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,"
+                "processor_id,updated_at) VALUES(?,?,'READY',?,'FILE_MTIME','LOW','ABSENT','ABSENT',?, ?,1,'test',1)",
+                (asset_id, revision, duration, "a" * 64, f"video-{asset_id}"),
+            )
+    statements = []
+    catalog.connection.set_trace_callback(lambda sql: statements.append(sql) if "FROM photo_collection_members m " in sql else None)
+    try:
+        first = assets_page(catalog, Cache(), collection["collection_id"], instance_token=collection["instance_token"], limit=1)
+        second = assets_page(catalog, Cache(), collection["collection_id"], instance_token=collection["instance_token"], limit=2, cursor=first["next_cursor"])
+    finally:
+        catalog.connection.set_trace_callback(None)
+    rows = first["assets"] + second["assets"]
+    assert [row["asset_id"] for row in rows] == [1, 2, 3]
+    assert (rows[0]["media_type"], rows[0]["duration_ms"]) == ("video", 12500)
+    assert (rows[1]["media_type"], rows[1]["duration_ms"]) == ("photo", None)
+    assert statements
+    plan = [row["detail"] for row in catalog.read_all("EXPLAIN QUERY PLAN " + statements[0])]
+    assert any("INTEGER PRIMARY KEY" in part and "v" in part for part in plan)
+    assert not any("TEMP B-TREE FOR ORDER BY" in part for part in plan)

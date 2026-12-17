@@ -384,12 +384,17 @@
       thumbnailPins = [first, last].filter(Boolean).map(function (item) { return viewerFocusTarget(item.asset_id); }).filter(Boolean);
     }
     function staleScopeError() { var error = new Error("照片范围已变化"); error.status = 409; return error; }
+    function thumbnailItem(node) {
+      var item = {asset_id:node.dataset.assetId};
+      if (node.dataset.mediaType === "video" || node.dataset.mediaType === "photo") item.media_type = node.dataset.mediaType;
+      return item;
+    }
     async function thumbnailWindow(id, signal) {
       if (invalid) throw staleScopeError();
       var center = viewerFocusTarget(id);
       if (!center || disposed || suspended || invalid || signal.aborted) throw new Error("缩略图位置不可用");
       var nodes = nearby(center), at = nodes.indexOf(center);
-      var items = nodes.map(function (node) { return {asset_id:node.dataset.assetId}; });
+      var items = nodes.map(thumbnailItem);
       setThumbnailEdges(items[0], items[items.length - 1]);
       if (at < 10 && canNeighbor(nodes[0], -1)) {
         var before = await extendThumbnailWindow(-1, items[0].asset_id, 10 - at, signal);
@@ -450,7 +455,7 @@
             if (blocked || activeRequest) throw new Error("照片加载失败，请重试");
             break;
           }
-          target = next; thumbnailWalk = target; rows.push({asset_id:target.dataset.assetId});
+          target = next; thumbnailWalk = target; rows.push(thumbnailItem(target));
         }
         if (step < 0) rows.reverse();
         return {items:rows, hasMore:canNeighbor(target, step)};

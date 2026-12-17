@@ -464,3 +464,6 @@ button.pa-person-card[aria-pressed="true"] { border-color: var(--accent); outlin
 
 #pa-photos > .photo-window-page.pa-photo-grid { margin: 0; padding-bottom: 0.6rem; }
 #pa-photos > .photo-window-spacer { width: 100%; pointer-events: none; }
+
+.pa-photo-cell { position:relative; min-width:0; }
+.pa-photo-cell > .pa-photo-card { width:100%; }

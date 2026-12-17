@@ -13,7 +13,7 @@ def test_search_location_projection_keeps_ranked_and_time_result_fields():
     assert 'current_location: asset.current_location' in search
     assert 'location_count: asset.location_count' in search
     assert 'window.PhotoTimeline.locationLabel(hit)' in search
-    assert 'hit.hit_reason' in search and 'hit.matched_text' in search
+    assert 'hit.hit_reason' in search and 'matched_text:asset.matched_text' in search
 
 
 def test_map_and_finite_memory_keep_their_existing_identity_and_show_location():

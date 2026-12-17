@@ -14,7 +14,11 @@ class FakeNode {
   addEventListener(name, handler) { (this.handlers[name] ||= []).push(handler); }
   setAttribute(name, value) { this.attributes[name] = value; }
   appendChild(child) { child.parentNode = this; this.children ||= []; this.children.push(child); }
-  querySelector() { return (this.children || []).find((child) => child.className === "photo-select-checkbox") || null; }
+  querySelector(selector) {
+    const children = this.children || [];
+    const direct = children.find(child => child.className === selector.slice(1));
+    return direct || children.map(child => child.querySelector && child.querySelector(selector)).find(Boolean) || null;
+  }
   closest(selector) {
     if (selector === "[data-asset-id]") return this.dataset.assetId ? this : null;
     return null;
@@ -86,8 +90,10 @@ async function nestedWindowSelectionProbe() {
   page.querySelector = selector => selector === ".photo-window-items" ? list : null;
   root.appendChild(page); page.appendChild(list);
   for (let id=1;id<=3;id++) { const item = new FakeNode("li"); item.dataset.assetId=String(id); list.appendChild(item); }
+  const frame = new FakeNode("div"); frame.className = "thumbnail-container"; list.children[0].appendChild(frame);
   root.contains = item => list.children.includes(item) || item === list || item === page;
   const controls=fakeControls(), selection=api.PhotoBatchSelect.create(root,controls);
+  assert.equal(frame.children[0].className,"photo-select-checkbox","selection is anchored to the thumbnail container");
   controls.toggle.handlers.click[0](); controls.all.handlers.click[0]();
   assert.deepEqual([...selection.selected].sort(), ["1","2","3"]);
   controls.clear.handlers.click[0]();
@@ -151,6 +157,26 @@ async function boundedStatusBatchProbe() {
   assert.equal(root.children[1].attributes["aria-pressed"], "true");
 }
 
+async function viewerChangeProbe() {
+  const document = {cookie:"", createElement: name => new FakeNode(name)};
+  let release, reads=0;
+  const {api} = loadHelper({document, fetch: () => { reads++; return new Promise(resolve => {release=resolve;}); }});
+  const root = new FakeRoot(document), first=api.PhotoFavorites.button(9), second=api.PhotoFavorites.button(10);
+  root.appendChild(first); root.appendChild(second); api.PhotoFavorites.mount(root);
+  api.PhotoFavorites.applyChange(root, {asset_id:9, is_favorite:true, favorites_revision:7});
+  assert.equal(first.favoriteState,true);
+  release({ok:true,json:()=>Promise.resolve({favorites_revision:6,favorite_asset_ids:[]})});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(first.favoriteState,true,"late status reads cannot overwrite viewer changes");
+  assert.equal(reads,2,"unresolved visible status is re-read after the stale batch settles");
+  release({ok:true,json:()=>Promise.resolve({favorites_revision:7,favorite_asset_ids:[9]})});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(first.favoriteState,true); assert.equal(second.favoriteState,false);
+  const parent={querySelectorAll:()=>[first,second]};
+  api.PhotoFavorites.applyChange(parent, {asset_id:10,is_favorite:true,favorites_revision:8});
+  assert.equal(second.favoriteState,true,"changes reach mounted page roots from their shared container");
+}
+
 async function focusablePendingProbe() {
   const document = { cookie: "", createElement: (name) => new FakeNode(name) };
   let rejectRead;
@@ -169,6 +195,7 @@ async function focusablePendingProbe() {
 }
 
 (async () => {
+  await viewerChangeProbe();
   await focusablePendingProbe();
   await selectionLimitProbe();
   await nestedWindowSelectionProbe();

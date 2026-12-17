@@ -1,3 +1,7 @@
+## 当前任务：P4-UI-BROWSE-CONSISTENCY（2026-12-17）
+
+**IMPLEMENTED / VALIDATION PENDING**：媒体标识、溢出提示、收藏及查看器边缘跟随已落地，回忆返回与地图时间来源已修；固定身份受影响组合 382/382，文案增量 58/58，地图时间间距定向 17/17；Terra High 独立复核发现的 3 处异步问题已修并复看。12 条历史前端静态断言在 HEAD 同样失败；用户反馈浏览器看着还行（未逐项说明）；网络、资源及完整验收矩阵未确认，Terra 复核不冒称 DS-H。[任务卡](tasks/P4-UI-BROWSE-CONSISTENCY.md) · [报告](reports/P4-UI-BROWSE-CONSISTENCY.md)。未访问真实图库、未提交推送。
+
 ## 当前任务：P4-FACE-REMATCH-PERF-A（2026-12-17）
 
 **PASS（限定本任务）**：补匹配去除无用途完整索引统计，保留 CLI 完整结果及发布恢复；受影响 JUnit 62/62，真实模型测试缺权重跳过；用户接受独立 Terra High 受影响面复核，无确定问题；未访问真实图库、未提交推送。[任务卡](tasks/P4-FACE-REMATCH-PERF-A.md) · [报告](reports/P4-FACE-REMATCH-PERF-A.md)。

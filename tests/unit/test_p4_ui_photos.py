@@ -45,7 +45,8 @@ def test_photos_default_to_timeline_and_keep_list_and_management_actions() -> No
     assert 'request("/sources/" + encodeURIComponent(sourceId) + "/scan", { method: "POST" })' in app
     assert 'item.filename || "文件信息不可用"' in app
     assert 'var directory = window.PhotoTimeline.locationLabel(item)' in app
-    assert 'card.title = directory' in app
+    assert 'card.title = directory' not in app  # The shared tooltip appears only on overflow.
+    assert '.photo-timeline__directory' in (WEB / 'photo-info.js').read_text(encoding='utf-8')
     assert 'item.directory_path' not in app.split('function timelineRenderAsset', 1)[1].split('function ', 1)[0]
     assert ".photo-timeline__filename" in timeline_styles and "text-overflow: ellipsis" in timeline_styles
     assert ".photos-page .browse-mode-controls" in styles
@@ -585,6 +586,10 @@ assert.equal(label({current_location:null,location_count:0}),"位置不可用");
 for(const path of ["C:\\private\\image.jpg", "/private/image.jpg", "../private/image.jpg", "a/../private.jpg"])
   assert.equal(label({current_location:{source_display_name:"库",relative_path:path}}),"位置不可用");
 assert.equal(label({current_location:{source_display_name:"库",relative_path:"2024\\春节\\图.jpg",availability:"PRESENT"},location_count:1}),"库 · 2024\\春节\\图.jpg");
+const filename=window.PhotoTimeline.filenameLabel;
+assert.equal(filename({current_location:{relative_path:"2024/春节/图.jpg"}}),"图.jpg");
+assert.equal(filename({current_location:{relative_path:"../private.jpg"}}),"");
+assert.equal(filename({current_location:{relative_path:"C:\\private\\image.jpg"}}),"");
 """
     result = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr

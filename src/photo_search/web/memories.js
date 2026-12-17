@@ -24,19 +24,24 @@
     return button;
   }
   function tile(asset, onOpen) {
-    var button = element("button", "card-tile collection-asset-open");
+    var card = element("article", "card-tile memory-asset");
+    card.dataset.assetId = String(asset.asset_id);
+    var button = element("button", "collection-asset-open memory-asset__open");
     button.type = "button";
-    button.setAttribute("aria-label", "查看照片 #" + asset.asset_id);
+    button.setAttribute("aria-label", "查看照片 " + asset.asset_id);
     var image = element("img", "thumbnail");
     image.src = "/api/v1/assets/" + encodeURIComponent(asset.asset_id) + "/thumbnail";
-    image.alt = "照片 #" + asset.asset_id; image.loading = "lazy"; image.decoding = "async";
-    image.addEventListener("error", function () { image.alt = "缩略图当前不可用，照片 #" + asset.asset_id; });
-    button.appendChild(image);
-    button.appendChild(element("span", "tile-label", asset.is_favorite ? "★ 收藏" : "照片 #" + asset.asset_id));
+    image.alt = ""; image.loading = "lazy"; image.decoding = "async";
+    image.addEventListener("error", function () { image.alt = "缩略图不可用"; });
+    button.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, asset) : image);
+    if (window.AIPhotoTime && asset.display_time && asset.display_time.value)
+      button.appendChild(element("span", "tile-label", window.AIPhotoTime.format(asset.display_time.value, true)));
     if (window.PhotoTimeline && window.PhotoTimeline.locationLabel)
       button.appendChild(element("small", "location-label", window.PhotoTimeline.locationLabel(asset)));
     button.addEventListener("click", function () { onOpen(asset); });
-    return button;
+    card.appendChild(button);
+    if (window.PhotoFavorites) card.appendChild(window.PhotoFavorites.button(asset.asset_id));
+    return card;
   }
   window.PhotoMemoriesUI = { card: card, tile: tile, element: element };
 })();

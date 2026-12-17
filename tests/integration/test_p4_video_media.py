@@ -725,3 +725,52 @@ def test_stale_video_place_job_recovers_after_dataset_returns(tmp_path: Path):
         assert suggestions.latest_resolution_row(harness.catalog.connection, asset_id)["dataset_id"] == "geo-mini-cn-1"
     finally:
         harness.close()
+
+
+def test_map_cluster_projection_includes_current_video_duration(api_env):
+    (api_env.library / "cluster-video.mp4").write_bytes(b"synthetic cluster video")
+    source_id = int(api_env.register_source()["source_id"])
+    api_env.scan(source_id)
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT l.*,a.sha256 FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id")
+    with catalog.write() as db:
+        assert publish_video_facts(
+            db, asset_id=int(row["asset_id"]), location_id=int(row["location_id"]),
+            input_revision=str(row["sha256"]), observed_size=int(row["size"]),
+            observed_mtime_ns=int(row["mtime_ns"]), poster_time_ms=1000, now_ms=api_env.clock(),
+            facts=parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}],
+                               "format": {"duration": "12.5", "tags": {"location": "+00.0+000.0/"}}}),
+        )
+
+    from photo_search.api import map_api
+
+    snapshot = map_api._map_assets(catalog, limit=5)
+    statements = []
+    catalog.connection.set_trace_callback(lambda sql: statements.append(sql) if "SELECT a.asset_id,v.duration_ms FROM" in sql else None)
+    try:
+        projected = map_api._map_location_summaries(catalog, asset_ids=[int(row["asset_id"])],
+                                                     member_version=snapshot["member_version"])
+    finally:
+        catalog.connection.set_trace_callback(None)
+    assert projected["assets"][0]["duration_ms"] == 12500
+    plan = [part["detail"] for part in catalog.read_all("EXPLAIN QUERY PLAN " + statements[0])]
+    assert any(" v " in part and "INTEGER PRIMARY KEY" in part for part in plan)
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        page = (await client.get("/api/v1/map/assets", params={"limit": 5})).json()
+        assert page["assets"][0]["duration_ms"] == 12500
+        response = await client.post("/api/v1/map/assets/location-summaries",
+            headers=api_env.post_headers(csrf),
+            json={"asset_ids": [int(row["asset_id"])], "member_version": page["member_version"]})
+        assert response.status_code == 200, response.text
+        assert response.json()["assets"][0]["duration_ms"] == 12500
+        with catalog.write() as db:
+            db.execute("UPDATE asset_video_metadata SET input_revision=? WHERE asset_id=?",
+                       ("f" * 64, int(row["asset_id"])))
+        stale = await client.post("/api/v1/map/assets/location-summaries",
+            headers=api_env.post_headers(csrf),
+            json={"asset_ids": [int(row["asset_id"])], "member_version": page["member_version"]})
+        assert stale.status_code == 422
+
+    api_env.scenario(scenario)

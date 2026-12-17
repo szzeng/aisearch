@@ -1073,8 +1073,10 @@ main {
   gap: 0.4rem;
 }
 
+.thumbnail-container { position: relative; min-width: 0; }
 .thumb-frame {
   position: relative;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1103,7 +1105,7 @@ main {
   gap: 0.25rem;
   position: absolute;
   left: 0.25rem;
-  top: 0.25rem;
+  bottom: 0.25rem;
 }
 
 .badge {
@@ -1513,8 +1515,8 @@ body.app-shell {
 .photo-select-checkbox {
   position: absolute;
   z-index: 3;
-  inset-block-start: 0.55rem;
-  inset-inline-start: 0.55rem;
+  inset-block-end: 0.55rem;
+  inset-inline-end: 0.55rem;
   width: 1.2rem;
   height: 1.2rem;
   accent-color: var(--accent, #2766a8);
@@ -1542,3 +1544,5 @@ body.app-shell {
 
 #photo-smart-assets .photo-window-page.grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 14rem)); justify-content: start; }
 @media (max-width: 36rem) { #photo-smart-assets .photo-window-page.grid { grid-template-columns: minmax(0, 1fr); } }
+
+.tile-filename { display:block; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:600; }

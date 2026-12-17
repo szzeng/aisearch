@@ -267,3 +267,46 @@ def test_poster_recovery_attempts_only_recorded_time(tmp_path, monkeypatch):
     _, at = video.extract_poster(tmp_path / "file.mp4", ffmpeg=tmp_path / "ffmpeg.exe",
                                  scratch_dir=tmp_path, preferred_time_ms=2000)
     assert calls == ["2"] and at == 2000
+
+
+def test_search_video_facts_use_bounded_locations_and_valid_content_identity():
+    from photo_search.api.routes import _attach_video_hit_facts
+
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.executescript(
+        "CREATE TABLE assets(asset_id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL);"
+        "CREATE TABLE asset_video_metadata(asset_id INTEGER PRIMARY KEY,input_revision TEXT,duration_ms INTEGER);"
+        "CREATE TABLE file_locations(asset_id INTEGER,relative_path TEXT);"
+        "CREATE INDEX idx_file_locations_asset ON file_locations(asset_id);"
+    )
+    try:
+        connection.executemany("INSERT INTO assets VALUES(?,?)", [(i, str(i) * 64) for i in range(1, 7)])
+        connection.executemany("INSERT INTO file_locations VALUES(?,?)", [
+            (1, "clip.MP4"), (2, "photo.jpg"), (3, "clip.mp4"), (3, "photo.jpg"),
+            (4, "stale.mp4"), (5, "no-video.jpg"),
+        ])
+        connection.executemany("INSERT INTO asset_video_metadata VALUES(?,?,?)", [
+            (4, "old", 9999), (5, "5" * 64, 12500),
+        ])
+        statements = []
+        connection.set_trace_callback(lambda sql: statements.append(sql) if "FROM assets a " in sql else None)
+
+        class MiniCatalog:
+            def read_all(self, sql, params):
+                return connection.execute(sql, params).fetchall()
+
+        hits = [{"asset_id": i} for i in range(1, 7)]
+        _attach_video_hit_facts(MiniCatalog(), hits)
+        assert (hits[0]["media_type"], hits[0]["duration_ms"]) == ("video", None)
+        assert "media_type" not in hits[1] and "media_type" not in hits[2]
+        assert (hits[3]["media_type"], hits[3]["duration_ms"]) == ("video", None)
+        assert (hits[4]["media_type"], hits[4]["duration_ms"]) == ("video", 12500)
+        assert "media_type" not in hits[5]
+        assert len(statements) == 1
+        plan = [row["detail"] for row in connection.execute("EXPLAIN QUERY PLAN " + statements[0])]
+        assert any("idx_file_locations_asset" in part for part in plan)
+        _attach_video_hit_facts(MiniCatalog(), [])
+        assert len(statements) == 1
+    finally:
+        connection.close()

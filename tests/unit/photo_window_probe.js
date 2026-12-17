@@ -60,7 +60,7 @@ const grid=window.PhotoWindow.create({host,protectedNode:()=>protectedTile,rende
  restored.dispose();grid.dispose();
  const axisHost=new Element(),axisCalls=[];let axisFail=false,axisHold=null,axisRevision=1;
  const axis=window.PhotoWindow.create({host:axisHost,pageSize:5,beforeFirst:true,
-  renderAsset:item=>{let tile=new Element();tile.dataset.assetId=String(item.asset_id);return tile;},
+  renderAsset:item=>{let tile=new Element();tile.dataset.assetId=String(item.asset_id);if(item.asset_id===102)tile.dataset.mediaType="video";return tile;},
   fetchPage:async(params,signal)=>{axisCalls.push(params);if(axisFail){axisFail=false;throw Error('temporary');}
    if(axisHold)await new Promise(resolve=>{axisHold.resolve=resolve;});
    if(signal&&signal.aborted){const error=Error('aborted');error.name='AbortError';throw error;}
@@ -72,6 +72,7 @@ const grid=window.PhotoWindow.create({host,protectedNode:()=>protectedTile,rende
  assert(await axis.reset());const controller=new AbortController();
  const initial=await axis.getThumbnailWindow(102,controller.signal);
  assert.deepEqual(Array.from(initial.items,x=>Number(x.asset_id)),Array.from({length:21},(_,i)=>92+i));
+ assert.equal(initial.items.find(item=>Number(item.asset_id)===102).media_type,"video","known type propagates through the bounded window");
  assert(initial.hasPrevious&&initial.hasNext,'anchored first page extends in both directions');
  let left=await axis.extendThumbnailWindow(-1,'92',10,controller.signal);
  assert.deepEqual(Array.from(left.items,x=>Number(x.asset_id)),Array.from({length:10},(_,i)=>82+i));

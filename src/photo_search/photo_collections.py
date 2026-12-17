@@ -493,8 +493,11 @@ def assets_page(catalog: Any, cache: Any, collection_id: int, *, instance_token:
             *([boundary[0]] if boundary is not None else []), limit + 1)
         direction = " DESC" if backwards else " ASC"
         rows = catalog.read_all(
-            "SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,m.position FROM photo_collection_members m "
-            "JOIN assets a ON a.asset_id=m.asset_id WHERE m.collection_id=?" + where +
+            "SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,m.position,"
+            "v.asset_id AS video_asset_id,v.duration_ms,v.poster_time_ms,v.processor_id FROM photo_collection_members m "
+            "JOIN assets a ON a.asset_id=m.asset_id "
+            "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+            "WHERE m.collection_id=?" + where +
             " ORDER BY m.position" + direction + " LIMIT ?", params
         )
         more = len(rows) > limit
@@ -505,7 +508,8 @@ def assets_page(catalog: Any, cache: Any, collection_id: int, *, instance_token:
         locations = locations_by_asset(catalog, ids)
         assets = [summarize_asset(cache, asset_id=int(r["asset_id"]), sha256=str(r["sha256"]),
                   byte_size=int(r["byte_size"]), created_at=int(r["created_at"]),
-                  locations=locations.get(int(r["asset_id"]), [])) for r in rows]
+                  locations=locations.get(int(r["asset_id"]), []),
+                  video=r if r["video_asset_id"] is not None else None) for r in rows]
         for asset, row in zip(assets, rows, strict=True):
             asset.update(summarize_registered_locations(locations.get(int(row["asset_id"]), [])))
             asset["collection_position"] = int(row["position"])

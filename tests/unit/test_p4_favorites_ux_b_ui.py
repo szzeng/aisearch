@@ -51,9 +51,9 @@ def test_viewer_favorite_changes_refresh_visible_thumbnail_states() -> None:
     web = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web"
     app = (web / "app.js").read_text(encoding="utf-8")
     search = (web / "search.js").read_text(encoding="utf-8")
-    assert "window.PhotoFavorites.invalidate(els.assetGrid)" in app
-    assert "window.PhotoFavorites.invalidate(els.browseTimeline)" in app
-    assert "window.PhotoFavorites.invalidate(els.resultGrid)" in search
+    assert "window.PhotoFavorites.applyChange(els.assetGrid, result)" in app
+    assert "window.PhotoFavorites.applyChange(els.browseTimeline, result)" in app
+    assert "window.PhotoFavorites.applyChange(els.resultGrid, result)" in search
     helper = (web / "favorites-ui.js").read_text(encoding="utf-8")
     assert "state.values.delete(id)" in helper
     assert "if (!visibleIds.has(id)) return" in helper

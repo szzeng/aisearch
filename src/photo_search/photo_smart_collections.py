@@ -769,6 +769,7 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             selected = f"e.rank AS smart_rank,({time_sort}) AS capture_sort"
         rows = catalog.read_all(
             f"SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,e.rank,({time_sort}) AS taken_at_sort,({time_source}) AS time_source,"
+            "v.asset_id AS video_asset_id,v.duration_ms,v.poster_time_ms,v.processor_id,"
             + selected + " FROM photo_smart_cache_entries e JOIN assets a ON a.asset_id=e.asset_id "
             "LEFT JOIN asset_metadata m ON m.asset_id=a.asset_id "
             "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
@@ -782,7 +783,8 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
         locations = locations_by_asset(catalog, ids)
         assets = [summarize_asset(cache, asset_id=int(row["asset_id"]), sha256=str(row["sha256"]),
             byte_size=int(row["byte_size"]), created_at=int(row["created_at"]),
-            locations=locations.get(int(row["asset_id"]), [])) for row in rows]
+            locations=locations.get(int(row["asset_id"]), []),
+            video=row if row["video_asset_id"] is not None else None) for row in rows]
         from photo_search.taken_time import read as time_read
         time_views = time_read.asset_views(catalog.connection, ids)
         time_pending = not time_read.rules_version_matches(catalog.connection)

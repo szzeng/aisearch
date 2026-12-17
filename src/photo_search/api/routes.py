@@ -5461,19 +5461,31 @@ def _filter_capture_desc_rows(catalog: Any, where: str, parameters: tuple[Any, .
 def _attach_video_hit_facts(catalog: Any, hits: list[dict[str, Any]]) -> None:
     if not hits:
         return
+    from photo_search.catalog.image_policy import is_image_path
+    from photo_search.catalog.video import is_supported_video_path
+
     ids = [int(hit["asset_id"]) for hit in hits]
     marks = ",".join("?" for _ in ids)
     rows = catalog.read_all(
-        "SELECT v.asset_id,v.duration_ms FROM asset_video_metadata v JOIN assets a "
-        "ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
-        f"WHERE v.asset_id IN ({marks})", tuple(ids),
+        "SELECT a.asset_id,v.asset_id AS video_asset_id,v.duration_ms,l.relative_path FROM assets a "
+        "LEFT JOIN asset_video_metadata v ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
+        "LEFT JOIN file_locations l ON l.asset_id=a.asset_id AND v.asset_id IS NULL "
+        f"WHERE a.asset_id IN ({marks})", tuple(ids),
     )
-    videos = {int(row["asset_id"]): row for row in rows}
+    facts: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        fact = facts.setdefault(int(row["asset_id"]), {
+            "recorded": row["video_asset_id"] is not None, "duration_ms": row["duration_ms"],
+            "has_video": False, "has_image": False,
+        })
+        path = str(row["relative_path"] or "")
+        fact["has_video"] |= is_supported_video_path(path)
+        fact["has_image"] |= is_image_path(path)
     for hit in hits:
-        row = videos.get(int(hit["asset_id"]))
-        if row is not None:
+        fact = facts.get(int(hit["asset_id"]))
+        if fact and (fact["recorded"] or (fact["has_video"] and not fact["has_image"])):
             hit["media_type"] = "video"
-            hit["duration_ms"] = row["duration_ms"]
+            hit["duration_ms"] = fact["duration_ms"]
 
 
 def _filter_only_search_page(service: Any, request: SearchRequest, *, collection_scope: dict[str, Any] | None = None, additional_condition_sql: str | None = None, additional_condition_parameters: tuple[Any, ...] = (), time_identity: tuple[Any, ...] = (), favorites_only: bool = False, include_statistics: bool = True, order: str = "asset_id", capture_position: list[int] | None = None, capture_reverse: bool = False, capture_inclusive: bool = False, capture_limit: int | None = None, asset_window: tuple[str | None, str | None, str | None, str | None, int] | None = None) -> dict[str, Any]:

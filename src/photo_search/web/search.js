@@ -2679,6 +2679,14 @@
     }
   }
 
+  function favoriteChangeInvalidatesSearch(result) {
+    if (!state.search.favoritesOnly || !result || !Number(result.changed || 0)) return false;
+    var body = state.search.lastBody, snapshot = body && body.favorites_revision;
+    var changed = result.favorites_revision;
+    return state.search.loading || !Number.isSafeInteger(snapshot) || snapshot < 0 ||
+      !Number.isSafeInteger(changed) || changed < 0 || snapshot < changed;
+  }
+
   function invalidateSearchForScopeChange(message) {
     state.search.requestGeneration += 1;
     state.search.loading = false;
@@ -3708,7 +3716,7 @@
   // ----------------------------------------------------------------------- tiles
   function buildHit(hit) {
     var tile = element("li", "card-tile");
-    tile.dataset.assetId = String(hit.asset_id);
+    tile.dataset.assetId = String(hit.asset_id); tile.dataset.mediaType = hit.media_type || "";
     var frame = element("button", "thumb-frame");
     frame.type = "button";
     var ranked = hit.hit_reason !== "FILTER_ONLY";
@@ -3717,25 +3725,23 @@
     frame.dataset.assetId = String(hit.asset_id);
     if (perfDiag.active) frame.dataset.perfRequestId = perfDiag.active.request_id;
     observeThumbnail(frame);
-    tile.appendChild(frame);
+    var thumbWrap = element("div", "thumbnail-container"); thumbWrap.appendChild(frame); tile.appendChild(thumbWrap);
     if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(hit.asset_id));
 
     var caption = element("div", "tile-caption");
-    if (hit.media_type === "video") caption.appendChild(element("span", "video-badge", "▶ " + (hit.duration_ms != null ? (Number(hit.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
-    if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && hit.media_type !== "video") window.AIPhotoInfo.liveBadge(hit.asset_id, caption);
-    var head = element("p", "hit-head");
-    if (ranked) head.appendChild(element("span", "rank", "第 " + number(hit.rank) + " 名"));
-    head.appendChild(element("span", "chip", "资产 #" + hit.asset_id));
-    caption.appendChild(head);
-    caption.appendChild(
-      element("span", "hit-reason", HIT_REASON_TEXT[hit.hit_reason] || String(hit.hit_reason))
-    );
-    if (window.PhotoTimeline && window.PhotoTimeline.locationLabel && Object.prototype.hasOwnProperty.call(hit, "current_location")) {
-      caption.appendChild(element("span", "hit-evidence location-label", window.PhotoTimeline.locationLabel(hit)));
-    }
+    if (window.AIPhotoInfo && window.AIPhotoInfo.mediaBadge) window.AIPhotoInfo.mediaBadge(hit, tile);
+    var filename = window.PhotoTimeline && window.PhotoTimeline.filenameLabel ? window.PhotoTimeline.filenameLabel(hit) : "";
+    if (filename) caption.appendChild(element("span", "tile-filename", filename));
     var display = hit.display_time || {};
     var timeLabel = display.source === "capture" ? "拍摄时间：" : display.source === "creation" ? "文件创建时间：" : "时间未知";
     caption.appendChild(element("span", "hit-evidence", display.value ? timeLabel + window.AIPhotoTime.format(display.value, true) : "时间未知"));
+    if (window.PhotoTimeline && window.PhotoTimeline.locationLabel && Object.prototype.hasOwnProperty.call(hit, "current_location")) {
+      caption.appendChild(element("span", "hit-evidence location-label", window.PhotoTimeline.locationLabel(hit)));
+    }
+    var head = element("p", "hit-head");
+    if (ranked) head.appendChild(element("span", "rank", "第 " + number(hit.rank) + " 名"));
+    caption.appendChild(head);
+    caption.appendChild(element("span", "hit-reason", HIT_REASON_TEXT[hit.hit_reason] || String(hit.hit_reason)));
     tile.appendChild(caption);
     return tile;
   }
@@ -3859,8 +3865,8 @@
           if (index >= 0 && target >= 0) return moveSearchPreview(target - index);
         } },
       onFavoriteChanged: function (_id, result) {
-        if (window.PhotoFavorites) window.PhotoFavorites.invalidate(els.resultGrid);
-        if (state.search.favoritesOnly && Number((result || {}).changed || 0) > 0) {
+        if (window.PhotoFavorites) window.PhotoFavorites.applyChange(els.resultGrid, result);
+        if (favoriteChangeInvalidatesSearch(result)) {
           invalidateSearchForScopeChange("收藏已变化，请点击搜索重新搜索；旧收藏结果和分页已失效。");
         }
       },
@@ -4023,7 +4029,8 @@
             frame.dataset.state = "failed";
             frame.dataset.perfImageState = "failed";
             perfThumb(perfRequestId, assetId, false);
-            noteInFrame(frame, "tile-note", "缩略图无法显示（IMAGE_UNREADABLE）");
+            frame.dataset.thumbnailError = "IMAGE_UNREADABLE";
+            noteInFrame(frame, "tile-note", "缩略图不可用");
           });
           image.addEventListener("load", function () {
             Promise.resolve(typeof image.decode === "function" ? image.decode() : undefined).then(function () {
@@ -4038,16 +4045,14 @@
           frame.appendChild(image);
           if (result.originalAvailable === "false") {
             var badges = element("div", "badges");
-            badges.appendChild(element("span", "badge badge-original-missing", "原文件不可用"));
+            badges.appendChild(element("span", "badge badge-original-missing", "原文件离线"));
             frame.appendChild(badges);
           }
           return;
         }
-        noteInFrame(
-          frame,
-          "tile-note",
-          "缩略图不可用：" + result.code + "（请求编号 " + (result.request_id || "无") + "）"
-        );
+        frame.dataset.thumbnailError = result.code || "";
+        frame.dataset.thumbnailRequestId = result.request_id || "";
+        noteInFrame(frame, "tile-note", "缩略图不可用");
         frame.dataset.perfImageState = "failed";
         perfThumb(perfRequestId, assetId, false);
       })
@@ -4057,7 +4062,8 @@
         frame.dataset.state = "failed";
         frame.dataset.perfImageState = "failed";
         perfThumb(perfRequestId, assetId, false);
-        noteInFrame(frame, "tile-note", "缩略图请求失败（NETWORK_ERROR）");
+        frame.dataset.thumbnailError = "NETWORK_ERROR";
+        noteInFrame(frame, "tile-note", "缩略图不可用");
       });
   }
 

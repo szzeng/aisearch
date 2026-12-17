@@ -669,13 +669,18 @@ def _map_location_summaries(db: Any, *, asset_ids: list[int], member_version: in
             raise HTTPException(status_code=422, detail="time rules changed")
         where, args = _where(bbox)
         marks = ",".join("?" for _ in asset_ids)
-        rows = conn.execute(f"SELECT a.asset_id FROM {_from_sql(bbox)} WHERE {where} AND a.asset_id IN ({marks})",
-                            (*args, *asset_ids)).fetchall()
+        rows = conn.execute(
+            f"SELECT a.asset_id,v.duration_ms FROM {_from_sql(bbox)} "
+            "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+            f"WHERE {where} AND a.asset_id IN ({marks})", (*args, *asset_ids),
+        ).fetchall()
         if {int(row[0]) for row in rows} != set(asset_ids):
             raise HTTPException(status_code=422, detail="cluster member changed")
+        durations = {int(row[0]): row[1] for row in rows}
         summaries = location_summaries_by_asset(db, asset_ids)
         return {"member_version": member_version,
-                "assets": [{"asset_id": asset_id, **summaries[asset_id]} for asset_id in asset_ids]}
+                "assets": [{"asset_id": asset_id, **summaries[asset_id], "duration_ms": durations[asset_id]}
+                           for asset_id in asset_ids]}
 
 
 @router.post("/assets/cells")
@@ -891,6 +896,7 @@ def _map_assets(
         videos = {}
         video_assets: set[int] = set()
         display_times: dict[int, str] = {}
+        display_time_sources: dict[int, str] = {}
         capture_times: dict[int, Any] = {}
         if page_ids:
             marks = ",".join("?" for _ in page_ids)
@@ -919,9 +925,12 @@ def _map_assets(
                 display_time = _display_time_value(row[3], row[4], None)
                 if display_time:
                     display_times[asset_id_value] = display_time
+                    display_time_sources[asset_id_value] = "capture"
                 else:
                     needs_creation_time.append(asset_id_value)
-            display_times.update(_creation_times(conn, needs_creation_time))
+            creation_times = _creation_times(conn, needs_creation_time)
+            display_times.update(creation_times)
+            display_time_sources.update({asset_id: "creation" for asset_id in creation_times})
         location_summaries = location_summaries_by_asset(db, page_ids)
         assets = [
             {
@@ -933,7 +942,8 @@ def _map_assets(
                 "detail": f"/#/asset/{int(r[0])}",
                 "latitude": float(r[2]),
                 "longitude": float(r[3]),
-                **({"display_time": display_times[int(r[0])]} if int(r[0]) in display_times else {}),
+                **({"display_time": display_times[int(r[0])], "display_time_source": display_time_sources[int(r[0])]}
+                   if int(r[0]) in display_times else {}),
                 **(
                     {"time_order": order,
                      "capture_time": capture_times.get(int(r[0]))}
@@ -1029,6 +1039,7 @@ def _map_points(
                 ([PROCESSOR_VERSION] if baidu_candidates and coordinate_mode != "baidu" else []) + args,
             ).fetchall()
             point_display_times: dict[int, str] = {}
+            point_display_sources: dict[int, str] = {}
             if include_display_time:
                 sort_index = 7 if baidu_candidates else 5
                 needs_creation_time = [
@@ -1043,6 +1054,9 @@ def _map_points(
                     )
                     if display_time:
                         point_display_times[asset_id_value] = display_time
+                        point_display_sources[asset_id_value] = (
+                            "capture" if _display_time_value(row[sort_index], row[sort_index + 1], None) else "creation"
+                        )
             features = [
                 {
                     "type": "Feature",
@@ -1055,7 +1069,8 @@ def _map_points(
                         **({"capture_sort": None if r[4] is None else int(r[4]),
                             "capture_time": None if r[4] is None else time_contract.normalize_bound(int(r[4]))}
                            if include_capture or include_display_time else {}),
-                        **({"display_time": point_display_times[int(r[0])]}
+                        **({"display_time": point_display_times[int(r[0])],
+                            "display_time_source": point_display_sources[int(r[0])]}
                            if int(r[0]) in point_display_times else {}),
                     },
                 }

@@ -56,7 +56,7 @@ const window={PhotoWindow:{captureDateGroup(){},create(options){return {reset:as
  assert(options.validate(page));let card=options.renderAsset(page.assets[0]);assert.equal(card.item.taken_time.taken_at,"2024-01-01");
  options.onUpdate(page);return true;},tiles:()=>[],schedule(){}}}}};
 const ctx={state,window,$,Number,String,Object,Promise,Error,params:obj=>"?"+new URLSearchParams(obj),
- api:async url=>{calls.push(url);return body},buildPersonPhotoCard:item=>({dataset:{assetId:item.asset_id},item}),
+ api:async url=>{calls.push(url);return body},personPhotoWithFavorite:item=>({dataset:{assetId:item.asset_id},item}),
  syncDirectoryPagers(){},updatePreviewNavigation(){},emptySearchNote(){return "empty"},errorText:e=>String(e)};
 vm.createContext(ctx);vm.runInContext(source.slice(source.indexOf("  function loadPersonSearchWindow("),source.indexOf("  async function loadPhotos(")),ctx);
 (async()=>{await ctx.loadPersonSearchWindow({search_session_id:"frozen",catalog_filter_revision:4},3,7,"time",null);
@@ -87,9 +87,9 @@ for(const [display,label] of [[{source:"capture",value:"2024-01-01"},"拍摄时�
  assert(text.includes(label));assert(text.includes("照片/样本.jpg"));assert(!text.includes("代表帧位置"));assert(!text.includes("匹配位置"));
 }
 const filter=ctx.buildHit({asset_id:2,rank:1,hit_reason:"FILTER_ONLY",display_time:{source:"unknown"}});
-assert.equal(filter.children.at(-1).children[0].children.some(x=>x.className==="rank"),false,"filter-only cards do not invent a rank");
+assert.equal(filter.children.at(-1).children.find(x=>x.className==="hit-head").children.some(x=>x.className==="rank"),false,"filter-only cards do not invent a rank");
 const ranked=ctx.buildHit({asset_id:3,rank:42,hit_reason:"TEXT",display_time:{source:"unknown"}});
-assert.equal(ranked.children.at(-1).children[0].children[0].textContent,"第 42 名","ranked search still displays its original rank");
+assert.equal(ranked.children.at(-1).children.find(x=>x.className==="hit-head").children[0].textContent,"第 42 名","ranked search still displays its original rank");
 '''
     result = subprocess.run([node, "-",], input=script, cwd=Path(__file__).resolve().parents[2],
                             capture_output=True, text=True, encoding="utf-8", timeout=10)

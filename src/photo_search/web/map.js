@@ -553,15 +553,16 @@
   function makeGridTile(a) {
     var tile = document.createElement("article"), img = document.createElement("img"), imageButton = document.createElement("button");
     addPhotoHoverData(tile, a.asset_id, a.longitude, a.latitude);
-    tile.className = "tile"; tile.dataset.assetId = String(a.asset_id); tile.mapAsset = a;
+    tile.className = "tile"; tile.dataset.assetId = String(a.asset_id); tile.dataset.mediaType = a.media_type || ""; tile.mapAsset = a;
     img.loading = "lazy"; img.decoding = "async"; img.src = a.thumbnail || ("/api/v1/assets/" + encodeURIComponent(a.asset_id) + "/thumbnail"); img.alt = "照片 " + a.asset_id;
-    if (a.media_type === "video") { var badge = document.createElement("span"), duration = Number(a.duration_ms); badge.className = "video-badge"; badge.textContent = "▶" + (a.duration_ms != null && Number.isFinite(duration) ? " " + (duration / 1000).toFixed(1) + " 秒" : ""); badge.setAttribute("aria-label", a.duration_ms != null && Number.isFinite(duration) ? "视频，时长 " + (duration / 1000).toFixed(1) + " 秒" : "视频"); tile.appendChild(badge); }
-    if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && a.media_type !== "video") window.AIPhotoInfo.liveBadge(a.asset_id, tile);
-    imageButton.type = "button"; imageButton.className = "map-photo-open"; imageButton.setAttribute("aria-label", "打开媒体 " + a.asset_id); imageButton.onclick = function () { openAsset(a.asset_id); }; imageButton.appendChild(img);
+    imageButton.type = "button"; imageButton.className = "map-photo-open"; imageButton.setAttribute("aria-label", "打开媒体 " + a.asset_id); imageButton.onclick = function () { openAsset(a.asset_id); };
+    imageButton.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(img, a) : img);
     tile.appendChild(imageButton);
     if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(a.asset_id, { focusablePending: true }));
-    var date = document.createElement("small");
-    date.textContent = window.AIPhotoTime.format(a.display_time || (a.capture_time && a.capture_time.taken_at), true);
+    var date = document.createElement("small"); date.className = "map-photo-date";
+    var dateValue = a.display_time || (a.capture_time && a.capture_time.taken_at);
+    var datePrefix = a.display_time_source === "capture" ? "" : a.display_time_source === "creation" ? "文件创建时间 " : "时间 ";
+    date.textContent = dateValue ? datePrefix + window.AIPhotoTime.format(dateValue, true) : "";
     if (date.textContent) tile.appendChild(date);
     if (window.PhotoTimeline && window.PhotoTimeline.locationLabel && Object.prototype.hasOwnProperty.call(a, "current_location")) {
       var position = document.createElement("small");
@@ -675,7 +676,7 @@
         media_type: a.media_type, duration_ms: a.duration_ms,
         current_location: a.current_location, location_count: a.location_count,
         capture_time: a.capture_time && a.capture_time.taken_at ? { taken_at: a.capture_time.taken_at } : null,
-        display_time: a.display_time || (a.capture_time && a.capture_time.taken_at) || "" });
+        display_time: a.display_time || (a.capture_time && a.capture_time.taken_at) || "", display_time_source: a.display_time_source || "" });
     });
     cursor = data.next_cursor;
     gridEnd = -1;
@@ -785,7 +786,8 @@
             var stale = new Error("cluster membership changed"); stale.status = 422; throw stale;
           }
           return {start:start, rows:rows.map(function (row, i) {
-            return Object.assign({}, row, {current_location:data.assets[i].current_location, location_count:data.assets[i].location_count});
+            return Object.assign({}, row, {current_location:data.assets[i].current_location, location_count:data.assets[i].location_count,
+              duration_ms:data.assets[i].duration_ms});
           })};
         });
       });
@@ -847,7 +849,7 @@
         if (leaves.length !== state.total || snapshot.member_version !== expected || (isTimeOrder() && (snapshot.catalog_filter_revision !== captureRevision || snapshot.time_rules_version !== captureRules))) {
           $("notice").textContent="照片列表已变化，正在刷新。"; refresh(); return;
         }
-        state.items=leaves.map(function (f) { var p=f.properties || {}; return {asset_id:Number(p.asset_id),longitude:f.geometry.coordinates[0],latitude:f.geometry.coordinates[1],capture_sort:p.capture_sort == null ? null : Number(p.capture_sort),created_sort:p.created_sort == null ? null : Number(p.created_sort),capture_time:p.capture_time ? {taken_at:p.capture_time} : null,display_time:p.display_time || p.capture_time || "",media_type:p.cover_video_asset_id != null ? "video" : "photo"}; });
+        state.items=leaves.map(function (f) { var p=f.properties || {}; return {asset_id:Number(p.asset_id),longitude:f.geometry.coordinates[0],latitude:f.geometry.coordinates[1],capture_sort:p.capture_sort == null ? null : Number(p.capture_sort),created_sort:p.created_sort == null ? null : Number(p.created_sort),capture_time:p.capture_time ? {taken_at:p.capture_time} : null,display_time:p.display_time || p.capture_time || "",display_time_source:p.display_time_source || "",media_type:p.cover_video_asset_id != null ? "video" : "photo"}; });
         state.items.sort(function (a,b) {
           if (!isTimeOrder()) return b.asset_id - a.asset_id;
           var ak=a.capture_sort == null ? a.created_sort : a.capture_sort, bk=b.capture_sort == null ? b.created_sort : b.capture_sort;
@@ -1122,6 +1124,7 @@
         options.onAssetChange = function (assetId, handle) {
           preview.handle = handle; preview.assetId = String(assetId); mapPreviewId = preview.assetId; preview.alive = true; updateNavigation();
         };
+        options.onFavoriteChanged = function (_id, result) { if (window.PhotoFavorites) window.PhotoFavorites.applyChange($("grid"), result); };
         options.onClose = function () {
           var lastId = preview.assetId, canRestore = !preview.invalid && validGridScope(scope) &&
             selectionGeneration === previewGeneration && lastId !== String(id);

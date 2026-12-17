@@ -160,6 +160,29 @@
     Array.from(state.buttons).forEach(function (button) { if (button.isConnected) paint(button, null, false); });
     mount(root, state.onChange, state.onError);
   }
+  function applyChange(root, result) {
+    if (!root || !result || result.asset_id == null || typeof result.is_favorite !== "boolean") return;
+    var mounted = new Set(), direct = roots.get(root);
+    if (direct) mounted.add(direct);
+    if (root.querySelectorAll) Array.from(root.querySelectorAll(".favorite-star")).forEach(function (button) {
+      var state = roots.get(button.favoriteRoot);
+      if (state) mounted.add(state);
+    });
+    var revision = Number(result.favorites_revision) || 0, id = String(result.asset_id), priorRevision = latestRevision;
+    latestRevision = Math.max(latestRevision, revision);
+    mounted.forEach(function (state) {
+      var visible = Array.from(state.buttons).some(function (button) { return button.isConnected && button.dataset.favoriteId === id; });
+      if (!visible) return;
+      if (revision < priorRevision || revision < (state.revisions.get(id) || 0)) { invalidate(state.root); return; }
+      state.epoch += 1;
+      state.revisions.set(id, revision);
+      state.values.set(id, {isFavorite:result.is_favorite, revision:revision});
+      state.buttons.forEach(function (button) {
+        if (button.isConnected && button.dataset.favoriteId === id) paint(button, result.is_favorite, false);
+      });
+      schedule(state);
+    });
+  }
   function createBatchSelection(root, controls, onSuccess) {
     var state = { root: root, controls: controls, ids: new Set(), anchor: null, active: false, busy: false, observer: null, message: "" };
     selectionRoots.set(root, state);
@@ -176,7 +199,9 @@
         var id = String(item.dataset.assetId), box = item.querySelector(".photo-select-checkbox");
         if (!box) {
           box = document.createElement("input"); box.type = "checkbox"; box.className = "photo-select-checkbox";
-          box.setAttribute("aria-label", "选择照片 " + id); item.appendChild(box);
+          box.setAttribute("aria-label", "选择照片 " + id);
+          var thumbnailContainer = item.querySelector(".thumbnail-container");
+          (thumbnailContainer || item).appendChild(box);
           box.addEventListener("click", function (event) {
             if (event.shiftKey) { event.preventDefault(); toggle(id, true); }
           });
@@ -283,6 +308,6 @@
       get selected() { return new Set(state.ids); }
     };
   }
-  window.PhotoFavorites = { button: favoriteButton, mount: mount, invalidate: invalidate };
+  window.PhotoFavorites = { button: favoriteButton, mount: mount, invalidate: invalidate, applyChange: applyChange };
   window.PhotoBatchSelect = { create: createBatchSelection };
 })();

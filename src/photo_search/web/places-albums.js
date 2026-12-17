@@ -274,13 +274,14 @@
           view.setAttribute("aria-label", "查看照片 " + item.asset_id);
           var image = el("img"); image.loading = "lazy"; image.decoding = "async"; image.alt = "";
           image.src = api + "/assets/" + encodeURIComponent(item.asset_id) + "/thumbnail";
-          view.appendChild(image); view.addEventListener("click", function () { showPreview(item.asset_id, view, item); });
+          view.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, item) : image);
+          view.addEventListener("click", function () { showPreview(item.asset_id, view, item); });
           card.appendChild(view);
-          if (item.media_type === "video") card.appendChild(el("small", "video-badge", "▶ " + (item.duration_ms != null ? (Number(item.duration_ms) / 1000).toFixed(1) + " 秒" : "视频")));
-          if (window.AIPhotoInfo && window.AIPhotoInfo.liveBadge && item.media_type !== "video") window.AIPhotoInfo.liveBadge(item.asset_id, card);
           var dateLabel = window.AIPhotoTime.format(item.display_time || (item.date_state === "unknown"
             ? "日期未知 · 按加入图库日期" : item.date_state === "pending"
               ? "日期待就绪 · 按加入图库日期" : item.time_label || "查看照片"), true);
+          if (item.display_time && item.time_basis === "library") dateLabel = "加入图库时间 " + dateLabel;
+          else if (item.display_time && item.date_state === "capture") dateLabel = "拍摄时间 " + dateLabel;
           card.appendChild(el("small", "album-photo__date", dateLabel));
           card.appendChild(el("small", "album-photo__location", window.PhotoTimeline.locationLabel(item)));
           return card;
@@ -352,6 +353,7 @@
         return navigation && owner && owner.viewerFocusTarget ? owner.viewerFocusTarget(id) : returnFocus;
       }, navigation: navigation || undefined,
         onOpenFullDetails: function (id) { window.AIPhotoInfo.navigateToDetails(id, "places"); },
+        onFavoriteChanged: function (_id, result) { if (window.PhotoFavorites) window.PhotoFavorites.applyChange(photos, result); },
         onClose: function () {
           var last = navigation && navigation.current(), valid = navigation && navigation.valid();
           var moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(assetId));
