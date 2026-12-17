@@ -10,20 +10,20 @@
     <script src="/web/search-history.js?v=2" defer></script>
     <script src="/web/search-history-entries.js?v=1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
-    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1" />
+    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1" />
     <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1" />
     <link rel="stylesheet" href="/web/memories.css?v=p4-photo-memories-ux-a-1-browse-consistency-1-browse-simplify-a-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
-    <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1" />
-    <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2" defer></script>
-    <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1" defer></script>
-    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1" defer></script>
+    <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6" />
+    <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1" defer></script>
+    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7" defer></script>
+    <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-1" defer></script>
+    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -202,14 +202,8 @@
       <section id="view-browse" class="view photos-page" hidden aria-labelledby="view-browse-title">
         <div class="photos-page-heading">
           <h2 id="view-browse-title">全部照片</h2>
-          <div id="browse-mode-controls" class="browse-mode-controls" role="group" aria-label="照片浏览方式">
-            <button type="button" id="browse-show-timeline" aria-pressed="true">时间轴</button>
-            <button type="button" id="browse-show-random" aria-pressed="false">随机浏览</button>
-          </div>
         </div>
-        <p id="browse-intro" class="hint">
-          拍摄时间只读取照片文件声明。
-        </p>
+        <p id="browse-intro" class="hint" hidden></p>
         <details id="browse-time-policy" class="browse-time-policy hint">
           <summary>时间字段说明</summary>
           <p>
@@ -217,8 +211,13 @@
             文件系统修改时间与 EXIF 根时间显示为“文件时间”，不参与拍摄时间范围筛选。
           </p>
         </details>
+        <div class="browse-toolbar">
+          <div id="browse-mode-controls" class="browse-mode-controls" role="group" aria-label="照片浏览方式">
+            <button type="button" id="browse-show-timeline" aria-pressed="true">时间轴</button>
+            <button type="button" id="browse-show-random" aria-pressed="false">随机浏览</button>
+          </div>
         <div id="browse-controls" class="browse-controls">
-          <label for="browse-source">图库筛选</label>
+          <label for="browse-source">图库</label>
           <select id="browse-source">
             <option value="">全部图库</option>
           </select>
@@ -254,32 +253,12 @@
             spellcheck="false"
             placeholder="YYYY-MM-DD"
           />
-          <button type="button" id="browse-filter-clear">清除筛选</button>
           <span id="browse-filter-error" role="status"></span>
           </details>
+          <button type="button" id="browse-filter-clear" hidden>清除筛选</button>
         </div>
-        <div class="browse-controls">
-          <label id="favorites-order-label" for="favorites-order" hidden>收藏排序</label>
-          <select id="favorites-order" hidden aria-label="收藏排序">
-            <option value="recent">最近收藏</option>
-            <option value="capture_desc">按拍摄时间（未知时间置尾）</option>
-          </select>
-        </div>
-        <div id="browse-random-controls" class="browse-controls browse-random-controls" hidden>
-          <label for="browse-random-size">每批数量</label>
-          <input id="browse-random-size" type="number" min="1" max="1000" step="1" value="300" inputmode="numeric" />
-          <button type="button" id="browse-random-next">下一批</button>
-        </div>
-        <p id="browse-random-state" class="state-block" role="status" aria-live="polite" hidden></p>
-        <p id="browse-scope" class="state-block browse-scope" role="status" aria-live="polite" hidden>
-          <span id="browse-scope-name"></span>
-          <button type="button" id="clear-browse-source">查看全部图库</button>
-        </p>
-        <p id="browse-timeline-note" class="hint" hidden>
-          时间轴可按拍摄或加入图库时间浏览，并支持年月筛选与定位。
-        </p>
         <div id="photo-selection" class="photo-selection" hidden>
-          <button type="button" id="photo-select-toggle" aria-pressed="false">选择照片</button>
+          <button type="button" id="photo-select-toggle" aria-pressed="false">选择</button>
           <div id="photo-selection-toolbar" hidden role="group" aria-label="照片批量收藏">
             <span id="photo-selection-count" class="hint"></span>
             <button type="button" id="photo-select-all">全选当前项</button>
@@ -289,8 +268,29 @@
             <button type="button" id="photo-select-remove" disabled>取消收藏</button>
           </div>
         </div>
+        </div>
+        <div class="browse-controls">
+          <label id="favorites-order-label" for="favorites-order" class="visually-hidden" hidden>排序</label>
+          <select id="favorites-order" hidden aria-label="排序">
+            <option value="recent">最近收藏</option>
+            <option value="capture_desc">按拍摄时间（未知时间置尾）</option>
+          </select>
+        </div>
+        <div id="browse-random-controls" class="browse-controls browse-random-controls" hidden>
+          <button type="button" id="browse-random-next">换一批</button>
+          <details><summary>数量</summary><label for="browse-random-size">每批数量</label>
+          <input id="browse-random-size" type="number" min="1" max="1000" step="1" value="300" inputmode="numeric" /></details>
+        </div>
+        <p id="browse-random-state" class="state-block" role="status" aria-live="polite" hidden></p>
+        <p id="browse-scope" class="state-block browse-scope" role="status" aria-live="polite" hidden>
+          <span id="browse-scope-name"></span>
+          <button type="button" id="clear-browse-source">查看全部图库</button>
+        </p>
+        <p id="browse-timeline-note" class="hint" hidden>
+
+        </p>
         <div id="browse-timeline" hidden aria-label="照片时间轴"></div>
-        <button type="button" id="browse-timeline-retry" hidden>重试时间轴</button>
+        <button type="button" id="browse-timeline-retry" hidden>重试</button>
         <div id="browse-list-view">
         <div id="browse-status" class="state-block" role="status" aria-live="polite"></div>
         <button type="button" id="favorites-reload" hidden>刷新收藏</button>

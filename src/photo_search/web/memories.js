@@ -36,7 +36,7 @@
     image.addEventListener("error", function () { image.alt = "缩略图不可用"; });
     button.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, asset) : image);
     button.appendChild(element("span", "tile-label", window.AIPhotoTime && asset.display_time && asset.display_time.value
-      ? window.AIPhotoTime.format(asset.display_time.value, true) : "拍摄时间不可用"));
+      ? (asset.display_time.source === "creation" ? "文件创建时间 " : "") + window.AIPhotoTime.format(asset.display_time.value, true) : "拍摄时间不可用"));
     if (window.PhotoTimeline && window.PhotoTimeline.locationLabel)
       button.appendChild(element("small", "location-label", window.PhotoTimeline.locationLabel(asset)));
     button.addEventListener("click", function () { onOpen(asset); });

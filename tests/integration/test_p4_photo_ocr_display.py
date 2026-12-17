@@ -228,3 +228,38 @@ def test_ocr_text_limit_stops_only_at_utf8_character_boundary() -> None:
     assert len(text.encode("utf-8")) <= OCR_TEXT_MAX_BYTES
     assert text.encode("utf-8").decode("utf-8") == text
     assert len(text) * 3 == len(text.encode("utf-8"))
+
+
+def test_full_copy_is_opt_in_and_keeps_ocr_size_and_identity_guards(harness: Harness, monkeypatch: Any) -> None:
+    from photo_search.api import routes
+    from photo_search.api.queries import OCR_TEXT_MAX_BYTES
+    from photo_search.artifacts.store import MAX_ARTIFACT_BYTES
+
+    write_blank_image(harness.library / "long.jpg")
+    harness.scan()
+    asset_id = harness.asset_id("long.jpg")
+    artifact = _seed_historical_current(harness, asset_id, contract.OCR_CPU_PROCESSOR_ID)
+    complete = "字" * (OCR_TEXT_MAX_BYTES // 3 + 3)
+
+    async def read_long(*_args: Any) -> str:
+        return complete
+
+    monkeypatch.setattr(routes, "_read_ocr_artifact_bounded", read_long)
+    app = _app(harness)
+
+    async def scenario() -> None:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            assert (await client.get(f"/api/v1/assets/{asset_id}/ocr-text?full=true")).status_code == 401
+            assert (await client.get("/api/v1/session", params={"token": "p4-ocr-display-session"})).status_code == 200
+            partial = (await client.get(f"/api/v1/assets/{asset_id}/ocr-text")).json()
+            full = (await client.get(f"/api/v1/assets/{asset_id}/ocr-text?full=true")).json()
+            assert partial["truncated"] and len(partial["text"].encode("utf-8")) <= OCR_TEXT_MAX_BYTES
+            assert full == {"status": "available", "text": complete, "truncated": False}
+            with harness.catalog.write() as connection:
+                connection.execute("UPDATE artifacts SET byte_size=? WHERE artifact_id=?", (MAX_ARTIFACT_BYTES + 1, artifact["artifact_id"]))
+            assert (await client.get(f"/api/v1/assets/{asset_id}/ocr-text?full=true")).json()["status"] == "unavailable"
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        app.state.api.close()

@@ -32,10 +32,8 @@ vm.runInContext(fs.readFileSync("src/photo_search/web/media-time.js","utf8"),con
 for(const input of ["2026-12-08T07:12:57.123+00:00", "2026-12-08T07:12:57.123+08:00", "2026-12-08T07:12:57Z"])
  assert.equal(window.AIPhotoTime.format(input,true),"2026-12-08 07:12:57");
 const source=fs.readFileSync("src/photo_search/web/app.js","utf8");
-context.TIME_SOURCE_TEXT={EXIF_ORIGINAL:"原始时间"};
-vm.runInContext(source.slice(source.indexOf("  function captureLine(view)"),source.indexOf("  function buildTile(")),context);
-const result=context.captureLine({label:"capture",taken_at:"2026-12-08T07:12:57.123+00:00",timezone_offset_minutes:0,time_source:"EXIF_ORIGINAL",time_confidence:"HIGH"});
-assert.match(result,/2026-12-08 07:12:57/);assert.doesNotMatch(result,/\+00:00|\.123/);
+assert.match(source,/asset\.display_time\.source === "capture" \? "" : "文件创建时间 "/);
+assert.match(source,/AIPhotoTime\.format\(asset\.display_time\.value, true\)/);
 '''
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
                             capture_output=True, text=True, encoding="utf-8", timeout=10)
@@ -79,7 +77,7 @@ const window={AIPhotoTime:{format:value=>value},PhotoTimeline:{locationLabel:hit
 const ctx={element,window,observeThumbnail(){},openSearchPreview(){},number:x=>String(x),HIT_REASON_TEXT:{},perfDiag:{active:null}};
 const source=fs.readFileSync("src/photo_search/web/search.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("  function buildHit(hit)"),source.indexOf("  function invalidateSearchPreview()")),ctx);
-for(const [display,label] of [[{source:"capture",value:"2024-01-01"},"拍摄时间：2024-01-01"],
+for(const [display,label] of [[{source:"capture",value:"2024-01-01"},"2024-01-01"],
  [{source:"creation",value:"2023-02-01"},"文件创建时间：2023-02-01"],[{source:"unknown",value:null},"时间未知"]]){
  const card=ctx.buildHit({asset_id:1,rank:1,hit_reason:"X",display_time:display,match_time_ms:1000,matched_text:["ocr_text"],
  current_location:{relative_path:"照片/样本.jpg"}});
@@ -87,9 +85,9 @@ for(const [display,label] of [[{source:"capture",value:"2024-01-01"},"拍摄时�
  assert(text.includes(label));assert(text.includes("照片/样本.jpg"));assert(!text.includes("代表帧位置"));assert(!text.includes("匹配位置"));
 }
 const filter=ctx.buildHit({asset_id:2,rank:1,hit_reason:"FILTER_ONLY",display_time:{source:"unknown"}});
-assert.equal(filter.children.at(-1).children.find(x=>x.className==="hit-head").children.some(x=>x.className==="rank"),false,"filter-only cards do not invent a rank");
+assert.equal(filter.children.at(-1).children.find(x=>x.className==="hit-head").children.some(x=>x.className.includes("rank")),false,"filter-only cards do not invent a rank");
 const ranked=ctx.buildHit({asset_id:3,rank:42,hit_reason:"TEXT",display_time:{source:"unknown"}});
-assert.equal(ranked.children.at(-1).children.find(x=>x.className==="hit-head").children[0].textContent,"第 42 名","ranked search still displays its original rank");
+assert.equal(ranked.children.at(-1).children.find(x=>x.className==="hit-head").children[0].textContent,"第 42 名","ranked search retains its original rank for hover and focus");
 '''
     result = subprocess.run([node, "-",], input=script, cwd=Path(__file__).resolve().parents[2],
                             capture_output=True, text=True, encoding="utf-8", timeout=10)

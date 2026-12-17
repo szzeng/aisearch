@@ -1,3 +1,7 @@
+## 当前任务：P4-UI-PERSONAL-ALBUM-SIMPLIFY-A（2026-12-17）
+
+**IMPLEMENTED / VALIDATION PENDING**：A01–A16 已实施；受影响组合 185 项及增量 53 项通过（有重叠）；独立 Sol 轻度复核发现的问题已修并复看；用户确认详情 OK；用户反馈自适应缩略图测试可以；查看器内空白边缘误关闭已修，定向 74 项通过，用户反馈测试可以（未逐项覆盖）。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-A.md) · [报告](reports/P4-UI-PERSONAL-ALBUM-SIMPLIFY-A.md)。用户授权提交推送。
+
 ## 当前任务：P4-SEARCH-INTENT-ROBUSTNESS-A（2026-12-17）
 
 **IMPLEMENTED / VALIDATION PENDING**：多地点原例及连接词变体现提示不支持；独立 Sol low 复核后修复部分普通场景误判，CLI 180 + 28 通过。其他场景词可能误阻断，短地名或复杂并列可能漏判；用户浏览器待验，不标 PASS。[任务卡](tasks/P4-SEARCH-INTENT-ROBUSTNESS-A.md) · [报告](reports/P4-SEARCH-INTENT-ROBUSTNESS-A.md)。未提交推送。

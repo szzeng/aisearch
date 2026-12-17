@@ -3748,13 +3748,13 @@
     var caption = element("div", "tile-caption");
     if (window.AIPhotoInfo && window.AIPhotoInfo.mediaBadge) window.AIPhotoInfo.mediaBadge(hit, tile);
     var display = hit.display_time || {};
-    var timeLabel = display.source === "capture" ? "拍摄时间：" : display.source === "creation" ? "文件创建时间：" : "时间未知";
+    var timeLabel = display.source === "capture" ? "" : display.source === "creation" ? "文件创建时间：" : "时间未知";
     caption.appendChild(element("span", "hit-evidence", display.value ? timeLabel + window.AIPhotoTime.format(display.value, true) : "时间未知"));
     if (window.PhotoTimeline && window.PhotoTimeline.locationLabel && Object.prototype.hasOwnProperty.call(hit, "current_location")) {
       caption.appendChild(element("span", "hit-evidence location-label", window.PhotoTimeline.locationLabel(hit)));
     }
     var head = element("p", "hit-head");
-    if (ranked) head.appendChild(element("span", "rank", "第 " + number(hit.rank) + " 名"));
+    if (ranked) head.appendChild(element("span", "rank photo-rank", "第 " + number(hit.rank) + " 名"));
     caption.appendChild(head);
     caption.appendChild(element("span", "hit-reason", HIT_REASON_TEXT[hit.hit_reason] || String(hit.hit_reason)));
     tile.appendChild(caption);

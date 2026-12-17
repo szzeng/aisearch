@@ -26,6 +26,7 @@
   }
   function paint(button, value, busy) {
     button.favoriteState = value;
+    button.dataset.favoriteReady = value === null ? "false" : "true";
     button.disabled = Boolean(busy) || (value === null && !button.favoritePendingFocusable);
     button.innerHTML = starMarkup(value === true);
     button.setAttribute("aria-pressed", value === true ? "true" : "false");

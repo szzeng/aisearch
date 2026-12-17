@@ -2,7 +2,7 @@
 const fs = require("fs"), vm = require("vm"), assert = require("assert/strict");
 let denyPlayback=false;
 class Element {
-  constructor(tag) { this.tagName=tag; this.children=[]; this.events={}; this.attributes={}; this.dataset={}; this.style={}; this.hidden=false; this.value=""; this.parentNode=null; this.classList={names:new Set(),add(name){this.names.add(name);},remove(name){this.names.delete(name);},contains(name){return this.names.has(name);},toggle(name){if(this.names.has(name)){this.names.delete(name);return false;}this.names.add(name);return true;}}; }
+  constructor(tag) { this.tagName=tag; this.children=[]; this.events={}; this.attributes={}; this.dataset={}; this.style={setProperty(k,v){this[k]=v;},removeProperty(k){delete this[k];}}; this.hidden=false; this.value=""; this.parentNode=null; this.classList={names:new Set(),add(name){this.names.add(name);},remove(name){this.names.delete(name);},contains(name){return this.names.has(name);},toggle(name){if(this.names.has(name)){this.names.delete(name);return false;}this.names.add(name);return true;}}; }
   set src(value) { this._src=value; this.srcWrites=(this.srcWrites||0)+1; }
   get src() { return this._src; }
   set textContent(value) { this.text=String(value); this.children.forEach(c=>c.parentNode=null); this.children=[]; }
@@ -13,10 +13,16 @@ class Element {
   get firstChild() { return this.children[0] || null; }
   get firstElementChild() { return this.firstChild; }
   get lastChild() { return this.children.at(-1) || null; }
+  get lastElementChild() { return this.lastChild; }
   get scrollWidth() { return this.className==="photo-viewer-strip" ? this.children.length*60 : 0; }
+  get scrollHeight() { return this.className==="photo-info-ocr-text" ? (this._scrollHeight ?? 100) : 0; }
+  set scrollHeight(value) { this._scrollHeight=value; }
+  get clientHeight() { return this.className==="photo-info-ocr-text" ? (this._clientHeight ?? 50) : (this._clientHeight || 0); }
+  set clientHeight(value) { this._clientHeight=value; }
   replaceChildren(...items) { this.text=""; this.children.forEach(c=>c.parentNode=null); this.children=[]; this.append(...items); }
   after(item) { if(!this.parentNode)return; const a=this.parentNode.children,i=a.indexOf(this); item.parentNode=this.parentNode; a.splice(i+1,0,item); }
   setAttribute(key,value) { this.attributes[key]=String(value); }
+  getAttribute(key) { return this.attributes[key] ?? null; }
   removeAttribute(key) { if (key==="src") delete this._src; else delete this[key]; }
   querySelector(selector) { return selector===".maplibregl-ctrl-attrib" ? (this.attributionControl||null) : selector===".maplibregl-ctrl-attrib-button" ? (this.attributionButton||null) : null; }
   querySelectorAll(selector) { const wanted=selector.split(",").map(s=>s.trim().replace(/^\./,"")); const out=[]; const walk=n=>{(n.children||[]).forEach(c=>{if(wanted.some(v=>c.className===v))out.push(c);walk(c);});};walk(this);return out; }
@@ -50,7 +56,7 @@ class FakeResizeObserver { constructor(callback){this.callback=callback;this.dis
 let preferredMap="baidu", libreMarkerRemoved=0;
 const windowEvents={};
 const window={location:{href:"/"},AIPhotoTime:{format:value=>String(value||"").replace("T"," ").replace(/(\d{2}:\d{2}:\d{2})\.\d+(?=(?:Z|[+-]\d{2}:?\d{2})?$)/,"$1")},AISEARCH_MAP_ENGINE:{preferred:async()=>preferredMap,loadLibre:async()=>{}},AISEARCH_BAIDU:{load:async()=>BMap},addEventListener(name,fn){(windowEvents[name] ||= new Set()).add(fn);},removeEventListener(name,fn){windowEvents[name]?.delete(fn);}};
-const fetches=[]; const faceWrites=[]; const changeTokens=[]; let releaseDetail,releaseFavoriteState,releaseOcr,releaseFavoriteWrite,holdFavoriteWrite=false,faceWriteStatus=200,holdFaceWrite=false,releaseFaceWrite,holdFaceRead=false,releaseFaceRead;
+const fetches=[]; const faceWrites=[]; const changeTokens=[]; let releaseDetail,releaseFavoriteState,releaseOcr,releaseFullOcr,releaseFavoriteWrite,holdFavoriteWrite=false,faceWriteStatus=200,holdFaceWrite=false,releaseFaceWrite,holdFaceRead=false,releaseFaceRead;
 window.localStorage={setItem:(key,value)=>changeTokens.push({key,value}),getItem:()=>null};
 const ok=body=>({ok:true,status:200,json:async()=>body});
 const detail=id=>({asset_id:id,sha256:"sha-"+id,byte_size:2048,width:1200,height:800,format:"jpeg",availability:"present",taken_time:{label:"file_time",taken_at:"2020-01-02T03:04:05.000",camera:"Camera X"},locations:[
@@ -64,7 +70,7 @@ const postCalls=[]; let deferLocal=false,releaseLocal;
 class FakeURL extends URL {}
 FakeURL.createObjectURL=()=>"blob:synthetic"; FakeURL.revokeObjectURL=()=>{};
 const context={document,window,setTimeout:()=>0,BMap,BMAP_NORMAL_MAP:"normal",BMAP_SATELLITE_MAP:"satellite",BMAP_HYBRID_MAP:"hybrid",navigator:{clipboard:{writeText:()=>Promise.reject(new Error("clipboard denied"))}},ResizeObserver:FakeResizeObserver,URL:FakeURL,AbortController,fetch:async (url,options)=>{
-  if (/\/assets\/\d+\/preview/.test(url)) { fetches.push(url); return {ok:true,headers:{get:()=>"original"},blob:async()=>({})}; }
+  if (/\/assets\/\d+\/preview/.test(url)) { fetches.push(url); return {ok:true,headers:{get:name=>name==="X-Photo-Display" ? (url.includes("/assets/906/") ? "thumbnail" : url.includes("/assets/905/") || url.includes("/assets/907/") ? "cached" : "original") : name==="X-Original-Available" ? (url.includes("/assets/905/") || url.includes("/assets/906/") ? "false" : url.includes("/assets/907/") ? "true" : null) : null},blob:async()=>({})}; }
   if(url.includes("/favorites/states")) {
     if(url.includes("asset_ids=701")) return new Promise(resolve=>{releaseFavoriteState=()=>resolve(ok({favorite_asset_ids:[701],favorites_revision:1}));});
     return ok({favorite_asset_ids:[],favorites_revision:0});
@@ -81,13 +87,17 @@ const context={document,window,setTimeout:()=>0,BMap,BMAP_NORMAL_MAP:"normal",BM
   }
   fetches.push(url);
   if(url==="/api/v1/assets/201") { await new Promise(r=>{releaseDetail=r;}); return ok(detail(201)); }
+  if (/\/assets\/903\/ocr-text\?full=true$/.test(url)) return ok({status:"available",text:"完整识别文字",truncated:false});
+  if (/\/assets\/904\/ocr-text\?full=true$/.test(url)) return new Promise(resolve=>{releaseFullOcr=()=>resolve(ok({status:"available",text:"旧照片全文",truncated:false}));});
   if(/\/api\/v1\/assets\/\d+\/ocr-text$/.test(url)) {
     const id=Number(url.split("/").at(-2));
+    if(id===903 || id===904) return ok({status:"available",text:"部分文字",truncated:true});
     if(id===901) return new Promise(resolve=>{releaseOcr=()=>resolve(ok({status:"available",text:"late OCR leak",truncated:false}));});
     return ok(id===101?{status:"available",text:"发票 1280 元\n<script>alert(1)</script>",truncated:false}:{status:"none",text:"",truncated:false});
   }
   if(/^\/api\/v1\/assets\/\d+$/.test(url)) {
     const id=Number(url.split("/").pop()), result=detail(id);
+    if(id===907) result.locations.forEach(location=>location.availability="MISSING");
     if(id===9000){result.media_type="video";result.video={video_codec:"h264",duration_ms:4000,width:320,height:180,fps_num:10,fps_den:1};}
     return ok(result);
   }
@@ -139,6 +149,17 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(unknownPlayer.playCount,1,"unknown type attempts playback once after detail");
   assert.equal(fetches.filter(url=>url==="/api/v1/assets/9000/preview").length,0,"unknown video must not fetch photo preview");
   unknown.close();
+  const offlineViewer=context.window.AIPhotoInfo.open(905,{history:false,mediaType:"photo"});
+  await flush(); await flush(); offlineViewer.image.onload();
+  assert.match(all(offlineViewer.dialog,n=>n.className==="photo-viewer-image-note")[0].textContent,/原文件离线/,"live preview availability overrides a stale PRESENT catalog snapshot");
+  offlineViewer.close();
+  const lowOffline=context.window.AIPhotoInfo.open(906,{history:false,mediaType:"photo"});
+  await flush(); await flush(); lowOffline.image.onload();
+  const lowStatus=all(lowOffline.dialog,n=>n.className==="photo-viewer-image-note")[0].textContent;
+  assert.match(lowStatus,/原文件离线/); assert.match(lowStatus,/低清缩略图/); lowOffline.close();
+  const liveOriginal=context.window.AIPhotoInfo.open(907,{history:false,mediaType:"photo"});
+  await flush(); await flush(); liveOriginal.image.onload();
+  assert.doesNotMatch(all(liveOriginal.dialog,n=>n.className==="photo-viewer-image-note")[0].textContent,/离线/,"live original availability supersedes stale missing catalog status"); liveOriginal.close();
   const photo=context.window.AIPhotoInfo.open(20,{history:false,mediaType:"photo"});
   assert.equal(fetches.filter(url=>url==="/api/v1/assets/20/preview").length,1,"known photo starts preview immediately");
   photo.close();
@@ -155,6 +176,13 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(earlyPlayer.loadCount,loads,"detail does not reload video");
   assert.equal(earlyPlayer.srcWrites,writes,"detail must not reset video src");
   assert.equal(earlyPlayer.playCount,1,"detail must not restart playback");
+  const earlyDetails=all(early.dialog,n=>n.className==="photo-viewer-details")[0];
+  const beforeDetailsReads=fetches.filter(url=>url==="/api/v1/assets/9000").length;
+  earlyDetails.fire("click"); earlyDetails.fire("click");
+  assert.equal(earlyPlayer.loadCount,loads,"expanding details does not reload video");
+  assert.equal(earlyPlayer.srcWrites,writes,"expanding details does not change video source");
+  assert.equal(earlyPlayer.playCount,1,"expanding details does not replay video");
+  assert.equal(fetches.filter(url=>url==="/api/v1/assets/9000").length,beforeDetailsReads,"details reuse the current response");
   earlyPlayer.onloadedmetadata(); assert.equal(earlyPlayer.currentTime,2);
   early.setAsset(20,{mediaType:"video"});
   assert.equal(earlyPlayer.src,"/api/v1/assets/20/original");
@@ -249,6 +277,9 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   await flush();await flush();
   const axis=all(axisViewer.dialog,n=>n.className==="photo-viewer-strip")[0];axis.clientWidth=300;
   assert.equal(axis.children.length,21);assert.equal(axis.children[10].attributes["aria-current"],"true");
+  assert.equal(axis.style.maxWidth,undefined,"the strip remains full width");
+  assert.equal(axis.style["--strip-before"],undefined,"no synthetic blank leading space");
+  assert.equal(axis.style["--strip-after"],undefined,"no synthetic blank trailing space");
   axis.scrollLeft=axis.scrollWidth-axis.clientWidth;const rightReference=axis.children[16], rightLeft=rightReference.getBoundingClientRect().left;
   axis.fire("scroll");await flush();await flush();
   assert.equal(axis.children.length,31);assert.equal(axisShown,50,"continuation does not select a photo");
@@ -285,6 +316,42 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert(staleStrip.children.some(n=>n.dataset.assetId==="5"));
   assert(!staleStrip.children.some(n=>n.dataset.assetId==="70"),"old continuation cannot overwrite the relocated window");
   axisViewer.close();
+  // A wide viewport with blank space must extend without a scroll event, but remain bounded.
+  heldAxis=null;
+  axisViewer=context.window.AIPhotoInfo.open(50,{history:false,navigation:axisNavigation});
+  await flush(); await flush();
+  const fillAxis=all(axisViewer.dialog,n=>n.className==="photo-viewer-strip")[0];
+  fillAxis.clientWidth=1800; const fillBefore=axisCalls.length;
+  for (const listener of windowEvents.resize || []) listener();
+  await flush(); await flush(); await flush();
+  assert.ok(axisCalls.length>fillBefore,"empty visible tail fetches bounded pages");
+  assert.equal(axisCalls.at(-1)[0],1); assert.ok(fillAxis.children.length > 31 && fillAxis.children.length <= 54,"wide-window fill scales within its bound");
+  axisViewer.close();
+  axisViewer=context.window.AIPhotoInfo.open(1,{history:false,navigation:axisNavigation});
+  await flush(); await flush();
+  const extremeAxis=all(axisViewer.dialog,n=>n.className==="photo-viewer-strip")[0];
+  extremeAxis.clientWidth=6000;
+  for (const listener of windowEvents.resize || []) listener();
+  for (let i=0;i<20;i++) await flush();
+  assert.ok(extremeAxis.children.length<=96,"extreme widths retain a fixed thumbnail resource limit");
+  assert.ok(extremeAxis.children.some(n=>n.dataset.assetId==="1"),"automatic filling retains the current photo");
+  axisViewer.close();
+  // Emulate the reserved overflow in a viewport wider than the loaded thumbnails.
+  axisViewer=context.window.AIPhotoInfo.open(50,{history:false,navigation:axisNavigation});
+  await flush();await flush();
+  const wideAxis=all(axisViewer.dialog,n=>n.className==="photo-viewer-strip")[0];
+  wideAxis.clientWidth=1800; Object.defineProperty(wideAxis,"scrollWidth",{get:()=>2000});
+  let wideCalls=axisCalls.length; wideAxis.scrollLeft=200; wideAxis.fire("scroll"); await flush(); await flush();
+  assert.equal(axisCalls.length,wideCalls+1,"dragging the right edge in a wide viewer loads forward");
+  assert.equal(axisCalls.at(-1)[0],1);
+  axisViewer.close();
+  axisViewer=context.window.AIPhotoInfo.open(50,{history:false,navigation:axisNavigation}); await flush(); await flush();
+  const wideLeft=all(axisViewer.dialog,n=>n.className==="photo-viewer-strip")[0];
+  wideLeft.clientWidth=1800; Object.defineProperty(wideLeft,"scrollWidth",{get:()=>2200});
+  wideCalls=axisCalls.length; wideLeft.scrollLeft=200; wideLeft.fire("scroll");
+  wideLeft.scrollLeft=0; wideLeft.fire("scroll"); await flush(); await flush();
+  assert.equal(axisCalls.length,wideCalls+1,"dragging the left edge in a wide viewer loads backward");
+  assert.equal(axisCalls.at(-1)[0],-1); axisViewer.close();
   // Selecting a loaded boundary item proactively extends without relying on a scroll event.
   let followViewer, followCalls=[];
   const followNav={getWindow:()=>[], previous(){}, next(){},
@@ -428,7 +495,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
     probe.setAsset(135);
     if(how==="button") all(probe.dialog,n=>n.className==="photo-viewer-close")[0].fire("click");
     else if(how==="escape") probe.dialog.fire("keydown",{key:"Escape",target:probe.dialog,preventDefault(){}});
-    else probe.dialog.fire("click",{target:probe.dialog});
+    else probe.dialog.fire("click",{target:probe.dialog,clientX:-1,clientY:10});
     assert.deepEqual(closed,["135"],how+" closes once with the final viewed asset");
   }
   const host=new Element("aside"); document.body.append(host); let chosen=0;
@@ -440,6 +507,15 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.ok(ocrSection,"non-empty OCR is shown in the shared information panel");
   const ocrText=all(ocrSection,n=>n.className==="photo-info-ocr-text")[0];
   assert.equal(ocrText.textContent,"发票 1280 元\n<script>alert(1)</script>","OCR preserves line breaks and treats markup as plain text");
+  const ocrToggle=all(ocrSection,n=>n.tagName==="button"&&n.textContent==="展开")[0];
+  assert.ok(ocrToggle,"long OCR has a disclosure control");
+  ocrText.scrollHeight=0; ocrText.clientHeight=0;
+  const infoDisclosure=all(host,n=>n.className==="photo-info-details")[0];
+  infoDisclosure.fire("toggle"); assert.equal(ocrToggle.hidden,true);
+  ocrText.scrollHeight=100; ocrText.clientHeight=50; infoDisclosure.fire("toggle");
+  assert.equal(ocrToggle.hidden,false,"reopening the panel detects long OCR after hidden layout");
+  ocrToggle.fire("click"); assert.equal(ocrToggle.getAttribute("aria-expanded"),"true");
+  ocrToggle.fire("click"); assert.equal(ocrToggle.getAttribute("aria-expanded"),"false");
   const ocrCopy=all(ocrSection,n=>n.tagName==="button"&&n.textContent==="复制文字")[0];
   ocrCopy.fire("click"); await flush(); await flush();
   assert.equal(all(ocrSection,n=>n.className==="photo-info-copy-fallback")[0].value,"发票 1280 元\n<script>alert(1)</script>","clipboard fallback selects the exact returned OCR string");
@@ -457,7 +533,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(maps[0].marker.point.lng,0); assert.equal(maps[0].marker.point.lat,0);
   assert.equal(maps[0].type,"normal");
   assert.ok(all(host,n=>n.tagName==="a" && n.textContent==="在地图相册中查看").length===1);
-  assert.equal(all(host,n=>n.tagName==="button"&&n.textContent==="复制完整路径").length,3);
+  assert.equal(all(host,n=>n.tagName==="button"&&n.textContent==="复制路径").length,3);
   const localButtons=all(host,n=>n.className==="photo-info-local-action");
   assert.equal(localButtons.length,10,"each PRESENT location has both local actions; missing locations do not");
   const openButton=localButtons.find(n=>n.textContent==="系统打开原图");
@@ -468,7 +544,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(postCalls[0].options.method,"POST");
   assert.equal(postCalls[0].options.headers["X-CSRF-Token"],"synthetic-token");
   assert.deepEqual(JSON.parse(postCalls[0].options.body),{action:"open",location_id:11});
-  const copy=all(host,n=>n.tagName==="button"&&n.textContent==="复制完整路径")[0]; copy.fire("click"); await flush();
+  const copy=all(host,n=>n.tagName==="button"&&n.textContent==="复制路径")[0]; copy.fire("click"); await flush();
   assert.ok(all(host,n=>n.tagName==="textarea"&&n.selected&&n.attributes["aria-label"]==="选择并复制完整路径").length===1);
   all(host,n=>n.tagName==="button"&&n.className==="photo-info-person")[0].fire("click"); assert.equal(chosen,7);
   assert.equal(all(host,n=>n.className==="photo-info-person").length,1,"different person IDs merged to one canonical ID render once");
@@ -481,6 +557,20 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   libreMap.events.error({error:new Error("https://example.invalid/?tk=synthetic-secret")});
   assert.equal(libreMap.removed,true);assert.equal(libreMarkerRemoved,1);assert.match(libreHost.textContent,/地图暂不可用/);
   assert(!libreHost.textContent.includes("synthetic-secret"),"failure message does not reveal the key"); libre.dispose(); maps.pop(); preferredMap="baidu";
+  const longOcrHost=new Element("aside"); document.body.append(longOcrHost);
+  context.window.AIPhotoInfo.render(longOcrHost,903); await flush(); await flush();
+  const fullCopy=all(longOcrHost,n=>n.tagName==="button"&&n.textContent==="复制完整文字")[0];
+  assert.equal(fetches.filter(url=>url==="/api/v1/assets/903/ocr-text?full=true").length,0,"complete OCR is read only on demand");
+  fullCopy.fire("click"); await flush(); await flush();
+  assert.equal(all(longOcrHost,n=>n.className==="photo-info-copy-fallback")[0].value,"完整识别文字","copy uses the complete result");
+  assert.equal(fetches.filter(url=>url==="/api/v1/assets/903/ocr-text?full=true").length,1);
+  const fullRaceHost=new Element("aside"); document.body.append(fullRaceHost);
+  context.window.AIPhotoInfo.render(fullRaceHost,904); await flush(); await flush();
+  all(fullRaceHost,n=>n.tagName==="button"&&n.textContent==="复制完整文字")[0].fire("click");
+  context.window.AIPhotoInfo.render(fullRaceHost,902); await flush(); await flush();
+  releaseFullOcr(); await flush(); await flush();
+  assert.ok(!fullRaceHost.textContent.includes("旧照片全文"),"late full OCR cannot affect the next photo");
+  assert.equal(all(fullRaceHost,n=>n.className==="photo-info-copy-fallback").length,0,"late full OCR is not copied");
   const ocrRaceHost=new Element("aside"); document.body.append(ocrRaceHost);
   context.window.AIPhotoInfo.render(ocrRaceHost,901); await flush(); await flush();
   assert.equal(typeof releaseOcr,"function","the first photo's OCR response is pending after its base information loads");
@@ -671,7 +761,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   viewerImage.onerror();
   assert.match(viewerImage.src,/assets\/101\/thumbnail$/,"a missing preview falls back to the available thumbnail");
   viewerImage.onload();
-  assert.match(all(dialog,n=>n.className==="photo-viewer-image-note")[0].textContent,/当前显示缩略图/);
+  assert.match(all(dialog,n=>n.className==="photo-viewer-image-note")[0].textContent,/当前只能显示低清缩略图/);
   const zoom=all(dialog,n=>n.className==="photo-viewer-zoom-label")[0];
   assert.equal(zoom.textContent,"50%","opening a 1600x1200 preview fits the 800x600 stage without cropping");
   all(dialog,n=>n.tagName==="button"&&n.textContent==="+")[0].fire("click");
@@ -727,8 +817,12 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(next,1,"arrow keys in text inputs do not hijack their editing behavior");
   dialog.fire("click",{target:dialog.children[0]});
   assert.equal(dialog.open,true,"clicks inside the photo viewer do not dismiss it");
-  dialog.fire("click",{target:dialog});
-  assert.equal(dialog.open,false,"clicking the backdrop dismisses the shared viewer");
+  for (const point of [[1,1],[799,1],[1,599],[799,599],[400,300]]) {
+    dialog.fire("click",{target:dialog,clientX:point[0],clientY:point[1]});
+    assert.equal(dialog.open,true,"clicks inside the dialog and its edges must not close it");
+  }
+  dialog.fire("click",{target:dialog,clientX:801,clientY:300});
+  assert.equal(dialog.open,false,"clicking outside the dialog dismisses the shared viewer");
   assert.equal(trigger.focused,true,"closing the viewer restores focus to its opener");
   await flush();
   assert.equal(maps.at(-1).removed,true,"closing the viewer removes its map instance");
@@ -783,14 +877,30 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(restoredSearchViewer.dialog.open,true,"Forward reopens the restored viewer from the same history marker");
   assert.equal(historyPushes,beforeRestoredViewerPushes,"reopening the restored viewer does not add a duplicate history entry");
   restoredSearchViewer.close();
+  const detailRaceViewer=context.window.AIPhotoInfo.open(201,{history:false});
+  const raceButton=all(detailRaceViewer.dialog,n=>n.className==="photo-viewer-details")[0];
+  raceButton.fire("click"); detailRaceViewer.setAsset(202); await flush(); await flush();
+  const raceDetails=all(detailRaceViewer.dialog,n=>n.className==="photo-viewer-full-details")[0];
+  assert.match(raceDetails.textContent,/#202/,"expanded details follow the latest asset");
+  releaseDetail(); await flush(); await flush();
+  assert.match(raceDetails.textContent,/#202/,"late old details cannot replace current details");
+  assert.doesNotMatch(raceDetails.textContent,/#201/);
+  detailRaceViewer.close();
   const detailNavigationBacks=historyBacks;
   const navigated=[];
   const changing=context.window.AIPhotoInfo.open(101,{onOpenFullDetails:id=>{navigated.push(id);context.window.AIPhotoInfo.navigateToDetails(id,"search");}});
   changing.setAsset(202);
   const detailsButton=all(changing.dialog,n=>n.className==="photo-viewer-details")[0];
-  detailsButton.fire("click"); detailsButton.fire("click");
-  assert.equal(historyBacks,detailNavigationBacks,"full-details navigation replaces the viewer marker without going Back");
-  assert.deepEqual(navigated,["202"],"the details entry uses the live setAsset identity and rejects a second trigger");
+  await flush(); await flush();
+  detailsButton.fire("click");
+  const inlineDetails=all(changing.dialog,n=>n.className==="photo-viewer-full-details")[0];
+  assert.equal(inlineDetails.hidden,false,"full details expand inside the current viewer");
+  assert.match(inlineDetails.textContent,/#202/,"expanded details use the latest asset");
+  assert.equal(all(inlineDetails,n=>n.tagName==="summary" && n.textContent==="更多信息与位置记录").length,0,"details are shown without another disclosure");
+  assert.deepEqual(navigated,[],"expanding details never navigates");
+  detailsButton.fire("click"); assert.equal(inlineDetails.hidden,true,"details can be collapsed");
+  context.window.AIPhotoInfo.navigateToDetails(202,"search");
+  assert.equal(historyBacks,detailNavigationBacks,"explicit legacy detail navigation does not go Back");
   assert.equal(changing.dialog.open,true,"successful details navigation keeps the viewer open as the browser Back target");
   assert.equal(historyPushes,3,"each viewer owns one modal history entry");
   assert.deepEqual(replacements,["/#/asset/202/details"],"navigation pushes the explicit details route above the viewer entry");

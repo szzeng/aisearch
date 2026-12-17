@@ -81,7 +81,9 @@ def test_photo_details_navigation_keeps_viewer_as_the_browser_back_target() -> N
     assert "window.location.replace" not in navigate
     assert "window.removeEventListener(\"popstate\", onPopState)" not in full_details_click
     assert "if (dialog.open) dialog.close()" not in full_details_click
-    assert "sameDocumentRoute === true && dialog.open" in full_details_click
+    assert "fullDetailsPanel.hidden = !fullDetailsPanel.hidden" in full_details_click
+    assert "paintFullDetails()" in full_details_click
+    assert "options.onOpenFullDetails" not in full_details_click
     assert "if (!state.detailReturnIntent" in details_route
     assert "!(window.history.state && window.history.state.photoDetailsRoute)" in details_route
 

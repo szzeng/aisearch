@@ -1535,3 +1535,20 @@ body.app-shell:not(.map-page) .app-workspace > main:has(> #view-memories:not([hi
 @media (max-width: 36rem) { #photo-smart-assets .photo-window-page.grid { grid-template-columns: minmax(0, 1fr); } }
 
 .tile-filename { display:block; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:600; }
+
+/* Keep the favorite action available to keyboard and touch users. */
+@media (hover: hover) and (pointer: fine) {
+  .favorite-star[aria-pressed="false"][data-favorite-ready="true"]:not(:disabled):not(:focus-visible) { opacity: 0; }
+  :hover > .favorite-star[aria-pressed="false"][data-favorite-ready="true"]:not(:disabled):not(:focus-visible), :focus-within > .favorite-star[aria-pressed="false"][data-favorite-ready="true"]:not(:disabled):not(:focus-visible) { opacity: 1; }
+}
+#favorites-order-label.visually-hidden:not([hidden]) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+.photo-rank { opacity: 0; pointer-events: none; }
+.card-tile:hover .photo-rank, .card-tile:focus-within .photo-rank, .smart-collection-tile:hover .photo-rank, .smart-collection-tile:focus-within .photo-rank { opacity: 1; }
+
+.browse-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .75rem; }
+.browse-toolbar .photo-selection { margin-block: 0; }
+.browse-time-policy { margin: 0; }
+
+@media (any-pointer: coarse) { .favorite-star[aria-pressed="false"][data-favorite-ready="true"]:not(:disabled):not(:focus-visible) { opacity: 1; } }
+.tile-caption, .photo-timeline__date, .photo-timeline__directory, .album-photo__date, .album-photo__location, .pa-photo-date, .pa-photo-location, .collection-location { line-height: 1.4; text-align: left; }

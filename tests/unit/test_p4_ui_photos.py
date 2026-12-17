@@ -89,9 +89,9 @@ def test_photos_default_to_timeline_and_keep_filters_and_management_actions() ->
     assert 'id="browse-list-filters" hidden' in html
     assert 'id="browse-list-time-hint"' not in html
     assert 'id="browse-time-policy" class="browse-time-policy hint"' in html
-    assert "拍摄时间只读取照片文件声明。" in html
+    assert "拍摄时间”只来自文件自身声明的时间" in html
     assert "文件系统修改时间与 EXIF 根时间显示为“文件时间”，不参与拍摄时间范围筛选。" in html
-    assert "时间轴可按拍摄或加入图库时间浏览" in html
+    assert "时间轴可按拍摄或加入图库时间浏览" not in html
     assert 'if (els.browseTimePolicy) els.browseTimePolicy.hidden = favorites || state.browse.mode === "random";' in app
     assert ".browse-controls #browse-list-filters[hidden] {\n  display: none;\n}" in timeline_styles
     assert 'photo-timeline.css?v=p4-auto-restore-a-1' in html
@@ -673,6 +673,33 @@ const filename=window.PhotoTimeline.filenameLabel;
 assert.equal(filename({current_location:{relative_path:"2024/春节/图.jpg"}}),"图.jpg");
 assert.equal(filename({current_location:{relative_path:"../private.jpg"}}),"");
 assert.equal(filename({current_location:{relative_path:"C:\\private\\image.jpg"}}),"");
+"""
+    result = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_clear_filters_restores_defaults_without_leaving_random_mode() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const app=fs.readFileSync("src/photo_search/web/app.js","utf8");
+const start=app.indexOf('document.getElementById("browse-filter-clear").addEventListener("click", function () {');
+const end=app.indexOf('\n    });',start); assert(start>0 && end>start);
+const body=app.slice(app.indexOf('function () {',start)+'function () {'.length,end);
+const nodes={"browse-media-type":{value:"video"},"browse-video-codec":{value:"h264"},"browse-resolution":{value:"4k"},"browse-duration-min":{value:"2"},"browse-duration-max":{value:"5"}};
+const state={browse:{mode:"random",sourceId:"3",captureFrom:"2024",captureTo:"2025",advanced:{video_codec:"h264"},dateDraftDirty:true}};
+const els={browseSource:{value:"3"},browseCaptureFrom:{value:"2024"},browseCaptureTo:{value:"2025"}};let starts=0,resets=0,selectionResets=0; state.browse.photoSelection={reset(){selectionResets++}};
+const context={state,els,Object,Boolean,cancelAdvancedFilterTimer(){},document:{getElementById:id=>nodes[id]},updateSearchScopeAction(){},updateAdvancedSummary(){},resetRandomForSource(){resets++},startRandomBatch(){starts++},applyAdvancedFilters(){throw Error("unexpected timeline clear")},showBrowseMode(){throw Error("changed mode")}};
+vm.runInNewContext('(function(){'+body+'})()',context);
+assert.equal(state.browse.mode,"random");assert.equal(state.browse.sourceId,"");assert.equal(nodes["browse-media-type"].value,"all");
+assert.equal(nodes["browse-video-codec"].value,"all");assert.equal(nodes["browse-duration-min"].value,"");assert.equal(Object.keys(state.browse.advanced).length,0);assert.equal(resets,1);assert.equal(starts,1);assert.equal(selectionResets,1);assert.equal(state.browse.returnPending,false);
+state.browse.mode="timeline";state.browse.sourceId="8";state.browse.advanced={};state.browse.captureFrom="";state.browse.captureTo="";
+state.browse.returnPending=true;state.browse.timelineReturnAnchor="stale";nodes["browse-media-type"].value="photo";
+let clears=0,reopens=0;context.applyAdvancedFilters=()=>{clears++};context.showBrowseMode=mode=>{assert.equal(mode,"timeline");reopens++};
+vm.runInNewContext('(function(){'+body+'})()',context);
+assert.equal(selectionResets,2,"clearing source/media also clears the old batch selection");assert.equal(state.browse.returnPending,false);assert.equal(state.browse.timelineReturnAnchor,"");assert.equal(clears,1);assert.equal(reopens,1);
+
 """
     result = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr

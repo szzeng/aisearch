@@ -2362,7 +2362,7 @@ async def _read_ocr_artifact_bounded(
 
 
 @router.get("/assets/{asset_id}/ocr-text", summary="Read saved OCR original text")
-async def get_asset_ocr_text(request: Request, asset_id: int) -> dict[str, Any]:
+async def get_asset_ocr_text(request: Request, asset_id: int, full: bool = False) -> dict[str, Any]:
     service = context_of(request).service()
     snapshot = await run_catalog_read(service.catalog, _ocr_text_snapshot, int(asset_id))
     if snapshot["state"] == "none":
@@ -2397,7 +2397,7 @@ async def get_asset_ocr_text(request: Request, asset_id: int) -> dict[str, Any]:
     )
     if state != "available":
         return {"status": state, "text": "", "truncated": False}
-    text, truncated = _bounded_ocr_text(original_text)
+    text, truncated = (original_text, False) if full else _bounded_ocr_text(original_text)
     return {"status": "available", "text": text, "truncated": truncated}
 
 

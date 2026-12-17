@@ -138,7 +138,9 @@
     var sentinel = element("div", "photo-timeline__sentinel"); sentinel.setAttribute("aria-hidden", "true");
     var retry = element("button", "photo-timeline__retry", "重试加载"); retry.type = "button"; retry.hidden = true;
     var next = element("button", "photo-timeline__next", "加载更多"); next.type = "button"; next.hidden = true;
-    controls.append(basis, grouping, year, month, filter, jump, summaryRetry);
+    controls.append(basis);
+    if (options.timeHelp) controls.append(options.timeHelp);
+    controls.append(grouping, year, month, filter, jump, summaryRetry);
     host.replaceChildren(controls, bucketGroup, summaryStatus, status, groups, sentinel, retry, next);
 
     function scopeParams() {
@@ -1104,7 +1106,7 @@
         var anchor = thumbnailRows.find(function (item) { return String(item.asset_id) === String(id); });
         if (!anchor) throw new Error("缩略图位置已失效");
         var page = await thumbnailPage(step, anchor.anchor, Math.min(10, limit), signal);
-        thumbnailRows = step < 0 ? page.items.concat(thumbnailRows).slice(0, 31) : thumbnailRows.concat(page.items).slice(-31);
+        thumbnailRows = step < 0 ? page.items.concat(thumbnailRows).slice(0, 96) : thumbnailRows.concat(page.items).slice(-96);
         return page;
       }
       return {

@@ -223,7 +223,8 @@ def test_random_tile_time_does_not_change_regular_added_time() -> None:
     tile = app.split("function buildTile(asset)", 1)[1].split("// --------------------------------------------------------------------- detail", 1)[0]
     random_part, regular_part = tile.split('var meta = element("span", "meta", state.browse.mode === "random"', 1)[1].split(' : "加入图库时间 "', 1)
     assert "加入时间" not in random_part
-    assert all(label in random_part for label in ("拍摄时间", "创建时间", "时间未知"))
+    assert 'asset.display_time.source === "capture" ? "" : "文件创建时间 "' in random_part
+    assert "时间未知" in random_part and "asset.display_time.value, true" in random_part
     assert "formatMoment(asset.created_at)" in regular_part
 
 
@@ -243,7 +244,7 @@ def test_random_browse_uses_the_shared_photo_page_and_explicit_next_batch() -> N
     app = (WEB / "app.js").read_text(encoding="utf-8")
     assert 'id="browse-show-random"' in html
     assert 'id="browse-random-size" type="number" min="1" max="1000"' in html
-    assert 'id="browse-random-next">下一批</button>' in html
+    assert 'id="browse-random-next">换一批</button>' in html
     assert 'id="browse-random-restart"' not in html
     assert "if (els.browseStatus) els.browseStatus.hidden = useRandom;" in app
     assert 'request("/photo-random-sample"' in app
