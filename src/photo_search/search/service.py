@@ -58,7 +58,7 @@ from photo_search.search.contracts import (
     SearchResult,
     fail,
 )
-from photo_search.search.embedding import QueryEncoder, encode_query
+from photo_search.search.embedding import QueryEncoder, check_encoder_binding, encode_query
 from photo_search.search.fusion import (
     DEFAULT_CHANNEL_WEIGHTS,
     FTS_CHANNEL,
@@ -1283,10 +1283,28 @@ def search_request(
     uses_vector_channel = binding is not None and (match is not None or query_vector is not None)
 
     cached_text_vector: list[float] | None = None
+    cache_key: tuple[Any, ...] | None = None
+    cache_read = getattr(encoder, "cached_query_vector", None)
+    cache_write = getattr(encoder, "remember_query_vector", None)
+    if (perf_metrics is None and query_vector is None and match is not None and binding is not None
+            and encoder is not None and callable(cache_read) and callable(cache_write)):
+        spec = encoder.spec()
+        cache_key = ("text", str(request.text), str(binding.space_id), int(binding.dimension),
+                     str(binding.processor_id), str(binding.generation_id),
+                     getattr(spec, "config_hash", None), getattr(spec, "spec_revision", None),
+                     getattr(spec, "runtime_package_id", None),
+                     None if profile is None else profile.profile_id,
+                     None if profile is None else profile.query_preprocess_version,
+                     None if profile is None else profile.query_parser_version)
+        # Retain the encoder-space refusal even when the expensive encoding is reused.
+        check_encoder_binding(spec, space_id=str(binding.space_id), dimension=int(binding.dimension))
+        cached_text_vector = cache_read(cache_key)
 
     def remember_query_vector(vector: list[float]) -> None:
         nonlocal cached_text_vector
         cached_text_vector = vector
+        if cache_key is not None and callable(cache_write):
+            cache_write(cache_key, vector)
 
     def run_retrieval() -> dict[str, Any]:
         """One retrieval over the scope the attempt currently holds."""

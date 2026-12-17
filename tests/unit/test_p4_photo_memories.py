@@ -726,7 +726,8 @@ def test_memories_frontend_does_not_report_cancelled_or_more_as_empty():
     app = open(source, encoding="utf-8").read()
     assert '"CANCELLING", "CANCELLED", "STALE"' in app
     assert 'memory.status === "MORE" ? "最近检查的年份中，当前分类暂未找到回忆；还可以继续查看更早年份。"' in app
-    assert '"已检查全部可用年份，当前分类没有可展示的回忆。' in app
+    assert '"暂无" + (month ? "那年这个月的回忆" : "往年今日的回忆")' in app
+    assert "拍摄日期尚未提取的照片仍可能" in app
     assert 'memory.status === "DEFERRED" ? 900 : (count ? 600 : 250)' in app
     assert 'String(body.today || "")' in app
     assert 'if (!state.memories.loading) loadMemoryCards(false);' in app

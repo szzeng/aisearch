@@ -454,3 +454,27 @@ def test_cached_encoder_lookup_without_search_intent_does_not_wait_for_gpu(tmp_p
         release.set()
         worker.join(5)
         context.close()
+
+
+def test_one_query_vector_cache_preserves_adapter_identity_and_resource_gate():
+    from photo_search.catalog.errors import CatalogError
+    from photo_search.runtime.model_resource_gate import ModelResourceGate
+
+    current = [True]
+    gate = ModelResourceGate()
+    proxy = GatedEncoder(object(), gate, lambda: current[0])
+    key = ("query", "space", 3, "processor", "generation", "profile")
+    proxy.remember_query_vector(key, [1.0, 2.0, 3.0])
+    first = proxy.cached_query_vector(key)
+    assert first == [1.0, 2.0, 3.0]
+    first[0] = 999.0
+    assert proxy.cached_query_vector(key) == [1.0, 2.0, 3.0]
+    assert proxy.cached_query_vector(("other", *key[1:])) is None
+    with gate.exclusive():
+        with pytest.raises(CatalogError):
+            proxy.cached_query_vector(key)
+    current[0] = False
+    with pytest.raises(CatalogError):
+        proxy.cached_query_vector(key)
+    other = GatedEncoder(object(), ModelResourceGate())
+    assert other.cached_query_vector(key) is None

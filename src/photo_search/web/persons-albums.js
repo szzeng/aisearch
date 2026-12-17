@@ -277,6 +277,9 @@
     $("ignored-faces").hidden = view !== "ignored" || state.ignoredObject !== "faces";
     $("organize-tabs").hidden = !organizing;
     $("organize-tools").hidden = view !== "faces";
+    $("review-summary-row").hidden = view !== "faces";
+    $("detail-active").hidden = !state.detailBatch ||
+      !["QUEUED", "RUNNING", "PAUSED", "PARTIAL_FAILED"].includes(state.detailBatch.state);
     if (view !== "faces") $("organize-tools").open = false;
     $("quality-tools").hidden = view !== "faces";
     $("people-region").hidden = !peopleDirectoryActive();
@@ -344,8 +347,10 @@
     state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); inboxSelectedFaceGroups.clear(); state.selectedHiddenFaces.clear();
     state.inboxConfirmationsPending = false;
     state.selectAnchors.clear(); state.batchMode = false; state.inboxBatchMode = false; state.hiddenBatchMode = false;
-    state.detailBatchSeq++;
-    if (state.detailBatchTimer) { clearTimeout(state.detailBatchTimer); state.detailBatchTimer = null; }
+    if (!state.detailBatch || !["QUEUED", "RUNNING", "PAUSED", "PARTIAL_FAILED"].includes(state.detailBatch.state)) {
+      state.detailBatchSeq++;
+      if (state.detailBatchTimer) { clearTimeout(state.detailBatchTimer); state.detailBatchTimer = null; }
+    }
     state.libraryNavigationReady = true; state.libraryView = view;
     state.organize = view === "unnamed" || view === "faces" || view === "ignored";
     if (view === "unnamed" || view === "faces") state.lastOrganizeView = view;
@@ -514,6 +519,7 @@
   }
   function renderPeopleManagement() {
     const openingCollectionChoice = state.batchMode && $("collection-choice").hidden;
+    if ($("batch-hint")) $("batch-hint").hidden = !state.batchMode;
     $("batch-toggle").setAttribute("aria-pressed", String(state.batchMode));
     $("batch-toggle").textContent = state.batchMode ? "退出批量管理" : "批量管理";
     $("hidden-toggle").textContent = state.hiddenView ? "返回人物列表" : "查看已忽略";
@@ -1889,6 +1895,7 @@
     state.detailBatch = batch && batch.batch_id ? batch : null;
     $("detail-batch-note").textContent = detailBatchNote(batch);
     const stateName = batch && batch.state;
+    $("detail-active").hidden = !["QUEUED", "RUNNING", "PAUSED", "PARTIAL_FAILED"].includes(stateName);
     const active = stateName === "QUEUED" || stateName === "RUNNING";
     const paused = stateName === "PAUSED";
     $("detail-batch").disabled = active || paused;
@@ -1912,6 +1919,7 @@
         if (seq === state.detailBatchSeq) updateDetailBatchControls(result);
       } catch (error) {
         if (seq === state.detailBatchSeq) {
+          $("detail-active").hidden = false;
           $("detail-batch-note").textContent = "队列状态暂时无法读取；任务仍保存在本机，正在重试。";
           scheduleDetailBatchPoll();
         }
@@ -1927,10 +1935,10 @@
         updateDetailBatchControls(batch);
         if (loadPreview && (!batch.batch_id || ["COMPLETE", "PARTIAL_FAILED"].includes(batch.state))) {
           const count = await api("/faces/source-detail-preview" + detailScopeQuery());
-          if (seq === state.detailBatchSeq) $("detail-batch").textContent = "一键原图补识别（" + count.total + " 张）";
+          if (seq === state.detailBatchSeq) $("detail-batch").textContent = "原图补识别（" + count.total + " 张）";
         }
       }
-    } catch (error) { if (seq === state.detailBatchSeq) $("detail-batch-note").textContent = "队列状态暂时无法读取。"; }
+    } catch (error) { if (seq === state.detailBatchSeq) { $("detail-active").hidden = false; $("detail-batch-note").textContent = "队列状态暂时无法读取。"; } }
   }
   async function startDetailBatch() {
     await loadDetailControls();

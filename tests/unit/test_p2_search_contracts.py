@@ -200,7 +200,9 @@ def test_the_http_models_are_field_for_field_the_frozen_envelopes() -> None:
     assert set(SearchRequestModel.model_fields) == set(SearchRequest.__dataclass_fields__)
     assert set(SearchResultModel.model_fields) == set(SearchResult.__dataclass_fields__)
     hit_model = SearchResultModel.model_fields["hits"].annotation.__args__[0]
-    assert set(hit_model.model_fields) == set(SearchHit.__dataclass_fields__)
+    assert set(hit_model.model_fields) == set(SearchHit.__dataclass_fields__) | {"current_location", "location_count"}
+    assert not hit_model.model_fields["current_location"].is_required()
+    assert not hit_model.model_fields["location_count"].is_required()
     assert "profile_id" in SearchProfileResponse.model_fields
     assert "readiness" in SearchProfileActivationResponse.model_fields
     version = SearchRequestModel.model_fields["contract_version"].annotation

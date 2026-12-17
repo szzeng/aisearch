@@ -19,10 +19,10 @@
     <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1" defer></script>
     <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7" defer></script>
     <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6" defer></script>
-    <script src="/web/persons.js?v=p4-ui2-person-batch-ux-fix-a-1" defer></script>
+    <script src="/web/persons.js?v=p4-ui2-person-batch-ux-fix-a-1-personal-album-b-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
-    <script src="/web/persons-albums.js?v=p4-video-viewer-startup-a-1-browse-consistency-2-browse-simplify-a-1-closeout-a-1-search-history-a1" defer></script>
+    <script src="/web/persons-albums.js?v=p4-video-viewer-startup-a-1-browse-consistency-2-browse-simplify-a-1-closeout-a-1-search-history-a1-personal-album-b-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
   <body class="app-shell browse-directory-page">
@@ -59,7 +59,7 @@
 
     <main id="main" tabindex="-1">
       <section id="pa-library" class="panel pa-shell" aria-label="我的人物">
-        <div class="pa-heading pa-library-heading"><div><p class="pa-eyebrow">人物与相册</p><h2 id="pa-library-title">熟悉的人，都在这里</h2><p class="hint">点头像看照片；取个名字，下次直接搜。</p></div>
+        <div class="pa-heading pa-library-heading"><div><h2 id="pa-library-title">人物</h2></div>
           <div class="pa-mode-switch row-actions"><button id="pa-refresh" type="button">刷新</button></div>
         </div>
         <nav class="pa-view-tabs" aria-label="人物分类">
@@ -85,29 +85,33 @@
           <summary>更多操作</summary>
           <div class="pa-more-actions-menu">
             <div id="pa-quality-tools" class="row-actions"><label><input id="pa-quality-toggle" type="checkbox" />显示疑似低质量人脸</label></div>
-            <button id="pt-review-entry" type="button" hidden>识别更新待确认</button>
-            <button id="pt-review-summary-retry" type="button" hidden>重试待确认数量</button>
             <details id="pa-inbox-help"><summary>整理说明</summary><p class="hint">仅加入合集只收藏这次选择，不代表确认同一个人。确认人物后，符合现有识别条件的新照片才可能归入；加入人物合集后照片会动态增加。</p></details>
-            <details id="pa-recognition-tools"><summary>识别与补匹配工具</summary><div class="row-actions">
+            <details id="pa-recognition-tools"><summary>识别维护</summary><div class="row-actions">
               <button id="pa-rematch" type="button">补匹配未归类人脸</button>
               <button id="pa-rematch-restart" type="button">从头重新检查旧照片</button>
               <label for="pa-detail-source">补识别范围</label>
               <select id="pa-detail-source"><option value="">全部图库</option></select>
-              <button id="pa-detail-batch" type="button">一键原图补识别</button>
-              <button id="pa-detail-pause" type="button" hidden>暂停补识别</button>
-              <button id="pa-detail-resume" type="button" hidden>继续补识别</button>
-              <button id="pa-detail-retry" type="button" hidden>重试失败照片</button>
+              <button id="pa-detail-batch" type="button">原图补识别</button>
             </div></details>
           </div>
         </details>
-        <span id="pt-review-summary-status" class="hint" role="status" aria-live="polite"></span>
-        <section id="pa-collections-section" class="pa-collections-section" aria-label="人物合集" hidden><div class="pa-section-heading"><div><h3>人物合集</h3><p class="hint">把常一起出现的人物放在一起浏览。</p></div><div class="row-actions"><button type="button" id="pa-collections-toggle" hidden>查看合集</button><button type="button" id="pa-collection-create">新建合集</button></div></div>
+        <div id="pa-review-summary-row" hidden>
+          <button id="pt-review-entry" type="button" hidden>待确认识别结果</button>
+          <button id="pt-review-summary-retry" type="button" hidden>重试待确认数量</button>
+          <span id="pt-review-summary-status" class="hint" role="status" aria-live="polite"></span>
+        </div>
+        <div id="pa-detail-active" class="row-actions" hidden>
+          <span id="pa-detail-batch-note" class="hint" role="status" aria-live="polite"></span>
+          <button id="pa-detail-pause" type="button" hidden>暂停补识别</button>
+          <button id="pa-detail-resume" type="button" hidden>继续补识别</button>
+          <button id="pa-detail-retry" type="button" hidden>重试失败照片</button>
+        </div>
+        <section id="pa-collections-section" class="pa-collections-section" aria-label="人物合集" hidden><div class="pa-section-heading"><div><h3>人物合集</h3></div><div class="row-actions"><button type="button" id="pa-collections-toggle" hidden>查看合集</button><button type="button" id="pa-collection-create">新建合集</button></div></div>
           <section id="pa-collections-panel" hidden><p id="pa-collections-note" class="hint" role="status" aria-live="polite"></p><button id="pa-collections-retry" type="button" hidden>重试加载合集</button><div id="pa-collections" class="pa-people-grid pa-collection-grid"></div><div id="pa-collections-sentinel" class="pa-scroll-sentinel" aria-hidden="true"></div><button type="button" id="pa-collections-more" hidden>更多合集</button></section>
         </section>
         <section id="pa-people-region" aria-label="人物列表">
         <div class="pa-directory-tools"><form id="pa-find" class="pa-search"><label class="sr-only" for="pa-query">筛选人物</label><input id="pa-query" type="search" maxlength="200" placeholder="筛选人物，例如：妈妈" autocomplete="off" /><button>筛选人物</button></form>
         <label class="pa-collection-filter"><input id="pa-collection-state" type="checkbox" />只看未加入合集</label>
-        <p class="hint">人物按照片数量从多到少排列。</p>
         <div class="row-actions" aria-label="人物批量管理">
           <button type="button" id="pa-batch-toggle">批量管理</button>
           <button type="button" id="pa-hidden-toggle">查看已忽略</button>
@@ -125,7 +129,7 @@
           <button type="button" id="pa-collection-add" hidden disabled>加入合集</button>
           <button type="button" id="pa-batch-merge" hidden disabled>合并到…</button>
         </div>
-        <p class="hint">批量管理时按住 Shift 连选，仅限已加载人物。</p>
+        <p id="pa-batch-hint" class="hint" hidden>按住 Shift 连选，仅限已加载人物。</p>
         </div>
         <p id="pa-list-count" class="hint" role="status" aria-live="polite" hidden></p>
         <p id="pa-list-note" class="hint"></p>
@@ -145,7 +149,6 @@
               <option value="pending">还没有可靠匹配</option>
             </select>
           </div>
-          <p id="pa-detail-batch-note" class="hint" role="status" aria-live="polite"></p>
           <p id="pa-inbox-note" class="hint" role="status" aria-live="polite"></p><button id="pa-inbox-summary-retry" type="button" hidden>重试统计</button>
           <p id="pa-inbox-load-note" class="hint" role="status" aria-live="polite"></p><button id="pa-inbox-retry" type="button" hidden>重试加载待整理人脸</button>
           <div class="row-actions" aria-label="待整理人脸批量管理">

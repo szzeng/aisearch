@@ -19,8 +19,7 @@ body.search-page .search-explainer {
 }
 
 body.search-page .search-explainer > summary,
-body.search-page .advanced-search-filter > summary,
-body.search-page .advanced-place-filter > summary {
+body.search-page .advanced-search-filter > summary {
   color: var(--accent);
   cursor: pointer;
   font-weight: 600;
@@ -83,7 +82,6 @@ body.search-page .search-common-controls .favorite-search-filter label {
   color: var(--fg);
   font-size: 0.9rem;
 }
-body.search-page #retrieval-mode-hint { margin: 0; }
 body.search-page .advanced-filter-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -252,7 +250,6 @@ body.search-page .advanced-search-filter[open] > summary {
   margin-bottom: 0.85rem;
 }
 
-body.search-page .advanced-place-filter,
 body.search-page .person-filter,
 body.search-page .capture-filter {
   min-width: 0;
@@ -260,10 +257,6 @@ body.search-page .capture-filter {
   padding: 0.7rem 0.8rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-}
-
-body.search-page .advanced-place-filter[open] > summary {
-  margin-bottom: 0.7rem;
 }
 
 body.search-page .person-filter legend,
@@ -544,3 +537,7 @@ body.search-page .search-preview-person img { width: 3rem; height: 3rem; border-
 .search-perf-panel[hidden] { display: none; }
 .search-perf-panel h3 { margin-top: 0; }
 .search-perf-panel input { max-width: 22rem; }
+
+/* The performance test reuses the authenticated search flow inside maintenance. */
+body.search-page.search-perf-mode { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "workspace"; column-gap: 0; }
+body.search-page.search-perf-mode .app-sidebar { display: none; }

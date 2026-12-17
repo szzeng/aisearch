@@ -17,7 +17,7 @@ class Element {
   replaceChildren(...items) { this.children=items; } setAttribute() {} scrollIntoView() {} focus(){}
   querySelectorAll(selector){const wanted=selector.slice(1);let found=[];function walk(n){n.children.forEach(c=>{if(c.className.split(/\s+/).includes(wanted))found.push(c);walk(c);});}walk(this);return found;}
   querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
-  addEventListener(event,fn) { this.events[event]=fn; } fire(event) { return this.events[event](); }
+  addEventListener(event,fn) { this.events[event]=fn; } fire(event) { return this.events[event](); } click(){if(!this.disabled)this.fire("click");}
 }
 const elements=new Map(), get=id=>{if(!elements.has(id))elements.set(id,new Element('div'));return elements.get(id);};
 get('album-kind').value='city';
@@ -55,16 +55,18 @@ const album=(kind,name)=>({kind,name,key:'cn:3',parent:'浙江省 · 杭州市',
   assert.equal(photo.disposed,true);get('album-kind').value='province';get('album-kind').fire('change');
   assert.equal(get('album-detail-view').hidden,true);assert.equal(get('album-photos').children.length,0);
   get('cn-update').fire('click');assert.equal(posts.length,1);assert.equal(get('cn-pause').hidden,false);
-  get('cn-pause').fire('click');posts[0].resolve({complete:false,scanned:100,processed:100,total_scanned:100,total_processed:100});await settle();
+  assert.equal(get('place-maintenance-active').hidden,false);assert.equal(get('place-maintenance-pause').hidden,false);
+  get('place-maintenance-pause').click();posts[0].resolve({complete:false,scanned:100,processed:100,total_scanned:100,total_processed:100});await settle();
   assert.equal(posts.length,1);assert.match(get('cn-update-status').textContent,/已暂停/);
-  assert.equal(get('cn-update').disabled,false);
-  get('cn-update').fire('click');assert.equal(posts.length,2);assert.match(posts[1].url,/restart=false/);
+  assert.equal(get('cn-update').disabled,false);assert.equal(get('place-maintenance-resume').hidden,false);
+  get('place-maintenance-resume').click();assert.equal(posts.length,2);assert.match(posts[1].url,/restart=false/);
   assert.equal(posts[1].options.headers['X-CSRF-Token'],'synthetic');
   posts[1].resolve({complete:false,scanned:100,processed:100,total_scanned:200,total_processed:200});await settle();
   assert.match(get('cn-update-status').textContent,/本次已查看 100/);
   assert.equal(posts.length,3);
   posts[2].resolve({complete:true,scanned:7,processed:7,total_scanned:207,total_processed:207});await settle();
   assert.match(get('cn-update-status').textContent,/本次已查看 107 张有效GPS照片，新解析 107 张；更新完成/);
+  assert.equal(get('place-maintenance-active').hidden,true);
   get('cn-update').fire('click');assert.match(posts[3].url,/restart=false/);
   posts[3].resolve({complete:true,scanned:0,processed:0,total_scanned:0,total_processed:0});await settle();
 })().catch(error=>{console.error(error);process.exitCode=1;});

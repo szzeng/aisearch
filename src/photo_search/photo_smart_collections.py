@@ -358,7 +358,12 @@ def list_collections(catalog: Any, *, limit: int = 20, cursor: str | None = None
         rows = catalog.read_all(
             "SELECT c.*,s.build_id,s.dependency_signature,s.cache_rule_revision,s.cache_policy_identity,"
             "s.candidate_count,"
-            "s.truncated,s.indexing,s.refreshed_at_ms,s.last_error_code,s.refresh_status "
+            "s.truncated,s.indexing,s.refreshed_at_ms,s.last_error_code,s.refresh_status, "
+            "(SELECT e.asset_id FROM photo_smart_cache_entries e "
+            "JOIN assets a ON a.asset_id=e.asset_id AND a.state='ACTIVE' "
+            "WHERE e.smart_id=c.smart_id AND e.build_id=s.build_id AND e.rank=1 "
+            "AND NOT EXISTS (SELECT 1 FROM photo_smart_exclusions x "
+            "WHERE x.smart_id=e.smart_id AND x.asset_id=e.asset_id)) AS cached_cover_asset_id "
             "FROM photo_smart_collections c LEFT JOIN photo_smart_cache_state s USING(smart_id) "
             + where + " ORDER BY c.updated_at_ms DESC,c.smart_id DESC LIMIT ?", params
         )
@@ -367,7 +372,14 @@ def list_collections(catalog: Any, *, limit: int = 20, cursor: str | None = None
         items = [_summary(row, row if row["refresh_status"] is not None else None) for row in rows]
         # The directory is deliberately metadata-only; exact environment freshness is
         # checked once on detail entry, never via one signature query per listed rule.
-        for item in items:
+        for item, row in zip(items, rows, strict=True):
+            item["cover_asset_id"] = (
+                int(row["cached_cover_asset_id"])
+                if row["cached_cover_asset_id"] is not None
+                and item["freshness"] not in {"STALE", STRONG_MATCH_REBUILD_REQUIRED}
+                and row["cache_rule_revision"] == row["rule_revision"]
+                else None
+            )
             if item["freshness"] == "CURRENT":
                 item["freshness"] = "CHECK_ON_OPEN"
         return {"collections": items, "photo_smart_collections_revision": revision,

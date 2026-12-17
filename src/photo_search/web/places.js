@@ -62,9 +62,11 @@
   var state = {
     sessionMissing: false,
     batchTargetRef: null,
+    parentSelection: null,
+    namePickers: { parent: {seq:0, cursor:null, name:""}, edit: {seq:0, cursor:null, name:""} },
     placeIndex: {},
     directory: { limit: DEFAULT_LIMIT, cursor: null, hasMore: false, loading: false, count: 0 },
-    edit: { place: null },
+    edit: { place: null, requestSeq: 0 },
     suggested: {
       limit: DEFAULT_LIMIT,
       cursor: null,
@@ -674,31 +676,60 @@
     }
   }
 
-  //: ``GET /places?ancestor=<id>&limit=1`` is the only one-place read the frozen API
-  //: offers (there is no ``GET /places/{id}``); the descendant expansion is inclusive and
-  //: the ordering is smallest-first, so the first row is the place itself. A parent that
-  //: is not loaded is shown as its stable ``#id`` instead of a guessed name.
+  // Exact identity lookup; no descendant expansion or first-row assumptions.
   function fetchPlaceById(placeId) {
     var key = String(placeId);
-    if (Object.prototype.hasOwnProperty.call(state.placeIndex, key)) {
-      return Promise.resolve(state.placeIndex[key]);
-    }
-    var params = new URLSearchParams();
-    params.set("ancestor", key);
-    params.set("limit", "1");
-    return request("/places?" + params.toString())
-      .then(function (result) {
-        var rows = (result.body && result.body.places) || [];
-        var found = null;
-        rows.forEach(function (row) {
-          if (Number(row.place_id) === Number(placeId)) {
-            found = row;
-          }
-        });
-        state.placeIndex[key] = found;
-        return found;
-      });
+    if (Object.prototype.hasOwnProperty.call(state.placeIndex, key)) return Promise.resolve(state.placeIndex[key]);
+    return request("/places/" + encodeURIComponent(key)).then(function (result) {
+      state.placeIndex[key] = result.body || null;
+      return state.placeIndex[key];
+    });
   }
+  // A bounded directory lookup returns actual local place IDs; a name never becomes an ID.
+  function searchDirectoryPicker(kind, append) {
+    var picker = state.namePickers[kind];
+    var input = kind === "parent" ? els.createParentName : els.editPlaceNameSearch;
+    var results = kind === "parent" ? els.createParentResults : els.editPlaceResults;
+    var more = kind === "parent" ? els.createParentMore : els.editPlaceMore;
+    var name = input.value.trim();
+    if (!append) { picker.name = name; picker.cursor = null; clear(results); }
+    if (!name || name !== picker.name) { clear(results); results.appendChild(element("li", "hint", "请输入地点名称后查找。")); more.hidden = true; return; }
+    var seq = ++picker.seq, params = new URLSearchParams({name:name, limit:"20", include_parent_names:"true"});
+    if (kind === "parent") params.set("lifecycle", "ACTIVE");
+    if (append && picker.cursor) params.set("cursor", picker.cursor);
+    more.disabled = true;
+    request("/places?" + params.toString()).then(function (result) {
+      if (seq !== picker.seq || input.value.trim() !== name) return;
+      var body = result.body || {}, rows = body.places || [];
+      if (!append) clear(results);
+      rows.forEach(function (place) {
+        state.placeIndex[String(place.place_id)] = place;
+        var row = element("li", "card place-row");
+        var chain = element("p", "chain", place.canonical_name);
+        if (place.parent_place_id != null) {
+          var parentName = (body.parent_names || {})[String(place.parent_place_id)];
+          chain.textContent += " · 上级 " + (parentName ? parentName + " " : "") + "#" + place.parent_place_id;
+        }
+        row.appendChild(chain);
+        row.appendChild(element("span", "hint", placeKindText(place) + " · #" + place.place_id + " · " + (LIFECYCLE_TEXT[place.lifecycle] || place.lifecycle)));
+        var choose = element("button", null, "选择"); choose.type = "button";
+        choose.addEventListener("click", function () {
+          picker.seq += 1; clear(results); more.hidden = true;
+          if (kind === "parent") {
+            state.parentSelection = Number(place.place_id); els.createParent.value = String(place.place_id);
+            input.value = place.canonical_name; setError(els.createError, "");
+          } else { loadPlaceIntoEditor(place.place_id); }
+        });
+        row.appendChild(choose); results.appendChild(row);
+      });
+      if (!rows.length && !append) results.appendChild(element("li", "hint", "没有匹配的地点。"));
+      picker.cursor = body.next_cursor || null; more.hidden = !body.has_more;
+    }).catch(function (failure) {
+      if (seq !== picker.seq) return;
+      clear(results); results.appendChild(element("li", "error", "地点查找失败：" + describe(failure))); more.hidden = true;
+    }).finally(function () { if (seq === picker.seq) more.disabled = false; });
+  }
+
   // ----------------------------------------------------------------------- create
   function submitCreate(event) {
     event.preventDefault();
@@ -710,8 +741,9 @@
     }
     var parentRaw = els.createParent.value.trim();
     var parent = integerOrNull(parentRaw);
-    if (parentRaw && parent === null) {
-      setError(els.createError, "父级 place_id 必须是数字，或留空。");
+    if ((parentRaw && (parent === null || parent !== state.parentSelection)) ||
+        (!parentRaw && els.createParentName.value.trim())) {
+      setError(els.createError, "请选择所属地点，或清空所属地点。 ");
       return;
     }
     var payload = {
@@ -734,6 +766,7 @@
             "。"
         );
         els.createForm.reset();
+        state.parentSelection = null; clear(els.createParentResults); els.createParentMore.hidden = true;
         loadDirectory(true);
       })
       .catch(function (failure) {
@@ -760,14 +793,18 @@
       window.dispatchEvent(new window.CustomEvent("place-management-panel-requested", { detail: { id: "panel-edit" } }));
     }
     els.editPlaceId.value = String(target);
+    var editSeq = ++state.edit.requestSeq;
+    state.edit.place = null; els.editForm.hidden = true;
     setError(els.editError, "");
     fetchPlaceById(target).then(function (place) {
+      if (editSeq !== state.edit.requestSeq) return;
       if (!place) {
         els.editForm.hidden = true;
         setError(els.editError, "未找到编号为 " + target + " 的地点，请重新确认编号。");
         return;
       }
       state.edit.place = place;
+      if (els.editPlaceNameSearch) els.editPlaceNameSearch.value = place.canonical_name;
       els.editForm.hidden = false;
       els.editName.value = place.canonical_name;
       els.editAliases.value = aliasLines(place);
@@ -775,6 +812,7 @@
       paintEditHeading(place);
       els.editForm.scrollIntoView({ block: "nearest" });
     }).catch(function (failure) {
+      if (editSeq !== state.edit.requestSeq) return;
       els.editForm.hidden = true;
       var message = "读取地点失败，请重新加载地点列表后重试。";
       if (failure.request_id) message += "（请求编号 " + failure.request_id + "）";
@@ -1365,6 +1403,9 @@
       }
     }
     clear(els.batchLog);
+    state.batchOutcome = { processed: 0, failed: false };
+    els.batchResultDetails.open = false;
+    text(els.batchResultSummary, "正在整理所选照片…");
     setStatus(els.suggestedStatus, "正在核对所选照片是否有更新…");
     collectItemRevisions(ids)
       .then(function (states) {
@@ -1435,6 +1476,8 @@
       })
       .catch(function (failure) {
         setError(els.batchError, "批量操作失败：" + describe(failure));
+        text(els.batchResultSummary, "整理未完成，请检查失败原因。");
+        els.batchResultDetails.open = true;
       });
   }
 
@@ -1459,12 +1502,21 @@
   }
 
   function appendBatchLog(index, size, message, failed) {
+    if (!state.batchOutcome) state.batchOutcome = { processed: 0, failed: false };
+    if (!failed) state.batchOutcome.processed += size;
+    if (failed) state.batchOutcome.failed = true;
+    text(els.batchResultSummary, state.batchOutcome.failed
+      ? "已处理 " + state.batchOutcome.processed + " 张；部分失败或未提交，请查看详情。"
+      : "已处理 " + state.batchOutcome.processed + " 张。 ");
+    if (failed) els.batchResultDetails.open = true;
     els.batchLog.appendChild(
       element("li", failed ? "error" : null, "第 " + index + " 批（" + size + " 项）：" + message)
     );
   }
 
   function appendResultLog(message, failed) {
+    text(els.batchResultSummary, message);
+    if (failed) els.batchResultDetails.open = true;
     els.batchLog.appendChild(element("li", failed ? "error" : null, message));
   }
   // ---------------------------------------------------------------------- picker
@@ -1533,6 +1585,12 @@
       createKind: document.getElementById("create-kind"),
       createName: document.getElementById("create-name"),
       createParent: document.getElementById("create-parent"),
+      createParentName: document.getElementById("create-parent-name"),
+      createParentResults: document.getElementById("create-parent-results"),
+      createParentMore: document.getElementById("create-parent-more"),
+      editPlaceNameSearch: document.getElementById("edit-place-name-search"),
+      editPlaceResults: document.getElementById("edit-place-results"),
+      editPlaceMore: document.getElementById("edit-place-more"),
       createAliases: document.getElementById("create-aliases"),
       createError: document.getElementById("create-error"),
       editPlaceId: document.getElementById("edit-place-id"),
@@ -1563,6 +1621,8 @@
       batchRestore: document.getElementById("batch-restore"),
       batchError: document.getElementById("batch-error"),
       batchLog: document.getElementById("batch-log"),
+      batchResultSummary: document.getElementById("batch-result-summary"),
+      batchResultDetails: document.getElementById("batch-result-details"),
     };
 
     els.directoryFilters.addEventListener("submit", function (event) {
@@ -1579,9 +1639,26 @@
       loadDirectory(false);
     });
     els.createForm.addEventListener("submit", submitCreate);
-    els.editLoadButton.addEventListener("click", function () {
-      loadPlaceIntoEditor(els.editPlaceId.value);
+    els.createParentName.addEventListener("input", function () {
+      state.parentSelection = null; els.createParent.value = ""; state.namePickers.parent.seq += 1;
+      clear(els.createParentResults); els.createParentMore.hidden = true;
     });
+    els.createParentName.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); searchDirectoryPicker("parent", false); }
+    });
+    document.getElementById("create-parent-search").addEventListener("click", function () { searchDirectoryPicker("parent", false); });
+    document.getElementById("create-parent-clear").addEventListener("click", function () {
+      state.parentSelection = null; els.createParent.value = ""; els.createParentName.value = "";
+      state.namePickers.parent.seq += 1; clear(els.createParentResults); els.createParentMore.hidden = true;
+    });
+    els.createParentMore.addEventListener("click", function () { searchDirectoryPicker("parent", true); });
+    els.editPlaceNameSearch.addEventListener("input", function () {
+      state.namePickers.edit.seq += 1; state.edit.requestSeq += 1; state.edit.place = null; els.editForm.hidden = true;
+      clear(els.editPlaceResults); els.editPlaceMore.hidden = true;
+    });
+    els.editLoadButton.addEventListener("click", function () { searchDirectoryPicker("edit", false); });
+    els.editPlaceMore.addEventListener("click", function () { searchDirectoryPicker("edit", true); });
+    document.getElementById("edit-load").addEventListener("submit", function (event) { event.preventDefault(); searchDirectoryPicker("edit", false); });
     els.editForm.addEventListener("submit", submitEdit);
     els.editReload.addEventListener("click", function () {
       if (state.edit.place) {

@@ -1,3 +1,7 @@
+## 当前任务：P4-UI-PERSONAL-ALBUM-SIMPLIFY-B（2026-12-17）
+
+**IMPLEMENTED / USER CHECKED / ACCEPTANCE PARTIAL**：用户反馈搜索可以（未逐项说明覆盖），接受图搜图沿用现有筛选限制并授权提交推送；其他页面及最后文案的浏览器验收待完成。Sol 轻复核发现的历史状态问题已修并复看；搜索增量 CLI 134/134 + 4/4，普通/智能合集保存相关组合 82/82，最近文案增量 88/88（批次有重叠）。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-B.md) · [报告](reports/P4-UI-PERSONAL-ALBUM-SIMPLIFY-B.md)。
+
 ## 当前任务：P4-UI-PERSONAL-ALBUM-SIMPLIFY-A（2026-12-17）
 
 **IMPLEMENTED / VALIDATION PENDING**：A01–A16 已实施；受影响组合 185 项及增量 53 项通过（有重叠）；独立 Sol 轻度复核发现的问题已修并复看；用户确认详情 OK；用户反馈自适应缩略图测试可以；查看器内空白边缘误关闭已修，定向 74 项通过，用户反馈测试可以（未逐项覆盖）。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-A.md) · [报告](reports/P4-UI-PERSONAL-ALBUM-SIMPLIFY-A.md)。用户授权提交推送。

@@ -75,13 +75,17 @@ def test_unrecognized_page_keeps_low_frequency_tools_inside_collapsed_more_menu(
     assert not tree.duplicate_ids
     assert tree.nodes["pa-organize-tools"][0] == "details"
     assert tree.nodes["pa-inbox-content"][0] == "div"
-    for node_id in ("pa-quality-tools", "pt-review-entry", "pa-inbox-help", "pa-recognition-tools"):
+    for node_id in ("pa-quality-tools", "pa-inbox-help", "pa-recognition-tools"):
         parent_id = tree.nodes[node_id][1]
         ancestors = {parent_id}
         while parent_id and parent_id in tree.nodes:
             parent_id = tree.nodes[parent_id][1]
             ancestors.add(parent_id)
         assert "pa-organize-tools" in ancestors, node_id
+    assert tree.nodes["pt-review-entry"][1] == "pa-review-summary-row"
+    assert tree.nodes["pa-detail-pause"][1] == "pa-detail-active"
+    assert tree.nodes["pa-detail-resume"][1] == "pa-detail-active"
+    assert tree.nodes["pa-detail-retry"][1] == "pa-detail-active"
     inbox_text = " ".join(tree.text)
     assert "选一个熟悉的人，把这张脸归进去" not in inbox_text
     assert "更多操作" in inbox_text and "未识别人脸" in inbox_text

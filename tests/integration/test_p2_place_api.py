@@ -551,3 +551,26 @@ def test_place_error_codes_and_diagnostics_never_leak_coordinates(api_env) -> No
         assert str(api_env.library) not in text, key
     # The read-only diagnostics keep their previous shape: no place payload is added.
     assert "gps" not in json.dumps(result["capabilities"], ensure_ascii=False).lower()
+
+
+def test_place_picker_parent_names_and_exact_lookup_are_bounded_and_identity_safe(api_env) -> None:
+    async def scenario(client: AsyncClient) -> None:
+        assert (await client.get("/api/v1/places/1")).status_code == 401
+        csrf = await api_env.authenticate(client)
+        child = await create_place(client, api_env, csrf, kind="custom", canonical_name="同名地点")
+        parent = await create_place(client, api_env, csrf, kind="custom", canonical_name="较晚创建的上级")
+        child_id, parent_id = child["body"]["place_id"], parent["body"]["place_id"]
+        assert child_id < parent_id
+        with api_env.service.catalog.write() as connection:
+            connection.execute("UPDATE places SET parent_place_id=? WHERE place_id=?", (parent_id, child_id))
+        plain = await client.get("/api/v1/places", params={"name": "同名地点", "limit": 1})
+        projected = await client.get("/api/v1/places", params={"name": "同名地点", "limit": 1, "include_parent_names": "true"})
+        exact = await client.get(f"/api/v1/places/{parent_id}")
+        missing = await client.get("/api/v1/places/99999999")
+        assert plain.status_code == projected.status_code == exact.status_code == 200
+        assert "parent_names" not in plain.json()
+        assert projected.json()["parent_names"] == {str(parent_id): "较晚创建的上级"}
+        assert projected.json()["places"][0]["place_id"] == child_id
+        assert exact.json()["place_id"] == parent_id
+        assert missing.status_code == 404
+    api_env.scenario(scenario)

@@ -560,7 +560,10 @@ def test_search_page_validates_authority_before_restoring_results() -> None:
     assert 'frame.addEventListener("click", function () { openSearchPreview(hit.asset_id, frame); });' in script
     submit = script.split("function submitSearch()", 1)[1].split("function continueSearch()", 1)[0]
     reset = script.split("function resetFilters()", 1)[1].split("function clearCaptureRange()", 1)[0]
-    assert "clearSearchSnapshot();" in submit and "clearSearchSnapshot();" in reset
+    assert "clearSearchSnapshot();" in submit
+    assert "scheduleAutomaticFilters();" in reset
+    invalidate = script.split("function invalidateSearchForScopeChange(", 1)[1].split("function ordinaryContentAfterPlaceCancel(", 1)[0]
+    assert "clearSearchSnapshot(true);" in invalidate and "state.search.confirmedSearch = null;" in invalidate
 
 
 def test_the_search_page_reaches_data_only_through_the_protected_api() -> None:
@@ -984,7 +987,7 @@ def test_the_search_page_shows_every_person_refusal_instead_of_an_empty_grid() -
         assert code in script, code
     # A failure keeps the conditions and offers the re-run button instead of a blank grid.
     assert "query-retry" in shell
-    assert "按当前条件重搜" in shell
+    assert "重新搜索" in shell
     assert "els.queryActions.hidden = false;" in script
     # The shared-revision copy names people too: ADR-0009 §6.1 reuses the one counter.
     assert "人物、地点或可见性在翻页期间发生了变化" in script

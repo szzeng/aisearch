@@ -225,6 +225,7 @@
         button.disabled = state.busy || ((button === controls.add || button === controls.remove) && state.ids.size === 0);
       });
       controls.toggle.disabled = state.busy;
+      if (options && typeof options.onSelectionChange === "function") options.onSelectionChange(state.ids.size);
     }
     function toggle(id, shift, explicit) {
       if (!state.active || state.busy) return;

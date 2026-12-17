@@ -129,10 +129,12 @@
     try {
       const body = await ui.api("/capabilities");
       if (seq !== state.summarySeq || !ui.isOrganizing()) return;
-      const count = Number((body.faces || {}).open_face_mappings || 0);
-      $("review-entry").hidden = count === 0; $("review-entry").textContent = "识别更新待确认 · " + count;
+      const count = (body.faces || {}).open_face_mappings;
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error("待确认数量不可用");
+      $("review-entry").hidden = count === 0; $("review-entry").textContent = "待确认识别结果 · " + count;
       $("review-summary-retry").hidden = true; status("review-summary-status", "");
     } catch (error) { if (seq === state.summarySeq && ui.isOrganizing()) {
+      $("review-entry").hidden = true;
       $("review-summary-retry").hidden = false; status("review-summary-status", "待确认数量未读取成功。" + errorText(error));
     } }
   }

@@ -264,6 +264,27 @@ def test_canceling_all_person_chip_drops_server_parsed_all_relation(api_env: Api
         assert {hit["asset_id"] for hit in cancelled.json()["hits"]} == {
             seeded["together.jpg"]["asset_id"], seeded["other.jpg"]["asset_id"],
         }
+        query = "2024年张三和李四的合照"
+        dated = await client.post("/api/v1/search/place-aware", headers=headers, json={
+            "request_id": "clear-all-before", "original_query": query, "page_size": 10,
+        })
+        assert dated.status_code == 200, dated.text
+        cleared = dict(dated.json()["intent_plan"])
+        cleared.update(capture_from=None, capture_to_exclusive=None, capture_status=None,
+                       library_from=None, library_to_exclusive=None, time_basis="capture",
+                       person_ids=[], person_names=[], person_match="any", source_id=None,
+                       source_name=None, collection_scope=None, place_kind=None, place_key=None,
+                       place_name=None, place_selection=None)
+        response = await client.post("/api/v1/search/place-aware", headers=headers, json={
+            "request_id": "clear-all-after", "original_query": query, "text": query,
+            "intent_plan": cleared, "page_size": 10,
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["filters"]["person_ids"] == []
+        assert response.json()["filters"]["capture_from"] is None
+        assert {hit["asset_id"] for hit in response.json()["hits"]} == {
+            seeded["together.jpg"]["asset_id"], seeded["other.jpg"]["asset_id"],
+        }
 
     api_env.scenario(scenario)
 

@@ -209,14 +209,15 @@ class Element {
   fire(name) { if(this.events[name]) this.events[name]({preventDefault(){}}); }
 }
 const elements=new Map(), get=id=>{ if(!elements.has(id)) elements.set(id,new Element("div")); return elements.get(id); };
-const sent=[];
-const context={URLSearchParams,encodeURIComponent,isFinite,console,
+const sent=[], timers=new Map();let timerId=0;
+function runFilterTimers(){for(const [id,t] of [...timers])if(t.delay===400){timers.delete(id);t.fn();}}
+const context={URLSearchParams,encodeURIComponent,isFinite,console,setTimeout(fn,delay){const id=++timerId;timers.set(id,{fn,delay});return id;},clearTimeout(id){timers.delete(id);},
   document:{readyState:"loading",cookie:"ps_csrf=synthetic",addEventListener(){},getElementById:get,createElement:tag=>new Element(tag)},
   window:{addEventListener(){},location:{href:"/search",search:""},sessionStorage:{removeItem(){},setItem(){},getItem(){return null;}}},
   fetch:async(_url,options)=>{if(options&&options.body) sent.push(JSON.parse(options.body)); return {ok:true,status:200,headers:{get:()=>"application/json"},json:async()=>({unsupported_intent:true,notice:"test"})};}};
 let code=fs.readFileSync("src/photo_search/web/search.js","utf8");
 code=code.replace('  if (document.readyState === "loading")',
- '  globalThis.ui={state,showPlaceChoices,renderIntentChips,cancelAutomaticPlace,ordinaryContentAfterPlaceCancel,sendSearch,setElements(value){els=value;}};\n  if (document.readyState === "loading")');
+ '  globalThis.ui={state,showPlaceChoices,renderIntentChips,cancelAutomaticPlace,ordinaryContentAfterPlaceCancel,sendSearch,setCommitted(value){committedQuery=value;},setElements(value){els=value;}};\n  if (document.readyState === "loading")');
 vm.createContext(context); vm.runInContext(code,context);
 const ui=context.ui, query=get("query-text"), grid=get("grid");
   ui.setElements({resultPlaceScope:get("scope"),queryStatus:get("status"),queryText:query,resultGrid:grid,
@@ -237,7 +238,7 @@ assert.equal(get("scope").children.length,3);
 get("scope").children[1].fire("click");
 assert.equal(ui.state.search.placeAware.content_query,"日落");
 assert.equal(ui.state.search.placeAware.place_key,"local:1");
-query.value="在济南拍的照片";
+query.value="在济南拍的照片";ui.setCommitted(query.value);
 ui.state.search.sessionId="old-session"; ui.state.search.cursor="old-cursor"; ui.state.search.binding="old-binding";
 ui.state.search.intentPlan={original_query:query.value,content_query:"",place_kind:"city",place_key:"jn",place_name:"济南",place_selection:{kind:"city",key:"jn",source:"OSM"},person_ids:[]};
 ui.state.search.placeAware={original_query:query.value,content_query:"",place_kind:"city",place_key:"jn",place_name:"济南"};
@@ -245,22 +246,22 @@ get("scope").textContent="";
 ui.renderIntentChips(ui.state.search.intentPlan);
 assert.equal(get("intent").children.length,2,"plan and place echo render as one cancelable chip");
 assert.equal(get("scope").children.length,0,"confirmed place echo is not rendered in a second container");
-get("intent").children[1].fire("click");
+get("intent").children[1].fire("click");runFilterTimers();
 assert.equal(query.value,"");
 assert.equal(ui.state.search.placeAware.place_cancelled,true);
-assert.equal(ui.state.search.sessionId,null); assert.equal(ui.state.search.cursor,null); assert.equal(ui.state.search.binding,null);
+assert.equal(ui.state.search.sessionId,null); assert.equal(ui.state.search.cursor,null); assert.notEqual(ui.state.search.binding,"old-binding");
 assert.equal(ui.state.search.intentPlan,null,"a pure place plan is not retained after cancellation");
-assert.equal(get("status").textContent,"地点条件已取消，请输入内容后搜索。");
+assert.match(get("status").textContent,/正在搜索|正在更新筛选/);
 assert.equal(ui.ordinaryContentAfterPlaceCancel({original_query:"太阳的照片",place_name:"太阳"}),"太阳");
 assert.equal(ui.ordinaryContentAfterPlaceCancel({original_query:"在深圳拍的照片",place_name:"深圳"}),"");
-query.value="太阳";
+query.value="太阳";ui.setCommitted(query.value);
 ui.state.search.placeAware={original_query:"太阳的照片",content_query:"",place_kind:"city",place_key:"gn:sun",place_name:"太阳"};
 ui.state.search.sessionId="stale-session";ui.state.search.cursor="stale-cursor";ui.state.search.binding="stale-binding";
-ui.cancelAutomaticPlace(ui.state.search.placeAware,null);
+ui.cancelAutomaticPlace(ui.state.search.placeAware,null);runFilterTimers();
 assert.equal(query.value,"太阳","cancelling a colliding place keeps the name as ordinary content");
 assert.equal(ui.state.search.placeAware.place_cancelled,true);
 assert.equal(ui.state.search.sessionId,null);assert.equal(ui.state.search.cursor,null);assert.notEqual(ui.state.search.binding,"stale-binding");
-const cancelled=sent.find(body=>body.place_cancelled);
+const cancelled=sent.find(body=>body.place_cancelled && body.text === "太阳");
 assert.ok(cancelled,"the retry payload carries the place-cancelled tombstone");
 assert.equal(cancelled.content_query,"太阳");assert.equal(cancelled.text,"太阳");
 ;(async()=>{

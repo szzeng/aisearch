@@ -82,12 +82,14 @@ const tick=async()=>{const t=timers.find(x=>!x.cancelled&&!x.ran);assert.ok(t);t
  const post=requests.find(x=>x.url.endsWith("source-detail-batches")&&x.options.method==="POST");
  assert.deepEqual(JSON.parse(post.options.body),{source_id:2});
  assert.equal(post.options.headers["X-CSRF-Token"],"csrf");
+ assert.equal(get("pa-detail-active").hidden,false,"running maintenance is visible outside the collapsed tools");
  await get("pa-detail-pause").fire("click");assert.equal(context.ui.state.detailBatch.state,"PAUSED");
+ assert.equal(get("pa-detail-active").hidden,false);assert.equal(get("pa-detail-resume").hidden,false);
  assert.equal(get("pa-detail-batch").disabled,true);
  await get("pa-detail-resume").fire("click");await tick();
- assert.equal(context.ui.state.detailBatch.state,"PARTIAL_FAILED");assert.equal(get("pa-detail-retry").hidden,false);
+ assert.equal(context.ui.state.detailBatch.state,"PARTIAL_FAILED");assert.equal(get("pa-detail-retry").hidden,false);assert.equal(get("pa-detail-active").hidden,false);
  await get("pa-detail-retry").fire("click");await tick();
- assert.equal(context.ui.state.detailBatch.state,"COMPLETE");
+ assert.equal(context.ui.state.detailBatch.state,"COMPLETE");assert.equal(get("pa-detail-active").hidden,true);
  assert.match(get("pa-detail-batch-note").textContent,/3\/3/);
  assert.equal(requests.filter(x=>x.url.endsWith("source-detail-batches")&&x.options.method==="POST").length,1);
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -137,7 +137,7 @@ def test_an_explicitly_bound_text_search_answers_one_reproducible_page(
     assert result["second"].json()["hits"] == body["hits"]
     assert result["second"].json()["channels"] == body["channels"]
     assert result["second"].json()["search_session_id"] != body["search_session_id"]
-    assert search_env.encoder.calls == ["sunset", "sunset"]
+    assert search_env.encoder.calls == ["sunset"]  # the validated query vector is reused
 
     rendered = first.text
     assert str(search_env.library.root) not in rendered
@@ -1117,5 +1117,31 @@ def test_chinese_content_search_reaches_encoder_once_and_preserves_manual_filter
         assert multi.json()["unsupported_intent"] is True
         assert "多个地点" in multi.json()["notice"]
         assert search_env.encoder.calls == ["日落的照片"]
+
+    search_env.scenario(scenario)
+
+
+def test_reused_query_vector_rechecks_the_full_filter_scope(search_env: SearchEnv) -> None:
+    place = install_source_places(search_env.catalog)["hangzhou"]
+    confirm_pending(search_env.catalog)
+    chosen = search_env.assets["beach sunset.jpg"]
+    assign_place(search_env.catalog, asset_id=chosen, place_id=place, request_id="cache-scope")
+
+    async def scenario(client: Any) -> None:
+        csrf = await search_env.authenticate(client)
+        headers = SearchEnv.post_headers(csrf)
+        body = {"request_id": "cache-first", "retrieval_mode": "combined", "original_query": "sunset",
+                "text": "sunset", **search_env.explicit_binding()}
+        first = await client.post("/api/v1/search/place-aware", json=body, headers=headers)
+        filtered = await client.post("/api/v1/search/place-aware", json={**body, "request_id": "cache-filter", "place_ids": [place]}, headers=headers)
+        again = await client.post("/api/v1/search/place-aware", json={**body, "request_id": "cache-clear"}, headers=headers)
+        assert first.status_code == filtered.status_code == again.status_code == 200
+        assert {hit["asset_id"] for hit in filtered.json()["hits"]} == {chosen}
+        assert [hit["asset_id"] for hit in again.json()["hits"]] == [hit["asset_id"] for hit in first.json()["hits"]]
+        assert first.json()["search_session_id"] != filtered.json()["search_session_id"]
+        assert search_env.encoder.calls == ["sunset"]
+        changed = await client.post("/api/v1/search/place-aware", json={**body, "request_id": "cache-change", "original_query": "jpg", "text": "jpg"}, headers=headers)
+        assert changed.status_code == 200
+        assert search_env.encoder.calls == ["sunset", "jpg"]
 
     search_env.scenario(scenario)

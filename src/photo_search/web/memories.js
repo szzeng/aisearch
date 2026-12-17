@@ -7,10 +7,11 @@
     if (text !== undefined) node.textContent = String(text);
     return node;
   }
-  function card(item, onOpen) {
-    var button = element("button", "memory-card card-tile");
+  function card(item, onOpen, onViewAll, onSave) {
+    var card = element("article", "memory-card card-tile");
+    card.dataset.memoryKey = item.memory_type + "-" + item.year;
+    var button = element("button", "memory-card__open");
     button.type = "button";
-    button.dataset.memoryKey = item.memory_type + "-" + item.year;
     button.setAttribute("aria-label", item.title + "，精选 " + item.selected_count + " 张");
     var image = element("img", "thumbnail");
     image.src = "/api/v1/assets/" + encodeURIComponent(item.cover_asset_id) + "/thumbnail?verify_original=0";
@@ -21,7 +22,14 @@
     copy.appendChild(element("small", "", "精选 " + item.selected_count + " 张"));
     button.appendChild(copy);
     button.addEventListener("click", function () { onOpen(item); });
-    return button;
+    card.appendChild(button);
+    var actions = element("div", "memory-card__actions");
+    var all = element("button", "", "查看全部照片"), save = element("button", "", "保存为合集");
+    all.type = save.type = "button";
+    all.addEventListener("click", function () { onViewAll(item, all); });
+    save.addEventListener("click", function () { onSave(item, save); });
+    actions.appendChild(all); actions.appendChild(save); card.appendChild(actions);
+    return card;
   }
   function tile(asset, onOpen) {
     var card = element("article", "card-tile memory-asset");

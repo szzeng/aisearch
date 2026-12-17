@@ -97,18 +97,18 @@ class Element {
 }
 const elements=new Map(),get=id=>{if(!elements.has(id))elements.set(id,new Element("div"));return elements.get(id);};
 const storage=new Map();
-const context={URLSearchParams,encodeURIComponent,isFinite,console,URL:{revokeObjectURL(){}},
+const context={URLSearchParams,encodeURIComponent,isFinite,console,setTimeout(fn){fn();return 0;},clearTimeout(){},URL:{revokeObjectURL(){}},
  document:{readyState:"loading",cookie:"",addEventListener(){},getElementById:get,createElement:tag=>new Element(tag)},
  window:{addEventListener(){},sessionStorage:{setItem(k,v){storage.set(k,String(v));},getItem(k){return storage.get(k)||null;},removeItem(k){storage.delete(k);}},scrollY:0,location:{href:"/search",search:""},requestAnimationFrame(fn){fn();},scrollTo(){}},
  fetch:()=>new Promise(()=>{})};
 let code=fs.readFileSync("src/photo_search/web/search.js","utf8");
-code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,renderIntentChips,submitSearch,setElements(value){els=value;}};\n  if (document.readyState === "loading")');
+code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,renderIntentChips,submitSearch,setCommitted(value){committedQuery=value;},setElements(value){els=value;}};\n  if (document.readyState === "loading")');
 vm.createContext(context);vm.runInContext(code,context);
 const ui=context.ui;
 const ids=["resultPlaceScope","resultIntentScope","resultGrid","resultNotices","loadMore","candidateTimeToggle","queryActions","queryStatus","queryText","querySource","queryAvailability","queryPlaceState","queryPlaceIds","queryDescendants","queryCaptureFrom","queryCaptureTo","queryPageSize","queryPersonMatch","personEcho","captureEcho","captureState","searchPreviewNav","searchPreviewPosition","searchPreviewPrev","searchPreviewNext"];
 const els={};ids.forEach(id=>els[id]=get(id));
 els.queryText.value="2026年爸爸日落照片";els.queryPageSize.value="20";els.queryAvailability.value="any";els.queryPlaceState.value="any";els.queryDescendants.value="true";els.queryPersonMatch.value="any";
-ui.setElements(els);
+ui.setElements(els);ui.setCommitted(els.queryText.value);
 ui.state.person.rows["19"]={person_id:19,name:"爸爸"};
 ui.renderIntentChips({person_ids:[19],person_names:[],person_match:"any"});
 assert.equal(els.resultIntentScope.children[0].textContent,"人物：爸爸 ","missing chip names should use the loaded catalog name, not the internal id");

@@ -4462,7 +4462,7 @@
     items.forEach(function (item) {
       var key = item.memory_type + "-" + item.year;
       if (!rendered.has(key)) {
-        els.memoriesList.appendChild(window.PhotoMemoriesUI.card(item, openMemoryPreview));
+        els.memoriesList.appendChild(window.PhotoMemoriesUI.card(item, openMemoryPreview, memoryCardViewAll, memoryCardSave));
         rendered.add(key);
       }
     });
@@ -4472,14 +4472,16 @@
     var sectionBusy = busy && (!memory.sectionStatus || memory.sectionStatus[section] !== "COMPLETE");
     els.memoriesRetry.hidden = !["ERROR", "BUDGET"].includes(memory.status);
     els.memoriesStatus.textContent = count
-      ? "已找到 " + count + " 组" + (month ? "那年这个月" : "往年今日") + "回忆。卡片仅展示精选照片。" + (["ERROR", "BUDGET"].includes(memory.status) && (!memory.sectionStatus || memory.sectionStatus[section] !== "COMPLETE") ? " 查询未完成，可手动重试。" : (sectionBusy ? " 正在分批寻找更早年份。" : ""))
+      ? "已找到 " + count + " 组" + (month ? "那年这个月" : "往年今日") + "回忆。" +
+        (memory.status === "ERROR" && (!memory.sectionStatus || memory.sectionStatus[section] !== "COMPLETE") ? " 部分回忆查询失败：" + (memory.error || "可重试") :
+          memory.status === "BUDGET" && (!memory.sectionStatus || memory.sectionStatus[section] !== "COMPLETE") ? " 部分回忆查询未完成，可重试。" : (sectionBusy ? " 正在加载更多回忆…" : ""))
       : sectionBusy ? (memory.status === "DEFERRED" ? "后台任务繁忙，回忆将在空闲时生成。" : "正在寻找往年回忆…")
         : memory.sectionStatus && memory.sectionStatus[section] === "COMPLETE" && (busy || memory.status === "MORE") ? "最近10年暂无符合条件的回忆。"
         : memory.status === "ERROR" ? "回忆生成遇到问题：" + (memory.error || "可重试")
           : memory.status === "BUDGET" ? "查询达到单批工作预算，当前结果尚未完成；这不表示没有回忆。可点击重试。"
             : memory.status === "MORE" ? "最近检查的年份中，当前分类暂未找到回忆；还可以继续查看更早年份。"
             : memory.status === "IDLE" || memory.status === "LOADING" ? "正在寻找过去的照片…"
-              : "已检查全部可用年份，当前分类没有可展示的回忆。拍摄日期尚未提取的照片仍可能在建库完成后出现。";
+              : "暂无" + (month ? "那年这个月的回忆" : "往年今日的回忆") + "。拍摄日期尚未提取的照片仍可能在建库完成后出现。";
     if (busy && state.currentView === "memories") {
       if (memory.pollTimer) window.clearTimeout(memory.pollTimer);
       var delay = memory.status === "DEFERRED" ? 900 : (count ? 600 : 250);
@@ -4527,7 +4529,7 @@
     els.memoriesRetry.hidden = true;
     memory.status = memory.cards ? memory.status : "LOADING";
     if (!memory.cards) renderMemorySection();
-    else els.memoriesStatus.textContent = append ? "正在继续寻找更早的回忆…" : "正在刷新回忆…";
+    else els.memoriesStatus.textContent = append ? "正在加载更多回忆…" : "正在寻找回忆…";
     var query = append && memory.cursor ? "?cursor=" + encodeURIComponent(memory.cursor) : "";
     if (retry) query += (query ? "&" : "?") + "retry=true";
     var path = "/memories/cards" + query;
@@ -4574,7 +4576,7 @@
     els.memoriesPreview.hidden = false;
     els.memoriesBack.hidden = false;
     els.memoriesPreviewTitle.textContent = body.title + " · 精选 " + body.selected_count + " 张";
-    els.memoriesStatus.textContent = "精选照片最多 24 张；“查看该日期全部照片”会打开完整拍摄日期范围。";
+    els.memoriesStatus.textContent = "";
     els.memoriesViewAll.hidden = false;
     els.memoriesSave.hidden = false;
     els.memoriesAssets.replaceChildren();
@@ -4597,6 +4599,61 @@
           window.scrollTo(0, scrollY);
       });
     });
+  }
+
+  function memoryCardPreview(card, button, action) {
+    var memory = state.memories, revision = memory.revision, routeVersion = memory.previewRequestVersion;
+    var key = card.memory_type + "-" + card.year;
+    function current() {
+      return state.currentView === "memories" && !memory.previewTarget && memory.section === card.memory_type && memory.previewRequestVersion === routeVersion && memory.revision === revision && Array.prototype.some.call(els.memoriesList.children, function (item) {
+          return item.dataset.memoryKey === key;
+        });
+    }
+    button.disabled = true;
+    els.memoriesStatus.textContent = "正在寻找回忆…";
+    function poll() {
+      if (!current()) return Promise.resolve();
+      return request("/memories/preview?memory_type=" + encodeURIComponent(card.memory_type) + "&year=" + encodeURIComponent(card.year)).then(function (result) {
+        if (!current()) return;
+        var preview = result.body || {};
+        if (preview.status === "READY") return action(preview, current);
+        if (["ERROR", "BUDGET"].includes(preview.status)) {
+          els.memoriesStatus.textContent = preview.status === "ERROR" ? "回忆读取失败：" + (preview.error || "请重试") : "回忆查询尚未完成，请重试。";
+          return;
+        }
+        return new Promise(function (resolve) { window.setTimeout(resolve, 900); }).then(poll);
+      });
+    }
+    return poll().catch(function (failure) {
+      if (current()) els.memoriesStatus.textContent = "回忆读取失败：" + (failure.message || "请重试");
+    }).finally(function () { button.disabled = false; });
+  }
+
+  function navigateMemoryRange(preview) {
+    var target = new URL("/", window.location.origin);
+    target.searchParams.set("view", "memories-all");
+    target.searchParams.set("capture_from", preview.all_range.capture_from);
+    target.searchParams.set("capture_to_exclusive", preview.all_range.capture_to_exclusive);
+    target.searchParams.set("memory_title", preview.title);
+    window.location.assign(target.pathname + target.search);
+  }
+
+  function saveMemoryCollection(preview, current) {
+    if (!preview || !preview.assets.length || !window.AIPhotoInfo) return Promise.resolve();
+    return window.AIPhotoInfo.actionDialog({kind:"text", title:"保存为合集", message:"只会保存当前精选的 " + preview.assets.length + " 张照片。", label:"合集名称", value:preview.title})
+      .then(function (name) {
+        if (!name || !current()) return;
+        return request("/photo-collections", {method:"POST", body:{name:name, create_request_id:window.crypto.randomUUID(),
+          require_present:true, asset_ids:preview.assets.map(function (asset) { return Number(asset.asset_id); })}})
+          .then(function () { if (current()) els.memoriesStatus.textContent = "已将精选 " + preview.assets.length + " 张保存为普通照片合集。"; });
+      }).catch(function (failure) { if (current()) els.memoriesStatus.textContent = "保存失败，未创建不完整合集：" + (failure.message || "请重试"); });
+  }
+
+  function memoryCardViewAll(card, button) {
+    memoryCardPreview(card, button, function (preview) { navigateMemoryRange(preview); });
+  }
+  function memoryCardSave(card, button) {
+    memoryCardPreview(card, button, saveMemoryCollection);
   }
 
   function openMemoryPreview(card) {
@@ -4668,7 +4725,7 @@
         else {
           els.memoriesCards.hidden = true; els.memoriesPreview.hidden = false; els.memoriesBack.hidden = false;
           els.memoriesPreviewTitle.textContent = targetLabel + " · 正在生成精选…";
-          els.memoriesStatus.textContent = "回忆在低优先级后台分批计算，前台浏览与搜索优先。";
+          els.memoriesStatus.textContent = "正在寻找回忆…";
           state.memories.pollTimer = window.setTimeout(function () { loadMemoryPreview(memoryType, year); }, 900);
         }
       }).catch(function (failure) {
@@ -4688,7 +4745,7 @@
     state.memories.section = section === "month" ? "month" : "day";
     els.memoriesBack.href = "/?view=memories&section=" + state.memories.section;
     els.memoriesSwitcher.hidden = Boolean(validPreview);
-    els.memoriesSectionDescription.hidden = Boolean(validPreview);
+    els.memoriesSectionDescription.hidden = true;
     els.memoriesCards.hidden = Boolean(validPreview);
     els.memoriesPreview.hidden = !validPreview;
     els.memoriesBack.hidden = !validPreview;
@@ -4777,7 +4834,7 @@
       state.photoCollections.revision = Number(body.photo_collections_revision);
       if (!append) els.photoCollectionsList.replaceChildren();
       (body.collections || []).forEach(function (item) {
-        var row = element("li", "source-card");
+        var row = element("li", "source-card collection-directory-card");
         if (item.cover_asset_id) {
           var cover = element("img", "collection-cover");
           cover.src = API + "/assets/" + encodeURIComponent(item.cover_asset_id) + "/thumbnail?verify_original=0";
@@ -4788,6 +4845,8 @@
         open.href = "/?view=photo-collection&id=" + encodeURIComponent(item.collection_id);
         if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(row, open);
         row.appendChild(open);
+        var actions = element("details", "collection-actions");
+        actions.appendChild(element("summary", null, "更多操作"));
         var rename = element("button", null, "改名");
         rename.type = "button";
         rename.addEventListener("click", function () {
@@ -4799,7 +4858,7 @@
               }}).then(function () { loadPhotoCollections(false); });
             }).catch(function (failure) { showCollectionFailure(failure, els.photoCollectionsStatus); });
         });
-        row.appendChild(rename);
+        actions.appendChild(rename);
         var remove = element("button", null, "删除");
         remove.type = "button";
         remove.addEventListener("click", function () {
@@ -4811,7 +4870,8 @@
               }}).then(function () { loadPhotoCollections(false); });
             }).catch(function (failure) { showCollectionFailure(failure, els.photoCollectionsStatus); });
         });
-        row.appendChild(remove);
+        actions.appendChild(remove);
+        row.appendChild(actions);
         els.photoCollectionsList.appendChild(row);
       });
       els.photoCollectionsMore.hidden = !state.photoCollections.hasMore;
@@ -4841,25 +4901,41 @@
       state.photoSmart.hasMore = Boolean(body.has_more);
       if (!append) els.photoSmartCollectionsList.replaceChildren();
       (body.collections || []).forEach(function (item) {
-        var row = element("li", "smart-collection-card");
+        var row = element("li", "smart-collection-card collection-directory-card");
+        if (item.cover_asset_id) {
+          var cover = element("img", "collection-cover");
+          cover.src = API + "/assets/" + encodeURIComponent(item.cover_asset_id) + "/thumbnail?verify_original=0";
+          cover.alt = "缓存封面"; cover.loading = "lazy"; row.appendChild(cover);
+        }
         var open = element("a", null, item.name);
         open.href = "/?view=photo-smart-collection&id=" + encodeURIComponent(item.smart_id);
         if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(row, open);
         var heading = element("h3"); heading.appendChild(open); row.appendChild(heading);
         var kind = ({FILTER:"条件筛选", TEXT:"文字检索", COMBINED:"综合搜索"})[item.execution_kind] || "智能合集";
-        var freshness = ({CHECK_ON_OPEN:"打开后检查", CURRENT:"已缓存", STALE:"待更新",
-          REFRESHING:"更新中", NO_CACHE:"尚无缓存", MODEL_REBIND_REQUIRED:"模型需重新绑定",
-          STRONG_MATCH_REBUILD_REQUIRED:"需要重新生成高度匹配结果"})[item.freshness] || "状态待检查";
+        var freshness = "";
+        if (item.last_error_code && item.freshness !== "STRONG_MATCH_REBUILD_REQUIRED") freshness = "更新失败";
+        else if (item.freshness === "REFRESHING") freshness = "更新中";
+        else if (item.freshness === "STALE") freshness = "结果已过期";
+        else if (item.freshness === "STRONG_MATCH_REBUILD_REQUIRED") freshness = "需要重新生成高度匹配结果";
+        else if (item.freshness === "MODEL_REBIND_REQUIRED") freshness = "模型需重新绑定";
+        else if (item.freshness === "NO_CACHE" && item.execution_kind !== "FILTER") freshness = "尚未生成";
+        else if (item.execution_kind !== "FILTER" && Number(item.refreshed_at_ms) > 0) freshness = "最近更新：" + formatMoment(item.refreshed_at_ms);
         if (item.execution_kind === "COMBINED") kind += " · 仅高度匹配";
-        if (item.freshness === "STRONG_MATCH_REBUILD_REQUIRED") item.last_error_code = null;
-        if (item.last_error_code) freshness = "更新失败 · " + item.last_error_code;
-        row.appendChild(element("p", "smart-collection-meta", kind + " · " + freshness));
+        row.appendChild(element("p", "smart-collection-meta", kind + (freshness ? " · " + freshness : "")));
+        if (item.rule_summary) row.appendChild(element("p", "smart-collection-meta", "匹配规则：" + item.rule_summary));
+        if (item.last_error_code && item.freshness !== "STRONG_MATCH_REBUILD_REQUIRED") {
+          var diagnostic = element("details", "smart-collection-meta");
+          diagnostic.appendChild(element("summary", null, "错误详情"));
+          diagnostic.appendChild(element("p", null, String(item.last_error_code)));
+          row.appendChild(diagnostic);
+        }
         var candidateCount = Number(item.candidate_count);
         if (item.candidate_count !== null && item.candidate_count !== undefined && Number.isFinite(candidateCount) &&
             (candidateCount > 0 || ["CURRENT", "STALE", "REFRESHING", "CHECK_ON_OPEN"].indexOf(item.freshness) >= 0)) {
           row.appendChild(element("p", "smart-collection-meta", "规则候选照片：" + candidateCount + " 张"));
         }
-        var actions = element("div", "smart-collection-actions");
+        var actions = element("details", "smart-collection-actions");
+        actions.appendChild(element("summary", null, "更多操作"));
         var listIsCurrent = function () { return version === state.photoSmart.requestVersion &&
           state.currentView === "photoCollections" && state.photoCollectionKind === "smart"; };
         var rename = element("button", null, "改名");
@@ -5665,6 +5741,8 @@
     els.photoCollectionTimeline.hidden = !timeline;
     els.photoCollectionShowList.setAttribute("aria-pressed", String(!timeline));
     els.photoCollectionShowTimeline.setAttribute("aria-pressed", String(timeline));
+    var orderControl = document.getElementById("photo-collection-order");
+    if (orderControl) orderControl.value = timeline ? "timeline" : "list";
     if (!timeline && state.photoCollections.timelineMount) state.photoCollections.timelineMount.suspend();
     if (!timeline || !state.photoCollections.collection) return;
     if (state.photoCollections.timelineMount) state.photoCollections.timelineMount.resume();
@@ -5953,7 +6031,7 @@
       photoCollectionsList: document.getElementById("photo-collections-list"),
       photoCollectionsStatus: document.getElementById("photo-collections-status"),
       photoCollectionsMore: document.getElementById("photo-collections-more"),
-      photoCollectionCreate: document.getElementById("photo-collection-create"),
+      photoCollectionCreate: document.getElementById("photo-collection-create-panel"),
       photoCollectionsIntro: document.getElementById("photo-collections-intro"),
       photoCollectionsTabOrdinary: document.getElementById("photo-collections-tab-ordinary"),
       photoCollectionsTabSmart: document.getElementById("photo-collections-tab-smart"),
@@ -6079,11 +6157,13 @@
       event.preventDefault();
       var input = document.getElementById("photo-collection-name");
       request("/photo-collections", {method:"POST", body:{name:input.value, create_request_id:window.crypto.randomUUID()}})
-        .then(function () { input.value = ""; loadPhotoCollections(false); })
+        .then(function () { input.value = ""; els.photoCollectionCreate.open = false; loadPhotoCollections(false); })
         .catch(function (failure) { showCollectionFailure(failure, els.photoCollectionsStatus); });
     });
     els.photoCollectionShowList.addEventListener("click", function () { showPhotoCollectionMode("list"); });
     els.photoCollectionShowTimeline.addEventListener("click", function () { showPhotoCollectionMode("timeline"); });
+    var photoCollectionOrder = document.getElementById("photo-collection-order");
+    if (photoCollectionOrder) photoCollectionOrder.addEventListener("change", function () { showPhotoCollectionMode(this.value); });
     els.photoCollectionSearch.addEventListener("click", function () {
       updateSearchScopeAction();
       if (!els.searchScopeAction.hidden) els.searchScopeAction.click();
@@ -6108,29 +6188,11 @@
     });
     els.memoriesViewAll.addEventListener("click", function () {
       var preview = state.memories.preview;
-      if (!preview) return;
-      var target = new URL("/", window.location.origin);
-      target.searchParams.set("view", "memories-all");
-      target.searchParams.set("capture_from", preview.all_range.capture_from);
-      target.searchParams.set("capture_to_exclusive", preview.all_range.capture_to_exclusive);
-      target.searchParams.set("memory_title", preview.title);
-      window.location.assign(target.pathname + target.search);
+      if (preview) navigateMemoryRange(preview);
     });
     els.memoriesSave.addEventListener("click", function () {
       var preview = state.memories.preview;
-      if (!preview || !preview.assets.length || !window.AIPhotoInfo) return;
-      var submittedPreview = preview;
-      window.AIPhotoInfo.actionDialog({kind:"text", title:"保存为相册", message:"只会保存当前精选的 " + preview.assets.length + " 张照片。", label:"相册名称", value:preview.title})
-        .then(function (name) {
-          if (!name || state.memories.preview !== submittedPreview) return;
-          return request("/photo-collections", {method:"POST", body:{
-            name:name, create_request_id:window.crypto.randomUUID(),
-            require_present:true,
-            asset_ids:submittedPreview.assets.map(function (asset) { return Number(asset.asset_id); })
-          }}).then(function () { els.memoriesStatus.textContent = "已将精选 " + submittedPreview.assets.length + " 张保存为普通照片合集。"; });
-        }).catch(function (failure) {
-          els.memoriesStatus.textContent = "保存失败，未创建不完整合集：" + (failure.message || "请重试");
-        });
+      if (preview) saveMemoryCollection(preview, function () { return state.memories.preview === preview && state.currentView === "memories"; });
     });
     els.photoCollectionsMore.addEventListener("click", function () { loadPhotoCollections(true); });
     els.photoCollectionMore.addEventListener("click", function () {
@@ -6361,6 +6423,11 @@
     });
     document.getElementById("storage-summary-refresh").addEventListener("click", loadStorageSummary);
     document.getElementById("storage-deep-check").addEventListener("click", runStorageDeepCheck);
+    var perfTools = document.getElementById("storage-search-perf");
+    var perfFrame = document.getElementById("storage-search-perf-frame");
+    if (perfTools && perfFrame) perfTools.addEventListener("toggle", function () {
+      if (perfTools.open && !perfFrame.getAttribute("src")) perfFrame.setAttribute("src", "/search?performance_test=1");
+    });
     document.getElementById("storage-maintenance-refresh").addEventListener("click", loadStorageMaintenance);
     document.getElementById("storage-maintenance-confirm").addEventListener("click", confirmStorageMaintenance);
     document.querySelectorAll('input[name="storage-maintenance-operation"]').forEach(function (input) { input.addEventListener("change", updateStorageMaintenanceConfirm); });

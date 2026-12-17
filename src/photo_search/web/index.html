@@ -10,20 +10,20 @@
     <script src="/web/search-history.js?v=2" defer></script>
     <script src="/web/search-history-entries.js?v=1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
-    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1" />
+    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-personal-album-b-1" />
     <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1" />
-    <link rel="stylesheet" href="/web/memories.css?v=p4-photo-memories-ux-a-1-browse-consistency-1-browse-simplify-a-1" />
+    <link rel="stylesheet" href="/web/memories.css?v=p4-photo-memories-ux-a-1-browse-consistency-1-browse-simplify-a-1-personal-album-b-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6" />
     <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1" defer></script>
     <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7" defer></script>
-    <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-1" defer></script>
+    <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-1-personal-album-b-1" defer></script>
     <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -150,6 +150,11 @@
                   <div><h3 id="storage-maintenance-title">高级维护</h3><p class="hint">先检查候选范围，再安排所选项目在下次启动时串行执行。维护不会自动备份。</p></div>
                   <button type="button" id="storage-maintenance-refresh">检查维护预览</button>
                 </div>
+                <details id="storage-search-perf" class="storage-search-perf">
+                  <summary>搜索性能测试</summary>
+                  <p class="hint">在此输入搜索词并运行测试，可查看模型身份和导出报告。</p>
+                  <iframe id="storage-search-perf-frame" title="搜索性能测试" loading="lazy"></iframe>
+                </details>
                 <pre id="storage-maintenance-preview" class="state-block" role="status" aria-live="polite"></pre>
                 <fieldset id="storage-maintenance-operations" class="storage-operation-groups">
                   <legend>选择维护项目</legend>
@@ -316,17 +321,18 @@
           <button id="photo-collections-tab-ordinary" type="button" aria-pressed="true">普通合集</button>
           <button id="photo-collections-tab-smart" type="button" aria-pressed="false">智能合集</button>
         </p>
-        <p class="page-intro" id="photo-collections-intro">普通照片合集保存你确认的照片；新照片不会自动加入。</p>
+        <details><summary>合集帮助</summary><p id="photo-collections-intro">普通照片合集保存你确认的照片；新照片不会自动加入。</p></details>
+        <details id="photo-collection-create-panel"><summary>新建合集</summary>
         <form id="photo-collection-create" class="home-actions">
           <label for="photo-collection-name">新合集名称</label>
           <input id="photo-collection-name" maxlength="80" required />
           <button type="submit">创建空合集</button>
         </form>
+        </details>
         <div id="photo-collections-status" class="state-block" role="status" aria-live="polite"></div>
         <ul id="photo-collections-list" class="sources"></ul>
         <button id="photo-collections-more" type="button" hidden>加载更多</button>
         <div id="photo-smart-collections-panel" hidden>
-          <p class="hint">文字与综合搜索候选上限 5,000。</p>
           <div id="photo-smart-collections-status" class="state-block" role="status" aria-live="polite"></div>
           <ul id="photo-smart-collections-list" class="smart-collection-list"></ul>
           <button id="photo-smart-collections-more" type="button" hidden>加载更多</button>
@@ -340,7 +346,7 @@
           <button id="memories-section-day" type="button" aria-pressed="true">往年今日</button>
           <button id="memories-section-month" type="button" aria-pressed="false">那年这个月</button>
         </div>
-        <p id="memories-section-description" class="hint">回看过去同一天拍摄的照片。</p>
+        <p id="memories-section-description" class="hint" hidden>回看过去同一天拍摄的照片。</p>
         <p id="memories-status" class="state-block" role="status" aria-live="polite">正在寻找过去的照片…</p>
         <button id="memories-retry" type="button" hidden>重试回忆生成</button>
         <div id="memories-cards" class="memories-groups">
@@ -349,7 +355,7 @@
         </div>
         <div id="memories-preview" hidden>
           <p id="memories-preview-title" class="page-intro"></p>
-          <p class="home-actions"><button id="memories-view-all" type="button">查看该日期全部照片</button><button id="memories-save" type="button">保存为相册</button></p>
+          <p class="home-actions"><button id="memories-view-all" type="button">查看全部照片</button><button id="memories-save" type="button">保存为合集</button></p>
           <div id="memories-assets" class="grid memories-assets" aria-label="回忆精选照片"></div>
         </div>
       </section>
@@ -357,7 +363,7 @@
       <section id="view-photo-collection" class="view gallery-management-page" hidden aria-labelledby="photo-collection-detail-title">
         <p><a href="/?view=photo-collections">返回照片合集</a></p>
         <h2 id="photo-collection-detail-title">照片合集</h2>
-        <p class="home-actions"><button id="photo-collection-show-list" type="button" aria-pressed="true">按收录顺序</button><button id="photo-collection-show-timeline" type="button" aria-pressed="false">按时间轴</button><button id="photo-collection-search" type="button">搜索此合集</button></p>
+        <p class="home-actions"><label for="photo-collection-order">排序</label><select id="photo-collection-order"><option value="list">收录顺序</option><option value="timeline">拍摄时间</option></select><button id="photo-collection-show-list" type="button" style="display:none" aria-pressed="true">按收录顺序</button><button id="photo-collection-show-timeline" type="button" style="display:none" aria-pressed="false">按时间轴</button><button id="photo-collection-search" type="button">搜索此合集</button></p>
         <p id="photo-collection-detail-status" class="state-block" role="status" aria-live="polite"></p>
         <div id="photo-collection-assets" aria-label="照片合集照片"></div>
         <button id="photo-collection-more" type="button" hidden>加载更多</button>
@@ -368,16 +374,18 @@
         <p><a href="/?view=photo-collections&kind=smart">返回智能合集</a></p>
         <h2 id="photo-smart-detail-title">智能照片合集</h2>
         <p id="photo-smart-rule-summary" class="page-intro"></p>
-        <p class="home-actions" role="group" aria-label="智能合集操作">
-          <button id="photo-smart-refresh" type="button">刷新排名缓存</button>
-          <button id="photo-smart-save-static" type="button">另存为普通合集</button>
+        <div class="home-actions" role="group" aria-label="智能合集操作">
+          <button id="photo-smart-refresh" type="button">更新合集</button>
           <button id="photo-smart-show-results" type="button" aria-pressed="true">匹配结果</button>
           <button id="photo-smart-show-exclusions" type="button" aria-pressed="false">已排除</button>
           <label for="photo-smart-order">排序</label>
           <select id="photo-smart-order"><option value="rank">相关度</option><option value="capture_desc">拍摄时间</option></select>
-          <button id="photo-smart-replace-rule" type="button">用新搜索替换规则</button>
-          <button id="photo-smart-delete" type="button">删除智能合集</button>
-        </p>
+          <details><summary>更多操作</summary>
+            <button id="photo-smart-save-static" type="button">另存为普通合集</button>
+            <button id="photo-smart-replace-rule" type="button">修改匹配条件</button>
+            <button id="photo-smart-delete" type="button">删除智能合集</button>
+          </details>
+        </div>
         <p id="photo-smart-detail-status" class="state-block" role="status" aria-live="polite"></p>
         <div id="photo-smart-assets" class="grid smart-collection-assets" aria-label="智能合集照片"></div>
         <div id="photo-smart-sentinel" class="scroll-sentinel" aria-hidden="true"></div>

@@ -399,6 +399,19 @@
   var cnCapability = null;
   var cnCapabilityStarted = false;
   var cnStop = false;
+  var cnDirect = document.getElementById("place-maintenance-active");
+  var cnDirectStatus = document.getElementById("place-maintenance-status");
+  var cnDirectPause = document.getElementById("place-maintenance-pause");
+  var cnDirectResume = document.getElementById("place-maintenance-resume");
+  var cnDirectNeedsResume = false;
+  function showCnDirect(message, running, retryable) {
+    if (!cnDirect || !cnDirectStatus) return;
+    cnDirect.hidden = false; cnDirectStatus.textContent = message;
+    cnDirectPause.hidden = !running; cnDirectPause.disabled = cnStop;
+    cnDirectResume.hidden = !retryable; cnDirectResume.disabled = Boolean(cnUpdate.disabled);
+  }
+  if (cnDirectPause) cnDirectPause.addEventListener("click", function () { cnPause.click(); });
+  if (cnDirectResume) cnDirectResume.addEventListener("click", function () { cnUpdate.click(); });
   function loadCnCapability() {
     if (cnCapabilityStarted) return;
     cnCapabilityStarted = true;
@@ -412,12 +425,13 @@
     });
   }
   if (cnUpdate && cnPause && cnStatus) {
-    cnPause.addEventListener("click", function () { cnStop = true; cnPause.disabled = true; cnStatus.textContent = "正在完成当前批次，然后暂停…"; });
+    cnPause.addEventListener("click", function () { cnStop = true; cnPause.disabled = true; cnStatus.textContent = "正在完成当前批次，然后暂停…"; showCnDirect(cnStatus.textContent, true, false); });
     cnUpdate.addEventListener("click", function () {
       if (!cnCapability && !cnCapabilityStarted) loadCnCapability();
       if (!cnCapability || !cnCapability.available || cnUpdate.disabled) return;
-      cnStop = false; cnUpdate.disabled = true; cnPause.hidden = false; cnPause.disabled = false;
+      cnStop = false; cnDirectNeedsResume = false; cnUpdate.disabled = true; cnPause.hidden = false; cnPause.disabled = false;
       cnStatus.textContent = "正在更新中国地点，仅使用已有GPS…";
+      showCnDirect(cnStatus.textContent, true, false);
       var restart = false, scanned = 0, processed = 0;
       function batch() {
         var query = new URLSearchParams({ dataset_id: cnCapability.dataset_id, restart: String(restart) }); restart = false;
@@ -427,23 +441,40 @@
           cnCapability.update = body;
           scanned += body.scanned; processed += body.processed;
           cnStatus.textContent = "本次已查看 " + scanned + " 张有效GPS照片，新解析 " + processed + " 张" + (body.complete ? "；更新完成。" : cnStop ? "；已暂停，可继续。" : "；更新中…");
+          cnDirectNeedsResume = !body.complete && cnStop;
+          if (body.complete && cnDirect) cnDirect.hidden = true;
+          else showCnDirect(cnStatus.textContent, !cnStop, cnStop);
           if (!body.complete && !cnStop) return new Promise(function (resolve) { window.setTimeout(resolve, 25); }).then(batch);
         });
       }
-      batch().catch(function (error) { cnStatus.textContent = error.message + "；进度已保存，可继续。"; }).finally(function () {
-        cnUpdate.disabled = false; cnPause.hidden = true; loadAlbums();
+      batch().catch(function (error) { cnStatus.textContent = error.message + "；进度已保存，可继续。"; cnDirectNeedsResume = true; showCnDirect(cnStatus.textContent, false, true); }).finally(function () {
+        cnUpdate.disabled = false; cnPause.hidden = true;
+        if (cnDirectNeedsResume) showCnDirect(cnStatus.textContent, false, true);
+        loadAlbums();
       });
     });
   }
+  var backfillDirect = document.getElementById("place-backfill-active");
+  var backfillDirectStatus = document.getElementById("place-backfill-direct-status");
+  var backfillRetry = document.getElementById("place-backfill-retry");
+  if (backfillRetry) backfillRetry.addEventListener("click", function () { backfill.click(); });
   backfill.addEventListener("click", function () {
     backfill.disabled = true; backfillStatus.textContent = "正在处理本批缺失的 GPS 与附近地点…";
+    if (backfillDirect) { backfillDirect.hidden = false; backfillDirectStatus.textContent = backfillStatus.textContent; backfillRetry.hidden = true; }
     fetch(api + "/places/albums/backfill", { method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrf(), Accept: "application/json" } }).then(function (response) {
       return response.json().then(function (body) { if (!response.ok) throw new Error(body.message || body.code || "处理失败"); return body; });
     }).then(function (body) {
       var resolverText = body.resolver_available ? "附近地点解析完成 " + (body.place_resolution.steps || 0) + " 步" : "未安装可用地名包（" + (body.resolver_reason || "不可用") + "），仍可使用人工地点";
       backfillStatus.textContent = "GPS处理 " + (body.gps.steps || 0) + " 步；" + resolverText + "。剩余 GPS " + body.remaining_gps + "，剩余解析 " + body.remaining_place_resolution + (body.complete ? "；已补齐。" : "；可再次点击继续。");
+      if (backfillDirect) {
+        backfillDirect.hidden = Boolean(body.complete && body.resolver_available);
+        backfillDirectStatus.textContent = backfillStatus.textContent; backfillRetry.hidden = Boolean(body.complete);
+      }
       loadAlbums();
-    }).catch(function (error) { backfillStatus.textContent = error.message; }).finally(function () { backfill.disabled = false; });
+    }).catch(function (error) {
+      backfillStatus.textContent = error.message;
+      if (backfillDirect) { backfillDirectStatus.textContent = "地点补齐未完成：" + error.message; backfillRetry.hidden = false; }
+    }).finally(function () { backfill.disabled = false; });
   });
   var timer = null;
   var composingName = false, originalNames = null, lastFilterHistory = null;

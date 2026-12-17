@@ -22,6 +22,9 @@ def test_search_layout_keeps_one_search_form_and_groups_common_filters() -> None
     advanced = html.index('class="advanced-search-filter wide"')
     results = html.index('id="panel-results"')
     assert common < advanced < results
+    for removed_id in ("query-place-name", "query-place-find", "query-place-state", "query-place-ids", "query-descendants"):
+        assert f'id="{removed_id}"' not in html
+    assert 'id="query-text"' in html and 'id="result-place-scope"' in html
     for control_id in ("query-retrieval-mode", "query-favorites-only", "query-availability"):
         assert html.index(f'id="{control_id}"') < advanced
     assert '<option value="present" selected>在库</option>' in html
@@ -40,7 +43,8 @@ def test_upload_from_legacy_similar_search_uses_present_and_restores_on_failure(
     start = source.index("  function submitUpload(event)")
     end = source.index("\n  function resetFilters()", start)
     script = r'''
-const assert=require("assert/strict");let sent=null;
+const assert=require("assert/strict");let sent=null,committedQuery="",filterFingerprint=null;
+function updateFilterDisplay(){}
 const state={search:{mode:"asset_image",selectedScope:null,favoritesOnly:false,intentPlan:null,placeAware:null,
 loading:false,requestGeneration:1,timeBrowse:{},hits:[],assetQueryId:1}};
 const els={queryAvailability:{value:"any"},queryText:{value:""},uploadFile:{files:[{}]},uploadStatus:{},
@@ -83,7 +87,8 @@ class Element {
   }
   querySelectorAll(){return [];}
   focus(){}
-  fire(name){for(const listener of this.events[name]||[])listener({preventDefault(){},target:this});}
+  fire(name){for(const listener of this.events[name]||[])listener.call(this,{preventDefault(){},target:this});}
+  click(){this.checked=!this.checked;this.fire("change");}
 }
 const flush=async()=>{for(let i=0;i<3;i++)await new Promise(setImmediate);};
 const ok=body=>({ok:true,status:200,headers:{get:()=>"application/json"},json:async()=>body});
@@ -102,14 +107,16 @@ function page(body,assetId,cursor="text-next"){
 }
 function harness(storage=new Map(),harnessOptions={}){
   const elements=new Map(),get=id=>{if(!elements.has(id))elements.set(id,new Element("div"));return elements.get(id);};
-  const calls=[],viewers=[],scrolls=[],historyWrites=[],dialogs=[];let answer=harnessOptions.answer||(body=>ok(page(body,body.cursor?202:201)));
+  const calls=[],viewers=[],scrolls=[],historyWrites=[],dialogs=[],timers=new Map();let nextTimer=0;
+  let answer=harnessOptions.answer||(body=>ok(page(body,body.cursor?202:201)));
   let collectionSaveAnswer=()=>ok({collection:{smart_id:1}});
   let dialogAnswer=()=>Promise.resolve("合成智能合集");
   let timeAnswer=()=>ok({assets:[{asset_id:404,semantic_rank:1}],next_cursor:"time-next",
     total_candidates:2,candidates_truncated:false,taken_time_rules_version:1});
   for(const [id,value] of Object.entries({"query-retrieval-mode":"combined","query-availability":"any",
     "query-place-state":"any","query-descendants":"true","query-page-size":"1","query-person-match":"any"}))get(id).value=value;
-  const context={URLSearchParams,URL,console,encodeURIComponent,isFinite,setTimeout:()=>0,clearTimeout(){},
+  const context={URLSearchParams,URL,console,encodeURIComponent,isFinite,
+    setTimeout:(fn,delay)=>{const id=++nextTimer;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id),
     IntersectionObserver:class{observe(){}unobserve(){}disconnect(){}},
     document:{readyState:"loading",cookie:"ps_csrf=fixture-csrf",addEventListener(){},getElementById:get,createElement:tag=>new Element(tag)},
     window:{AIPhotoTime:{versionLabel(){return "";},showCachedVersion(){return false;},format(value){return String(value||"");}},location:{href:"http://127.0.0.1/search"+(harnessOptions.search||""),origin:"http://127.0.0.1",pathname:"/search",search:harnessOptions.search||"",hash:"",
@@ -124,6 +131,7 @@ function harness(storage=new Map(),harnessOptions={}){
       if(url.endsWith("/capabilities/page"))return ok({schema_version:27,schema_status:"ok",search:{query_encoder_available:false}});
       if(url.endsWith("/sources/summary"))return ok({sources:[{source_id:3,display_name:"合成票据"}]});
       if(url.includes("/persons?"))return ok({persons:[],has_more:false});
+      if(url.includes("/places?name="))return ok({places:[{place_id:8,canonical_name:"同名",kind:"city",parent_place_id:null},{place_id:9,canonical_name:"同名",kind:"city",parent_place_id:null}],has_more:false});
       if(url.split("?")[0].endsWith("/search/place-aware"))return answer(JSON.parse(options.body));
       if(url.split("?")[0].endsWith("/search/by-asset"))return ok({search_session_id:"fresh-asset-session",next_cursor:null,
         has_more:false,total_candidates:1,hits:[{asset_id:202,rank:1,hit_reason:"SEMANTIC",matched_by:{vector:1},matched_text:[]}],
@@ -140,7 +148,7 @@ function harness(storage=new Map(),harnessOptions={}){
     }};
   let code=fs.readFileSync("src/photo_search/web/search.js","utf8");
   code=code.replace('  if (document.readyState === "loading")',
-    '  globalThis.ui={state,boot,sendSearch,continueSearch,toggleCandidateTimeBrowse,saveSearchSnapshot,historyState:()=>window.history.state,get photoSelection(){return photoSelection;}};\n  if (document.readyState === "loading")');
+    '  globalThis.ui={state,boot,sendSearch,continueSearch,scheduleAutomaticFilters,handleSearchHistoryPopState,toggleCandidateTimeBrowse,saveSearchSnapshot,historyState:()=>window.history.state,get photoSelection(){return photoSelection;}};\n  if (document.readyState === "loading")');
   vm.createContext(context);vm.runInContext(fs.readFileSync("src/photo_search/web/photo-info.js","utf8"),context);
   // The shared viewer owns its DOM; this test exercises the real search-page
   // callbacks and the shared full-detail navigation/storage helper.
@@ -159,6 +167,7 @@ function harness(storage=new Map(),harnessOptions={}){
   return {get,calls,storage,viewers,scrolls,historyWrites,dialogs,ui:context.ui,setAnswer:fn=>{answer=fn;},
     setTimeAnswer:fn=>{timeAnswer=fn;},setCollectionSaveAnswer:fn=>{collectionSaveAnswer=fn;},
     setDialogAnswer:fn=>{dialogAnswer=fn;},
+    runFilterTimer:()=>{for(const [id,t] of [...timers])if(t.delay===400){timers.delete(id);t.fn();}},
     searchCalls:()=>calls.filter(call=>call.url.split("?")[0].endsWith("/search/place-aware"))};
 }
 function assertLiteral(request){
@@ -167,11 +176,16 @@ function assertLiteral(request){
   for(const key of ["intent_plan","content_query","place_kind","place_key","place_cancelled"])
     assert.equal(Object.hasOwn(request,key),false,"literal text must not resend inferred condition "+key);
   assert.deepEqual(request.search_scope,scope,"explicit album scope is retained");
-  assert.equal(request.source_id,3);assert.deepEqual(request.place_ids,[5]);
+  assert.equal(request.source_id,3);assert.equal(Object.hasOwn(request,"place_ids"),false);
   assert.deepEqual(request.person_ids,[7]);assert.equal(request.person_match,"all");
   assert.equal(request.capture_from,"2026-01-01");assert.equal(request.capture_to_exclusive,"2026-02-01");
 }
 (async()=>{
+  const perf=harness(new Map([["aisearch.search-return.v1",JSON.stringify({form:{queryText:"先前查询"}})]]),{search:"?performance_test=1"});
+  await flush();
+  assert.equal(perf.get("search-perf-panel").hidden,false,"maintenance mode enables the original performance panel");
+  assert.equal(perf.searchCalls().length,0,"opening performance test does not restore or re-run another search");
+  assert.equal(perf.storage.has("aisearch.search-return.v1"),true,"performance mode keeps the main search snapshot intact");
   const resetAvailability=harness();await flush();
   resetAvailability.get("query-availability").value="missing";
   resetAvailability.get("query-reset").fire("click");await flush();
@@ -270,20 +284,47 @@ function assertLiteral(request){
 
   confirmed.get("query-text").value="新查询";
   confirmed.get("search-form").fire("input");
-  assert.equal(confirmed.get("search-save-smart-collection").disabled,true,
-    "edited but unsubmitted conditions cannot use the old source token");
+  assert.equal(confirmed.get("search-save-smart-collection").disabled,false,
+    "an unsubmitted keyword does not change the confirmed search or its save token");
+  confirmed.get("search-save-smart-collection").fire("click");await flush();
+  assert.equal(confirmed.calls.filter(call=>call.url.endsWith("/photo-smart-collections/from-search")).at(-1).body.source_token,
+    "first-search-token", "save uses the committed search rather than the draft keyword");
 
   confirmed.get("query-text").value="海边";
   const snapshotSaved=confirmed.ui.saveSearchSnapshot();
   assert.equal(snapshotSaved,true);
   const confirmedSnapshot=JSON.parse(confirmed.storage.get("aisearch.search-return.v1"));
   assert.equal(confirmedSnapshot.confirmedSearch.sourceToken,"first-search-token");
+  const oldPlaceSnapshot=JSON.parse(JSON.stringify(confirmedSnapshot));oldPlaceSnapshot.form.placeIds="9";
+  const oldPlaceReturn=harness(new Map([["aisearch.search-return.v1",JSON.stringify(oldPlaceSnapshot)]]));await flush();
+  assert.equal(oldPlaceReturn.ui.state.search.sessionId,null);
+  assert.equal(oldPlaceReturn.ui.state.search.confirmedSearch,null);
+  assert.match(oldPlaceReturn.get("query-status").textContent,/地点筛选.*重新搜索/);
+  assert.equal(oldPlaceReturn.searchCalls().length,0,"old place snapshots are not restored or silently rerun");
+  const oldRequestSnapshot=JSON.parse(JSON.stringify(confirmedSnapshot));
+  oldRequestSnapshot.form.placeIds="";oldRequestSnapshot.lastRequestBody.place_ids=[9];
+  const oldRequestReturn=harness(new Map([["aisearch.search-return.v1",JSON.stringify(oldRequestSnapshot)]]));await flush();
+  assert.equal(oldRequestReturn.ui.state.search.sessionId,null);
+  assert.equal(oldRequestReturn.ui.state.search.confirmedSearch,null);
+  assert.match(oldRequestReturn.get("query-status").textContent,/地点筛选.*重新搜索/);
+  assert.equal(oldRequestReturn.searchCalls().length,0,"the executed request also gates snapshot restore");
+  const oldEchoSnapshot=JSON.parse(JSON.stringify(confirmedSnapshot));
+  oldEchoSnapshot.lastBody.filters={place_ids:[9],place_state:"any",include_descendants:true};
+  const oldEchoReturn=harness(new Map([["aisearch.search-return.v1",JSON.stringify(oldEchoSnapshot)]]));await flush();
+  assert.equal(oldEchoReturn.ui.state.search.sessionId,null);
+  assert.equal(oldEchoReturn.ui.state.search.confirmedSearch,null);
+  assert.match(oldEchoReturn.get("query-status").textContent,/地点筛选.*重新搜索/);
   const confirmedReturn=harness(new Map([["aisearch.search-return.v1",JSON.stringify(confirmedSnapshot)]]));await flush();
   assert.equal(confirmedReturn.get("search-save-smart-collection").hidden,false,
     "validated return preserves the result operation area");
   assert.equal(confirmedReturn.get("search-save-smart-collection").disabled,true,
     "snapshot return does not treat a cached token as server-validated");
   assert.match(confirmedReturn.get("search-result-operation-hint").textContent,/请重新搜索确认后保存/);
+  const oldStats=JSON.parse(JSON.stringify(confirmedSnapshot));oldStats.confirmedSearch.strongMatch={available:true};
+  const oldStatsReturn=harness(new Map([["aisearch.search-return.v1",JSON.stringify(oldStats)]]));await flush();
+  assert.doesNotMatch(oldStatsReturn.get("query-status").textContent,/NaN|高度匹配/,
+    "legacy snapshots with a missing count do not fabricate a high-match statistic");
+
 
   const filterSnapshotSource=harness();await flush();
   filterSnapshotSource.setAnswer(body=>ok({...page(body,412,null),search_session_id:"filter-only",
@@ -434,25 +475,31 @@ function assertLiteral(request){
   assert.match(truncated.get("query-status").textContent,/5000\+ 张高度匹配/);
   assert.match(truncated.get("query-status").textContent,/候选可能已截断/);
 
+  const unknownStats=harness();await flush();
+  unknownStats.get("query-text").value="树";
+  unknownStats.setAnswer(body=>ok({...page(body,410,null),channels:{vector:{engaged:true}}}));
+  unknownStats.get("search-form").fire("submit");await flush();
+  assert.doesNotMatch(unknownStats.get("query-status").textContent,/高度匹配/,"missing statistics are never fabricated as zero");
+
   const unavailableStats=harness();await flush();
   unavailableStats.get("query-text").value="树";
   unavailableStats.setAnswer(body=>ok({...page(body,411,null),
     channels:{vector:{engaged:true,strong_match_available:false}}}));
   unavailableStats.get("search-form").fire("submit");await flush();
-  assert.match(unavailableStats.get("query-status").textContent,/高度匹配：未标定/,
-    "spaces without a calibrated threshold retain a visible high-match label");
+  assert.doesNotMatch(unavailableStats.get("query-status").textContent,/高度匹配/,
+    "uncalibrated spaces do not show a fabricated or unavailable count");
   assert.doesNotMatch(unavailableStats.get("query-status").textContent,/统计不可用|0 张高度匹配/,
     "an uncalibrated space does not show an error or fabricate a count");
   unavailableStats.ui.toggleCandidateTimeBrowse();await flush();
   assert.match(unavailableStats.get("query-status").textContent,/按拍摄时间查看当前候选/);
-  assert.match(unavailableStats.get("query-status").textContent,/高度匹配：未标定/,
-    "time-browse status retains the same visible high-match label");
+  assert.doesNotMatch(unavailableStats.get("query-status").textContent,/高度匹配/,
+    "time-browse also omits unavailable high-match statistics");
   assert.doesNotMatch(unavailableStats.get("query-status").textContent,/统计不可用|0 张高度匹配/);
 
   const h=harness();await flush();
   assert.equal(h.ui.state.capabilities.search.query_encoder_available,false);
   h.get("query-text").value="  深圳 票据 001  ";h.get("query-source").value="3";
-  h.get("query-place-ids").value="5";h.get("query-person-match").value="all";
+  h.get("query-person-match").value="all";
   h.get("query-capture-from").value="2026-01-01";h.get("query-capture-to").value="2026-02-01";
   h.ui.state.person.selected["7"]={person_id:7,name:"合成人物"};h.ui.state.search.selectedScope=scope;
   let releaseCombined;
@@ -474,7 +521,8 @@ function assertLiteral(request){
   assert.deepEqual(Array.from(h.ui.state.search.hits,hit=>hit.asset_id),[201],"late combined response cannot replace literal results");
   assert.equal(h.ui.state.search.intentPlan,null);assert.equal(h.ui.state.search.placeAware,null);
   assert.match(h.get("candidate-time-toggle").textContent,/文字结果/);
-  assert.match(h.get("result-notices").textContent,/本次按文字找/);
+  assert.doesNotMatch(h.get("result-notices").textContent,/本次按文字找/,
+    "ordinary search explanations live in help rather than every result");
   assert.doesNotMatch(h.get("result-grid").textContent,/语义就绪/,
     "literal-text results must not imply they need semantic vectors");
   assert.doesNotMatch(h.get("result-grid").textContent,/匹配位置/);
@@ -724,6 +772,115 @@ function assertLiteral(request){
   assert.match(viewerFavorites.get("query-status").textContent,/旧收藏结果和分页已失效/);
   assert.equal(viewerFavorites.get("query-actions").hidden,false,
     "the user can explicitly rerun after a server revision conflict");
+
+  const auto=harness();await flush();
+  auto.get("query-text").value="已提交";
+  auto.setAnswer(body=>ok({...page(body,701,null),photo_collection_source_token:"token-old",photo_collection_source_mode:"ranked_candidates"}));
+  auto.get("search-form").fire("submit");await flush();
+  auto.get("query-text").value="尚未提交";
+  auto.get("query-source").value="3";auto.ui.scheduleAutomaticFilters();
+  auto.get("query-availability").value="missing";auto.ui.scheduleAutomaticFilters();
+  assert.equal(auto.searchCalls().length,1,"successive edits are debounced");
+  assert.equal(auto.ui.state.search.confirmedSearch,null,"changed filters immediately revoke the old save credential");
+  assert.equal(auto.ui.state.search.cursor,null,"changed filters revoke the old cursor");
+  let releaseStale;
+  auto.setAnswer(body=>new Promise(resolve=>{releaseStale=()=>resolve(ok({...page(body,702,null),photo_collection_source_token:"token-stale",photo_collection_source_mode:"ranked_candidates"}));}));
+  auto.runFilterTimer();await flush();
+  assert.equal(auto.searchCalls().length,2);
+  assert.equal(auto.searchCalls().at(-1).body.text,"已提交","filter edits use the committed keyword");
+  assert.equal(auto.searchCalls().at(-1).body.source_id,3);
+  auto.get("query-source").value="4";auto.ui.scheduleAutomaticFilters();
+  auto.setAnswer(body=>ok({...page(body,703,null),photo_collection_source_token:"token-new",photo_collection_source_mode:"ranked_candidates"}));
+  auto.runFilterTimer();await flush();releaseStale();await flush();
+  assert.deepEqual(Array.from(auto.ui.state.search.hits,hit=>hit.asset_id),[703],"late results cannot replace the current filter");
+  assert.equal(auto.ui.state.search.confirmedSearch.sourceToken,"token-new");
+  assert.equal(auto.searchCalls().at(-1).body.text,"已提交");
+  const priorCount=auto.searchCalls().length;
+  auto.ui.scheduleAutomaticFilters();auto.runFilterTimer();await flush();
+  assert.equal(auto.searchCalls().length,priorCount,"unchanged conditions do not requery");
+  auto.get("query-capture-from").value="2026-0";auto.ui.scheduleAutomaticFilters();auto.runFilterTimer();await flush();
+  assert.equal(auto.searchCalls().length,priorCount,"incomplete dates are not submitted");
+  assert.match(auto.get("query-status").textContent,/有效的拍摄时间/);
+  auto.get("query-capture-from").value="";auto.get("query-reset").fire("click");auto.runFilterTimer();await flush();
+  assert.equal(auto.searchCalls().length,priorCount+1,"clear all issues one query");
+  assert.equal(auto.searchCalls().at(-1).body.text,"已提交");
+  auto.get("search-form").fire("submit");await flush();
+  assert.equal(auto.searchCalls().at(-1).body.text,"尚未提交","explicit search commits the draft");
+  const historyRace=harness();await flush();historyRace.get("query-text").value="旧词";
+  historyRace.get("search-form").fire("submit");await flush();
+  historyRace.get("query-source").value="3";historyRace.ui.scheduleAutomaticFilters();
+  const pendingHistoryCount=historyRace.searchCalls().length;
+  historyRace.ui.handleSearchHistoryPopState({state:{searchHistoryEntry:true,searchHistoryEntryId:"other-entry",searchForm:{queryText:"已返回",retrievalMode:"combined",availability:"present",placeState:"any",descendants:"true",pageSize:"1",personIds:[],personMatch:"any"}}});
+  historyRace.runFilterTimer();await flush();
+  assert.equal(historyRace.searchCalls().length,pendingHistoryCount,"pending filters cannot overwrite a different history entry");
+  assert.equal(historyRace.get("query-text").value,"已返回");
+
+  const inferred=harness();await flush();inferred.get("query-text").value="2024年爸爸在济南拍的日落";
+  inferred.get("search-form").fire("submit");await flush();
+  inferred.ui.state.search.intentPlan={original_query:"2024年爸爸在济南拍的日落",content_query:"日落",capture_from:"2024-01-01",capture_to_exclusive:"2025-01-01",person_ids:[7],person_names:["爸爸"],person_match:"any",place_kind:"city",place_key:"jn",place_selection:{kind:"city"},source_id:3};
+  inferred.ui.state.search.placeAware={original_query:"2024年爸爸在济南拍的日落",content_query:"日落",place_kind:"city",place_key:"jn"};
+  inferred.get("query-text").value="尚未提交";inferred.get("query-reset").fire("click");inferred.runFilterTimer();await flush();
+  const cleaned=inferred.searchCalls().at(-1).body;
+  assert.equal(cleaned.text,"2024年爸爸在济南拍的日落");assert.equal(cleaned.intent_plan.content_query,"日落");
+  assert.deepEqual(cleaned.intent_plan.person_ids,[]);assert.equal(cleaned.intent_plan.capture_from,null);
+  assert.equal(cleaned.intent_plan.source_id,null);assert.equal(cleaned.intent_plan.place_kind,null);assert.equal(cleaned.place_cancelled,true);
+  assert.equal(inferred.get("query-text").value,"尚未提交","clearing conditions does not submit or erase the draft");
+
+  const legacy=harness();await flush();
+  legacy.ui.photoSelection.selected.add(201);
+  legacy.get("search-sort-wrap").hidden=false;
+  legacy.get("candidate-time-toggle").hidden=false;
+  legacy.ui.handleSearchHistoryPopState({state:{searchHistoryEntry:true,searchHistoryEntryId:"legacy-place",searchForm:{queryText:"日落",placeIds:"9",placeState:"any",descendants:"true",pageSize:"1",personIds:[]}}});
+  assert.equal(legacy.ui.photoSelection.selected.size,0,"history navigation revokes previous photo selection");
+  assert.equal(legacy.get("search-sort-wrap").hidden,true);
+  assert.equal(legacy.get("candidate-time-toggle").hidden,true);
+  assert.match(legacy.get("query-status").textContent,/地点筛选.*重新搜索/);
+  assert.equal(legacy.searchCalls().length,0,"legacy place filters do not silently run or restore old results");
+  legacy.get("search-form").fire("submit");await flush();
+  assert.equal(Object.hasOwn(legacy.searchCalls().at(-1).body,"place_ids"),false);
+  auto.get("query-capture-from").value="0001-01-01";auto.get("query-capture-to").value="0001-01-02";
+  auto.ui.scheduleAutomaticFilters();auto.runFilterTimer();await flush();
+  assert.equal(auto.searchCalls().at(-1).body.capture_from,"0001-01-01","supported early calendar years remain valid");
+  const dateCount=auto.searchCalls().length;
+  auto.get("query-capture-from").value="2026-01-01T00:00:00.0001";auto.get("query-capture-to").value="";
+  auto.ui.scheduleAutomaticFilters();auto.runFilterTimer();await flush();
+  assert.equal(auto.searchCalls().length,dateCount,"unsupported precision is not submitted");
+  auto.get("query-capture-from").value="2026-01-01";auto.get("query-capture-to").value="2026-01-01T00:00:00";
+  auto.ui.scheduleAutomaticFilters();auto.runFilterTimer();await flush();
+  assert.equal(auto.searchCalls().length,dateCount,"equal date and midnight are an empty interval");
+  auto.get("query-capture-from").value="";auto.get("query-capture-to").value="";
+  auto.ui.scheduleAutomaticFilters();auto.runFilterTimer();await flush();
+
+
+  const sortCount=auto.searchCalls().length;
+  auto.ui.photoSelection.selected.add(703);
+  auto.get("search-sort").value="time";auto.get("search-sort").fire("change");await flush();
+  assert.equal(auto.searchCalls().length,sortCount,"sorting reuses the candidate session without a new search");
+  assert.equal(auto.ui.photoSelection.selected.size,0,"sorting clears the previous selection");
+  const selectedSave=harness();await flush();selectedSave.get("query-text").value="原查询";
+  selectedSave.get("search-form").fire("submit");await flush();
+  selectedSave.ui.photoSelection.selected.add(201);
+  let acceptName;selectedSave.setDialogAnswer(()=>new Promise(resolve=>{acceptName=resolve;}));
+  selectedSave.get("search-photo-save-collection").fire("click");await flush();
+  selectedSave.get("query-source").value="3";selectedSave.ui.scheduleAutomaticFilters();
+  acceptName("旧选择");await flush();
+  assert.equal(selectedSave.calls.filter(call=>call.url.endsWith("/photo-collections") && call.options.method==="POST").length,0,
+    "a selection captured before filter changes cannot be saved after the dialog resolves");
+  assert.match(selectedSave.get("query-status").textContent,/结果或选择已变化/);
+  const staleSave=harness();await flush();staleSave.get("query-text").value="旧搜索";
+  staleSave.setAnswer(body=>ok({...page(body,711,null),photo_collection_source_token:"old-save",photo_collection_source_mode:"ranked_candidates"}));
+  staleSave.get("search-form").fire("submit");await flush();
+  let rejectOldSave;staleSave.setCollectionSaveAnswer(()=>new Promise(resolve=>{rejectOldSave=resolve;}));
+  staleSave.get("search-save-smart-collection").fire("click");await flush();
+  staleSave.get("query-source").value="3";staleSave.ui.scheduleAutomaticFilters();
+  staleSave.setAnswer(body=>ok({...page(body,712,null),photo_collection_source_token:"new-save",photo_collection_source_mode:"ranked_candidates"}));
+  staleSave.runFilterTimer();await flush();
+  rejectOldSave({ok:false,status:409,headers:{get:()=>"application/json"},json:async()=>({code:"SEARCH_SESSION_EXPIRED",message:"old"})});await flush();
+  assert.equal(staleSave.ui.state.search.confirmedSearch.sourceToken,"new-save","old save errors cannot revoke a newer search credential");
+  assert.equal(staleSave.get("search-save-smart-collection").disabled,false);
+
+
+
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
     root = Path(__file__).resolve().parents[2]
@@ -733,4 +890,33 @@ function assertLiteral(request){
         [node, str(script_path)], cwd=root, capture_output=True, text=True,
         encoding="utf-8", timeout=10,
     )
+    assert result.returncode == 0, result.stderr
+
+
+def test_uploaded_image_filter_requests_reuse_committed_image_and_new_scope() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    source = (Path(__file__).resolve().parents[2] / "src/photo_search/web/search.js").read_text(encoding="utf-8")
+    start = source.index("  function sendImageSearch(")
+    end = source.index("\n  function onSearchFailure(", start)
+    script = r"""
+const assert=require('assert/strict');
+const oldFile={name:'committed.jpg'},pendingFile={name:'pending.jpg'},draftFile={name:'unsubmitted.jpg'};
+const state={search:{selectedScope:null,favoritesOnly:false,imageFile:oldFile,pendingImageFile:null,sessionId:'old',cursor:'cursor'}};
+const els={uploadFile:{files:[draftFile]}};let calls=[];let searchAbortController=null;
+class FormData{constructor(){this.fields={}} append(k,v){this.fields[k]=v}}
+function newRequestId(){return 'id'}
+function request(path,options){calls.push({path,form:options.form.fields});return Promise.resolve({body:{}})}
+""" + source[start:end] + r"""
+(async()=>{
+ const filters={availability:'present',placeState:'any',includeDescendants:true,pageSize:20,mediaType:'video',videoCodec:'hevc',resolution:'4k',durationMin:'',durationMax:'',sourceId:3,placeIds:[9]};
+ await sendImageSearch(false,filters);assert.equal(calls[0].form.image,oldFile);assert.equal(calls[0].form.place_ids,'9');assert.equal(calls[0].form.media_type,'video');
+ state.search.pendingImageFile=pendingFile;await sendImageSearch(false,filters);assert.equal(calls[1].form.image,pendingFile);
+ await sendImageSearch(true,filters);assert.equal(calls[2].form.image,oldFile);assert.equal(calls[2].form.cursor,'cursor');
+ await assert.rejects(sendImageSearch(false,{...filters,personIds:[5]}),error=>error.code==='VALIDATION_ERROR' && /人物或拍摄时间/.test(error.message));
+ await assert.rejects(sendImageSearch(false,{...filters,captureFrom:'2026-01-01'}),error=>error.code==='VALIDATION_ERROR' && /人物或拍摄时间/.test(error.message));
+ assert.equal(calls.length,3,'unsupported image filters cannot be dropped by a retry');
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr

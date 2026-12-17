@@ -265,6 +265,7 @@ from photo_search.scheduler.projection import (
 from photo_search.search import perf_diagnostics
 from photo_search.search.contracts import FeedbackRequest, SearchRequest
 from photo_search.search.contracts import fail as search_fail
+from photo_search.search.embedding import check_encoder_binding
 from photo_search.search.profile import activate_profile, profile_projection
 from photo_search.search.retrieval import SearchScope, person_condition, scope_condition
 from photo_search.search.service import (
@@ -2830,7 +2831,7 @@ def _not_modified(request: Request, etag: str) -> bool:
 # ------------------------------------------------------------------------------ places
 _ACTION_BY_REQUEST = {"assign": "ASSIGN", "unassign": "UNASSIGN", "restore_auto": "RESTORE_AUTO"}
 
-@router.get("/places", response_model=PlaceListResponse, summary="Paged place directory")
+@router.get("/places", response_model=PlaceListResponse, response_model_exclude_unset=True, summary="Paged place directory")
 async def list_places(
     request: Request,
     name: str | None = None,
@@ -2840,9 +2841,11 @@ async def list_places(
     lifecycle: str | None = None,
     limit: int | None = None,
     cursor: str | None = None,
+    include_parent_names: bool = False,
 ) -> dict[str, Any]:
     """Keyset paging bound to the place-directory revision (ADR-0005 §9)."""
-    return places_of(request).list_places(
+    service = places_of(request)
+    result = service.list_places(
         limit=clamp_place_limit(limit),
         cursor=cursor,
         name=name,
@@ -2851,6 +2854,17 @@ async def list_places(
         ancestor_place_id=None if ancestor is None else int(ancestor),
         lifecycle=lifecycle,
     )
+    if include_parent_names:
+        ids = sorted({int(item["parent_place_id"]) for item in result["places"] if item.get("parent_place_id") is not None})
+        if ids:
+            placeholders = ",".join("?" for _ in ids)
+            rows = service.catalog.read_all(
+                f"SELECT place_id, canonical_name FROM places WHERE place_id IN ({placeholders})", tuple(ids)
+            )
+            result["parent_names"] = {str(row["place_id"]): str(row["canonical_name"]) for row in rows}
+        else:
+            result["parent_names"] = {}
+    return result
 
 
 @router.get("/places/choices", summary="Source-backed choices for manual place selection")
@@ -2966,6 +2980,11 @@ async def create_place(request: Request, payload: PlaceCreateRequest) -> dict[st
         parent_place_id=payload.parent_place_id,
         aliases=[alias.model_dump() for alias in payload.aliases],
     )
+
+
+@router.get("/places/{place_id}", response_model=PlaceRecord, summary="Read one exact place")
+async def get_exact_place(request: Request, place_id: int) -> dict[str, Any]:
+    return places_of(request).get_place(place_id)
 
 
 @router.patch(
@@ -6086,6 +6105,7 @@ def _search_image_worker(
             str(binding.space_id),
             int(binding.dimension),
             envelope.cursor is not None,
+            cache_identity=(str(binding.processor_id), str(binding.generation_id)),
         )
     if vector is None and envelope.cursor is None:
         # No image tower in this process (ADR-0003 §7). The text channel is *not* used as a
@@ -6174,6 +6194,7 @@ def _prepare_upload(
     space_id: str,
     dimension: int,
     continuation: bool,
+    cache_identity: tuple[str, ...] = (),
 ) -> tuple[UploadedImage, list[float] | None]:
     """Validate one upload in its temporary directory and encode it when needed.
 
@@ -6183,9 +6204,21 @@ def _prepare_upload(
     with stage_upload(payload, limits=DEFAULT_LIMITS) as staged:
         vector: list[float] | None = None
         if encoder is not None and not continuation:
-            vector = encode_image_query(
-                encoder, staged.path, space_id=str(space_id), dimension=int(dimension)
-            )
+            spec = encoder.spec()
+            key = ("image", image_query_identity(staged.facts), str(space_id), int(dimension), *cache_identity,
+                   getattr(spec, "config_hash", None), getattr(spec, "spec_revision", None),
+                   getattr(spec, "runtime_package_id", None))
+            cache_read = getattr(encoder, "cached_query_vector", None)
+            cache_write = getattr(encoder, "remember_query_vector", None)
+            if callable(cache_read) and callable(cache_write):
+                check_encoder_binding(spec, space_id=str(space_id), dimension=int(dimension))
+                vector = cache_read(key)
+            if vector is None:
+                vector = encode_image_query(
+                    encoder, staged.path, space_id=str(space_id), dimension=int(dimension)
+                )
+                if callable(cache_write):
+                    cache_write(key, vector)
         return staged.facts, vector
 
 

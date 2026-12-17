@@ -24,10 +24,15 @@
   // Keep aligned with search.retrieval.DEFAULT_TOP_K; legacy similar-search
   // requests omitted this field and rely on the API's same default.
   var DEFAULT_SIMILAR_TOP_K = 5000;
-  var SEARCH_SNAPSHOT_KEY = "aisearch.search-return.v1";
-  var SEARCH_RETURN_SOURCE_KEY = "aisearch.search-return-source.v1";
+  var performanceMode = new URLSearchParams((window.location && window.location.search) || "").get("performance_test") === "1";
+  var SEARCH_SNAPSHOT_KEY = performanceMode ? "aisearch.search-perf-return.v1" : "aisearch.search-return.v1";
+  var SEARCH_RETURN_SOURCE_KEY = performanceMode ? "aisearch.search-perf-return-source.v1" : "aisearch.search-return-source.v1";
   var activeSearchHistoryEntryId = null;
   var activeSearchHistoryForm = null;
+  var committedQuery = "";
+  var filterTimer = null;
+  var filterFingerprint = null;
+  var searchAbortController = null;
   var backdropBoundDialogs = new WeakSet();
   //: One page of the person picker. The page never materialises the whole person list: the
   //: server's own keyset cursor drives "加载更多人物", so a large catalog stays a paged read.
@@ -871,9 +876,6 @@
 
   function successNotices(body) {
     var lines = [];
-    if (body.retrieval_mode === "text") {
-      lines.push({ kind: "informational", text: "本次按文字找：匹配文件名、已归属地点名称及已识别的图片文字。引号可限定完整短语；尚未识别的图片文字暂时无法命中。" });
-    }
     if (body.candidates_truncated) {
       lines.push({ kind: "informational", text: "本次候选达到检索上限，可能还有更多匹配。可增加文字或筛选条件缩小范围。" });
     }
@@ -1074,32 +1076,6 @@
   }
 
   // --------------------------------------------------------------------- filters
-  function parsePlaceIds(raw) {
-    var source = String(raw || "").trim();
-    if (!source) {
-      return { values: [] };
-    }
-    var parts = source.split(/[,，\s]+/);
-    var values = [];
-    for (var index = 0; index < parts.length; index += 1) {
-      var piece = parts[index].trim();
-      if (!piece) {
-        continue;
-      }
-      if (!/^[0-9]+$/.test(piece)) {
-        return { values: [], problem: "地点 place_id 只能是正整数，多个用逗号分隔。" };
-      }
-      var value = Number(piece);
-      if (value < 1) {
-        return { values: [], problem: "地点 place_id 必须大于 0。" };
-      }
-      if (values.indexOf(value) < 0) {
-        values.push(value);
-      }
-    }
-    return { values: values };
-  }
-
   function collectFilters() {
     var pageSize = Number(els.queryPageSize.value || DEFAULT_PAGE_SIZE);
     if (!isFinite(pageSize) || Math.floor(pageSize) !== pageSize) {
@@ -1109,10 +1085,6 @@
       return {
         problem: "每页数量必须在 " + MIN_PAGE_SIZE + " 到 " + MAX_PAGE_SIZE + " 之间。",
       };
-    }
-    var places = parsePlaceIds(els.queryPlaceIds.value);
-    if (places.problem) {
-      return { problem: places.problem };
     }
     var personIds = selectedPersonIds();
     var personMatch = els.queryPersonMatch.value === "all" ? "all" : "any";
@@ -1124,9 +1096,9 @@
     return {
       sourceId: els.querySource.value ? Number(els.querySource.value) : null,
       availability: els.queryAvailability.value,
-      placeIds: places.values,
-      placeState: els.queryPlaceState.value,
-      includeDescendants: els.queryDescendants.value === "true",
+      placeIds: [],
+      placeState: "any",
+      includeDescendants: true,
       personIds: personIds,
       personMatch: personMatch,
       captureFrom: els.queryCaptureFrom.value.trim(),
@@ -1392,7 +1364,7 @@
   //: fresh search instead of sending the old cursor with new conditions.
   function conditionFingerprint(filters) {
     return JSON.stringify({
-      text: els.queryText.value.trim(),
+      text: committedQuery.trim(),
       retrievalMode: state.search.mode === "image" ? "image" : textRetrievalMode(),
       source: filters.sourceId,
       fixedScope: state.search.selectedScope ? JSON.stringify(state.search.selectedScope) : null,
@@ -1513,9 +1485,6 @@
     els.queryText.value = "";
     els.querySource.value = "";
     els.queryAvailability.value = "present";
-    els.queryPlaceState.value = "any";
-    els.queryPlaceIds.value = "";
-    els.queryDescendants.value = "true";
     els.queryCaptureFrom.value = "";
     els.queryCaptureTo.value = "";
     els.queryPageSize.value = String(DEFAULT_PAGE_SIZE);
@@ -1657,12 +1626,10 @@
   function applySearchHistoryForm(form, selectedScope) {
     if (!form) return;
     els.queryText.value = form.queryText || "";
+    committedQuery = els.queryText.value;
     if (els.queryRetrievalMode) els.queryRetrievalMode.value = form.retrievalMode === "text" ? "text" : "combined";
     if (els.querySource) els.querySource.value = form.source || "";
     if (els.queryAvailability) els.queryAvailability.value = form.availability || "any";
-    if (els.queryPlaceState) els.queryPlaceState.value = form.placeState || "any";
-    if (els.queryPlaceIds) els.queryPlaceIds.value = form.placeIds || "";
-    if (els.queryDescendants) els.queryDescendants.value = form.descendants || "true";
     if (els.queryCaptureFrom) els.queryCaptureFrom.value = form.captureFrom || "";
     if (els.queryCaptureTo) els.queryCaptureTo.value = form.captureTo || "";
     if (els.queryPageSize) els.queryPageSize.value = form.pageSize || String(DEFAULT_PAGE_SIZE);
@@ -1685,6 +1652,9 @@
     var target = event && event.state;
     if (!target || target.searchHistoryEntry !== true || !target.searchHistoryEntryId ||
         target.searchHistoryEntryId === activeSearchHistoryEntryId) return;
+    if (filterTimer !== null) clearTimeout(filterTimer);
+    filterTimer = null; filterFingerprint = null;
+    if (searchAbortController) searchAbortController.abort();
     setSearchHistoryEntryId(target.searchHistoryEntryId);
     activeSearchHistoryForm = target.searchForm || null;
     state.search.requestGeneration += 1;
@@ -1720,8 +1690,15 @@
     els.loadMore.hidden = true;
     if (els.gridSentinel) els.gridSentinel.hidden = true;
     if (state.search.pager) state.search.pager.reset();
+    if (photoSelection) photoSelection.reset();
+    if (els.candidateTimeToggle) els.candidateTimeToggle.hidden = true;
+    var historySortWrap = document.getElementById("search-sort-wrap");
+    if (historySortWrap) historySortWrap.hidden = true;
     applySearchHistoryForm(target.searchForm, target.selectedScope);
-    if (target.searchSnapshotToken || target.searchSnapshotSaveFailed) {
+    if (hasLegacyPlaceFilter(target.searchForm)) {
+      renderResultOperations();
+      setStatus(els.queryStatus, "旧搜索包含已移除的地点筛选，请重新搜索。", "error");
+    } else if (target.searchSnapshotToken || target.searchSnapshotSaveFailed) {
       restoreSearchSnapshot();
     } else {
       renderResultOperations();
@@ -1730,6 +1707,7 @@
   }
 
   function submitSearch() {
+    var keepCommittedQuery = Boolean(arguments[0]);
     if (state.search.mode === "asset_image") els.queryAvailability.value = "present";
     var filters = collectFilters();
     if (filters.problem) {
@@ -1767,7 +1745,7 @@
     if (els.gridSentinel) els.gridSentinel.hidden = true;
     if (state.search.pager) state.search.pager.reset();
     els.queryActions.hidden = true;
-    sendSearch(false);
+    sendSearch(false, Boolean(keepCommittedQuery));
   }
 
   function continueSearch() {
@@ -1804,6 +1782,8 @@
   }
 
   function toggleCandidateTimeBrowse() {
+    if (photoSelection) photoSelection.reset();
+    renderResultOperations();
     var browse = state.search.timeBrowse;
     if (browse.active) {
       if (browse.window) { invalidateSearchPreview(); disposeCandidateTimeWindow(); }
@@ -2118,7 +2098,13 @@
     });
   }
 
-  function sendSearch(continuation) {
+  function sendSearch(continuation, automaticFilter) {
+    if (!continuation && !automaticFilter) {
+      if (filterTimer !== null) clearTimeout(filterTimer);
+      filterTimer = null;
+      committedQuery = state.search.mode === "text" ? els.queryText.value : "";
+      updateFilterDisplay();
+    }
     var requestSearchForm = continuation ? null : searchFormSnapshot();
     var requestSearchScope = continuation ? undefined : (state.search.selectedScope || null);
     if (state.search.mode !== "asset_image") {
@@ -2134,6 +2120,8 @@
       state.search.requestGeneration += 1;
       state.search.confirmedSearch = null;
       state.search.saveReconfirmRequired = false;
+      var sortWrap = document.getElementById("search-sort-wrap");
+      if (sortWrap) sortWrap.hidden = true;
       renderResultOperations();
       state.search.loading = false;
       els.loadMore.disabled = false;
@@ -2147,6 +2135,10 @@
         els.candidateTimeToggle.disabled = true;
       }
     }
+    if (!continuation) {
+      if (searchAbortController) searchAbortController.abort();
+      searchAbortController = typeof AbortController === "function" ? new AbortController() : null;
+    }
     var requestGeneration = state.search.requestGeneration;
     var filters = collectFilters();
     if (filters.problem) {
@@ -2156,6 +2148,7 @@
     if (continuation && (!state.search.sessionId || !state.search.cursor)) {
       return;
     }
+    if (!continuation) filterFingerprint = conditionFingerprint(filters);
     if (!continuation) beginSearchHistoryEntry();
     if (!continuation) {
       invalidateSearchPreview();
@@ -2230,7 +2223,7 @@
         }
         if (body && body.place_scope) {
           state.search.placeAware = {
-            original_query: body.original_query || els.queryText.value.trim(),
+            original_query: body.original_query || committedQuery.trim(),
             content_query: body.content_query || "",
             place_kind: body.place_scope.kind,
             place_key: body.place_scope.key,
@@ -2277,7 +2270,7 @@
   }
 
   function sendTextSearch(continuation, filters) {
-    var queryText = els.queryText.value.trim();
+    var queryText = committedQuery.trim();
     var requestId = newRequestId("text");
     var perfSample = !continuation ? perfBegin(requestId, Number(els.queryPageSize.value) || DEFAULT_PAGE_SIZE) : null;
     var literalText = textRetrievalMode() === "text";
@@ -2342,7 +2335,7 @@
     } else {
       state.search.lastRequestBody = JSON.parse(JSON.stringify(body));
     }
-    return request("/search/place-aware?include_locations=true", { method: "POST", body: body, perfDiag: Boolean(perfSample) }).then(function (result) {
+    return request("/search/place-aware?include_locations=true", { method: "POST", body: body, perfDiag: Boolean(perfSample), signal: searchAbortController && searchAbortController.signal }).then(function (result) {
       var answer = result.body || {};
       if (perfSample) {
         perfResponse(requestId, result);
@@ -2506,7 +2499,7 @@
         state.search.favoritesOnly = false;
         state.search.historyFavoritesScope = false;
         if (els.queryFavoritesOnly) els.queryFavoritesOnly.checked = false;
-        invalidateSearchForScopeChange("已取消收藏限制，点击搜索后按当前其它条件重新查询。");
+        scheduleIntentFilter();
       });
     }
     function addActivePlaceChip() {
@@ -2542,7 +2535,7 @@
           var priorPlace = state.search.placeAware || {};
           var priorPlan = state.search.intentPlan || {};
           var place = {
-            original_query: priorPlace.original_query || priorPlan.original_query || els.queryText.value.trim(),
+            original_query: priorPlace.original_query || priorPlan.original_query || committedQuery.trim(),
             content_query: priorPlace.content_query || priorPlan.content_query || "",
             place_name: priorPlace.place_name || priorPlan.place_name || selected.name,
           };
@@ -2550,7 +2543,7 @@
           state.search.placeAware = {
             original_query: place.original_query, content_query: content, place_cancelled: true,
           };
-          els.queryText.value = content;
+          setCommittedContent(content);
         }
         if (selected.kind === "place" && state.search.intentPlan &&
             String(state.search.intentPlan.place_kind || "") === String(selected.place_kind || "") &&
@@ -2576,36 +2569,7 @@
           state.search.intentPlan.source_name = null;
         }
         if (selected.kind === "source") els.querySource.value = "";
-        state.search.sessionId = null;
-        state.search.cursor = null;
-        state.search.binding = null;
-        state.search.requestGeneration += 1;
-        state.search.loading = false;
-        state.search.hits = [];
-        state.search.lastBody = null;
-        state.search.confirmedSearch = null;
-        renderResultOperations();
-        state.search.lastRequestBody = null;
-        state.search.count = 0;
-        state.search.total = null;
-        disposeCandidateTimeWindow(); disposeSearchRankWindow();
-        state.search.timeBrowse.active = false;
-        state.search.timeBrowse.cursor = null;
-        state.search.timeBrowse.previous = null;
-        clearSearchSnapshot(true);
-        invalidateSearchPreview();
-        releaseObjectUrls();
-        clear(els.resultGrid);
-        clear(els.resultPlaceScope);
-        els.resultPlaceScope.hidden = true;
-        els.loadMore.hidden = true;
-        els.queryActions.hidden = true;
-        els.candidateTimeToggle.hidden = true;
-        els.candidateTimeToggle.disabled = true;
-        renderNotices(els.resultNotices, []);
-        renderIntentChips(state.search.intentPlan);
-        renderScopeControls();
-        setStatus(els.queryStatus, "已取消范围，点击全库搜索重新查询。", "success");
+        scheduleIntentFilter();
       });
     }
     if (!plan) { addActivePlaceChip(); return; }
@@ -2614,12 +2578,12 @@
       add("人物合集：" + String(plan.collection_scope.name || "合集"), function () {
         plan.collection_scope = null;
         state.search.intentPlan = plan;
-        els.queryText.value = plan.content_query || "";
+        setCommittedContent(plan.content_query || "");
         state.search.sessionId = null;
         state.search.cursor = null;
         state.search.binding = null;
         clear(els.resultGrid);
-        sendSearch(false);
+        scheduleIntentFilter();
       });
     }
     if (plan.capture_from) {
@@ -2627,8 +2591,8 @@
         plan.capture_from = null;
         plan.capture_to_exclusive = null;
         state.search.intentPlan = plan;
-        els.queryText.value = plan.content_query || "";
-        sendSearch(false);
+        setCommittedContent(plan.content_query || "");
+        scheduleIntentFilter();
       });
     }
     if (plan.time_basis === "library" && (plan.library_from || plan.library_to_exclusive)) {
@@ -2636,14 +2600,14 @@
         String(plan.library_to_exclusive || "当前") + "（不含）", function () {
         plan.time_basis = "capture"; plan.library_from = null; plan.library_to_exclusive = null;
         state.search.intentPlan = plan; state.search.sessionId = null; state.search.cursor = null;
-        state.search.binding = null; sendSearch(false);
+        state.search.binding = null; scheduleIntentFilter();
       });
     }
     if (plan.capture_status) {
       add(plan.capture_status === "unknown" ? "拍摄日期：未知" : "拍摄日期：待处理", function () {
         plan.capture_status = null; state.search.intentPlan = plan;
         state.search.sessionId = null; state.search.cursor = null; state.search.binding = null;
-        sendSearch(false);
+        scheduleIntentFilter();
       });
     }
     var visiblePersonIds = (plan.person_ids || []).filter(function (id) {
@@ -2666,8 +2630,8 @@
         plan.person_names = [];
         plan.person_match = "any";
         state.search.intentPlan = plan;
-        els.queryText.value = plan.content_query || "";
-        sendSearch(false);
+        setCommittedContent(plan.content_query || "");
+        scheduleIntentFilter();
       });
     }
     addActivePlaceChip();
@@ -2675,12 +2639,24 @@
       add("图库来源：" + String(plan.source_name || ("#" + plan.source_id)), function () {
         plan.source_id = null;
         state.search.intentPlan = plan;
-        els.queryText.value = plan.content_query || "";
+        setCommittedContent(plan.content_query || "");
         state.search.sessionId = null;
         state.search.cursor = null;
-        sendSearch(false);
+        scheduleIntentFilter();
       });
     }
+  }
+
+  function setCommittedContent(value) {
+    var next = String(value || "");
+    if (els.queryText.value.trim() === committedQuery.trim()) els.queryText.value = next;
+    committedQuery = next;
+    updateFilterDisplay();
+  }
+
+  function scheduleIntentFilter() {
+    filterFingerprint = null;
+    scheduleAutomaticFilters();
   }
 
   function favoriteChangeInvalidatesSearch(result) {
@@ -2719,6 +2695,8 @@
     els.queryActions.hidden = true;
     els.candidateTimeToggle.hidden = true;
     els.candidateTimeToggle.disabled = true;
+    var sortWrap = document.getElementById("search-sort-wrap");
+    if (sortWrap) sortWrap.hidden = true;
     if (state.search.pager) state.search.pager.reset();
     renderIntentChips(state.search.intentPlan);
     renderScopeControls();
@@ -2754,45 +2732,22 @@
       (plan.person_ids || []).length || plan.source_id != null));
     state.search.intentPlan = hasOtherCondition ? plan : null;
     state.search.placeAware = {
-      original_query: String(place.original_query || els.queryText.value.trim()),
+      original_query: String(place.original_query || committedQuery.trim()),
       content_query: content,
       place_cancelled: true,
     };
-    els.queryText.value = content;
-    state.search.requestGeneration += 1;
-    state.search.loading = false;
-    state.search.sessionId = null;
-    state.search.cursor = null;
-    state.search.binding = null;
-    state.search.hits = [];
-    state.search.count = 0;
-    state.search.total = null;
-    state.search.lastBody = null;
-    state.search.confirmedSearch = null;
-    renderResultOperations();
-    state.search.lastRequestBody = null;
-    beginSearchHistoryEntry();
-    clearSearchSnapshot();
-    invalidateSearchPreview();
-    releaseObjectUrls();
-    clear(els.resultGrid);
-    clear(els.resultPlaceScope);
-    els.resultPlaceScope.hidden = true;
-    els.loadMore.hidden = true;
-    els.queryActions.hidden = true;
-    renderIntentChips(state.search.intentPlan);
-    if (!content && !hasOtherCondition) {
-      setStatus(els.queryStatus, "地点条件已取消，请输入内容后搜索。", "success");
-      return;
-    }
-    sendSearch(false);
+    setCommittedContent(content);
+    scheduleIntentFilter();
   }
 
   function sendImageSearch(continuation, filters) {
+    if ((filters.personIds && filters.personIds.length) || filters.captureFrom || filters.captureTo) {
+      return Promise.reject({ code: "VALIDATION_ERROR", message: "以图搜图暂不支持人物或拍摄时间筛选，请先清除这些条件。", request_id: "" });
+    }
     if (state.search.selectedScope || state.search.favoritesOnly) {
       return Promise.reject({ code: "VALIDATION_ERROR", message: "当前范围仅支持文字/条件搜索，请取消范围后以图搜图。", request_id: "" });
     }
-    var file = continuation ? state.search.imageFile : state.search.pendingImageFile;
+    var file = continuation ? state.search.imageFile : (state.search.pendingImageFile || state.search.imageFile);
     if (!file) file = els.uploadFile.files && els.uploadFile.files.length ? els.uploadFile.files[0] : null;
     if (!file) {
       return Promise.reject({
@@ -2822,7 +2777,7 @@
       form.append("cursor", state.search.cursor);
     }
     form.append("image", file, file.name);
-    return request("/search/image?include_locations=true", { method: "POST", form: form }).then(function (result) {
+    return request("/search/image?include_locations=true", { method: "POST", form: form, signal: searchAbortController && searchAbortController.signal }).then(function (result) {
       return result.body || {};
     });
   }
@@ -2945,7 +2900,8 @@
         generationId: body.active_image_generation_id || body.image_generation_id || body.generation_id || null,
         sourceToken: body.photo_collection_source_token || null,
         sourceMode: body.photo_collection_source_mode || null,
-        strongMatch: vector.engaged && vector.strong_match_available !== false
+        strongMatch: vector.engaged && vector.strong_match_available !== false &&
+          Number.isSafeInteger(vector.strong_match_count) && vector.strong_match_count >= 0
           ? { available:true, count:vector.strong_match_count, more:Boolean(vector.strong_match_more_possible) }
           : { available:false, unavailable:Boolean(vector.engaged && vector.strong_match_available === false) },
         total: body.total_candidates,
@@ -3019,6 +2975,10 @@
     return true;
   }
 
+  function confirmedSearchStillOwned(search) {
+    return Boolean(!state.search.saveReconfirmRequired && state.search.confirmedSearch === search && confirmedSearchCanSave(search));
+  }
+
   function confirmedSearchIsCurrent(search) {
     if (!state.search.saveReconfirmRequired && state.search.confirmedSearch === search &&
         confirmedSearchCanSave(search)) return true;
@@ -3030,6 +2990,11 @@
   function renderResultOperations() {
     var confirmed = state.search.confirmedSearch;
     var valid = confirmedSearchCanSave(confirmed);
+    var selectedCount = photoSelection ? photoSelection.selected.size : 0;
+    var entry = document.getElementById("search-save-entry");
+    if (entry) entry.hidden = !state.search.hits.length && !confirmed && !selectedCount && !state.search.saveReconfirmRequired;
+    if (els.photoSaveCollection) els.photoSaveCollection.hidden = !selectedCount;
+    if (els.photoAppendCollection) els.photoAppendCollection.hidden = !selectedCount;
     var needsReconfirm = Boolean(state.search.saveReconfirmRequired);
     if (els.resultOperations) els.resultOperations.hidden = !needsReconfirm && (!confirmed || !confirmed.sourceToken);
     if (els.saveSmartCollection) {
@@ -3076,23 +3041,27 @@
   }
 
   function renderSearchStatus() {
+    updateFilterDisplay();
     var confirmed = state.search.confirmedSearch;
+    var sortWrap = document.getElementById("search-sort-wrap"), sort = document.getElementById("search-sort");
+    if (sortWrap && sort) {
+      sortWrap.hidden = !confirmed || !state.search.sessionId || !Number(confirmed.total);
+      sort.value = state.search.timeBrowse.active ? "time" : "rank";
+      if (sort.options && sort.options.length) sort.options[0].textContent = state.search.statusFilterOnly ? "默认顺序" :
+        (state.search.mode === "image" || state.search.mode === "asset_image" ? "相似度" : "相关度");
+    }
     var parts = [];
     if (state.search.timeBrowse.active) {
       var timeTotal = state.search.timeBrowse.total;
       parts.push("按拍摄时间查看当前候选 · 已显示 " + number(state.search.count) + "/" + number(timeTotal) + " 张");
-      if (confirmed && confirmed.strongMatch && confirmed.strongMatch.available) {
+      if (confirmed && confirmed.strongMatch && confirmed.strongMatch.available && Number.isSafeInteger(confirmed.strongMatch.count) && confirmed.strongMatch.count >= 0) {
         parts.push((confirmed.strongMatch.more ? "高度匹配统计来自原始语义搜索（5000+ 张）" :
           "高度匹配统计来自原始语义搜索（约 " + number(confirmed.strongMatch.count) + " 张）"));
-      } else if (confirmed && confirmed.strongMatch && confirmed.strongMatch.unavailable) {
-        parts.push("高度匹配：未标定");
       }
       if (state.search.timeBrowse.truncated) parts.push("候选可能已截断（最多 " + number(confirmed && confirmed.candidateLimit || 5000) + " 个）");
     } else {
-      if (confirmed && confirmed.strongMatch && confirmed.strongMatch.available) {
+      if (confirmed && confirmed.strongMatch && confirmed.strongMatch.available && Number.isSafeInteger(confirmed.strongMatch.count) && confirmed.strongMatch.count >= 0) {
         parts.push(confirmed.strongMatch.more ? "5000+ 张高度匹配" : "约 " + number(confirmed.strongMatch.count) + " 张高度匹配");
-      } else if (confirmed && confirmed.strongMatch && confirmed.strongMatch.unavailable) {
-        parts.push("高度匹配：未标定");
       }
       parts.push("候选照片 " + number(confirmed ? confirmed.total : state.search.total) + " 张");
       if (confirmed && confirmed.truncated) parts.push("候选可能已截断（最多 " + number(confirmed.candidateLimit) + " 个）");
@@ -3279,13 +3248,13 @@
 
   function searchFormSnapshot() {
     return {
-      queryText: els.queryText.value,
+      queryText: committedQuery,
       retrievalMode: textRetrievalMode(),
       source: els.querySource.value,
       availability: els.queryAvailability.value,
-      placeState: els.queryPlaceState.value,
-      placeIds: els.queryPlaceIds.value,
-      descendants: els.queryDescendants.value,
+      placeState: "any",
+      placeIds: "",
+      descendants: "true",
       captureFrom: els.queryCaptureFrom.value,
       captureTo: els.queryCaptureTo.value,
       mediaFilters: ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].map(function (name) {
@@ -3428,6 +3397,15 @@
     }, Promise.resolve());
   }
 
+  function hasLegacyPlaceFilter(form) {
+    if (!form) return false;
+    var ids = form.placeIds !== undefined ? form.placeIds : form.place_ids;
+    var state = form.placeState !== undefined ? form.placeState : form.place_state;
+    var descendants = form.descendants !== undefined ? form.descendants : form.include_descendants;
+    return Boolean((Array.isArray(ids) ? ids.length : String(ids || "").trim()) ||
+      (state && state !== "any") || descendants === "false" || descendants === false);
+  }
+
   function restoreSearchSnapshot(expectedSimilarAssetId) {
     var saved;
     var restoreKey = snapshotStorageKey();
@@ -3445,6 +3423,21 @@
       } else if (window.history && window.history.state && window.history.state.searchSnapshotToken) {
         setStatus(els.queryStatus, "搜索结果快照已不可用；可从当前条件重新搜索恢复结果。", "error");
       }
+      return;
+    }
+    if (hasLegacyPlaceFilter(saved.form) || hasLegacyPlaceFilter(saved.lastRequestBody) ||
+        hasLegacyPlaceFilter(saved.lastBody.filters)) {
+      applySearchHistoryForm(saved.form, saved.selectedScope);
+      clear(els.resultGrid);
+      clearSearchSnapshot();
+      state.search.sessionId = null; state.search.cursor = null;
+      state.search.confirmedSearch = null;
+      if (photoSelection) photoSelection.reset();
+      if (els.candidateTimeToggle) els.candidateTimeToggle.hidden = true;
+      var staleSortWrap = document.getElementById("search-sort-wrap");
+      if (staleSortWrap) staleSortWrap.hidden = true;
+      renderResultOperations();
+      setStatus(els.queryStatus, "旧搜索包含已移除的地点筛选，请重新搜索。", "error");
       return;
     }
     if (expectedSimilarAssetId !== undefined &&
@@ -3514,12 +3507,10 @@
     }
     var form = saved.form;
     els.queryText.value = form.queryText || "";
+    committedQuery = els.queryText.value;
     if (els.queryRetrievalMode) els.queryRetrievalMode.value = form.retrievalMode === "text" ? "text" : "combined";
     els.querySource.value = form.source || "";
     els.queryAvailability.value = form.availability || "any";
-    els.queryPlaceState.value = form.placeState || "any";
-    els.queryPlaceIds.value = form.placeIds || "";
-    els.queryDescendants.value = form.descendants || "true";
     els.queryCaptureFrom.value = form.captureFrom || "";
     els.queryCaptureTo.value = form.captureTo || "";
     ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name, index) {
@@ -3575,7 +3566,8 @@
         profileId:saved.lastBody.profile_id || null, generationId:saved.lastBody.image_generation_id || null,
         sourceToken:saved.lastBody.photo_collection_source_token,
         sourceMode:saved.lastBody.photo_collection_source_mode,
-        strongMatch:restoredVector.engaged && restoredVector.strong_match_available !== false
+        strongMatch:restoredVector.engaged && restoredVector.strong_match_available !== false &&
+          Number.isSafeInteger(restoredVector.strong_match_count) && restoredVector.strong_match_count >= 0
           ? {available:true,count:restoredVector.strong_match_count,more:Boolean(restoredVector.strong_match_more_possible)}
           : {available:false,unavailable:Boolean(restoredVector.engaged && restoredVector.strong_match_available === false)},
         total:saved.total_candidates, truncated:Boolean(saved.lastBody.candidates_truncated),
@@ -4284,32 +4276,6 @@
       lines.push(
         "尚未启用画面搜索模型。可使用“按文字找”查询已索引文字，或使用筛选条件浏览照片。"
       );
-    } else {
-      var model = search.active_embedding_model;
-      lines.push(
-        "当前搜索配置 " +
-          safeText(search.active_profile_id) +
-          " · 图像世代 " +
-          safeText(search.active_image_generation_id || "未激活")
-      );
-      if (model) {
-        lines.push(
-          "活动语义模型 " +
-            safeText(model.display_name || model.provider_id || "未知") +
-            "（adapter=" +
-            safeText(model.adapter || "未知") +
-            " · " +
-            safeText(model.dimension === null || model.dimension === undefined
-              ? "维度未知"
-              : model.dimension + "D") +
-            " · 本机" +
-            (model.installed ? "已安装" : "未安装：" + safeText(model.reason || "UNKNOWN")) +
-            "）"
-        );
-        if (model.strong_match_available === false) {
-          lines.push("该空间没有标定高度匹配统计，本页不显示“高度匹配”句。");
-        }
-      }
     }
     if (search && search.active_profile_id && search.query_encoder_available !== true) {
       var unavailableHint = search.query_encoder_state === "BUSY"
@@ -4393,7 +4359,6 @@
           );
         }
         text(els.appMeta, window.AIPhotoTime.versionLabel(body));
-        text(els.bindingHint, "搜索配置将在搜索时确认；分项覆盖率可按需查看。");
       },
       function (failure) {
         disablePersonFilter(
@@ -4491,6 +4456,7 @@
     var previousAvailability = els.queryAvailability.value;
     var previous = {
       mode: state.search.mode, sessionId: state.search.sessionId, cursor: state.search.cursor,
+      committedQuery: committedQuery, filterFingerprint: filterFingerprint,
       count: state.search.count, total: state.search.total, binding: state.search.binding,
       assetQueryId: state.search.assetQueryId, assetQuery: state.search.assetQuery,
       hits: state.search.hits, lastBody: state.search.lastBody,
@@ -4522,6 +4488,8 @@
           return;
         }
         state.search.mode = previous.mode;
+        committedQuery = previous.committedQuery; filterFingerprint = previous.filterFingerprint;
+        updateFilterDisplay();
         els.queryAvailability.value = previousAvailability;
         state.search.assetQueryId = previous.assetQueryId;
         state.search.assetQuery = previous.assetQuery;
@@ -4547,75 +4515,105 @@
   }
 
   function resetFilters() {
-    var query = els.queryText.value;
-    var plan = state.search.intentPlan;
-    var placeAware = state.search.placeAware;
     if (!(state.search.selectedScope && state.search.selectedScope.kind === "source")) els.querySource.value = "";
     els.queryAvailability.value = "present";
-    els.queryPlaceState.value = "any";
-    els.queryPlaceIds.value = "";
-    els.queryDescendants.value = "true";
     els.queryCaptureFrom.value = "";
     els.queryCaptureTo.value = "";
     ["media-type", "video-codec", "resolution"].forEach(function (name) { var el = document.getElementById("query-" + name); if (el) el.value = "all"; });
     ["duration-min", "duration-max"].forEach(function (name) { var el = document.getElementById("query-" + name); if (el) el.value = ""; });
     els.queryPageSize.value = String(DEFAULT_PAGE_SIZE);
+    if (els.queryFavoritesOnly) els.queryFavoritesOnly.checked = false;
+    state.search.favoritesOnly = false;
+    state.search.historyFavoritesScope = false;
+    var plan = state.search.intentPlan;
+    if (plan) {
+      plan.capture_from = null; plan.capture_to_exclusive = null; plan.capture_status = null;
+      plan.library_from = null; plan.library_to_exclusive = null; plan.time_basis = "capture";
+      plan.person_ids = []; plan.person_names = []; plan.person_match = "any";
+      plan.source_id = null; plan.source_name = null; plan.collection_scope = null;
+      clearPlacePlan(plan, plan.content_query || "");
+    }
+    if (state.search.placeAware && (state.search.placeAware.place_kind || state.search.placeAware.place_key)) {
+      state.search.placeAware = {original_query:state.search.placeAware.original_query || committedQuery.trim(),
+        content_query:state.search.placeAware.content_query || (plan && plan.content_query) || "", place_cancelled:true};
+    }
+    filterFingerprint = null;
     clearPersonSelection();
     setStatus(els.captureState, "");
     text(els.captureEcho, "");
+    scheduleAutomaticFilters();
+  }
 
-    if (state.search.mode === "image") {
-      setStatus(els.queryStatus, "高级筛选已清除；以图搜图不使用这些条件。重新提交文字查询后生效。");
-      return;
+  function validAutomaticFilters(filters) {
+    if (filters.problem) return filters.problem;
+    var datePattern = /^(\d{4})-(\d{2})-(\d{2})(?:T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,3}))?)?$/;
+    function dateKey(value) {
+      if (!value) return null;
+      var m = datePattern.exec(value);
+      if (!m || Number(m[1]) < 1) return NaN;
+      var d = new Date(0), year = Number(m[1]), month = Number(m[2])-1, day = Number(m[3]);
+      d.setUTCFullYear(year, month, day);
+      d.setUTCHours(Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0), Number((m[7] || "").padEnd(3, "0") || 0));
+      return d.getUTCFullYear() === year && d.getUTCMonth() === month && d.getUTCDate() === day ? d.getTime() : NaN;
     }
-    if (!query.trim() && !plan && !placeAware) {
-      state.search.requestGeneration += 1;
-      state.search.loading = false;
-      clearSearchSnapshot();
-      state.search.hits = [];
-      state.search.lastBody = null;
-      state.search.confirmedSearch = null;
-      renderResultOperations();
-      state.search.sessionId = null;
-      state.search.cursor = null;
-      state.search.binding = null;
-      clear(els.resultGrid);
-      clear(els.resultPlaceScope);
-      els.resultPlaceScope.hidden = true;
-      clear(els.resultIntentScope);
-      els.resultIntentScope.hidden = true;
-      els.loadMore.hidden = true;
-      els.queryActions.hidden = true;
-      renderNotices(els.resultNotices, []);
-      setStatus(els.queryStatus, "高级筛选已清除；输入内容后搜索。");
-      return;
-    }
+    var from = dateKey(filters.captureFrom), to = dateKey(filters.captureTo);
+    if ((from !== null && !isFinite(from)) || (to !== null && !isFinite(to)) ||
+        (from !== null && to !== null && from >= to)) return "请输入有效的拍摄时间范围。";
+    var min = filters.durationMin, max = filters.durationMax;
+    var minInput = document.getElementById("query-duration-min"), maxInput = document.getElementById("query-duration-max");
+    if ((minInput && minInput.validity && minInput.validity.badInput) || (maxInput && maxInput.validity && maxInput.validity.badInput) ||
+        (min !== "" && (!isFinite(Number(min)) || Number(min) < 0)) ||
+        (max !== "" && (!isFinite(Number(max)) || Number(max) < 0)) ||
+        (min !== "" && max !== "" && Number(min) > Number(max))) return "请输入有效的视频时长范围。";
+    if (state.search.mode === "image" && (filters.personIds.length || filters.captureFrom || filters.captureTo || state.search.favoritesOnly || state.search.selectedScope))
+      return "以图搜图暂不支持人物、拍摄时间、收藏或固定范围筛选。";
+    return "";
+  }
 
-    var committedIntent = (plan && plan.original_query === query) ||
-      (placeAware && (placeAware.original_query === query || placeAware.content_query === query));
-    if (query.trim() && !committedIntent) {
-      submitSearch();
-      return;
+  function updateFilterDisplay() {
+    var summary = document.getElementById("advanced-filter-summary");
+    var reset = document.getElementById("query-reset");
+    var draft = document.getElementById("search-draft-note");
+    var get = function (id) { return (document.getElementById(id) || {}).value || ""; };
+    var advanced = Boolean(els.queryCaptureFrom.value.trim() || els.queryCaptureTo.value.trim() ||
+      selectedPersonIds().length || (get("query-video-codec") && get("query-video-codec") !== "all") ||
+      get("query-duration-min") || get("query-duration-max") || (get("query-resolution") && get("query-resolution") !== "all") ||
+      (get("query-page-size") && Number(get("query-page-size")) !== DEFAULT_PAGE_SIZE));
+    var plan = state.search.intentPlan || {};
+    var inferred = Boolean(plan.capture_from || plan.capture_status || plan.library_from || plan.library_to_exclusive ||
+      (plan.person_ids && plan.person_ids.length) || plan.source_id != null || plan.collection_scope ||
+      plan.place_kind || (state.search.placeAware && state.search.placeAware.place_kind));
+    var active = advanced || inferred || Boolean(state.search.favoritesOnly || els.querySource.value ||
+      els.queryAvailability.value !== "present" || (get("query-media-type") && get("query-media-type") !== "all"));
+    if (summary) summary.textContent = advanced ? "高级筛选 · 有条件" : "高级筛选";
+    if (reset) reset.hidden = !active;
+    if (draft) {
+      draft.hidden = els.queryText.value.trim() === committedQuery.trim();
+      draft.textContent = draft.hidden ? "" : "输入的关键词尚未搜索；当前结果与保存依据上次提交的搜索内容。";
     }
-    clearSearchSnapshot();
-    invalidateSearchPreview();
-    state.search.requestGeneration += 1;
-    state.search.loading = false;
-    state.search.sessionId = null;
-    state.search.cursor = null;
-    state.search.count = 0;
-    state.search.total = null;
-    state.search.hits = [];
-    state.search.lastBody = null;
-    state.search.confirmedSearch = null;
+  }
+
+  function scheduleAutomaticFilters() {
+    updateFilterDisplay();
+    if (state.search.mode === "asset_image") return;
+    var filters = collectFilters();
+    var fingerprint = filters.problem ? null : conditionFingerprint(filters);
+    if (fingerprint !== null && fingerprint === filterFingerprint) return;
+    if (filterTimer !== null) clearTimeout(filterTimer);
+    filterTimer = null;
+    filterFingerprint = fingerprint;
+    // Immediately revoke old results and credentials, including while a partial input is edited.
+    if (searchAbortController) searchAbortController.abort();
+    invalidateSearchForScopeChange("正在更新筛选…");
+    if (photoSelection) photoSelection.reset();
     renderResultOperations();
-    state.search.binding = null;
-    releaseObjectUrls();
-    clear(els.resultGrid);
-    renderNotices(els.resultNotices, []);
-    els.loadMore.hidden = true;
-    els.queryActions.hidden = true;
-    sendSearch(false);
+    var problem = validAutomaticFilters(filters);
+    if (problem) { setStatus(els.queryStatus, problem, "error"); return; }
+    filterTimer = setTimeout(function () {
+      filterTimer = null;
+      if (state.search.mode === "image") state.search.pendingImageFile = state.search.pendingImageFile || state.search.imageFile;
+      sendSearch(false, true);
+    }, 400);
   }
 
   function clearCaptureRange() {
@@ -4626,6 +4624,7 @@
   }
 
   function boot() {
+    if (performanceMode && document.body && document.body.classList) document.body.classList.add("search-perf-mode");
     els = {
       appMeta: document.getElementById("app-meta"),
       notice: document.getElementById("notice"),
@@ -4642,9 +4641,6 @@
       resultIntentScope: document.getElementById("result-intent-scope"),
       querySource: document.getElementById("query-source"),
       queryAvailability: document.getElementById("query-availability"),
-      queryPlaceState: document.getElementById("query-place-state"),
-      queryPlaceIds: document.getElementById("query-place-ids"),
-      queryDescendants: document.getElementById("query-descendants"),
       queryCaptureFrom: document.getElementById("query-capture-from"),
       queryCaptureTo: document.getElementById("query-capture-to"),
       captureEcho: document.getElementById("capture-echo"),
@@ -4722,9 +4718,16 @@
       if (state.search.favoritesOnly && Number(body.changed || 0) > 0) {
         invalidateSearchForScopeChange("收藏已变化，请点击搜索重新搜索；旧收藏结果和分页已失效。");
       }
-    });
+    }, {onSelectionChange:function () { renderResultOperations(); }});
+    function selectionIsCurrent(generation, ids) {
+      if (generation !== state.search.requestGeneration || !photoSelection) return false;
+      var current = Array.from(photoSelection.selected, Number).sort(function (a,b) { return a-b; });
+      var previous = ids.slice().sort(function (a,b) { return a-b; });
+      return sameIdList(current, previous);
+    }
     if (els.photoSaveCollection) els.photoSaveCollection.addEventListener("click", function () {
       var selected = photoSelection ? Array.from(photoSelection.selected, Number) : [];
+      var generation = state.search.requestGeneration;
       if (!selected.length || selected.length > 500) return;
       els.photoSaveCollection.disabled = true;
       var confirmed = state.search.confirmedSearch;
@@ -4734,16 +4737,19 @@
       window.AIPhotoInfo.actionDialog({kind:"text", title:"保存为照片合集", message:"为已选的 " + selected.length + " 张照片创建合集。", label:"合集名称", value:suggestedName})
         .then(function (name) {
           if (name === null || !name.trim()) return null;
+          if (!selectionIsCurrent(generation, selected)) {
+            setStatus(els.queryStatus, "搜索结果或选择已变化，请重新选择后保存。", "error"); return null;
+          }
           var requestId = window.crypto && window.crypto.randomUUID
             ? window.crypto.randomUUID() : "pc-" + Date.now() + "-" + Math.random().toString(36).slice(2);
           return request("/photo-collections", {method:"POST", body:{name:name, create_request_id:requestId, asset_ids:selected}});
         })
         .then(function (result) {
-          if (!result) return;
+          if (!result || !selectionIsCurrent(generation, selected)) return;
           if (photoSelection) photoSelection.reset();
           window.location.href = "/?view=photo-collection&id=" + encodeURIComponent(result.body.collection.collection_id);
         }).catch(function (failure) {
-          setStatus(els.queryStatus, "保存照片合集失败：" + describe(failure), "error");
+          if (selectionIsCurrent(generation, selected)) setStatus(els.queryStatus, "保存照片合集失败：" + describe(failure), "error");
         }).finally(function () { els.photoSaveCollection.disabled = false; });
     });
     function choosePhotoCollection() {
@@ -4759,19 +4765,24 @@
     }
     if (els.photoAppendCollection) els.photoAppendCollection.addEventListener("click", function () {
       var selected = photoSelection ? Array.from(photoSelection.selected, Number) : [];
+      var generation = state.search.requestGeneration;
       if (!selected.length || selected.length > 500) return;
       els.photoAppendCollection.disabled = true;
       choosePhotoCollection().then(function (collection) {
         if (!collection) return;
+        if (!selectionIsCurrent(generation, selected)) {
+          setStatus(els.queryStatus, "搜索结果或选择已变化，请重新选择后保存。", "error"); return;
+        }
         return request("/photo-collections/" + encodeURIComponent(collection.collection_id) + "/members/batch", {
           method:"POST", body:{action:"add", asset_ids:selected, instance_token:collection.instance_token,
             expected_revision:Number(collection.revision)}
         }).then(function (result) {
+          if (!selectionIsCurrent(generation, selected)) return;
           if (photoSelection) photoSelection.reset();
           setStatus(els.queryStatus, "已加入「" + collection.name + "」：新增 " + result.body.changed + " 张，已有 " + result.body.unchanged + " 张。", "success");
         });
       }).catch(function (failure) {
-        setStatus(els.queryStatus, "加入照片合集失败：" + describe(failure), "error");
+        if (selectionIsCurrent(generation, selected)) setStatus(els.queryStatus, "加入照片合集失败：" + describe(failure), "error");
       }).finally(function () { els.photoAppendCollection.disabled = false; });
     });
     function saveSearchSnapshot(mode, button) {
@@ -4791,6 +4802,7 @@
           mode:mode, confirm_truncated:false,
         }}).catch(function (failure) {
           if (failure.status === 409 && failure.code === "PHOTO_COLLECTION_TRUNCATION_CONFIRMATION_REQUIRED") {
+            if (!confirmedSearchStillOwned(confirmed)) return null;
             return window.AIPhotoInfo.actionDialog({kind:"confirm", title:"候选结果可能不完整",
               message:"本次候选可能被截断。是否保存当前候选快照？", confirmLabel:"保存当前候选"}).then(function (shouldConfirm) {
               if (!shouldConfirm || !confirmedSearchIsCurrent(confirmed)) return null;
@@ -4803,9 +4815,10 @@
           throw failure;
         });
       }).then(function (result) {
-        if (!result || !result.body || !result.body.collection) return;
+        if (!result || !result.body || !result.body.collection || !confirmedSearchStillOwned(confirmed)) return;
         window.location.href = "/?view=photo-collection&id=" + encodeURIComponent(result.body.collection.collection_id);
       }).catch(function (failure) {
+        if (!confirmedSearchStillOwned(confirmed)) return;
         invalidateConfirmedSearchOnSaveFailure(failure);
         setStatus(els.queryStatus, "保存搜索结果为照片合集失败：" + describe(failure), "error");
       }).finally(function () { renderResultOperations(); });
@@ -4860,11 +4873,12 @@
           }
           return request(path, {method:"POST", body:requestBody});
         }).then(function (result) {
-          if (!result || !result.body) return;
+          if (!result || !result.body || !confirmedSearchStillOwned(confirmed)) return;
           if (replace) window.sessionStorage.removeItem("photo-smart-replace-target");
           var collection = result.body.collection;
           window.location.href = "/?view=photo-smart-collection&id=" + encodeURIComponent(collection.smart_id);
         }).catch(function (failure) {
+          if (!confirmedSearchStillOwned(confirmed)) return;
           invalidateConfirmedSearchOnSaveFailure(failure);
           setStatus(els.queryStatus, "保存智能合集失败：" + describe(failure), "error");
         }).finally(function () { renderResultOperations(); });
@@ -4890,6 +4904,7 @@
         var path = "/photo-collections/" + encodeURIComponent(collection.collection_id) + "/members/from-search";
         return request(path, {method:"POST", body:requestBody}).catch(function (failure) {
           if (failure.status !== 409 || failure.code !== "PHOTO_COLLECTION_TRUNCATION_CONFIRMATION_REQUIRED") throw failure;
+          if (!confirmedSearchStillOwned(confirmed)) return null;
           return window.AIPhotoInfo.actionDialog({kind:"confirm", title:"候选结果可能不完整",
             message:"本次排名候选可能被截断。是否追加当前候选快照？", confirmLabel:"追加当前候选"}).then(function (shouldConfirm) {
             if (!shouldConfirm || !confirmedSearchIsCurrent(confirmed)) return null;
@@ -4899,9 +4914,11 @@
         }).then(function (result) {
           if (!result) return;
           delete pendingAppendRequestIds[pendingKey];
+          if (!confirmedSearchStillOwned(confirmed)) return;
           setStatus(els.queryStatus, "已追加到「" + collection.name + "」：新增 " + result.body.changed + " 张，已有 " + result.body.unchanged + " 张。", "success");
         });
       }).catch(function (failure) {
+        if (!confirmedSearchStillOwned(confirmed)) return;
         invalidateConfirmedSearchOnSaveFailure(failure);
         setStatus(els.queryStatus, "追加搜索结果失败：" + describe(failure), "error");
       }).finally(function () { renderResultOperations(); });
@@ -4914,26 +4931,26 @@
     });
 
     bindQuerySubmission();
-    els.searchForm.addEventListener("input", function () { renderResultOperations(); });
+    els.searchForm.addEventListener("input", function () { updateFilterDisplay(); renderResultOperations(); });
     els.searchForm.addEventListener("change", function () { renderResultOperations(); });
     if (els.queryFavoritesOnly) {
       els.queryFavoritesOnly.addEventListener("change", function () {
         state.search.favoritesOnly = Boolean(els.queryFavoritesOnly.checked);
         if (!state.search.favoritesOnly) state.search.historyFavoritesScope = false;
-        invalidateSearchForScopeChange(state.search.favoritesOnly
-          ? "已启用收藏限制，点击搜索后生效；旧结果已清除。"
-          : "已取消收藏限制，点击搜索后按当前其它条件重新查询。未自动扩大范围。");
+        scheduleAutomaticFilters();
       });
     }
     els.queryRetrievalMode.addEventListener("change", function () {
       if (state.search.mode === "image") {
         setStatus(els.queryStatus, "搜索方式已选择，输入文字后搜索。上传搜图结果仍在下方。");
-      } else if (els.queryText.value.trim() || state.search.lastBody || state.search.loading) {
-        submitSearch();
+      } else if (committedQuery.trim() || state.search.lastBody || state.search.loading) {
+        if (filterTimer !== null) clearTimeout(filterTimer);
+        filterTimer = null;
+        submitSearch(true);
       }
     });
     document.getElementById("query-reset").addEventListener("click", resetFilters);
-    document.getElementById("capture-clear").addEventListener("click", clearCaptureRange);
+    document.getElementById("capture-clear").addEventListener("click", function () { clearCaptureRange(); scheduleAutomaticFilters(); });
     document.getElementById("query-retry").addEventListener("click", function () {
       sendSearch(false);
     });
@@ -4955,16 +4972,28 @@
       if (browseWindow() && browseWindow().snapshot().blocked) continueSearch();
     });
     els.candidateTimeToggle.addEventListener("click", toggleCandidateTimeBrowse);
+    var searchSort = document.getElementById("search-sort");
+    if (searchSort) searchSort.addEventListener("change", function () {
+      if ((this.value === "time") !== state.search.timeBrowse.active) toggleCandidateTimeBrowse();
+    });
     els.personMore.addEventListener("click", function () {
       loadPersons(false);
     });
-    els.personClear.addEventListener("click", clearPersonSelection);
+    els.personClear.addEventListener("click", function () { clearPersonSelection(); scheduleAutomaticFilters(); });
     els.personReload.addEventListener("click", function () {
       loadPersons(true);
     });
     els.queryPersonMatch.addEventListener("change", function () {
       text(els.personEcho, "");
       updatePersonSelection();
+    });
+    els.searchFilterControls.addEventListener("input", function (event) {
+      var target = event.target;
+      if (target && target.id !== "query-retrieval-mode" && target.matches("input:not([type=checkbox]):not([type=radio])")) scheduleAutomaticFilters();
+    });
+    els.searchFilterControls.addEventListener("change", function (event) {
+      var target = event.target;
+      if (target && target.id !== "query-retrieval-mode" && target.id !== "query-favorites-only" && target.matches("select, input")) scheduleAutomaticFilters();
     });
     els.uploadForm.addEventListener("submit", submitUpload);
     els.uploadOpen.addEventListener("click", function () {
@@ -4991,16 +5020,21 @@
     els.coverageRefresh.addEventListener("click", loadCoverage);
 
     state.observer = buildObserver();
+    updateFilterDisplay();
     updatePersonSelection();
     syncPersonControls();
     var capabilitiesPromise = loadCapabilities();
     loadActiveSearchModelLabel();
     Promise.all([capabilitiesPromise, loadSources()]).then(function () {
       initPerfDiagnostics();
+      if (performanceMode) {
+        var perfToggle = document.getElementById("search-perf-toggle");
+        if (perfToggle && !perfToggle.checked) perfToggle.click();
+      }
       ensureSearchHistoryEntry();
       if (window.addEventListener) window.addEventListener("popstate", handleSearchHistoryPopState);
       if (window.addEventListener) window.addEventListener("pagehide", saveSearchHistoryScrollPosition);
-      restoreOrStartSearch();
+      if (!performanceMode) restoreOrStartSearch();
     });
   }
 

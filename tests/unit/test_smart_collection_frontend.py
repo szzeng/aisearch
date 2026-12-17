@@ -114,8 +114,8 @@ window.__request=(path)=>{
   assert.equal(ui.state.photoSmart.assetCursor,null,"switching to exclusions must not reuse the result cursor");
   assert.equal(await ui.loadPhotoSmartAssets(true),true);
   assert.match(calls.at(-1),/cursor=excluded-next/);
-  assert.equal(ui.photoSmartThumbUrl("/api/v1/assets/20/thumbnail",20),"/api/v1/assets/20/thumbnail");
-  assert.equal(ui.photoSmartThumbUrl("/assets/20/thumbnail",20),"/api/v1/assets/20/thumbnail");
+  assert.equal(ui.photoSmartThumbUrl("/api/v1/assets/20/thumbnail",20),"/api/v1/assets/20/thumbnail?verify_original=0");
+  assert.equal(ui.photoSmartThumbUrl("/assets/20/thumbnail",20),"/api/v1/assets/20/thumbnail?verify_original=0");
   assert.equal(ui.photoSmartCollectionStateLabel({freshness:"NO_CACHE"}),"尚无缓存");
   assert.equal(ui.photoSmartCollectionStateLabel({freshness:"CHECK_ON_OPEN"}),"打开后检查");
   const refreshCalls=calls.filter(path=>path.endsWith("/refresh")).length;

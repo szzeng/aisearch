@@ -19,8 +19,8 @@
     <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7" defer></script>
     <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
-    <script src="/web/places-albums.js?v=p4-place-region-album-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-a-1" defer></script>
-    <script src="/web/places.js?v=p4-album-media-time-ux-a-2" defer></script>
+    <script src="/web/places-albums.js?v=p4-place-region-album-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-a-1-personal-album-b-1" defer></script>
+    <script src="/web/places.js?v=p4-album-media-time-ux-a-2-personal-album-b-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
   <body class="app-shell browse-directory-page">
@@ -53,7 +53,15 @@
     </header>
 
     <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
-
+    <div id="place-maintenance-active" class="row-actions" hidden>
+      <span id="place-maintenance-status" role="status" aria-live="polite"></span>
+      <button id="place-maintenance-pause" type="button" hidden>暂停更新</button>
+      <button id="place-maintenance-resume" type="button" hidden>继续更新</button>
+    </div>
+    <div id="place-backfill-active" class="row-actions" hidden>
+      <span id="place-backfill-direct-status" role="status" aria-live="polite"></span>
+      <button id="place-backfill-retry" type="button" hidden>重试补齐地点</button>
+    </div>
     <main id="main" tabindex="-1">
       <section id="panel-albums" class="panel" aria-labelledby="albums-title">
         <div id="album-list-view">
@@ -63,9 +71,9 @@
           <select id="album-kind"><option value="city">城市</option><option value="province">省份</option><option value="district">区县</option><option value="country">国家</option></select>
           <label for="album-name">筛选地名</label>
           <input id="album-name" type="search" maxlength="200" autocomplete="off" placeholder="筛选地名：城市、省份或国家" />
+          <button type="button" id="open-place-management">整理地点</button>
         </div>
         <div id="album-cards" class="album-cards" aria-live="polite"></div>
-        <p class="album-manage-entry"><button type="button" id="open-place-management">整理地点</button></p>
         </div>
         <div id="album-detail-view" class="album-detail-view" hidden>
           <div id="album-current-title" class="album-current-title"></div>
@@ -85,9 +93,9 @@
           <button type="button" data-place-panel="panel-create">新建地点</button>
           <button type="button" data-place-panel="panel-datasets">高级维护</button>
         </nav>
-        <p class="hint" id="place-intro">
+        <details><summary>地点整理帮助</summary><p class="hint" id="place-intro">
           机器识别结果只有经你确认后才会成为人工地点归属。整理操作由你主动提交；若地点信息已更新，页面会提醒重新读取。
-        </p>
+        </p></details>
         <div id="place-advanced-tools" class="place-advanced-tools" hidden>
           <h3>高级维护</h3>
           <button type="button" id="album-backfill">补齐照片地点</button>
@@ -124,8 +132,9 @@
               <option value="custom">自定义</option>
             </select>
           </p>
+          <details class="wide"><summary>高级筛选</summary>
           <p>
-            <label for="dir-lifecycle">生命周期</label>
+            <label for="dir-lifecycle">地点状态</label>
             <select id="dir-lifecycle" name="lifecycle">
               <option value="">全部</option>
               <option value="ACTIVE">启用</option>
@@ -155,6 +164,7 @@
               <option value="200">200</option>
             </select>
           </p>
+          </details>
           <p class="filter-actions">
             <button type="submit">查询目录</button>
             <button type="button" id="dir-reset">清空条件</button>
@@ -184,7 +194,7 @@
             </select>
           </p>
           <p>
-            <label for="create-name">规范名称</label>
+            <label for="create-name">地点名称</label>
             <input
               id="create-name"
               name="canonical_name"
@@ -195,9 +205,14 @@
             />
           </p>
           <p>
-            <label for="create-parent">父级 place_id（可留空）</label>
-            <input id="create-parent" name="parent_place_id" type="text" inputmode="numeric" />
+            <label for="create-parent-name">所属地点（可留空）</label>
+            <input id="create-parent-name" type="search" maxlength="200" autocomplete="off" />
+            <input id="create-parent" name="parent_place_id" type="hidden" />
+            <button id="create-parent-search" type="button">查找地点</button>
+            <button id="create-parent-clear" type="button">清除所属地点</button>
           </p>
+          <ul id="create-parent-results" class="place-list" aria-label="所属地点搜索结果"></ul>
+          <button id="create-parent-more" type="button" hidden>加载更多地点</button>
           <p>
             <label for="create-aliases">别名（每行一个，可写「别名 | 语言」）</label>
             <textarea id="create-aliases" name="aliases" rows="3" spellcheck="false"></textarea>
@@ -217,15 +232,18 @@
         </p>
         <form id="edit-load" class="card" novalidate>
           <p>
-            <label for="edit-place-id">place_id</label>
-            <input id="edit-place-id" type="text" inputmode="numeric" required />
-            <button type="button" id="edit-load-button">载入</button>
+            <label for="edit-place-name-search">地点名称</label>
+            <input id="edit-place-name-search" type="search" maxlength="200" autocomplete="off" />
+            <input id="edit-place-id" type="hidden" />
+            <button type="button" id="edit-load-button">查找地点</button>
           </p>
+          <ul id="edit-place-results" class="place-list" aria-label="地点搜索结果"></ul>
+          <button id="edit-place-more" type="button" hidden>加载更多地点</button>
         </form>
         <form id="edit-form" class="card" novalidate hidden>
           <p id="edit-heading" class="hint"></p>
           <p>
-            <label for="edit-name">规范名称</label>
+            <label for="edit-name">地点名称</label>
             <input id="edit-name" type="text" maxlength="200" required autocomplete="off" />
           </p>
           <p>
@@ -262,15 +280,13 @@
             <button type="button" id="suggested-load">加载 / 重新加载建议</button>
             <button type="button" id="suggested-more" disabled>加载更多建议</button>
             <button type="button" id="suggested-freeze">固定全部待确认建议</button>
+            <button type="button" id="suggested-select-page">全选已加载</button>
+            <button type="button" id="suggested-invert-loaded">反选已加载</button>
+            <button type="button" id="suggested-clear">清空选择</button>
+            <span class="hint" id="selection-summary"></span>
           </p>
         </div>
         <div id="suggested-status" class="state-block" role="status" aria-live="polite"></div>
-        <p>
-          <button type="button" id="suggested-select-page">全选已加载</button>
-          <button type="button" id="suggested-invert-loaded">反选已加载</button>
-          <button type="button" id="suggested-clear">清空选择</button>
-          <span class="hint" id="selection-summary"></span>
-        </p>
         <p class="hint">按住 Shift 连选，仅限已加载的建议；固定全部待确认建议会保留当前完整清单，提交时不会重新查询。</p>
         <ul id="suggested-list" class="place-list" aria-label="待确认建议"></ul>
 
@@ -299,8 +315,10 @@
           </p>
           <p class="error" id="batch-error" role="alert" hidden></p>
         </form>
-        <h3>逐批 / 单条结果</h3>
-        <ul id="batch-log" class="log" aria-label="批量与单条结果"></ul>
+        <p id="batch-result-summary" role="status" aria-live="polite"></p>
+        <details id="batch-result-details"><summary>整理结果详情</summary>
+          <ul id="batch-log" class="log" aria-label="批量与单条结果"></ul>
+        </details>
       </section>
 
 

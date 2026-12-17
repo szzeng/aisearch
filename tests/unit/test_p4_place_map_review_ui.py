@@ -39,7 +39,7 @@ def test_identical_cluster_opens_members_before_cluster_disappears(observed):
 
 def test_late_old_view_response_is_ignored(observed):
     assert observed["race"]["version"] == 2, observed["race"]
-    assert observed["race"]["title"] == "附近候选范围 · 2 张照片", observed["race"]
+    assert observed["race"]["title"] == "附近照片（候选范围） · 2 项", observed["race"]
 
 
 """The focus response must survive either normal map load order."""

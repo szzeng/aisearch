@@ -762,6 +762,7 @@ class PlaceRecord(BaseModel):
 
 class PlaceListResponse(BaseModel):
     places: list[PlaceRecord]
+    parent_names: dict[str, str] | None = None
     limit: int
     next_cursor: str | None = None
     has_more: bool

@@ -112,6 +112,26 @@ class GatedEncoder:
         self._encoder = encoder
         self._gate = gate
         self._is_current = is_current
+        self._query_cache_lock = threading.Lock()
+        self._query_cache: tuple[tuple[Any, ...], tuple[float, ...]] | None = None
+
+    def cached_query_vector(self, key: tuple[Any, ...]) -> list[float] | None:
+        """Reuse one validated vector only while this adapter still owns the resource gate."""
+        with self._query_cache_lock:
+            if self._query_cache is None or self._query_cache[0] != key:
+                return None
+        with self._access():
+            with self._query_cache_lock:
+                if self._query_cache is None or self._query_cache[0] != key:
+                    return None
+                return list(self._query_cache[1])
+
+    def remember_query_vector(self, key: tuple[Any, ...], vector: list[float]) -> None:
+        """Keep just the last service-validated text vector for this adapter instance."""
+        if self._is_current is not None and not self._is_current():
+            return
+        with self._query_cache_lock:
+            self._query_cache = (key, tuple(vector))
 
     @contextmanager
     def _access(self) -> Iterator[None]:

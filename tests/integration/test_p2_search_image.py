@@ -699,3 +699,28 @@ def test_uploaded_image_rank_window_preserves_frozen_results(image_env: SearchEn
     assert reverse.json()["assets"] == first_window.json()["assets"]
     assert next_window.json()["assets"][0]["asset_id"] != first_window.json()["assets"][0]["asset_id"]
     assert len(image_env.encoder.image_payloads) == 1
+
+
+def test_image_query_reuses_only_identical_validated_image_and_rechecks_scope(image_env: SearchEnv, tmp_path: Path) -> None:
+    place = install_source_places(image_env.catalog)["hangzhou"]
+    confirm_pending(image_env.catalog)
+    chosen = image_env.assets["beach sunset.jpg"]
+    assign_place(image_env.catalog, asset_id=chosen, place_id=place, request_id="image-cache-scope")
+    confirm_pending(image_env.catalog)
+    original = jpeg(tmp_path, name="cache-first.jpg")
+    changed = jpeg(tmp_path, colour=(10, 120, 220), name="cache-second.jpg")
+
+    async def scenario(client: AsyncClient) -> None:
+        csrf = await image_env.authenticate(client)
+        first = await upload(client, image_env, csrf, payload=original, fields={"request_id": "image-cache-1"})
+        filtered = await upload(client, image_env, csrf, payload=original, fields={"request_id": "image-cache-2", "place_ids": str(place)})
+        again = await upload(client, image_env, csrf, payload=original, fields={"request_id": "image-cache-3"})
+        assert first.status_code == filtered.status_code == again.status_code == 200
+        assert {hit["asset_id"] for hit in filtered.json()["hits"]} == {chosen}
+        assert [hit["asset_id"] for hit in again.json()["hits"]] == [hit["asset_id"] for hit in first.json()["hits"]]
+        assert image_env.encoder.image_calls == 1
+        different = await upload(client, image_env, csrf, payload=changed, fields={"request_id": "image-cache-4"})
+        assert different.status_code == 200
+        assert image_env.encoder.image_calls == 2
+
+    image_env.scenario(scenario)

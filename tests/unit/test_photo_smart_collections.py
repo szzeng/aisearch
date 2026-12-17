@@ -1290,3 +1290,26 @@ def test_smart_collection_video_fields_preserve_order_and_ignore_stale_facts(cat
     plan = [row["detail"] for row in catalog.read_all("EXPLAIN QUERY PLAN " + statements[0])]
     assert any(" v " in part and "INTEGER PRIMARY KEY" in part for part in plan)
     assert not any("TEMP B-TREE FOR ORDER BY" in part for part in plan)
+
+
+def test_directory_cached_cover_respects_exclusion_and_rule_identity(catalog):
+    smart = _create(catalog)["collection"]
+    smart_id, token = smart["smart_id"], smart["instance_token"]
+    assert list_collections(catalog)["collections"][0]["cover_asset_id"] is None
+    publish_candidates(catalog, smart_id, [1, 2, 3], signature=_signature(catalog))
+    assert list_collections(catalog)["collections"][0]["cover_asset_id"] == 1
+    set_exclusion(catalog, smart_id, 1, instance_token=token, expected_revision=1, excluded=True)
+    assert list_collections(catalog)["collections"][0]["cover_asset_id"] is None
+    set_exclusion(catalog, smart_id, 1, instance_token=token, expected_revision=2, excluded=False)
+    assert list_collections(catalog)["collections"][0]["cover_asset_id"] == 1
+    with catalog.write() as connection:
+        connection.execute("UPDATE photo_smart_cache_state SET cache_rule_revision=0 WHERE smart_id=?", (smart_id,))
+    assert list_collections(catalog)["collections"][0]["cover_asset_id"] is None
+    plan = catalog.read_all("EXPLAIN QUERY PLAN SELECT e.asset_id FROM photo_smart_cache_entries e "
+                            "JOIN assets a ON a.asset_id=e.asset_id AND a.state='ACTIVE' "
+                            "WHERE e.smart_id=? AND e.build_id=? AND e.rank=1 "
+                            "AND NOT EXISTS (SELECT 1 FROM photo_smart_exclusions x "
+                            "WHERE x.smart_id=e.smart_id AND x.asset_id=e.asset_id)", (smart_id, "build"))
+    details = " ".join(str(row[3]) for row in plan)
+    assert "SEARCH e USING" in details
+    assert "SEARCH x USING" in details
