@@ -1,3 +1,7 @@
+## 当前任务：P4-UI-PERSONAL-ALBUM-SIMPLIFY-C（2026-12-17）
+
+**PENDING / 实施未完成**：完成部分图库管理文案、概况、首次说明、模型校验明细、路径、空间与失效统计展示；受影响 JUnit 127/127 加增量 23/23（有重叠），另有安全回归 66 通过/1 权限跳过，旧文案测试基线失败未关闭。C01–C12 仍有未实施或待验项，A/B/C 及保护项累计复核、用户浏览器和独立复核待完成；未提交推送。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md) · [报告](reports/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md)。
+
 ## 当前任务：P4-UI-PERSONAL-ALBUM-SIMPLIFY-B（2026-12-17）
 
 **IMPLEMENTED / USER CHECKED / ACCEPTANCE PARTIAL**：用户反馈搜索可以（未逐项说明覆盖），接受图搜图沿用现有筛选限制并授权提交推送；其他页面及最后文案的浏览器验收待完成。Sol 轻复核发现的历史状态问题已修并复看；搜索增量 CLI 134/134 + 4/4，普通/智能合集保存相关组合 82/82，最近文案增量 88/88（批次有重叠）。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-B.md) · [报告](reports/P4-UI-PERSONAL-ALBUM-SIMPLIFY-B.md)。

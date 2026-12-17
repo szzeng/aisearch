@@ -54,7 +54,7 @@ const flush=async()=>{for(let i=0;i<8;i++)await new Promise(setImmediate);};
 const card=()=>get("embedding-provider-list").children[0];
 const buttons=()=>card().findAll(node=>node.tag==="button");
 const statusText=()=>card().findAll(node=>node.className.split(/\s+/).includes("embedding-check-status"))[0].textContent;
-const checkButton=()=>buttons().find(button=>button.textContent==="检查"||button.textContent==="重新检查"||button.textContent==="检查中…");
+const checkButton=()=>buttons().find(button=>button.textContent==="检查索引"||button.textContent==="重新检查索引"||button.textContent==="检查中…");
 const checkBody=(eligible,covered=4,required=4,offline=0)=>({status:"ok",provider_id:"qwen",generation_id:"gen1",profile_id:"profile1",switch_eligible:eligible,
  coverage:{covered,required,percent:required?covered*100/required:null,missing:required-covered,offline_assets:offline},
  selection_error:eligible?null:{code:"SELECTION_NOT_READY",details:{reason:"PENDING_REPAIR"}}});
@@ -71,7 +71,7 @@ const checkBody=(eligible,covered=4,required=4,offline=0)=>({status:"ok",provide
   await flush();
   assert.match(statusText(),/检查通过/);assert.match(statusText(),/4\/4/);assert.match(statusText(),/2 条资产当前没有可用位置/);
   assert.match(statusText(),/不计入上述在线覆盖率/);assert.match(statusText(),/恢复原图后需增量建库/);
-  assert.match(card().children[2].textContent,/在线可索引图片覆盖：4\/4/);
+  assert.match(card().findAll(node=>node.tag==="details")[0].children[1].textContent,/在线可索引图片覆盖：4\/4/);
   assert.equal(buttons().filter(b=>b.textContent==="安排切换").length,1);
   buttons().find(button=>button.textContent==="安排切换").fire("click");
   assert.match(confirms.at(-1),/2 条资产当前没有可用位置/);assert.equal(switches.length,0,"declining warning does not schedule a switch");
@@ -146,7 +146,7 @@ const checkBody=(eligible,covered=4,required=4,offline=0)=>({status:"ok",provide
   const activeBefore=activeModel();
   ui.poll(); await flush();
   assert.ok(statusReads>readsBefore,"completion refreshes authoritative provider identity");
-  assert.match(card().children[2].textContent,/有效向量：4/);
+  assert.match(card().findAll(node=>node.tag==="details")[0].children[1].textContent,/有效向量：4/);
   assert.equal(activeModel(),activeBefore,"candidate polling does not rewrite active status");
   status.candidate_task=null; await ui.load();
   const priorStatus=deferred(); nextStatus=priorStatus; const staleLoad=ui.load();

@@ -1103,9 +1103,10 @@ def test_the_sources_page_carries_the_unified_build_and_sync_entries(tmp_path: P
             return {"shell": shell.text, "script": script.text}
 
         served = env.scenario(scenario)
-        for phrase in ("继续全部建库", "同步全部变化", "开始建库", "建库/补齐", "同步变化"):
+        for phrase in ("继续建库", "同步全部图库", "开始建库", "建库/补齐", "同步变化"):
             assert phrase in served["shell"] or phrase in served["script"], phrase
-        assert 'id="build-all-library" disabled' in served["shell"]
+        assert 'id="build-all-library" hidden disabled' in served["shell"]
+        assert 'id="build-status-retry"' in served["shell"]
         assert 'id="refresh-library" disabled' in served["shell"]
         assert "source_ids" in served["script"]
         assert "pending_all_build" in served["script"]

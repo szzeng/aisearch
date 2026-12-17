@@ -29,12 +29,13 @@ function refresh(id){return find(card(id), x=>x.attrs && x.attrs['data-statistic
 function advanced(id){return find(card(id), x=>x.tag==='details' && x.children.some(y=>y.tag==='summary' && y.textContent.startsWith('更多操作')));}
 const flush=()=>new Promise(setImmediate);
 (async()=>{
- ui.state.sourcesLoaded=false;ui.updateFirstUseGuide();assert.equal(guide.hidden,true);
- ui.state.sourcesLoaded=true;ui.state.sources=[];ui.updateFirstUseGuide();assert.equal(guide.hidden,false);
- ui.state.sourcesLoadFailed=true;ui.updateFirstUseGuide();assert.equal(guide.hidden,true);ui.state.sourcesLoadFailed=false;
+ ui.state.sourcesLoaded=false;ui.updateFirstUseGuide();assert.equal(guide.open,undefined);
+ ui.state.sourcesLoaded=true;ui.state.sources=[];ui.updateFirstUseGuide();assert.equal(guide.open,true);
+ guide.open=false; ui.updateFirstUseGuide(); assert.equal(guide.open,false);
+ ui.state.sourcesLoadFailed=true;ui.updateFirstUseGuide();assert.equal(guide.open,false);ui.state.sourcesLoadFailed=false;
  ui.state.embeddingManagementStatus={first_run_models:{components:{qwen:{state:'missing'}}},providers:[]};
- ui.updateFirstUseGuide();assert.equal(guide.hidden,false);assert.match(modelStatus.textContent,/缺失/);
- ui.state.sources=[{source_id:1,display_name:'A'},{source_id:2,display_name:'B'}];ui.updateFirstUseGuide();assert.equal(guide.hidden,true);
+ ui.updateFirstUseGuide();assert.equal(guide.open,true);assert.match(modelStatus.textContent,/缺失/); guide.open=false;
+ ui.state.sources=[{source_id:1,display_name:'A'},{source_id:2,display_name:'B'}];ui.updateFirstUseGuide();assert.equal(guide.open,false);
  ui.renderSources(); assert.equal(calls.length,0);
  let d=advanced(1); assert.ok(d); assert.equal(find(card(1),x=>x.tag==='summary' && x.textContent==='任务与统计明细'),null);
  for (const name of ['data-scan','data-delete']) assert.ok(find(d,x=>x.attrs && x.attrs[name]==='1'));

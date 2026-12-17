@@ -11,7 +11,7 @@ def test_daily_copy_uses_current_entries_and_truthful_photo_recycling() -> None:
 
     assert "图库管理与分析明细" not in app
     assert "来源与扫描" not in app
-    assert "打开“图库管理”，展开“添加图库来源”，填写照片文件夹路径后开始建库。" in app
+    assert "打开“图库管理”，展开“添加图库”，填写照片文件夹路径后开始建库。" in app
     assert "当前条件下没有找到照片" in app
     assert "较早的 " in app and "原照片没有删除" in app
     assert "照片节点已回收" not in timeline

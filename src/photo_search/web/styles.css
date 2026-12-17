@@ -384,7 +384,9 @@ main {
   display: block;
   min-width: 0;
   padding: 0.45rem 0.6rem;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--tint) 45%, var(--panel));
   color: var(--fg-muted);

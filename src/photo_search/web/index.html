@@ -10,7 +10,7 @@
     <script src="/web/search-history.js?v=2" defer></script>
     <script src="/web/search-history-entries.js?v=1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
-    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-personal-album-b-1" />
+    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-personal-album-b-1-personal-album-c-1" />
     <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1" />
     <link rel="stylesheet" href="/web/memories.css?v=p4-photo-memories-ux-a-1-browse-consistency-1-browse-simplify-a-1-personal-album-b-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
@@ -23,7 +23,7 @@
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -66,23 +66,24 @@
           <section class="management-overview-item" aria-labelledby="gallery-overview-title">
             <h3 id="gallery-overview-title">图库概况</h3>
             <p id="sources-status" class="state-block" role="status" aria-live="polite">正在读取图库…</p>
+            <p id="management-overview-status" class="hint" role="status" aria-live="polite">运行状态尚未核验。</p>
           </section>
           <section class="management-overview-item" aria-labelledby="active-model-overview-title">
             <h3 id="active-model-overview-title">当前搜索模型</h3>
             <p id="active-search-model" class="state-block" role="status" aria-live="polite">读取当前搜索模型…</p>
           </section>
         </div>
-        <section id="first-use-guide" class="first-use-guide" aria-labelledby="first-use-guide-title" hidden>
-          <h3 id="first-use-guide-title">新电脑首次使用</h3>
+        <details id="first-use-guide" class="first-use-guide">
+          <summary id="first-use-guide-title">首次使用说明</summary>
           <ol>
             <li><strong>运行环境：</strong>Qwen 语义搜索需要兼容的 NVIDIA 显卡和驱动；本应用不会把 Qwen 静默切换到 CPU。无模型时仍可先浏览已登记照片。</li>
             <li><strong>准备模型：</strong>解压目录中双击 <code>Setup-AI-Models.cmd</code>，可单独选择准备 Qwen、离线 OCR 和可选 Face。Qwen 约 4.3 GB；Face 预训练模型仅限非商业研究用途，脚本会单独询问许可确认。OCR 使用安装包内资源，不联网。</li>
-            <li><strong>选择照片目录：</strong>展开“添加图库来源”，手动填写照片文件夹路径；应用不会自动扫描硬盘，原照片保持只读。</li>
+            <li><strong>选择照片目录：</strong>展开“添加图库”，手动填写照片文件夹路径；应用不会自动扫描硬盘，原照片保持只读。</li>
             <li><strong>新建图库：</strong>登记后点“开始建库”，等待现有任务完成；关闭应用后重新启动可继续使用已发布的索引。</li>
           </ol>
           <p id="first-use-model-status" class="hint" role="status" aria-live="polite">正在读取模型状态…</p>
           <p class="hint">512D 与 1024D 配置共用一份 Qwen 权重。权重文件校验通过也不代表当前 GPU/运行环境已验证；准备模型不会自动建库。</p>
-        </section>
+        </details>
         <section id="gallery-sources-panel" class="gallery-sources-panel" aria-labelledby="gallery-sources-title">
           <div class="management-section-heading">
             <div>
@@ -92,11 +93,13 @@
         <div id="refresh-status" class="hint" role="status" aria-live="polite"></div>
         <ul id="sources-list" class="sources"></ul>
           <div class="library-actions">
-            <button type="button" id="build-all-library" disabled>继续全部建库</button>
-            <button type="button" id="refresh-library" disabled>同步全部变化</button>
+            <button type="button" id="build-all-library" hidden disabled>继续建库</button>
+            <button type="button" id="build-status-retry" hidden>刷新建库状态</button>
+            <span id="build-status-unknown" class="hint" role="status" hidden>建库状态尚未确认，请刷新后重试。</span>
+            <button type="button" id="refresh-library" disabled>同步全部图库</button>
           </div>
           <details id="source-create-panel" class="management-panel source-create-panel">
-            <summary>添加图库来源</summary>
+            <summary>添加图库</summary>
             <form id="source-form" class="card" novalidate>
               <h4>登记新来源</h4>
               <p class="hint">粘贴照片目录的完整路径。本页面不会枚举本机文件系统，只有你填写的路径会提交给本机服务。</p>
@@ -105,10 +108,10 @@
                 <input id="source-name" name="display_name" type="text" maxlength="200" required autocomplete="off" />
               </p>
               <p>
-                <label for="source-root">来源根目录</label>
+                <label for="source-root">照片文件夹</label>
                 <input id="source-root" name="root_path" type="text" maxlength="4096" required autocomplete="off" spellcheck="false" />
               </p>
-              <p><button type="submit">注册来源</button></p>
+              <p><button type="submit">添加图库</button></p>
               <p class="error" id="source-form-error" role="alert" hidden></p>
             </form>
           </details>
@@ -161,7 +164,7 @@
                   <section class="storage-operation-group" aria-labelledby="storage-cache-title">
                     <div class="storage-operation-group-heading"><span class="storage-operation-icon" aria-hidden="true">⌁</span><div><h4 id="storage-cache-title">缓存清理与孤立产物</h4><p class="hint">仅处理预览列出的候选；不处理原始照片。</p></div></div>
                     <div class="storage-operation-grid">
-                      <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:artifacts"><span><strong>清理孤立产物</strong><small>只处理已确认无关联记录的文件。</small></span></label>
+                      <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:artifacts"><span><strong>清理无关联文件</strong><small>只处理已确认无关联记录的文件。</small></span></label>
                       <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:media-cache"><span><strong>清理旧媒体缓存</strong><small>清理可重新生成的媒体转换缓存。</small></span></label>
                       <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:previews"><span><strong>清理预览缓存</strong><small>保留 CR2、ARW 预览；离线照片可能失去已有高清预览。</small></span><span class="storage-operation-badge">可重建</span></label>
                       <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:face-crops"><span><strong>清理人脸裁剪缓存</strong><small>保留识别记录，可按需重新生成。</small></span><span class="storage-operation-badge">可重建</span></label>
@@ -171,7 +174,7 @@
                     <div class="storage-operation-group-heading"><span class="storage-operation-icon" aria-hidden="true">⌘</span><div><h4 id="storage-index-title">索引与数据库</h4><p class="hint">整理本地搜索索引和数据库文件。</p></div></div>
                     <div class="storage-operation-grid storage-operation-grid-compact">
                       <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="optimize-vectors"><span><strong>优化向量索引</strong><small>按维护预览列出的范围整理索引。</small></span></label>
-                      <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="vacuum"><span><strong>整理 SQLite 数据库</strong><small>整理数据库文件中的可回收空间。</small></span><span class="storage-operation-badge">需重启</span></label>
+                      <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="vacuum"><span><strong>整理图库数据库</strong><small>整理数据库文件中的可回收空间。</small></span><span class="storage-operation-badge">需重启</span></label>
                     </div>
                   </section>
                 </fieldset>
@@ -182,8 +185,9 @@
                 <p id="storage-maintenance-review-gate" class="hint storage-maintenance-gate" role="status">自动维护入口须经独立窄审后开放；当前只提供预览。</p>
               </section>
               <section id="storage-panel-health" class="storage-tab-panel" role="tabpanel" aria-labelledby="storage-tab-health" hidden>
-                <div class="storage-panel-heading"><div><h3 id="storage-health-title">空间与健康</h3><p class="hint">快速读取目录概览；需要时再执行有界深度检查。</p></div><div class="storage-inline-actions"><button type="button" id="storage-summary-refresh">快速查看空间</button><button type="button" id="storage-deep-check">检查空间（有界深扫）</button></div></div>
+                <div class="storage-panel-heading"><div><h3 id="storage-health-title">空间与健康</h3><p class="hint">快速读取目录概览；需要时再执行有界深度检查。</p></div><div class="storage-inline-actions"><button type="button" id="storage-summary-refresh">快速查看空间</button><button type="button" id="storage-deep-check">深度检查空间</button></div></div>
                 <pre id="storage-summary" class="state-block" role="status" aria-live="polite"></pre>
+                <details><summary>空间检查详细结果</summary><pre id="storage-summary-details" class="state-block"></pre></details>
               </section>
               <section id="storage-panel-retention" class="storage-tab-panel" role="tabpanel" aria-labelledby="storage-tab-retention" hidden>
                 <div class="storage-panel-heading"><div><h3 id="storage-retention-title">失效照片与视频</h3><p class="hint">清理会同时移除该记录的收藏、合集、地点及人物关联。自动清理需等待 30 天并重新核验；不会删除磁盘原文件，其他受保护记录仍会阻止清理。</p></div><button type="button" id="library-retention-refresh">重新检查</button></div>
