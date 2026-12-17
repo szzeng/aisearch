@@ -220,3 +220,48 @@ def test_rematch_does_not_process_superseded_or_foreign_faces_in_an_old_queue(tm
         assert harness.queue_row(foreign_asset) is not None
     finally:
         harness.close()
+
+
+def test_rematch_skips_unneeded_statistics_but_preserves_default_results(tmp_path, monkeypatch):
+    from photo_search.face import detail_policy
+
+    monkeypatch.setattr(detail_policy, "compatibility_verified", lambda: True)
+    harness = RedetectionHarness(tmp_path)
+    calls = {"state": 0, "candidates": 0}
+    original_state = FaceIndexCoordinator.index_state
+    original_candidates = FaceIndexCoordinator.candidates
+
+    def state(index):
+        calls["state"] += 1
+        return original_state(index)
+
+    def candidates(index):
+        calls["candidates"] += 1
+        return original_candidates(index)
+
+    monkeypatch.setattr(FaceIndexCoordinator, "index_state", state)
+    monkeypatch.setattr(FaceIndexCoordinator, "candidates", candidates)
+    try:
+        full = rematch_unassigned(harness.catalog, limit=20, publication_limit=400)
+        assert calls == {"state": 3, "candidates": 3}
+        assert "index" in full["index"]
+        assert all("index" in item for item in full["recovery_indices"].values())
+        calls.update(state=0, candidates=0)
+        empty = rematch_unassigned(
+            harness.catalog, limit=20, publication_limit=400, include_index_state=False
+        )
+        assert calls == {"state": 0, "candidates": 0}
+        assert not empty["recovery_pending"]
+        stored_face(harness, "pending.jpg")
+        calls.update(state=0, candidates=0)
+        result = rematch_unassigned(
+            harness.catalog, limit=20, publication_limit=400, include_index_state=False
+        )
+        assert result["index"]["published"] > 0
+        assert calls["state"] == 0
+        assert not result["recovery_pending"]
+        assert harness.catalog.read_one(
+            "SELECT COUNT(*) FROM face_index_outbox WHERE state IN ('PENDING', 'IN_FLIGHT')"
+        )[0] == 0
+    finally:
+        harness.close()

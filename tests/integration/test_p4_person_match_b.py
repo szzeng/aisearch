@@ -547,6 +547,18 @@ def test_api_rematch_real_batches_need_csrf_keep_manual_knowledge_and_advance(ap
     set_control(catalog, faces[4], "MANUAL_UNASSIGNED")
     index = FaceIndexCoordinator(catalog)
     index.process_all(now_ms=2)
+    candidate_calls = []
+    original_candidates = FaceIndexCoordinator.candidates
+
+    def candidates(index):
+        candidate_calls.append(True)
+        return original_candidates(index)
+
+    def forbidden_statistics(index):
+        raise AssertionError("rematch API does not use index statistics")
+
+    monkeypatch.setattr(FaceIndexCoordinator, "index_state", forbidden_statistics)
+    monkeypatch.setattr(FaceIndexCoordinator, "candidates", candidates)
 
     async def scenario(client):
         url = "/api/v1/faces/rematch"
@@ -566,6 +578,7 @@ def test_api_rematch_real_batches_need_csrf_keep_manual_knowledge_and_advance(ap
         assert tuple(catalog.connection.iterdump()) == before
         first = (await client.post(url, headers=headers, json={"limit": 1})).json()
         assert first["selected_assets"] == first["processed"] == first["merged"] == 1
+        assert candidate_calls  # Matching still reads the representatives it needs.
         assert first["has_more"] and first["next_after_asset_id"]
         assert (
             catalog.read_one(
@@ -689,7 +702,8 @@ def test_index_failure_is_visible_until_repair_without_false_no_match(tmp_path):
         harness.close()
 
 
-def test_rematch_recovers_automatic_detail_without_promoting_manual_detail(tmp_path):
+@pytest.mark.parametrize("include_index_state", [True, False])
+def test_rematch_recovers_automatic_detail_without_promoting_manual_detail(tmp_path, include_index_state):
     from photo_search.face import detail_policy
     from photo_search.face.processor import generation_id_for, queue_candidate
     from photo_search.face.service import rematch_unassigned
@@ -706,7 +720,7 @@ def test_rematch_recovers_automatic_detail_without_promoting_manual_detail(tmp_p
             queue_candidate(connection, face_id=row["face_id"], artifact_id=row["artifact_id"],
                             generation_id=generation_id_for(contract.FACE_SPACE_ID, contract.FACE_PROCESSOR_ID, spec_revision=contract.FACE_DETAIL_SPEC_REVISION), now_ms=1)
             connection.execute("INSERT INTO face_detail_association_queue(asset_id,spec_revision,face_revision,queued_at) VALUES(?,?,1,1)", (auto, contract.FACE_DETAIL_SPEC_REVISION))
-        outcome = rematch_unassigned(harness.catalog, limit=20, publication_limit=20)
+        outcome = rematch_unassigned(harness.catalog, limit=20, publication_limit=20, include_index_state=include_index_state)
         assert outcome["recovery_indices"][contract.FACE_DETAIL_SPEC_REVISION]["published"] == 1
         assert outcome["association"][contract.FACE_DETAIL_SPEC_REVISION]["processed"] == 1
         assert harness.catalog.read_one("SELECT 1 FROM face_detail_association_queue WHERE asset_id=?", (auto,)) is None
@@ -717,7 +731,8 @@ def test_rematch_recovers_automatic_detail_without_promoting_manual_detail(tmp_p
 
 
 
-def test_detail_recovery_respects_shared_publication_budget_and_resumes(tmp_path):
+@pytest.mark.parametrize("include_index_state", [True, False])
+def test_detail_recovery_respects_shared_publication_budget_and_resumes(tmp_path, include_index_state):
     from photo_search.face import detail_policy
     from photo_search.face.processor import generation_id_for, queue_candidate
     from photo_search.face.service import rematch_unassigned
@@ -734,7 +749,7 @@ def test_detail_recovery_respects_shared_publication_budget_and_resumes(tmp_path
                 db.execute("INSERT INTO face_detail_association_queue(asset_id,spec_revision,face_revision,queued_at) VALUES(?,?,1,1)", (asset, contract.FACE_DETAIL_SPEC_REVISION))
         for attempt in range(10):
             before = harness.catalog.read_one("SELECT COALESCE(SUM(attempts),0) FROM face_index_outbox")[0]
-            result = rematch_unassigned(harness.catalog, limit=20, publication_limit=1)
+            result = rematch_unassigned(harness.catalog, limit=20, publication_limit=1, include_index_state=include_index_state)
             after = harness.catalog.read_one("SELECT COALESCE(SUM(attempts),0) FROM face_index_outbox")[0]
             assert after - before <= 1
             if not result["recovery_pending"]:

@@ -3489,6 +3489,7 @@ async def face_rematch(request: Request, payload: FaceRematchRequest) -> dict[st
         limit=payload.limit,
         after_asset_id=payload.after_asset_id,
         publication_limit=400,
+        include_index_state=False,
     )
     # Internal association decisions contain similarity; only counts cross the API.
     return {

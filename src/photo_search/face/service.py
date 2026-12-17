@@ -551,14 +551,18 @@ def run_queue(
 def catch_up_index(
     catalog: Catalog, *, coordinator: FaceIndexCoordinator | None = None, limit: int = 100_000,
     claim_check: Callable[[], bool] | None = None,
+    include_index_state: bool = True,
 ) -> dict[str, Any]:
-    """Publish and confirm every pending face candidate event."""
+    """Publish and confirm pending events, optionally returning full index statistics."""
     index = coordinator or FaceIndexCoordinator(catalog)
     published = index.process_all(
         now_ms=catalog.now_ms(), limit=int(limit),
         **({"claim_check": claim_check} if claim_check is not None else {}),
     )
-    return {"published": published, "index": index.index_state()}
+    result = {"published": published}
+    if include_index_state:
+        result["index"] = index.index_state()
+    return result
 
 
 def catch_up_association(
@@ -577,6 +581,7 @@ def rematch_unassigned(
     limit: int = 100_000,
     after_asset_id: int = 0,
     publication_limit: int = 100_000,
+    include_index_state: bool = True,
 ) -> dict[str, Any]:
     """Reconsider stored, unassigned faces without detection or resetting human knowledge.
 
@@ -636,7 +641,9 @@ def rematch_unassigned(
     # previous interrupted rematch before computing any new assignments.
     index = FaceIndexCoordinator(catalog)
     published = (
-        catch_up_index(catalog, coordinator=index, limit=publication_limit) if limit else None
+        catch_up_index(
+            catalog, coordinator=index, limit=publication_limit, include_index_state=include_index_state
+        ) if limit else None
     )
     # Existing automatic detail and video publications have their own generations.
     # Manual detail faces are not enqueued here. Share one bounded publication budget.
@@ -652,7 +659,7 @@ def rematch_unassigned(
             break
         result = catch_up_index(
             catalog, coordinator=FaceIndexCoordinator(catalog, spec_revision=spec),
-            limit=publication_remaining,
+            limit=publication_remaining, include_index_state=include_index_state,
         )
         recovery_indices[spec] = result
         publication_remaining -= int(result["published"])
@@ -728,7 +735,7 @@ def rematch_unassigned(
             break
         result = catch_up_index(
             catalog, coordinator=FaceIndexCoordinator(catalog, spec_revision=spec),
-            limit=publication_remaining,
+            limit=publication_remaining, include_index_state=False,
         )
         publication_remaining -= int(result["published"])
     recovery_pending = any(

@@ -1,3 +1,7 @@
+## 当前任务：P4-FACE-REMATCH-PERF-A（2026-12-17）
+
+**PASS（限定本任务）**：补匹配去除无用途完整索引统计，保留 CLI 完整结果及发布恢复；受影响 JUnit 62/62，真实模型测试缺权重跳过；用户接受独立 Terra High 受影响面复核，无确定问题；未访问真实图库、未提交推送。[任务卡](tasks/P4-FACE-REMATCH-PERF-A.md) · [报告](reports/P4-FACE-REMATCH-PERF-A.md)。
+
 ## 当前任务：P4-LIBRARY-RETENTION-FINAL-CLEANUP-A（2026-12-17）
 
 **IMPLEMENTED / VALIDATION PENDING**：关联清理、新版自动授权及旧任务恢复已实现；隔离 CLI 主组合 174/174、受影响消费者 91/91，加索引与暂停增量（有重叠）；Terra High 复核发现的问题已修并复看，用户浏览器待验；搜索反馈仍阻断。详见[任务卡](tasks/P4-LIBRARY-RETENTION-FINAL-CLEANUP-A.md) · [报告](reports/P4-LIBRARY-RETENTION-UX-COMPAT-A.md)。

@@ -719,7 +719,8 @@ def test_changed_poster_holds_new_face_for_each_human_control(tmp_path, mode):
         harness.close()
 
 
-def test_rematch_recovers_interrupted_video_hd_without_redetection(api_env, monkeypatch):
+@pytest.mark.parametrize("include_index_state", [True, False])
+def test_rematch_recovers_interrupted_video_hd_without_redetection(api_env, monkeypatch, include_index_state):
     from p3_redetection_fixtures import make_record, shifted_bbox, shifted_landmarks
 
     from photo_search.media import video_processing
@@ -764,11 +765,11 @@ def test_rematch_recovers_interrupted_video_hd_without_redetection(api_env, monk
         raise CatalogError(ARTIFACT_MISSING, "synthetic missing vector")
     monkeypatch.setattr(FaceIndexCoordinator, "_publish", failed_publish)
     with pytest.raises(CatalogError):
-        service.rematch_unassigned(catalog, limit=20, publication_limit=400)
+        service.rematch_unassigned(catalog, limit=20, publication_limit=400, include_index_state=include_index_state)
     assert catalog.read_one("SELECT 1 FROM face_association_queue WHERE asset_id=?", (row["asset_id"],))
     monkeypatch.setattr(FaceIndexCoordinator, "_publish", original_publish)
     before = len(calls)
-    recovered = service.rematch_unassigned(catalog, limit=20, publication_limit=400)
+    recovered = service.rematch_unassigned(catalog, limit=20, publication_limit=400, include_index_state=include_index_state)
     assert len(calls) == before
     assert recovered["association"][contract.FACE_VIDEO_HD_SPEC_REVISION]["processed"] == 1
     assert catalog.read_one("SELECT 1 FROM face_association_queue WHERE asset_id=?", (row["asset_id"],)) is None
