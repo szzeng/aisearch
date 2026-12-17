@@ -172,3 +172,24 @@ def test_unusable_bootstrap_diagnostic_redacts_token() -> None:
 
     assert "private-value" not in message
     assert "token=<redacted>" in message
+
+
+def test_smoke_early_exception_report_does_not_expose_message(tmp_path, monkeypatch, capsys) -> None:
+    import json
+
+    from tools.diagnostics import packaged_api_smoke as smoke
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "PhotoSearch.exe").touch()
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(sys, "argv", ["smoke", "--bundle", str(bundle), "--output", str(output)])
+    def fail(*args, **kwargs):
+        raise RuntimeError("token=private-value C:/private/photos")
+    monkeypatch.setattr(smoke, "run_smoke", fail)
+    assert smoke.main() == 1
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["problems"] == ["smoke exited early"]
+    assert report["exception"].startswith("RuntimeError at ")
+    assert "private" not in output.read_text(encoding="utf-8")
+    assert "private" not in capsys.readouterr().err

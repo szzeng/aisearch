@@ -544,3 +544,71 @@ def test_smoke_no_longer_uses_deleted_person_history_contract() -> None:
     assert "/api/v1/person-operations" not in source
     assert "person_operations_without_session" not in source
     assert "packaged_person_schema" in source
+
+
+@pytest.mark.parametrize("scenario", ["assertion", "early", "save_error", "success"])
+def test_release_smoke_failure_branch_in_powershell(tmp_path: Path, scenario: str) -> None:
+    import os
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[2]
+    script = (root / "tools/packaging/release_windows.ps1").read_text(encoding="utf-8")
+    branch = script[script.index("    $smokeWork ="):script.index("    $gpuSummary =")]
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "large-temporary-fixture").write_bytes(b"temporary")
+    releases = tmp_path / "releases"
+    releases.mkdir()
+    if scenario == "save_error":
+        (releases / "diagnostics").write_text("block directory", encoding="utf-8")
+    fake = tmp_path / "fake_smoke.py"
+    fake.write_text("""import json, os, pathlib, sys
+scenario = os.environ['TEST_SMOKE_SCENARIO']
+if scenario == 'early':
+    print('synthetic exception', file=sys.stderr)
+    sys.exit(7)
+output = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])
+if scenario == 'success':
+    result = {'status': 'ok', 'checks': {'in_place_frozen_run': True}, 'problems': []}
+else:
+    result = {'status': 'failed', 'checks': {'persons_list_status': 404}, 'problems': ['packaged persons list']}
+output.write_text(json.dumps(result), encoding='utf-8')
+sys.exit(0 if scenario == 'success' else 3)
+""", encoding="utf-8")
+    def quoted(value: Path) -> str:
+        return "'" + str(value).replace("'", "''") + "'"
+    harness = tmp_path / "harness.ps1"
+    harness.write_text("\n".join([
+        "$ErrorActionPreference = 'Stop'",
+        f"$stage = {quoted(stage)}", f"$releases = {quoted(releases)}",
+        f"$pythonExe = {quoted(Path(sys.executable))}", f"$smokeScript = {quoted(fake)}",
+        f"$helper = {quoted(root / 'tools/packaging/release_windows.py')}",
+        "$bundle = $stage", "$version = '0.8.0'", "$sha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+        "$result = 0", "try {", branch,
+        "} catch { Write-Host ('CAUGHT: ' + $_.Exception.Message); $result = 1 } finally {",
+        "Remove-Item -LiteralPath $stage -Recurse -Force", "}", "exit $result",
+    ]), encoding="utf-8")
+    env = os.environ.copy()
+    env["TEST_SMOKE_SCENARIO"] = scenario
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(harness)],
+                            capture_output=True, text=True, errors="replace", env=env)
+    output = result.stdout + result.stderr
+    assert result.returncode == (0 if scenario == "success" else 1), output
+    assert not stage.exists()
+    assert not list(releases.glob("PhotoSearch-v*"))
+    if scenario == "success":
+        assert not (releases / "diagnostics").exists()
+    elif scenario == "save_error":
+        assert "exit code 3" in output
+        assert "Could not save smoke failure diagnostics" in output
+    else:
+        reports = list((releases / "diagnostics").glob("release-failed-*.json"))
+        assert len(reports) == 1, output
+        data = json.loads(reports[0].read_text(encoding="utf-8"))
+        assert data["exit_code"] == (7 if scenario == "early" else 3)
+        assert f"exit code {data['exit_code']}" in output
+        if scenario == "assertion":
+            assert "packaged persons list" in output
+            assert data["checks"]["persons_list_status"] == 404
+    release.require_new_outputs([releases / "PhotoSearch-v0.8.0-win-x64.zip"])

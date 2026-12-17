@@ -8,8 +8,14 @@
 
 发布脚本在清理暂存目录前调用现有 Python helper 保存有界失败摘要到 `releases/diagnostics/release-failed-*.json`，显示阶段、退出码、问题与报告路径。异常只记录类型及源码位置，检查字段限布尔和整数，限制报告读取大小；保存失败保留发布失败。没有改变正式产物命名和预检、发布回滚、缓存或临时目录清理。添加定向契约与诊断测试和开发规范；Windows 发布说明增加排障方法。
 
-## 验证与限制
+## 验证与限制（2026-12-17 续验）
 
-用户要求暂不验证：未执行 pytest、失败注入、实际构建、打包冒烟或正式 Release；新增测试尚未运行。此前运行过一次两个 Python 文件的 `py_compile`，它发生在后续修改之前，不能证明最终版本正确。未访问真实图库，未下载模型。
+用户反馈“测试可以了”，未逐项说明是否覆盖正式发布、产物和清理，不据此填写打包或完整发布 PASS。自动化在 Windows / Python 3.12.10 执行：
 
-待验证：断言失败、提前退出、诊断写入失败、清理、同版本重试及正常发布路径，所有受影响测试，以及隔离实际打包；完整 DS-H 受影响面独立复核待安排。不能标记 PASS。发布要求干净的已提交工作树；用户明确禁止本次提交，故正式命令需用户提交后执行 ` .\\tools\\packaging\\release_windows.ps1 `。
+- 首轮 `pytest -q tests/unit/test_release_windows.py tests/unit/test_packaged_startup_diagnostics.py tests/integration/test_release_050_data_safety.py tests/integration/test_p3_persons_read_api.py tests/integration/test_p3_person_operations.py tests/integration/test_p2_place_api.py tests/integration/test_p4_place_unified.py --basetemp=.pytest-tmp/release-smoke-sync-validation --junitxml=test-results/release-smoke-sync-validation.xml`：73 passed、2 failed、0 skipped，exit 1。
+- 两项失败均为 `test_release_050_data_safety.py`：历史断言要求 schema 48 而当前为 51；旧测试预期智能合集排除项阻断 retention 清理，但当前未阻断。对照 7b43f1d，本任务提交未改该测试及对应 catalog/retention 代码；未在旧基线实跑，不能声称已复现历史基线或认定后一项是否合理，保留待复核。
+- 在现有发布单测中加入 PowerShell 冒烟分支隔离故障注入，实际调用脚本原分支和 helper，覆盖断言失败、提前退出、报告保存失败、成功、临时目录清理及旧报告不阻碍重试；此 harness 自行模拟外围清理，不能替代完整发布脚本端到端失败注入。额外测试验证真正 smoke 异常报告不包含异常消息。`pytest -q tests/unit/test_release_windows.py --basetemp=.pytest-tmp/release-smoke-branch --junitxml=test-results/release-smoke-branch.xml`：41 passed、0 failed、0 skipped，exit 0。
+- 最终定向组合（上述首轮去掉两项所在文件，另含新增故障用例）：`pytest -q tests/unit/test_release_windows.py tests/unit/test_packaged_startup_diagnostics.py tests/integration/test_p3_persons_read_api.py tests/integration/test_p3_person_operations.py tests/integration/test_p2_place_api.py tests/integration/test_p4_place_unified.py --basetemp=.pytest-tmp/release-smoke-final --junitxml=test-results/release-smoke-final.xml`：78 passed、0 failed、0 skipped，exit 0。与前两次有重叠，不累加为独立数量。之后仅调整 import 排序。
+- Ruff 首次发现两处 import 排序错误，已修复；相关四个 Python 文件 Ruff 复跑通过。未运行全量回归；本次无依赖/迁移变更，范围可界定，未触发强制全量。
+
+未访问真实图库或下载模型。本轮未自行运行 PyInstaller、完整发布端到端失败注入或正式 Release；完整 DS-H 受影响面独立复核仍待安排。两项数据安全测试失败未闭合，因此状态保持 PENDING，不标 PASS。本轮后续新增验证代码及文档尚未提交。

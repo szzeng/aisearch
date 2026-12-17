@@ -1,6 +1,6 @@
 ## 当前任务：P4-RELEASE-SMOKE-SYNC-A（2026-12-17）
 
-**IMPLEMENTED / VALIDATION PENDING**：修复打包冒烟对已删除人物历史接口的依赖并增加失败诊断；用户要求暂不验证，新增测试、故障注入、实际打包及独立复核待完成。未提交、未发布。[任务卡](tasks/P4-RELEASE-SMOKE-SYNC-A.md) · [报告](reports/P4-RELEASE-SMOKE-SYNC-A.md)。
+**IMPLEMENTED / VALIDATION PENDING**：修复打包冒烟契约并增加失败诊断；用户反馈测试可以（未逐项确认），定向 78 passed、PowerShell 分支故障注入通过；首轮 2 项旧数据安全测试失败未闭合，完整发布故障注入及独立复核待完成。验证增量未提交。[任务卡](tasks/P4-RELEASE-SMOKE-SYNC-A.md) · [报告](reports/P4-RELEASE-SMOKE-SYNC-A.md)。
 ## 当前任务：P4-UI-PERSONAL-ALBUM-SIMPLIFY-C（2026-12-17）
 
 **PENDING / 实施未完成**：完成部分图库管理文案、概况、首次说明、模型校验明细、路径、空间与失效统计展示；受影响 JUnit 127/127 加增量 23/23（有重叠），另有安全回归 66 通过/1 权限跳过，旧文案测试基线失败未关闭。C01–C12 仍有未实施或待验项，A/B/C 及保护项累计复核、用户浏览器和独立复核待完成；未提交推送。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md) · [报告](reports/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md)。
