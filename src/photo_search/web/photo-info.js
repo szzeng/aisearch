@@ -967,7 +967,7 @@
             if (thisGeneration !== generation || !status.eligible) return;
             cleanupButton.hidden = false;
             cleanupButton.onclick = function () {
-              if (!window.confirm("确认只清理此失效记录？不会删除磁盘原文件或受保护的人工记录。")) return;
+              if (!window.confirm("将永久清理此失效照片或视频记录及其收藏、人工分类、识别结果和搜索索引。不会删除原始文件，也不会删除其他正常照片。此操作不可撤销。")) return;
               cleanupButton.disabled = true;
               writeRequest("/storage/library-retention/cleanup", "POST", {confirmed: true, scope: "SINGLE", asset_id: Number(currentAssetId)}).then(function (created) {
                 function poll() {

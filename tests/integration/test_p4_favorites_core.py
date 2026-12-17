@@ -111,8 +111,8 @@ def test_favorite_api_is_idempotent_revision_bound_and_index_driven(api_env, mon
     from photo_search.library_retention import library_retention_preview
     retained = library_retention_preview(api_env.service.catalog, after_asset_id=4, limit=5)
     retention_item = next(item for item in retained["items"] if item["asset_id"] == 5)
-    assert retention_item["has_human_or_protected_references"] is True
-    assert "人工收藏" in retention_item["reason"]
+    assert retention_item["has_human_or_protected_references"] is False
+    assert "人工收藏" not in retention_item["reason"]
 
 
 def test_catalog_backup_restore_preserves_favorite_row_and_revision(api_env) -> None:

@@ -919,7 +919,7 @@
     if (overview.unknown_reference_schema) lines.push("数据库兼容性异常，请检查应用版本；清理已保护停止。");
     var states = overview.retention_counts || {}, zero = overview.zero_location_preview || {};
     lines.push("待复核候选：观察中或已到期 " + ((states.OBSERVING || 0) + (states.ELIGIBLE || 0)) + "，无登记位置 " + (zero.total || 0) + "；仅供参考，可能重叠，执行时重新核验。缺少可信证据时请同步相关图库。");
-    lines.push("本页受保护 " + model.items.filter(function (item) { return item.has_human_or_protected_references; }).length + "；待确认 " + model.items.filter(function (item) { return !item.manual_candidate && !item.has_human_or_protected_references; }).length + "。自动清理" + ((overview.automatic || {}).automatic_enabled ? "已开启" : "未开启") + "。");
+    lines.push("已加载记录：可手动清理 " + model.items.filter(function (item) { return item.manual_candidate; }).length + "，暂不可清理 " + model.items.filter(function (item) { return !item.manual_candidate; }).length + "；观察期内 " + model.items.filter(function (item) { return item.retention_state === "OBSERVING"; }).length + "（可与手动清理重叠）。数量仅供参考，执行时重新核验。自动清理" + ((overview.automatic || {}).automatic_enabled ? "已开启" : "未开启") + "。");
     if (overview.latest_run && overview.latest_run.run) lines.push(renderRetentionRunLine(overview.latest_run));
     text(els.libraryRetentionStatus, lines.join("\n"));
     if (els.libraryRetentionAutomatic) els.libraryRetentionAutomatic.checked = Boolean((overview.automatic || {}).automatic_enabled);
@@ -981,7 +981,7 @@
 
   function startLibraryRetentionCleanup(assetId) {
     var single = Number.isSafeInteger(assetId) && assetId > 0;
-    var message = single ? "确认只清理此失效记录？执行前会再次核验。" : "本操作清理图库中已失效的照片、视频，以及已不属于任何登记图库的残留记录。不会删除磁盘上的原始文件，也不会删除受保护的人工记录。重新添加已移除的图库时，部分已清理的分析数据可能需要重新生成。";
+    var message = "将永久清理已确认失效的照片和视频记录，包括对应的收藏、人工分类、识别结果及搜索索引。不会删除原始文件，也不会删除其他正常照片。此操作不可撤销。" + (single ? "\n仅清理当前记录。" : "\n也会清理本次授权范围内符合条件的零位置记录。");
     if (!window.confirm(message)) return;
     els.libraryRetentionCleanup.disabled = true;
     setStatus(els.libraryRetentionStatus, "正在创建清理任务…");
@@ -996,8 +996,12 @@
 
   function setLibraryRetentionAutomatic() {
     var enabled = els.libraryRetentionAutomatic.checked;
+    if (enabled && !window.confirm("已确认失效满30天并重新核验的照片和视频，将自动清理其图库记录及相关数据，包括收藏和人工整理关联。不会删除原始文件。")) {
+      els.libraryRetentionAutomatic.checked = false;
+      return;
+    }
     els.libraryRetentionAutomatic.disabled = true;
-    request("/storage/library-retention/automatic", { method: "POST", body: { enabled: enabled } }).then(function (result) {
+    request("/storage/library-retention/automatic", { method: "POST", body: { enabled: enabled, confirmed: enabled } }).then(function (result) {
       var conflict = result.body && result.body.run_conflict;
       if (conflict) {
         setStatus(els.libraryRetentionStatus, "另一授权模式的清理任务仍在执行（" + conflict.mode + " / " + conflict.state + "），本次未启动新的自动任务。", "error");

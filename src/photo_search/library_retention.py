@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 import threading
 import uuid
@@ -18,27 +17,8 @@ from photo_search.retention import OBSERVATION_MS
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 50
 ACTIVE_JOB_STATES = ("QUEUED", "RUNNING", "RETRY_WAIT")
-_HISTORY_TOKEN = re.compile(r"[0-9a-f]{64}")
-_HISTORY_TOKEN_LIMIT = 100_000
 _SCHEMA_CACHE: OrderedDict[tuple[tuple[str, str | None], ...], str | None] = OrderedDict()
 _SCHEMA_CACHE_LOCK = threading.Lock()
-
-
-def _history_face_tokens(connection: sqlite3.Connection, tables: set[str]) -> set[str] | None:
-    """Bound preview memory; overflow falls back to exact per-face checks."""
-    tokens: set[str] = set()
-    if "person_operation_items" not in tables:
-        return tokens
-    for row in connection.execute(
-        "SELECT before_value_json,after_value_json,entity_key FROM person_operation_items"
-    ):
-        for value in row:
-            if value is not None:
-                for match in _HISTORY_TOKEN.finditer(str(value)):
-                    tokens.add(match.group())
-                    if len(tokens) > _HISTORY_TOKEN_LIMIT:
-                        return None
-    return tokens
 
 
 def _tables(connection: sqlite3.Connection) -> set[str]:
@@ -122,7 +102,10 @@ def _compute_unknown_asset_reference_schema(connection: sqlite3.Connection, tabl
         "asset_geo_facts", "asset_ocr_text", "asset_ocr_regions", "cn_admin_resolutions",
         "place_resolutions", "place_resolution_candidates", "asset_metadata", "asset_video_metadata", "asset_live_photo_pairs", "asset_geo_baidu_coordinates", "search_projection_queue",
         "asset_retention_source_evidence", "asset_retention_state", "asset_tags",
-        "asset_place_assignments", "photo_smart_cache_entries", "search_documents", "index_outbox", "index_entries", "retention_place_cleanup_guard",
+        "asset_place_assignments", "asset_place_assignment_history", "asset_place_exclusions",
+        "place_operation_items", "person_collection_face_members", "photo_smart_exclusions",
+        "user_annotations", "photo_smart_cache_entries", "search_documents", "index_outbox",
+        "index_entries", "retention_place_cleanup_guard",
     }
     references: dict[str, list[sqlite3.Row]] = {}
     try:
@@ -163,6 +146,68 @@ def _compute_unknown_asset_reference_schema(connection: sqlite3.Connection, tabl
 
 
 def _human_or_protected(
+    connection: sqlite3.Connection, tables: set[str], asset_id: int, *, include_barrier: bool = True,
+) -> tuple[bool, list[str]]:
+    """Return conservative human/reference protections for one bounded list row."""
+    if include_barrier and "asset_retention_barriers" in tables and _exists(
+        connection, "asset_retention_barriers", "asset_id = ?", (asset_id,)
+    ):
+        return True, ["已有清理屏障"]
+    checks: list[tuple[str, str, tuple[Any, ...], str]] = []
+    if "asset_place_assignments" in tables:
+        checks.append(("asset_place_assignments", "asset_id<>? AND resolution_id IN (SELECT resolution_id FROM place_resolutions WHERE asset_id=?)", (asset_id, asset_id), "地点确认引用"))
+    if "asset_place_assignment_history" in tables:
+        checks.append(("asset_place_assignment_history", "asset_id<>? AND resolution_id IN (SELECT resolution_id FROM place_resolutions WHERE asset_id=?)", (asset_id, asset_id), "人工地点历史引用"))
+    if "search_feedback" in tables:
+        checks.append(("search_feedback", "asset_id = ?", (asset_id,), "搜索反馈历史"))
+    if "person_collection_face_members" in tables and _exists(
+        connection, "person_collection_face_members",
+        "(asset_id=? AND EXISTS (SELECT 1 FROM faces f WHERE f.face_id=source_face_id AND f.asset_id<>?)) "
+        "OR (asset_id<>? AND source_face_id IN (SELECT face_id FROM faces WHERE asset_id=?))",
+        (asset_id, asset_id, asset_id, asset_id),
+    ):
+        checks.append(("person_collection_face_members", "1=1", (), "跨照片人脸合集引用"))
+    # Redetection mapping anchors normally belong to one asset. Unexpected
+    # cross-asset links must never be removed with this asset.
+    if "face_redetection_groups" in tables and _exists(
+        connection, "face_redetection_groups",
+        "asset_id<>? AND old_face_id IN (SELECT face_id FROM faces WHERE asset_id=?)",
+        (asset_id, asset_id),
+    ):
+        checks.append(("face_redetection_groups", "1=1", (), "跨照片人脸映射"))
+    if "face_redetection_mappings" in tables and _exists(
+        connection, "face_redetection_mappings",
+        "asset_id<>? AND (old_face_id IN (SELECT face_id FROM faces WHERE asset_id=?) "
+        "OR new_face_id IN (SELECT face_id FROM faces WHERE asset_id=?))",
+        (asset_id, asset_id, asset_id),
+    ):
+        checks.append(("face_redetection_mappings", "1=1", (), "跨照片人脸映射"))
+
+    if "jobs" in tables:
+        states = ",".join("?" for _ in ACTIVE_JOB_STATES)
+        job_scopes = (
+            ("asset", "(?)", (str(asset_id),)),
+            ("face", "(SELECT face_id FROM faces WHERE asset_id=?)", (asset_id,)),
+            ("location", "(SELECT CAST(location_id AS TEXT) FROM file_locations WHERE asset_id=?)", (asset_id,)),
+        )
+        if any(_exists(connection, "jobs INDEXED BY idx_jobs_subject",
+                       f"subject_type=? AND subject_id IN {subject} AND state IN ({states})",
+                       (kind, *args, *ACTIVE_JOB_STATES)) for kind, subject, args in job_scopes):
+            checks.append(("jobs", "1=1", (), "活动任务"))
+    for table, where, args, label in checks:
+        if where == "1=1" or _exists(connection, table, where, args):
+            return True, [label]
+
+    for table, where, args, label in (
+        ("upgrade_targets", "asset_id=? AND state IN ('PLANNED','IN_FLIGHT')", (asset_id,), "模型升级任务进行中"),
+        ("face_detail_batch_assets", "asset_id=? AND state IN ('QUEUED','RUNNING')", (asset_id,), "人脸详情批次进行中"),
+    ):
+        if table in tables and _exists(connection, table, where, args):
+            return True, [label]
+    return False, []
+
+
+def _legacy_human_or_protected(
     connection: sqlite3.Connection, tables: set[str], asset_id: int, *, include_barrier: bool = True,
     history_face_tokens: set[str] | None = None,
 ) -> tuple[bool, list[str]]:
@@ -306,7 +351,6 @@ def _classification(
     unknown_schema: bool,
     retention_state: str | None = None,
     unresolved_anomaly: bool = False,
-    history_face_tokens: set[str] | None = None,
 ) -> dict[str, Any]:
     asset_id = int(row["asset_id"])
     locations = int(row["location_count"] or 0)
@@ -318,7 +362,6 @@ def _classification(
     try:
         has_refs, reasons = _human_or_protected(
             connection, tables, asset_id, include_barrier=locations != 0,
-            history_face_tokens=history_face_tokens if locations == 0 else None,
         )
         if locations == 0 and not has_refs and _exists(
             connection, "asset_retention_barriers", "asset_id=? AND state='COMPLETE'", (asset_id,)
@@ -457,6 +500,19 @@ def create_library_retention_run(
     now = int(catalog.now_ms())
     with catalog.write() as connection:
         active = _unsettled_retention_run(connection)
+        if (active is not None and normalized == "MANUAL" and str(active["mode"]) == "AUTOMATIC"
+                and not connection.execute(
+                    "SELECT automatic_enabled FROM library_retention_settings WHERE singleton=1"
+                ).fetchone()[0]):
+            # The user has explicitly confirmed this new manual scope. Retire the
+            # paused automatic snapshot; existing asset barriers are rechecked and
+            # reused by the new run, never silently expanded by the old one.
+            connection.execute(
+                "UPDATE library_retention_runs SET state='FAILED',stage='自动清理未授权，已由手动任务接替',"
+                "last_error='automatic authorization required',updated_at_ms=? WHERE run_id=?",
+                (now, str(active["run_id"])),
+            )
+            active = None
         if active is not None:
             if (str(active["mode"]) != normalized or str(active["cleanup_scope"]) != scope
                     or str(active["authorization_key"]) != authorization_key):
@@ -569,7 +625,7 @@ def prepare_library_retention_run_batch(catalog: Catalog, *, run_id: str, batch_
         run = connection.execute(
             "SELECT * FROM library_retention_runs WHERE run_id=?", (str(run_id),)
         ).fetchone()
-        if run is None:
+        if run is None or str(run["state"]) in {"FAILED", "COMPLETE"}:
             return {"assets": [], "done": True}
         cursor = int(run["selection_after_asset_id"])
         current = connection.execute(
@@ -631,10 +687,10 @@ def settle_library_retention_run_batch(catalog: Catalog, *, run_id: str) -> bool
     now = int(catalog.now_ms())
     with catalog.write() as connection:
         run = connection.execute(
-            "SELECT selection_after_asset_id FROM library_retention_runs WHERE run_id=?",
+            "SELECT selection_after_asset_id,state FROM library_retention_runs WHERE run_id=?",
             (str(run_id),),
         ).fetchone()
-        if run is None:
+        if run is None or str(run["state"]) in {"FAILED", "COMPLETE"}:
             return False
         rows = connection.execute(
             "SELECT asset_id,state,outcome_category FROM library_retention_run_items "
@@ -720,12 +776,6 @@ def _preview_snapshot(
         "FROM assets a WHERE NOT EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id "
         "AND l.availability='PRESENT')"
     ).fetchone()
-    history_face_tokens: set[str] | None = None
-    if int(after_asset_id) == 0 and int(counts["zero_location_assets"] or 0):
-        try:
-            history_face_tokens = _history_face_tokens(connection, tables)
-        except Exception:
-            history_face_tokens = None
     rows = connection.execute(
         """
         SELECT a.asset_id,
@@ -773,7 +823,6 @@ def _preview_snapshot(
         _classification(
             connection, tables, row, unknown_schema,
             *retention_by_id.get(int(row["asset_id"]), (None, False)),
-            history_face_tokens=history_face_tokens,
         )
         for row in page_rows
     ]
@@ -829,7 +878,6 @@ def _preview_snapshot(
                 try:
                     protected, _ = _human_or_protected(
                         connection, tables, int(row[0]), include_barrier=False,
-                        history_face_tokens=history_face_tokens,
                     )
                     if not protected:
                         protected = _exists(connection, "asset_retention_barriers", "asset_id=? AND state='COMPLETE'", (int(row[0]),))
@@ -889,10 +937,12 @@ def _preview_snapshot(
 
 
 def _cleanup_preflight(
-    connection: sqlite3.Connection, *, asset_id: int, require_expired: bool, zero_location: bool = False
+    connection: sqlite3.Connection, *, asset_id: int, require_expired: bool, zero_location: bool = False,
+    legacy_policy: bool = False,
 ) -> list[str]:
     """Return fail-closed blockers from current authority state, never from a stale preview."""
     tables = _tables(connection)
+    protection = _legacy_human_or_protected if legacy_policy else _human_or_protected
     blockers: list[str] = []
     asset = connection.execute(
         "SELECT asset_id FROM assets WHERE asset_id=?", (int(asset_id),)
@@ -903,7 +953,7 @@ def _cleanup_preflight(
         if connection.execute("SELECT 1 FROM file_locations WHERE asset_id=? LIMIT 1", (int(asset_id),)).fetchone():
             blockers.append("资产已恢复位置，零位置清理不适用")
         try:
-            protected, reasons = _human_or_protected(connection, tables, int(asset_id), include_barrier=False)
+            protected, reasons = protection(connection, tables, int(asset_id), include_barrier=False)
             if protected:
                 blockers.extend(reasons)
             if _unknown_asset_reference_schema(connection, tables):
@@ -959,7 +1009,7 @@ def _cleanup_preflight(
     ).fetchone() is not None:
         blockers.append("存在未解决的来源批量异常")
     # One shared human/reference classifier drives both preview and final authority.
-    has_human_references, human_reasons = _human_or_protected(
+    has_human_references, human_reasons = protection(
         connection, tables, int(asset_id), include_barrier=False
     )
     if has_human_references:
@@ -970,7 +1020,8 @@ def _cleanup_preflight(
 
 
 def begin_asset_retention_cleanup(
-    catalog: Catalog, *, asset_id: int, now_ms: int, manual_early: bool = False, zero_location: bool = False
+    catalog: Catalog, *, asset_id: int, now_ms: int, manual_early: bool = False, zero_location: bool = False,
+    legacy_policy: bool = False, automatic_authorization: bool = False, automatic_run_id: str | None = None,
 ) -> dict[str, Any]:
     """Revalidate one asset and atomically activate its barrier plus vector tombstones.
 
@@ -983,11 +1034,21 @@ def begin_asset_retention_cleanup(
     )
 
     with catalog.write() as connection:
+        if automatic_authorization and not connection.execute(
+            "SELECT automatic_enabled FROM library_retention_settings WHERE singleton=1"
+        ).fetchone()[0]:
+            raise CatalogError("RETENTION_AUTOMATIC_PAUSED", "automatic cleanup is not authorized")
+        if automatic_run_id is not None and connection.execute(
+            "SELECT 1 FROM library_retention_runs WHERE run_id=? AND mode='AUTOMATIC' AND state='RUNNING'",
+            (str(automatic_run_id),),
+        ).fetchone() is None:
+            raise CatalogError("RETENTION_AUTOMATIC_RETIRED", "automatic cleanup run is no longer active")
         barrier = asset_retention_barrier(connection, asset_id=int(asset_id))
         if barrier is not None and str(barrier["state"]) == "COMPLETE":
             return {"asset_id": int(asset_id), "state": "COMPLETE", "delete_event_ids": []}
         blockers = _cleanup_preflight(
-            connection, asset_id=int(asset_id), require_expired=not manual_early, zero_location=zero_location
+            connection, asset_id=int(asset_id), require_expired=not manual_early, zero_location=zero_location,
+            legacy_policy=legacy_policy,
         )
         if blockers:
             restored_copy = connection.execute(
@@ -999,7 +1060,8 @@ def begin_asset_retention_cleanup(
                 _abort_restored_asset_cleanup(connection, asset_id=int(asset_id), now_ms=int(now_ms))
                 return {"asset_id": int(asset_id), "state": "CANCELLED_RESTORED",
                         "delete_event_ids": [], "blockers": blockers}
-            has_human_protection, _ = _human_or_protected(
+            protection = _legacy_human_or_protected if legacy_policy else _human_or_protected
+            has_human_protection, _ = protection(
                 connection, _tables(connection), int(asset_id), include_barrier=False
             )
             if barrier is not None and has_human_protection:
@@ -1057,13 +1119,23 @@ def _abort_restored_asset_cleanup(
 
 def finalize_asset_retention_cleanup(
     catalog: Catalog, *, asset_id: int, now_ms: int, zero_location: bool = False,
-    require_expired: bool = False,
+    require_expired: bool = False, legacy_policy: bool = False, automatic_authorization: bool = False,
+    automatic_run_id: str | None = None,
 ) -> dict[str, Any]:
     """Delete safe machine rows after all image-vector tombstones are confirmed."""
     from photo_search.places import revision as place_revision
     from photo_search.retention import asset_retention_barrier, complete_asset_retention_barrier
 
     with catalog.write() as connection:
+        if automatic_authorization and not connection.execute(
+            "SELECT automatic_enabled FROM library_retention_settings WHERE singleton=1"
+        ).fetchone()[0]:
+            raise CatalogError("RETENTION_AUTOMATIC_PAUSED", "automatic cleanup is not authorized")
+        if automatic_run_id is not None and connection.execute(
+            "SELECT 1 FROM library_retention_runs WHERE run_id=? AND mode='AUTOMATIC' AND state='RUNNING'",
+            (str(automatic_run_id),),
+        ).fetchone() is None:
+            raise CatalogError("RETENTION_AUTOMATIC_RETIRED", "automatic cleanup run is no longer active")
         barrier = asset_retention_barrier(connection, asset_id=int(asset_id))
         if barrier is None:
             raise CatalogError(
@@ -1086,9 +1158,10 @@ def finalize_asset_retention_cleanup(
         ).fetchone()[0]
         if int(pending):
             return {"asset_id": int(asset_id), "state": "WAITING_FOR_VECTOR_DELETE", "machine_rows_removed": 0}
-        blockers = _cleanup_preflight(connection, asset_id=int(asset_id), require_expired=require_expired, zero_location=zero_location)
+        blockers = _cleanup_preflight(connection, asset_id=int(asset_id), require_expired=require_expired, zero_location=zero_location, legacy_policy=legacy_policy)
         if blockers:
-            has_human_protection, _ = _human_or_protected(
+            protection = _legacy_human_or_protected if legacy_policy else _human_or_protected
+            has_human_protection, _ = protection(
                 connection, _tables(connection), int(asset_id), include_barrier=False
             )
             if has_human_protection:
@@ -1125,6 +1198,52 @@ def finalize_asset_retention_cleanup(
             "WHERE asset_id=? AND state='ACTIVE'",
             (str(asset_identity["sha256"]), json.dumps(sorted(set(face_crop_keys))), int(asset_id)),
         )
+        if connection.execute("DELETE FROM asset_favorites WHERE asset_id=?", (int(asset_id),)).rowcount:
+            connection.execute("UPDATE metadata SET value=CAST(value AS INTEGER)+1 WHERE key='favorites_revision'")
+        collection_ids = [int(row[0]) for row in connection.execute(
+            "SELECT collection_id FROM photo_collection_members WHERE asset_id=?", (int(asset_id),)
+        )]
+        if collection_ids:
+            connection.execute("DELETE FROM photo_collection_members WHERE asset_id=?", (int(asset_id),))
+            for collection_id in collection_ids:
+                updated = connection.execute(
+                    "UPDATE photo_collections SET member_count=member_count-1,revision=revision+1,updated_at_ms=? "
+                    "WHERE collection_id=? AND member_count>0", (int(now_ms), collection_id),
+                )
+                if updated.rowcount != 1:
+                    raise CatalogError(ASSET_RETENTION_BLOCKED, "photo collection count is inconsistent")
+            connection.execute("UPDATE metadata SET value=CAST(value AS INTEGER)+1 WHERE key='photo_collections_revision'")
+        # Shared person records and operation snapshots remain intact for replay.
+        # Only face anchors belonging to the removed asset are detached.
+        person_collections = [int(row[0]) for row in connection.execute(
+            "SELECT DISTINCT collection_id FROM person_collection_face_members WHERE asset_id=?",
+            (int(asset_id),),
+        )]
+        connection.execute("DELETE FROM person_collection_face_members WHERE asset_id=?", (int(asset_id),))
+        for collection_id in person_collections:
+            connection.execute(
+                "UPDATE person_collections SET revision=revision+1,updated_at=? WHERE collection_id=?",
+                (int(now_ms), collection_id),
+            )
+        connection.execute(
+            "UPDATE persons SET avatar_face_id=NULL,revision=revision+1,updated_at=? "
+            "WHERE avatar_face_id IN (SELECT face_id FROM faces WHERE asset_id=?)",
+            (int(now_ms), int(asset_id)),
+        )
+        smart_ids = [int(row[0]) for row in connection.execute(
+            "SELECT smart_id FROM photo_smart_exclusions WHERE asset_id=?", (int(asset_id),),
+        )]
+        if smart_ids:
+            connection.execute("DELETE FROM photo_smart_exclusions WHERE asset_id=?", (int(asset_id),))
+            for smart_id in smart_ids:
+                connection.execute(
+                    "UPDATE photo_smart_collections SET exclusions_revision=exclusions_revision+1,"
+                    "revision=revision+1,updated_at_ms=? WHERE smart_id=?", (int(now_ms), smart_id),
+                )
+            connection.execute("UPDATE metadata SET value=CAST(value AS INTEGER)+1 WHERE key='photo_smart_collections_revision'")
+        for table in ("user_annotations", "asset_tags"):
+            if table in _tables(connection):
+                connection.execute(f"DELETE FROM {table} WHERE asset_id=?", (int(asset_id),))
         for table in (
             "face_redetection_mappings", "face_redetection_groups",
             "face_detail_batch_assets", "face_detail_auto_assets",
@@ -1156,27 +1275,37 @@ def finalize_asset_retention_cleanup(
         ):
             connection.execute(f"DELETE FROM {table} WHERE asset_id=?", (int(asset_id),))
 
-        # Delete only known machine-derived rows. Human place history/exclusions and all
-        # unsupported asset references were rejected by _cleanup_preflight above.
-        has_place_results = connection.execute(
-            "SELECT 1 FROM place_resolutions WHERE asset_id=? LIMIT 1", (int(asset_id),)
-        ).fetchone() is not None
-        if has_place_results:
-            has_place_candidates = connection.execute(
-                "SELECT 1 FROM place_resolution_candidates c JOIN place_resolutions r USING(resolution_id) "
-                "WHERE r.asset_id=? LIMIT 1", (int(asset_id),),
-            ).fetchone() is not None
-            connection.execute("INSERT INTO retention_place_cleanup_guard(asset_id) VALUES(?)", (int(asset_id),))
+        # Save the complete original batch result before removing this asset's items.
+        from photo_search.places.assignments import operation_result
+
+        operations = connection.execute(
+            "SELECT DISTINCT o.* FROM place_operations o JOIN place_operation_items i "
+            "ON i.operation_id=o.operation_id WHERE i.asset_id=?", (int(asset_id),),
+        ).fetchall()
+        for operation in operations:
+            receipt = operation_result(connection, operation)
             connection.execute(
-                "DELETE FROM place_resolution_candidates WHERE resolution_id IN "
-                "(SELECT resolution_id FROM place_resolutions WHERE asset_id=?)", (int(asset_id),),
+                "INSERT OR IGNORE INTO place_retention_receipts(operation_id,result_json) VALUES(?,?)",
+                (str(operation["operation_id"]), json.dumps(receipt, ensure_ascii=False)),
             )
-            connection.execute("DELETE FROM place_resolutions WHERE asset_id=?", (int(asset_id),))
-            connection.execute("DELETE FROM retention_place_cleanup_guard WHERE asset_id=?", (int(asset_id),))
-            if has_place_candidates:
-                place_revision.bump_suggestion_revision(
-                    connection, cause=place_revision.CAUSE_SUGGESTION_CHANGED, now_ms=int(now_ms),
-                )
+        has_place_candidates = connection.execute(
+            "SELECT 1 FROM place_resolution_candidates c JOIN place_resolutions r USING(resolution_id) "
+            "WHERE r.asset_id=? LIMIT 1", (int(asset_id),),
+        ).fetchone() is not None
+        connection.execute("INSERT INTO retention_place_cleanup_guard(asset_id) VALUES(?)", (int(asset_id),))
+        for table in ("place_operation_items", "asset_place_assignment_history",
+                      "asset_place_exclusions", "asset_place_assignments"):
+            connection.execute(f"DELETE FROM {table} WHERE asset_id=?", (int(asset_id),))
+        connection.execute(
+            "DELETE FROM place_resolution_candidates WHERE resolution_id IN "
+            "(SELECT resolution_id FROM place_resolutions WHERE asset_id=?)", (int(asset_id),),
+        )
+        connection.execute("DELETE FROM place_resolutions WHERE asset_id=?", (int(asset_id),))
+        connection.execute("DELETE FROM retention_place_cleanup_guard WHERE asset_id=?", (int(asset_id),))
+        if has_place_candidates:
+            place_revision.bump_suggestion_revision(
+                connection, cause=place_revision.CAUSE_SUGGESTION_CHANGED, now_ms=int(now_ms),
+            )
         for table in (
             "asset_geo_facts", "asset_ocr_text", "asset_ocr_regions", "cn_admin_resolutions",
             "asset_metadata", "asset_video_metadata", "search_projection_queue",
@@ -1184,10 +1313,6 @@ def finalize_asset_retention_cleanup(
         ):
             if table != "asset_video_metadata" or table in _tables(connection):
                 connection.execute(f"DELETE FROM {table} WHERE asset_id=?", (int(asset_id),))
-        if "asset_tags" in _tables(connection):
-            columns = _columns(connection, "asset_tags")
-            predicate = "asset_id=?" if "source" not in columns else "asset_id=? AND upper(source)<>'USER'"
-            connection.execute(f"DELETE FROM asset_tags WHERE {predicate}", (int(asset_id),))
         connection.execute(
             "DELETE FROM asset_place_assignments WHERE asset_id=? AND mode='AUTO_ALLOWED' "
             "AND origin='NONE' AND manual_lock=0",

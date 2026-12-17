@@ -95,7 +95,7 @@ PLACE_LEGACY_MAX_FLOOR = 16
 # 0048–0049 add file-time and retention authorization facts. 0050 only permits
 # guarded deletion of machine results during asset retention; package data and
 # resolution generation semantics remain unchanged.
-PLACE_COMPAT_REVIEWED_THROUGH = 50
+PLACE_COMPAT_REVIEWED_THROUGH = 51
 
 #: Earth radius used by the deterministic haversine distance, in metres.
 EARTH_RADIUS_M = 6371008.8

@@ -95,6 +95,10 @@ class RetentionCleanupRunner:
                 ).fetchone()
                 if run is None or not _run_has_unsettled_work(connection, run):
                     return
+                if str(run["mode"]) == "AUTOMATIC" and not connection.execute(
+                    "SELECT automatic_enabled FROM library_retention_settings WHERE singleton=1"
+                ).fetchone()[0]:
+                    return
                 connection.execute(
                     "UPDATE library_retention_runs SET state='RUNNING',stage='资格复核',updated_at_ms=? "
                     "WHERE run_id=? AND state IN ('QUEUED','RUNNING','PARTIAL')",
@@ -111,6 +115,10 @@ class RetentionCleanupRunner:
 
             coordinator = IndexCoordinator(catalog)
             while not self._stop_requested.is_set():
+                if str(run["mode"]) == "AUTOMATIC":
+                    from photo_search.library_retention import library_retention_automatic_settings
+                    if not library_retention_automatic_settings(catalog)["automatic_enabled"]:
+                        break
                 batch = prepare_library_retention_run_batch(
                     catalog, run_id=run_id, batch_size=MAX_RUN_ASSETS
                 )
@@ -131,6 +139,11 @@ class RetentionCleanupRunner:
                             break
                         stamp = int(catalog.now_ms())
                         with catalog.write() as connection:
+                            if connection.execute(
+                                "SELECT 1 FROM library_retention_runs WHERE run_id=? AND state='RUNNING'",
+                                (run_id,),
+                            ).fetchone() is None:
+                                break
                             connection.execute(
                                 "UPDATE library_retention_run_items SET state='RUNNING',stage='资格复核',"
                                 "attempt_count=attempt_count+1,started_at_ms=COALESCE(started_at_ms,?),reason=NULL "
@@ -146,6 +159,9 @@ class RetentionCleanupRunner:
                                 catalog, asset_id=asset_id, now_ms=stamp,
                                 manual_early=str(run["mode"]) == "MANUAL",
                                 zero_location=zero_location and str(run["mode"]) == "MANUAL",
+                                legacy_policy=str(run["authorization_key"]).startswith("PRE51:"),
+                                automatic_authorization=str(run["mode"]) == "AUTOMATIC",
+                                automatic_run_id=run_id if str(run["mode"]) == "AUTOMATIC" else None,
                             )
                             if result.get("state") not in {
                                 "COMPLETE", "CANCELLED_RESTORED", "CANCELLED_PROTECTED", "BLOCKED_RECHECK"
@@ -183,6 +199,9 @@ class RetentionCleanupRunner:
                                     catalog, asset_id=asset_id, now_ms=int(catalog.now_ms()),
                                     zero_location=zero_location and str(run["mode"]) == "MANUAL",
                                     require_expired=str(run["mode"]) == "AUTOMATIC",
+                                    legacy_policy=str(run["authorization_key"]).startswith("PRE51:"),
+                                    automatic_authorization=str(run["mode"]) == "AUTOMATIC",
+                                    automatic_run_id=run_id if str(run["mode"]) == "AUTOMATIC" else None,
                                 )
 
                             state = str(result.get("state"))
@@ -199,6 +218,15 @@ class RetentionCleanupRunner:
                                 )
                             break
                         except CatalogError as error:
+                            if str(error.code) in {"RETENTION_AUTOMATIC_PAUSED", "RETENTION_AUTOMATIC_RETIRED"}:
+                                with catalog.write() as connection:
+                                    connection.execute(
+                                        "UPDATE library_retention_run_items SET state='QUEUED',stage='等待自动清理授权',"
+                                        "attempt_count=MAX(0,attempt_count-1) WHERE run_id=? AND asset_id=? "
+                                        "AND EXISTS (SELECT 1 FROM library_retention_runs r WHERE r.run_id=? AND r.state='RUNNING')",
+                                        (run_id, asset_id, run_id),
+                                    )
+                                return
                             blockers = error.details.get("blockers", []) if hasattr(error, "details") else []
                             reason = "; ".join(str(value) for value in blockers) or f"{error.code}: {error.message}"
                             if str(error.code) == "ASSET_RETENTION_BLOCKED":
@@ -221,7 +249,7 @@ class RetentionCleanupRunner:
                     with self._service.catalog.write() as connection:
                         connection.execute(
                             "UPDATE library_retention_runs SET state='PARTIAL',stage='可恢复待继续',"
-                            "has_more_candidates=1,last_error='worker failure',updated_at_ms=? WHERE run_id=?",
+                            "has_more_candidates=1,last_error='worker failure',updated_at_ms=? WHERE run_id=? AND state='RUNNING'",
                             (int(self._service.catalog.now_ms()), run_id),
                         )
                 except Exception:
@@ -264,6 +292,11 @@ class RetentionCleanupRunner:
     ) -> None:
         stamp = int(catalog.now_ms())
         with catalog.write() as connection:
+            if connection.execute(
+                "SELECT 1 FROM library_retention_runs WHERE run_id=? AND state='RUNNING'",
+                (str(run_id),),
+            ).fetchone() is None:
+                return
             connection.execute(
                 "UPDATE library_retention_run_items SET state=?,stage=?,reason=?,logical_rows_removed=?,"
                 "outcome_category=?,"
@@ -277,7 +310,7 @@ class RetentionCleanupRunner:
         text = str(reason)
         if "无法解释的资产引用" in text or "引用或任务检查失败" in text:
             return "OTHER"
-        if any(token in text for token in ("人工", "收藏", "备注", "标签", "人物", "纠错", "排除", "合集", "隐藏", "活动任务", "任务进行中", "批次进行中", "引用")):
+        if any(token in text for token in ("人工", "收藏", "备注", "标签", "人物", "纠错", "排除", "合集", "隐藏", "活动任务", "任务进行中", "批次进行中", "引用", "搜索反馈历史")):
             return "HUMAN"
         if any(token in text for token in ("来源", "扫描", "复核", "MISSING", "PRESENT", "失效", "异常", "副本", "离线", "位置")):
             return "SOURCE"

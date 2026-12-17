@@ -101,7 +101,8 @@ def test_storage_panel_exposes_separate_read_check_backup_and_maintenance_contro
     assert "storage-deep-check" in shell
     assert "storage-backup-create" in shell
     assert "失效照片与视频" in shell
-    assert "不会删除磁盘原文件或受保护的人工记录。" in shell
+    assert "自动清理需等待 30 天并重新核验；不会删除磁盘原文件" in shell
+    assert "清理会同时移除该记录的收藏、合集、地点及人物关联" in shell
     assert 'id="library-retention-cleanup"' in shell
     assert 'id="library-retention-automatic"' in shell
     assert "storage-maintenance-confirm" in shell

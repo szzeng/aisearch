@@ -536,8 +536,8 @@ def test_manual_backup_and_retention_keep_photo_collection_members(api_env, tmp_
     mark_location_missing(api_env.service.catalog, asset_id)
     preview = library_retention_preview(api_env.service.catalog)
     item = next(row for row in preview["items"] if int(row["asset_id"]) == asset_id)
-    assert item["has_human_or_protected_references"] is True
-    assert "照片合集收录" in item["reason"]
+    assert item["has_human_or_protected_references"] is False
+    assert "照片合集收录" not in item["reason"]
 
     async def scenario(client):
         csrf = await api_env.authenticate(client)

@@ -13,14 +13,14 @@
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1" />
     <script src="/web/favorites-ui.js?v=p4-window-selection-a-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-retention-ux-compat-a-1" defer></script>
+    <script src="/web/photo-info.js?v=p4-retention-final-a-1" defer></script>
     <script src="/web/memories.js?v=p4-location-summary-a-3" defer></script>
     <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-retention-ux-compat-a-1" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -178,7 +178,7 @@
                 <pre id="storage-summary" class="state-block" role="status" aria-live="polite"></pre>
               </section>
               <section id="storage-panel-retention" class="storage-tab-panel" role="tabpanel" aria-labelledby="storage-tab-retention" hidden>
-                <div class="storage-panel-heading"><div><h3 id="storage-retention-title">失效照片与视频</h3><p class="hint">手动清理不等待 30 天，但仍需可信失效证据且没有保护记录；自动清理需等待 30 天并重新核验。不会删除磁盘原文件或受保护的人工记录。</p></div><button type="button" id="library-retention-refresh">重新检查</button></div>
+                <div class="storage-panel-heading"><div><h3 id="storage-retention-title">失效照片与视频</h3><p class="hint">清理会同时移除该记录的收藏、合集、地点及人物关联。自动清理需等待 30 天并重新核验；不会删除磁盘原文件，其他受保护记录仍会阻止清理。</p></div><button type="button" id="library-retention-refresh">重新检查</button></div>
                 <div class="storage-retention-actions"><label><input type="checkbox" id="library-retention-automatic" /> 开启 30 天后自动清理</label><button type="button" id="library-retention-cleanup">一键清理失效媒体</button></div>
                 <pre id="library-retention-status" class="state-block" role="status" aria-live="polite"></pre>
                 <div id="library-retention-items" aria-label="失效媒体明细"></div>

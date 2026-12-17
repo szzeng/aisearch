@@ -408,6 +408,10 @@ class ApiContext:
             with service.catalog.read_snapshot() as connection:
                 row = _unsettled_retention_run(connection)
             if row is not None:
+                if str(row["mode"]) == "AUTOMATIC":
+                    from photo_search.library_retention import library_retention_automatic_settings
+                    if not library_retention_automatic_settings(service.catalog)["automatic_enabled"]:
+                        return
                 run_id = str(row["run_id"])
                 if str(row["state"]) == "PARTIAL":
                     with service.catalog.write() as connection:

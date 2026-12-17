@@ -286,6 +286,9 @@ def _revision_state_key(view: Mapping[str, Any] | None) -> tuple[Any, Any, Any, 
 
 def operation_result(connection: sqlite3.Connection, operation: sqlite3.Row) -> dict[str, Any]:
     """Rebuild the documented response of an already committed operation (replay)."""
+    receipt = connection.execute("SELECT result_json FROM place_retention_receipts WHERE operation_id=?", (str(operation["operation_id"]),)).fetchone()
+    if receipt is not None:
+        return json.loads(str(receipt[0]))
     items = _operation_items(connection, str(operation["operation_id"]))
     rendered: list[dict[str, Any]] = []
     changed = False

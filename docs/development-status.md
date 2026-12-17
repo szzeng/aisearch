@@ -1,3 +1,7 @@
+## 当前任务：P4-LIBRARY-RETENTION-FINAL-CLEANUP-A（2026-12-17）
+
+**IMPLEMENTED / VALIDATION PENDING**：关联清理、新版自动授权及旧任务恢复已实现；隔离 CLI 主组合 174/174、受影响消费者 91/91，加索引与暂停增量（有重叠）；Terra High 复核发现的问题已修并复看，用户浏览器待验；搜索反馈仍阻断。详见[任务卡](tasks/P4-LIBRARY-RETENTION-FINAL-CLEANUP-A.md) · [报告](reports/P4-LIBRARY-RETENTION-UX-COMPAT-A.md)。
+
 ## 当前任务：P4-FACE-INDEX-STATUS-RECOVERY-A（2026-12-16）
 
 **IMPLEMENTED / VALIDATION PENDING**：等待与失败提示、普通及自动细节/视频索引有界恢复已实现；受影响 JUnit 127/127，用户反馈浏览器已恢复（范围未逐项说明）；队列阻塞和授权竞态已修并经 Terra High 复核；部分旧人工细节资产自身仍可能持续待处理，推荐 DS-H 审查待完成。[任务卡](tasks/P4-FACE-INDEX-STATUS-RECOVERY-A.md) · [报告](reports/P4-FACE-INDEX-STATUS-RECOVERY-A.md)。
@@ -8,7 +12,7 @@
 
 ## 当前任务：P4-LIBRARY-RETENTION-UX-COMPAT-A（2026-12-16）
 
-**新需求进行中 / 尚未实现**：用户已授权满足现有 30 天及扫描复核后自动清除该照片关联的人工信息，涉及跨照片批量操作和撤销安全，现有实现仍会保留这些记录。详见[任务卡](tasks/P4-LIBRARY-RETENTION-UX-COMPAT-A.md)。
+**新需求进行中 / 尚未实现**：用户已授权满足现有 30 天及扫描复核后自动清除该照片关联的人工信息，涉及跨照片批量操作和撤销安全，收藏及普通合集关联支持手动和到期自动清理；地点与人物关联仍未完成；地点双照片及请求重放目标回归当前被人工保护阻断。受影响组合 108/108，自动关联/恢复/回滚增量 6/6，非全仓，详见报告。详见[任务卡](tasks/P4-LIBRARY-RETENTION-UX-COMPAT-A.md)。
 
 此前 **IMPLEMENTED / 浏览器验收 PENDING**：Schema 50 支持在受控清理事务删除失效资产的机器地点候选与解析，人工地点及关联历史继续保护；Schema 49 保留混合授权范围。最新地点清理、迁移、搜索及备份定向 140/140 + 地点读写 29/29 + 迁移并发 18/18，非全仓；用户反馈测试可以删除（未逐项说明范围）；Terra High 有界静态抽查关键路径未发现确定新问题，未覆盖完整 diff。详见[任务卡](tasks/P4-LIBRARY-RETENTION-UX-COMPAT-A.md)与[报告](reports/P4-LIBRARY-RETENTION-UX-COMPAT-A.md)。
 

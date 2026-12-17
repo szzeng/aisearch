@@ -744,6 +744,8 @@ async def storage_library_retention_automatic(request: Request, payload: dict[st
     enabled = payload.get("enabled")
     if not isinstance(enabled, bool):
         raise ApiError("INVALID_REQUEST", "enabled must be a boolean", status=400)
+    if enabled and payload.get("confirmed") is not True:
+        raise ApiError("INVALID_REQUEST", "请确认自动清理会移除失效媒体的人工关联", status=400)
     from photo_search.library_retention import (
         create_library_retention_run,
         library_retention_run_progress,
