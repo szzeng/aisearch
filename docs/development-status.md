@@ -1,6 +1,6 @@
 ## 当前任务：P4-UI-BROWSE-CONSISTENCY（2026-12-17）
 
-**用户确认**：查看器底部 Live 标识已复用批量状态读取；定向 JUnit 88/88，用户确认显示可以。此前全图库一致性代码已推送 `1bdee87`，未逐项确认的浏览器网络与资源边界保留。详见[任务卡](tasks/P4-UI-BROWSE-CONSISTENCY.md)及[报告](reports/P4-UI-BROWSE-CONSISTENCY.md)。
+**IMPLEMENTED / USER VALIDATION PENDING**：浏览缩略图收藏按钮已缩小并改为无外框的空心/红心，定向 JUnit 48/48，缓存及悬停修正复测 20/20，用户确认浏览器效果可以并授权提交推送。此前查看器 Live 标识用户已确认并推送 `1ff9dbd`；原卡未逐项确认的网络与资源边界保留。[任务卡](tasks/P4-UI-BROWSE-CONSISTENCY.md) · [报告](reports/P4-UI-BROWSE-CONSISTENCY.md)。
 
 ## 当前任务：P4-FACE-REMATCH-PERF-A（2026-12-17）
 

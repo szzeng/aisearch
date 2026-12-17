@@ -29,7 +29,7 @@ def test_favorite_controls_are_loaded_only_on_photo_pages_and_status_reads_are_b
         page_path = web / page
         source = page_path.read_text(encoding="utf-8")
         assert re.search(r'favorites-ui\.js\?v=[^"\'&#]+', source), f"{page} must load a versioned favorites script"
-        assert re.search(r'styles\.css\?v=[^"\'&#]+', source), f"{page} must load versioned styles"
+        assert re.search(r'styles\.css\?v=[^"\'&#]+-heart-2', source), f"{page} must load the current favorite styles"
     index = (web / "index.html").read_text(encoding="utf-8")
     search = (web / "search.html").read_text(encoding="utf-8")
     timeline = (web / "photo-timeline.js").read_text(encoding="utf-8")
@@ -37,7 +37,12 @@ def test_favorite_controls_are_loaded_only_on_photo_pages_and_status_reads_are_b
     styles = (web / "styles.css").read_text(encoding="utf-8")
     assert 'class="favorite-star__icon"' in helper
     assert '.favorite-star[aria-pressed="true"]' in styles
-    assert '.favorite-star[aria-pressed="true"]::after' in styles
+    assert '.favorite-star[aria-pressed="true"]::after' not in styles
+    assert 'color: #ff5263' in styles
+    hover = re.search(r'\.favorite-star:hover:not\(:disabled\)\s*\{([^}]*)\}', styles)
+    assert hover and 'background: transparent' in hover.group(1)
+    assert 'border: 0' in hover.group(1) and 'box-shadow: none' in hover.group(1)
+    assert 'width: 2rem;' in styles
     assert 'id="favorites-order"' in index and 'value="capture_desc"' in index
     assert 'id="photo-select-toggle"' in index and 'id="photo-select-add"' in index
     assert 'id="search-photo-select-toggle"' in search and 'id="search-photo-select-remove"' in search

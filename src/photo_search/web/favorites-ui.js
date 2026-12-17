@@ -22,7 +22,7 @@
     });
   }
   function starMarkup(favorited) {
-    return '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" class="favorite-star__icon"><path d="m12 2.75 2.83 5.74 6.34.92-4.59 4.47 1.08 6.31L12 17.21l-5.66 2.98 1.08-6.31-4.59-4.47 6.34-.92L12 2.75Z"' + (favorited ? ' fill="currentColor" stroke="currentColor"' : ' fill="none" stroke="currentColor"') + ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
+    return '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" class="favorite-star__icon"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78Z"' + (favorited ? ' fill="currentColor" stroke="currentColor"' : ' fill="none" stroke="currentColor"') + ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
   }
   function paint(button, value, busy) {
     button.favoriteState = value;

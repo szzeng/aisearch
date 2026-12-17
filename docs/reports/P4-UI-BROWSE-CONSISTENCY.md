@@ -56,3 +56,15 @@ Live 状态复用原批量接口，每批最多 100，最多一个批次在途�
 `.venv\Scripts\python.exe -m pytest -q tests/unit/test_p4_browse_consistency_ui.py tests/unit/test_photo_view_info_ui.py tests/unit/test_photo_window.py tests/unit/test_live_photo_candidates.py tests/integration/test_live_photo_discovery.py --basetemp=.pytest-tmp/viewer-live-badge --junitxml=test-results/viewer-live-badge.xml`：88/88，exit 0；覆盖批量 Live/普通/视频、回收后迟到响应、查看器导航及已有 Live 状态逻辑。Node 语法和 diff-check 通过。依用户此前要求由用户自行浏览器验收，用户反馈“可以了”；未提供逐项测试记录。未由助手访问真实图库，不作规模时延结论。
 
 用户确认查看器 Live 标识显示可以，并授权提交推送。
+
+## 缩略图收藏爱心跟进
+
+普通浏览、搜索、地图、人物、地点、收藏、合集及回忆共用的收藏按钮从 2.5rem 缩小至 2rem，图标由星形改为空心爱心或已收藏红心；移除原已收藏勾选标记、圆形外框及背景，保留透明点击区域、名称、焦点及收藏操作。更新五个实际页面的公共资源版本。未改查看器工具栏收藏按钮或收藏数据行为。
+
+`.venv\Scripts\python.exe -m pytest -q tests/unit/test_p4_favorites_ux_b_ui.py tests/unit/test_photo_view_info_ui.py tests/unit/test_p4_ui_photos.py tests/unit/test_p4_ui2_map_photo_hover.py tests/unit/test_p4_ui2_place_album_nav_a.py tests/unit/test_p4_ui_people_d.py tests/unit/test_search_text_mode_ui.py tests/integration/test_p4_favorites_ux_b.py --basetemp=.pytest-tmp/favorite-heart --junitxml=test-results/favorite-heart.xml`：48/48，exit 0。Node 语法和 diff-check 通过。按用户先前偏好由用户自行浏览器验收，视觉和点击手感待确认；未访问真实图库、未提交推送。
+
+用户要求去除收藏爱心外框，现只显示爱心图标并保留透明点击区域；图标带轻微阴影以便在照片上识别。定向 JUnit `favorite-heart-no-frame.xml` 8/8、exit 0，实际视觉待用户确认。
+
+用户反馈仍有圆圈：排查发现去框后样式版本未更新，可能命中旧缓存；通用按钮悬停样式也会添加底色。现更新五个入口的样式版本并覆盖悬停底色，定向 JUnit `favorite-heart-no-circle.xml` 20/20、exit 0；实际视觉待用户刷新确认。
+
+用户确认浏览器效果可以，并授权提交推送；未提供逐项验收记录。
