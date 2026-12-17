@@ -2652,9 +2652,10 @@
     var random = state.browse.random;
     if (message) random.statusError = isError ? message : "";
     var status = random.statusError || message || (random.batchIds.length
-      ? "随机展示 " + Math.max(0, random.batchIds.length - random.skippedCount) + " 张照片"
+      ? ""
       : "当前图库范围没有抽取到可浏览的照片。");
     text(els.browseRandomState, status);
+    els.browseRandomState.hidden = !status;
     els.browseRandomState.classList.toggle("is-error", Boolean(random.statusError));
     els.browseRandomNext.disabled = random.loading || random.nextInFlight;
     els.browseRandomNext.textContent = random.pendingBatch ? "重试换一批" : "换一批";
