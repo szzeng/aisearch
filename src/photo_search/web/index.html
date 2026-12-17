@@ -14,13 +14,13 @@
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1" />
     <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1" defer></script>
     <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1" defer></script>
-    <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1" defer></script>
-    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1" defer></script>
+    <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1" defer></script>
+    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -225,14 +225,15 @@
           <label for="browse-video-codec">视频编码</label>
           <select id="browse-video-codec"><option value="all">不限</option><option value="h264">H.264</option><option value="hevc">H.265</option></select>
           <label for="browse-duration-min">时长（秒）</label>
-          <input id="browse-duration-min" type="number" min="0" step="1" placeholder="最短" />
-          <input id="browse-duration-max" type="number" min="0" step="1" placeholder="最长" aria-label="最长时长（秒）" />
+          <input id="browse-duration-min" type="number" min="0" step="any" placeholder="最短" />
+          <input id="browse-duration-max" type="number" min="0" step="any" placeholder="最长" aria-label="最长时长（秒）" />
           <label for="browse-resolution">分辨率</label>
           <select id="browse-resolution"><option value="all">不限</option><option value="sd">低于高清</option><option value="hd">高清</option><option value="fhd">全高清</option><option value="4k">4K 及以上</option></select>
           <label for="browse-capture-from">拍摄日期从</label>
           <input
             id="browse-capture-from"
             type="date"
+            max="9999-12-31"
             inputmode="numeric"
             maxlength="32"
             autocomplete="off"
@@ -243,13 +244,13 @@
           <input
             id="browse-capture-to"
             type="date"
+            max="9999-12-31"
             inputmode="numeric"
             maxlength="32"
             autocomplete="off"
             spellcheck="false"
             placeholder="YYYY-MM-DD"
           />
-          <button type="button" id="browse-filter-apply">应用筛选</button>
           <button type="button" id="browse-filter-clear">清除筛选</button>
           <span id="browse-filter-error" role="status"></span>
           </details>

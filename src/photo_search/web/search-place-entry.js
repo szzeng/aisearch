@@ -19,7 +19,7 @@
       found.slice(0, 8).forEach(function (album) {
         var link = element("a", album.name + (album.parent ? " · " + album.parent : "") + " · " + album.total + " 张");
         link.href = "/places?album_kind=" + encodeURIComponent(album.kind) + "&album_key=" + encodeURIComponent(album.key);
-        var preview = element("img"); preview.loading = "lazy"; preview.alt = ""; preview.src = "/api/v1/assets/" + encodeURIComponent(album.cover_asset_id) + "/thumbnail";
+        var preview = element("img"); preview.loading = "lazy"; preview.alt = ""; preview.src = "/api/v1/assets/" + encodeURIComponent(album.cover_asset_id) + "/thumbnail?verify_original=0";
         link.prepend(preview); host.appendChild(link);
       });
     }).catch(function () { host.replaceChildren(element("p", "地点入口暂不可用；普通搜索保持原样。")); });

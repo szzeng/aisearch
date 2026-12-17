@@ -332,7 +332,7 @@
       } else {
         card = element("button", "photo-timeline__card"); card.type = "button";
         var image = element("img", "", ""); image.alt = "照片 " + item.asset_id; image.loading = "lazy";
-        image.decoding = "async"; image.src = item.thumbnail_url;
+        image.decoding = "async"; if (item.thumbnail_url) image.src = item.thumbnail_url + (item.thumbnail_url.indexOf("?") < 0 ? "?" : "&") + "verify_original=0";
         var label = element("span", "photo-timeline__date", window.AIPhotoTime.format(item.display_time || item.time_label, true));
         var source = element("small", "photo-timeline__source", item.time_label || "");
         var imageFrame = window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, item) : image;

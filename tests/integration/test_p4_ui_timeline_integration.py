@@ -28,8 +28,9 @@ def test_homepage_timeline_assets_and_basic_browse(api_env: ApiEnv) -> None:
             assert 'id="browse-show-timeline"' in page.text
             assert 'id="browse-timeline"' in page.text
             assert 'id="browse-show-list"' not in page.text
-            assert 'id="browse-filter-apply"' in page.text
-            assert "/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1" in page.text
+            assert 'id="browse-filter-apply"' not in page.text
+            assert 'id="browse-filter-clear"' in page.text
+            assert "/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1" in page.text
             assert "/web/photo-timeline.css?v=p4-auto-restore-a-1" in page.text
 
             script = await client.get("/web/photo-timeline.js")

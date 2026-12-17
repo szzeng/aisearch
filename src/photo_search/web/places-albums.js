@@ -185,7 +185,7 @@
         button.dataset.albumKind = String(album.kind); button.dataset.albumKey = String(album.key);
         var image = el("img", "album-cover"); image.loading = index < 4 ? "eager" : "lazy"; image.alt = "";
         if ("fetchPriority" in image) image.fetchPriority = index < 4 ? "high" : "auto";
-        image.src = api + "/assets/" + encodeURIComponent(album.cover_asset_id) + "/thumbnail";
+        image.src = api + "/assets/" + encodeURIComponent(album.cover_asset_id) + "/thumbnail?verify_original=0";
         button.appendChild(image);
         button.appendChild(el("strong", "album-title", album.name));
         button.appendChild(el("span", "album-parent", album.parent || ""));
@@ -274,7 +274,7 @@
           if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(card, view);
           view.setAttribute("aria-label", "查看照片 " + item.asset_id);
           var image = el("img"); image.loading = "lazy"; image.decoding = "async"; image.alt = "";
-          image.src = api + "/assets/" + encodeURIComponent(item.asset_id) + "/thumbnail";
+          image.src = api + "/assets/" + encodeURIComponent(item.asset_id) + "/thumbnail?verify_original=0";
           view.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, item) : image);
           view.addEventListener("click", function () { showPreview(item.asset_id, view, item); });
           card.appendChild(view);

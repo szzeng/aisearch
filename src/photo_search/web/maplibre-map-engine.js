@@ -45,7 +45,7 @@
             pump(token);
           }
           img.onload = function () { finish(true); }; img.onerror = function () { finish(false); };
-          img.src = "/api/v1/assets/" + encodeURIComponent(asset) + "/thumbnail";
+          img.src = "/api/v1/assets/" + encodeURIComponent(asset) + "/thumbnail?verify_original=0";
         })(queue.shift());
       }
     }

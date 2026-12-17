@@ -12,11 +12,9 @@ import binascii
 import datetime as dt
 import hashlib
 import json
-from os import name as OS_NAME
 from typing import Any
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
-from photo_search.api.files import resolve_present_locations
 from photo_search.catalog import store
 from photo_search.catalog.errors import (
     ASSET_NOT_FOUND,
@@ -374,6 +372,23 @@ def random_asset_summaries(
             )
             capture_times = {int(row["asset_id"]): time_contract.normalize_bound(int(row["taken_at_sort"]))
                              for row in rows}
+        selected_locations = {
+            asset_id: next((item for item in locations.get(asset_id, []) if item["availability"] == "PRESENT"), None)
+            for asset_id in ordered_ids
+        }
+        location_ids = [item["location_id"] for item in selected_locations.values() if item is not None]
+        creation_times = {}
+        if location_ids:
+            marks = ",".join("?" for _ in location_ids)
+            for row in catalog.read_all(
+                f"SELECT location_id,created_ns FROM file_location_creation_times WHERE location_id IN ({marks})",
+                tuple(location_ids),
+            ):
+                try:
+                    creation_times[int(row["location_id"])] = dt.datetime.fromtimestamp(
+                        int(row["created_ns"]) / 1_000_000_000).isoformat(timespec="milliseconds")
+                except (OverflowError, OSError, ValueError):
+                    continue
         result = []
         for asset_id in ordered_ids:
             card = summarize_asset(
@@ -385,19 +400,10 @@ def random_asset_summaries(
             )
             value = capture_times.get(asset_id)
             source = "capture" if value is not None else "unknown"
-            if value is None:
-                for location in resolve_present_locations(catalog, asset_id):
-                    try:
-                        info = location.absolute_path.stat()
-                        birth_ns = getattr(info, "st_birthtime_ns", None)
-                        if birth_ns is None and OS_NAME == "nt":
-                            birth_ns = getattr(info, "st_ctime_ns", None)
-                        if birth_ns is not None:
-                            value = dt.datetime.fromtimestamp(birth_ns / 1_000_000_000).isoformat(timespec="milliseconds")
-                            source = "creation"
-                            break
-                    except (OSError, OverflowError, ValueError):
-                        continue
+            if value is None and selected_locations[asset_id] is not None:
+                value = creation_times.get(selected_locations[asset_id]["location_id"])
+                if value is not None:
+                    source = "creation"
             card.pop("created_at")
             card["display_time"] = {"source": source, "value": value}
             result.append(card)

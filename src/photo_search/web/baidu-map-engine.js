@@ -124,7 +124,7 @@
           }
           img.onload = function () { finish(true); };
           img.onerror = function () { finish(false); };
-          img.src = "/api/v1/assets/" + encodeURIComponent(item.id) + "/thumbnail";
+          img.src = "/api/v1/assets/" + encodeURIComponent(item.id) + "/thumbnail?verify_original=0";
         })(job);
       }
     }

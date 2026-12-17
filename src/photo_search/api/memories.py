@@ -584,7 +584,15 @@ class MemoriesRunner:
                     raise ApiError("MEMORIES_REVISION_STALE", "图库正在更新，请刷新回忆", status=409)
                 ids = [int(item["asset_id"]) for item in value.get("assets", [])]
                 locations = location_summaries_by_asset(catalog, ids)
-                assets = [{**item, **locations[int(item["asset_id"])]} for item in value.get("assets", [])]
+                from photo_search.taken_time.read import asset_views
+                times = asset_views(connection, ids)
+                assets = []
+                for item in value.get("assets", []):
+                    asset_id = int(item["asset_id"])
+                    view = times.get(asset_id) or {}
+                    capture = view.get("taken_at") if view.get("label") == "capture" else None
+                    assets.append({**item, **locations[asset_id],
+                                   "display_time": {"source": "capture" if capture else "unknown", "value": capture}})
             return {"status": "READY", **value, "assets": assets}
         task = ("preview", today, revision, memory_type, int(year))
         with self._condition:

@@ -1054,8 +1054,9 @@ def test_the_search_page_keeps_the_person_choice_out_of_the_url_and_the_html_sin
 def test_the_browse_page_binds_the_capture_order_and_the_two_bounds() -> None:
     shell, script, _ = _web_documents()
     timeline = (read_static("photo-timeline.js") or b"").decode("utf-8")
-    for element_id in ("browse-capture-from", "browse-capture-to", "browse-filter-apply", "browse-filter-clear"):
+    for element_id in ("browse-capture-from", "browse-capture-to", "browse-filter-clear"):
         assert 'id="' + element_id + '"' in shell
+    assert 'id="browse-filter-apply"' not in shell
     assert "function applyAdvancedFilters(clear)" in script
     assert "capture_from" in timeline and "capture_to_exclusive" in timeline
     assert "duration_min_ms" in timeline and "video_codec" in timeline

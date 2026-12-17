@@ -2684,12 +2684,12 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
             details={"asset_id": int(asset_id), "kind": kind, "state": state["state"]},
         )
     path = cache.artifact_path(spec=spec, sha256=sha256)
-    available = resolve_optional_location(service.catalog, asset_id) is not None
-    headers = {
-        "ETag": etag,
-        "Cache-Control": ARTIFACT_CACHE_CONTROL,
-        "X-Original-Available": "true" if available else "false",
-    }
+    headers = {"ETag": etag, "Cache-Control": ARTIFACT_CACHE_CONTROL}
+    # Browsing may explicitly request the managed artifact without a live source probe.
+    # Absence of X-Original-Available means unverified, never PRESENT or MISSING.
+    if request.query_params.get("verify_original") != "0":
+        available = resolve_optional_location(service.catalog, asset_id) is not None
+        headers["X-Original-Available"] = "true" if available else "false"
     if _not_modified(request, etag):
         return Response(status_code=304, headers=headers)
     payload = await asyncio.to_thread(path.read_bytes)

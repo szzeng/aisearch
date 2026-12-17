@@ -36,6 +36,7 @@
         cancel();
       }, 120);
     }, cancel);
+    return function () { return !cancelled; };
   }
 
   var API = "/api/v1";
@@ -361,8 +362,8 @@
   // --------------------------------------------------------------------- images
   function fetchArtifact(path, owner, detail) {
     var store = objectUrlStore(detail), token = store.token();
-    // ``no-cache`` revalidates on every use: the artifact bytes are immutable, but the
-    // ``X-Original-Available`` header is a live fact and must never be served stale.
+    // Revalidate responses: the default availability header is a live fact, while
+    // explicit ordinary-browse requests omit it when the source was not checked.
     return fetch(API + path, { credentials: "same-origin", cache: "no-cache" }).then(function (
       response
     ) {
@@ -428,7 +429,7 @@
     var assetId = frame.dataset.assetId;
     var label = frame.dataset.relativeLabel || "资产 #" + assetId;
     noteInFrame(frame, "tile-note", "缩略图加载中…");
-    fetchArtifact("/assets/" + assetId + "/thumbnail", frame, false)
+    fetchArtifact("/assets/" + assetId + "/thumbnail?verify_original=0", frame, false)
       .then(function (result) {
         if (result.cancelled) return;
         clearFrame(frame);
@@ -2546,6 +2547,7 @@
         assetIds: saved.pendingBatch.assetIds.map(Number).filter(function (id) { return Number.isSafeInteger(id) && id > 0; }),
       } : null;
     random.assets = [];
+    random.restorePagesTarget = 0; random.returnAssetId = null;
     random.hasMore = random.loadedPages * PAGE_SIZE < random.batchIds.length;
     state.browse.sourceId = random.sourceId;
     if (els && els.browseSource) els.browseSource.value = random.sourceId;
@@ -2603,6 +2605,7 @@
     random.assets = [];
     random.skippedCount = 0;
     random.pendingBatch = null;
+    random.restorePagesTarget = 0; random.returnAssetId = null;
     random.statusError = "";
     random.loading = false;
     random.nextInFlight = false;
@@ -2638,6 +2641,7 @@
       random.pendingBatch = { sourceId: random.sourceId, requestedCount: requestedCount,
         underfilled: Boolean(body.underfilled), assetIds: ids };
       if (!ids.length) {
+        random.restorePagesTarget = 0; random.returnAssetId = null;
         random.batchIds = [];
         random.assets = [];
         random.loadedPages = 0;
@@ -2667,13 +2671,14 @@
     });
   }
 
-  function renderRandomAssets() {
+  function renderRandomAssets(visibleThrough) {
     var random = state.browse.random;
+    random.visibleThrough = Math.min(random.assets.length, visibleThrough == null ? random.assets.length : visibleThrough);
     els.assetGrid.textContent = "";
-    random.assets.forEach(function (asset) { els.assetGrid.appendChild(buildTile(asset)); });
+    random.assets.slice(0, random.visibleThrough).forEach(function (asset) { els.assetGrid.appendChild(buildTile(asset)); });
     if (window.PhotoFavorites) window.PhotoFavorites.mount(els.assetGrid);
     if (window.PhotoScrollPager) state.browse.recycledCount += window.PhotoScrollPager.trimGrid(els.assetGrid, 500);
-    random.hasMore = random.loadedPages * PAGE_SIZE < random.batchIds.length;
+    random.hasMore = random.visibleThrough < random.assets.length || random.loadedPages * PAGE_SIZE < random.batchIds.length;
     els.loadMore.hidden = !random.hasMore;
     els.gridSentinel.hidden = !random.hasMore;
   }
@@ -2699,6 +2704,7 @@
       if (replaceBatch) {
         // A failed or stale first page never clears the old visible batch.
         random.batchIds = ids.slice(0, 1000);
+        random.restorePagesTarget = 0; random.returnAssetId = null;
         random.sourceId = scope;
         random.assets = [];
         random.loadedPages = 0;
@@ -2727,7 +2733,12 @@
       if (random.restorePagesTarget > random.loadedPages && random.hasMore) return loadRandomPage(true);
       if (random.restorePagesTarget && random.loadedPages >= random.restorePagesTarget) {
         random.restorePagesTarget = 0;
-        if (random.scrollY) window.requestAnimationFrame(function () { window.scrollTo(0, random.scrollY); });
+        var restoreId = random.returnAssetId;
+        random.returnAssetId = null;
+        window.requestAnimationFrame(function () {
+          if (state.currentView !== "browse" || state.browse.mode !== "random" || version !== random.requestVersion || state.detailViewer) return;
+          if (!restoreId || !focusRandomAsset(restoreId)) { if (random.scrollY) window.scrollTo(0, random.scrollY); }
+        });
       }
       if (state.browse.pager) state.browse.pager.update();
       return true;
@@ -2751,7 +2762,27 @@
   function loadRandomPage(_fromRestore) {
     var random = state.browse.random;
     if (!random.hasMore || random.loading) return Promise.resolve(false);
+    if (random.visibleThrough < random.assets.length) {
+      renderRandomAssets(Math.min(random.assets.length, random.visibleThrough + PAGE_SIZE));
+      if (state.browse.pager) state.browse.pager.update();
+      return Promise.resolve(true);
+    }
     return readRandomPage(random.loadedPages, false, random.requestVersion);
+  }
+
+  function focusRandomAsset(id) {
+    var random = state.browse.random;
+    var target = els.assetGrid.querySelector('.thumb-frame[data-asset-id="' + String(id) + '"]');
+    if (!target) {
+      var index = random.assets.findIndex(function (item) { return String(item.asset_id) === String(id); });
+      if (index < 0) return false;
+      renderRandomAssets(Math.min(random.assets.length, index + 251));
+      target = els.assetGrid.querySelector('.thumb-frame[data-asset-id="' + String(id) + '"]');
+    }
+    if (!target) return false;
+    target.scrollIntoView({block:"center", inline:"nearest"});
+    target.focus({preventScroll:true});
+    return true;
   }
 
   function requestNextRandomBatch() {
@@ -2811,12 +2842,10 @@
     image.alt = "照片 " + item.asset_id;
     image.loading = "lazy";
     image.decoding = "async";
-    image.src = item.thumbnail_url;
-    var filename = item.filename || "文件信息不可用";
+    if (item.thumbnail_url) image.src = item.thumbnail_url + (item.thumbnail_url.indexOf("?") < 0 ? "?" : "&") + "verify_original=0";
     var directory = window.PhotoTimeline.locationLabel(item);
-    var name = element("span", "photo-timeline__filename", filename);
     var imageFrame = window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, item) : image;
-    card.append(imageFrame, name);
+    card.append(imageFrame);
     card.dataset.assetId = String(item.asset_id);
     if (directory) card.append(element("small", "photo-timeline__directory", directory));
     return card;
@@ -2824,8 +2853,15 @@
 
   function updateAdvancedSummary() {
     var parts = [], a = state.browse.advanced;
-    if (state.browse.captureFrom || state.browse.captureTo)
-      parts.push("拍摄 " + (state.browse.captureFrom || "不限") + " 至 " + (state.browse.captureTo || "不限") + "（不含结束）");
+    if (state.browse.captureFrom || state.browse.captureTo) {
+      var from = state.browse.captureFrom, to = state.browse.captureTo;
+      var wholeDays = (!from || /T00:00:00$/.test(from)) && (!to || /T00:00:00$/.test(to));
+      if (wholeDays) {
+        var inclusive = "不限";
+        if (to) { var date = new Date(to + "Z"); date.setUTCDate(date.getUTCDate() - 1); inclusive = date.toISOString().slice(0, 10); }
+        parts.push("拍摄 " + (from ? from.slice(0, 10) : "不限") + " 至 " + inclusive + "（含当天）");
+      } else parts.push("拍摄 " + (from || "不限") + " 至 " + (to || "不限") + "（不含结束）");
+    }
     if (a.video_codec) parts.push(a.video_codec === "hevc" ? "H.265" : "H.264");
     if (a.duration_min_ms != null || a.duration_max_ms != null)
       parts.push("时长 " + (a.duration_min_ms == null ? "不限" : a.duration_min_ms / 1000 + "秒") + "–" + (a.duration_max_ms == null ? "不限" : a.duration_max_ms / 1000 + "秒"));
@@ -2834,7 +2870,16 @@
     if (summary) summary.textContent = parts.length ? "· " + parts.join(" · ") : "";
   }
 
+  var advancedFilterTimer = null;
+  function cancelAdvancedFilterTimer() {
+    if (advancedFilterTimer !== null) window.clearTimeout(advancedFilterTimer);
+    advancedFilterTimer = null;
+  }
+
   function applyAdvancedFilters(clear) {
+    cancelAdvancedFilterTimer();
+    var previous = JSON.stringify([state.browse.captureFrom, state.browse.captureTo, state.browse.advanced,
+      document.getElementById("browse-media-type").value]);
     var error = document.getElementById("browse-filter-error");
     var from = els.browseCaptureFrom.value, to = els.browseCaptureTo.value;
     var codec = document.getElementById("browse-video-codec"), resolution = document.getElementById("browse-resolution");
@@ -2845,7 +2890,11 @@
       els.browseCaptureFrom.value = els.browseCaptureTo.value = "";
     }
     var low = min.value === "" ? null : Number(min.value), high = max.value === "" ? null : Number(max.value);
-    if ((from && to && from > to) || (low !== null && (!Number.isFinite(low) || low < 0)) ||
+    if (!els.browseCaptureFrom.validity.valid || !els.browseCaptureTo.validity.valid || !min.validity.valid || !max.validity.valid) {
+      error.textContent = "日期或时长范围无效，请检查后重试。"; return;
+    }
+    if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to)) ||
+        (from && to && from > to) || (low !== null && (!Number.isFinite(low) || low < 0)) ||
         (high !== null && (!Number.isFinite(high) || high < 0)) || (low !== null && high !== null && low > high) ||
         (low !== null && low * 1000 > Number.MAX_SAFE_INTEGER) || (high !== null && high * 1000 > Number.MAX_SAFE_INTEGER)) {
       error.textContent = "日期或时长范围无效，请检查后重试。"; return;
@@ -2872,6 +2921,9 @@
       state.browse.captureTo = end;
     }
     state.browse.dateDraftDirty = false;
+    error.textContent = ""; updateAdvancedSummary();
+    if (previous === JSON.stringify([state.browse.captureFrom, state.browse.captureTo, state.browse.advanced,
+      document.getElementById("browse-media-type").value])) return;
     state.browse.returnPending = false; state.browse.timelineReturnAnchor = "";
     if (state.browse.photoSelection) state.browse.photoSelection.reset();
     error.textContent = ""; updateAdvancedSummary(); showBrowseMode("timeline");
@@ -2935,6 +2987,7 @@
   }
 
   function showBrowseMode(mode) {
+    cancelAdvancedFilterTimer();
     if (state.browse.scope === "favorites") mode = "list";
     else if (mode !== "random") mode = "timeline";
     var previousMode = state.browse.mode;
@@ -3001,7 +3054,7 @@
         returnAssetId: state.browse.returnPending ? state.browse.returnAssetId : null,
         adapter: {
           renderAsset: timelineRenderAsset,
-          onRangeChange: function () { if (state.browse.photoSelection) state.browse.photoSelection.reset(); },
+          onRangeChange: function () { cancelAdvancedFilterTimer(); if (state.browse.photoSelection) state.browse.photoSelection.reset(); },
           onCaptureRangeCleared: function () {
             state.browse.captureFrom = ""; state.browse.captureTo = "";
             state.browse.timelineScope = "";
@@ -3157,8 +3210,6 @@
     if (state.browse.mode !== "random" && window.PhotoTimeline && window.PhotoTimeline.locationLabel) {
       locationLine = window.PhotoTimeline.locationLabel(asset);
     }
-    var filename = window.PhotoTimeline && window.PhotoTimeline.filenameLabel ? window.PhotoTimeline.filenameLabel(asset) : "";
-    if (filename) caption.appendChild(element("span", "tile-filename", filename));
     var meta = element("span", "meta", state.browse.mode === "random"
       ? (asset.display_time && asset.display_time.value
         ? (asset.display_time.source === "capture" ? "拍摄时间 " : "创建时间 ") + window.AIPhotoTime.format(asset.display_time.value)
@@ -3166,14 +3217,6 @@
       : "加入图库时间 " + formatMoment(asset.created_at));
     caption.appendChild(meta);
     caption.appendChild(element("span", "location-label", locationLine));
-    if (state.browse.mode !== "random") {
-      var open = element("button", "tile-link", asset.availability === "missing" && Number(asset.location_count) > 0 ? "查看离线详情" : "查看详情");
-      open.type = "button";
-      open.addEventListener("click", function () {
-        showDetail(asset.asset_id);
-      });
-      caption.appendChild(open);
-    }
     tile.appendChild(caption);
     if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(tile, frame);
     return tile;
@@ -3276,6 +3319,7 @@
         return;
       }
       random.restorePagesTarget = Math.max(1, random.loadedPages || 1);
+      random.returnAssetId = state.browse.returnAssetId;
       random.loadedPages = 0;
       random.assets = [];
       random.hasMore = true;
@@ -3525,7 +3569,25 @@
           window.requestAnimationFrame(function () { window.scrollTo(0, scrollY); });
         });
       },
-      onClose: function () {
+      onClose: function (lastAssetId) {
+        var randomVersion = randomState.requestVersion;
+        var randomReturnSequence = ++photoReturnCheckSeq;
+        if (randomNavigation && String(lastAssetId) !== String(assetId) && !state.detailRouteTransition) {
+          var randomReturnValid = function () {
+            return state.currentView === "browse" && state.browse.mode === "random" && !state.detailViewer &&
+              !document.querySelector("dialog.photo-viewer-dialog[open]") &&
+              randomState.batchIds === randomBatch && randomState.requestVersion === randomVersion &&
+              photoReturnCheckSeq === randomReturnSequence;
+          };
+          var finishRandomRestore;
+          var randomRestore = new Promise(function (resolve) { finishRandomRestore = resolve; });
+          var randomRestoreWanted = recheckPhotoReturn({viewerFocusTarget:function (id) {
+            return els.assetGrid.querySelector('.thumb-frame[data-asset-id="' + String(id) + '"]');
+          }}, lastAssetId, randomRestore, randomReturnValid);
+          window.requestAnimationFrame(function () {
+            finishRandomRestore(randomRestoreWanted() && randomReturnValid() && focusRandomAsset(lastAssetId));
+          });
+        }
         var lastTimelineItem = timelineNavigation && timelineNavigation.current();
         var timelineStillValid = timelineNavigation && timelineNavigation.valid();
         var timelineMoved = timelineNavigation && (timelineNavigation.needsRestore ? timelineNavigation.needsRestore() :
@@ -3949,6 +4011,7 @@
 
   function showView(name) {
     var previousView = state.currentView;
+    if (previousView === "browse" && name !== "browse") cancelAdvancedFilterTimer();
     if (name !== "browse" && name !== "detail" && state.browse.timelineMount) state.browse.timelineMount.suspend();
     if (previousView === "detail" && name !== "detail") {
       state.detailSeq = (state.detailSeq || 0) + 1;
@@ -4811,7 +4874,7 @@
         var row = element("li", "source-card");
         if (item.cover_asset_id) {
           var cover = element("img", "collection-cover");
-          cover.src = API + "/assets/" + encodeURIComponent(item.cover_asset_id) + "/thumbnail";
+          cover.src = API + "/assets/" + encodeURIComponent(item.cover_asset_id) + "/thumbnail?verify_original=0";
           cover.alt = "";
           row.appendChild(cover);
         }
@@ -4944,11 +5007,12 @@
   }
 
   function photoSmartThumbUrl(path, assetId) {
+    var url;
     if (typeof path === "string" && path) {
       if (/^https?:\/\//i.test(path)) return path;
-      return path.indexOf("/api/v1/") === 0 ? path : (API + (path.charAt(0) === "/" ? path : "/" + path));
-    }
-    return API + "/assets/" + encodeURIComponent(assetId) + "/thumbnail";
+      url = path.indexOf("/api/v1/") === 0 ? path : (API + (path.charAt(0) === "/" ? path : "/" + path));
+    } else url = API + "/assets/" + encodeURIComponent(assetId) + "/thumbnail";
+    return url + (url.indexOf("?") < 0 ? "?" : "&") + "verify_original=0";
   }
 
   function photoSmartContextKey() {
@@ -5093,8 +5157,6 @@
     }
     if (window.AIPhotoInfo && window.AIPhotoInfo.decorateThumbnail) window.AIPhotoInfo.decorateThumbnail(frame, thumb || null, asset, true);
     open.appendChild(frame);
-    var smartName = window.PhotoTimeline && window.PhotoTimeline.filenameLabel ? window.PhotoTimeline.filenameLabel(asset) : "";
-    open.appendChild(element("span", "tile-filename", smartName || "照片"));
     if (!excluded && state.photoSmart.order === "rank" && asset.smart_rank)
       open.appendChild(element("span", "tile-label", "相关度第 " + asset.smart_rank + " 位"));
     if (window.PhotoTimeline && window.PhotoTimeline.locationLabel)
@@ -5599,7 +5661,7 @@
     var tile = element("div", "card-tile"); tile.dataset.assetId = String(asset.asset_id); tile.dataset.mediaType = asset.media_type || "";
     var open = element("button", "collection-asset-open"); open.type = "button";
     if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(tile, open);
-    var thumb = element("img", "thumbnail"); thumb.src = API + "/assets/" + encodeURIComponent(asset.asset_id) + "/thumbnail";
+    var thumb = element("img", "thumbnail"); thumb.src = API + "/assets/" + encodeURIComponent(asset.asset_id) + "/thumbnail?verify_original=0";
     thumb.alt = "照片 #" + asset.asset_id; thumb.loading = "lazy";
     open.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(thumb, asset) : thumb);
     open.appendChild(element("span", "tile-label", "第 " + asset.collection_position + " 张"));
@@ -6280,6 +6342,7 @@
     });
     els.browseRandomNext.addEventListener("click", function () { requestNextRandomBatch(); });
     els.browseSource.addEventListener("change", function () {
+      cancelAdvancedFilterTimer();
       if (state.browse.photoSelection) state.browse.photoSelection.reset();
       state.browse.sourceId = els.browseSource.value;
       updateSearchScopeAction();
@@ -6291,6 +6354,7 @@
       else loadBrowse(true);
     });
     document.getElementById("clear-browse-source").addEventListener("click", function () {
+      cancelAdvancedFilterTimer();
       if (state.browse.photoSelection) state.browse.photoSelection.reset();
       state.browse.sourceId = "";
       els.browseSource.value = "";
@@ -6303,6 +6367,7 @@
       else loadBrowse(true);
     });
     document.getElementById("browse-media-type").addEventListener("change", function () {
+      cancelAdvancedFilterTimer();
       if (this.value === "photo") {
         ["video-codec", "resolution"].forEach(function (name) { document.getElementById("browse-" + name).value = "all"; });
         ["duration-min", "duration-max"].forEach(function (name) { document.getElementById("browse-" + name).value = ""; });
@@ -6324,10 +6389,25 @@
       else if (state.browse.mode === "random") startRandomBatch(false);
       else loadBrowse(true);
     });
-    document.getElementById("browse-filter-apply").addEventListener("click", function () { applyAdvancedFilters(false); });
     document.getElementById("browse-filter-clear").addEventListener("click", function () { applyAdvancedFilters(true); });
-    els.browseCaptureFrom.addEventListener("input", function () { state.browse.dateDraftDirty = true; });
-    els.browseCaptureTo.addEventListener("input", function () { state.browse.dateDraftDirty = true; });
+    ["browse-video-codec", "browse-resolution"].forEach(function (id) {
+      document.getElementById(id).addEventListener("change", function () { applyAdvancedFilters(false); });
+    });
+    [els.browseCaptureFrom, els.browseCaptureTo].forEach(function (input) {
+      input.addEventListener("input", function () { state.browse.dateDraftDirty = true; cancelAdvancedFilterTimer(); });
+      input.addEventListener("change", function () { applyAdvancedFilters(false); });
+    });
+    ["browse-duration-min", "browse-duration-max"].forEach(function (id) {
+      var input = document.getElementById(id);
+      input.addEventListener("input", function () {
+        cancelAdvancedFilterTimer();
+        advancedFilterTimer = window.setTimeout(function () {
+          advancedFilterTimer = null;
+          if (state.currentView === "browse" && state.browse.mode === "timeline") applyAdvancedFilters(false);
+        }, 500);
+      });
+      input.addEventListener("change", function () { applyAdvancedFilters(false); });
+    });
     state.browse.pager = window.PhotoScrollPager ? window.PhotoScrollPager.create({
       sentinel: els.gridSentinel,
       button: els.loadMore,

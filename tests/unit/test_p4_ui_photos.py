@@ -22,8 +22,9 @@ const nodes={"browse-filter-error":{textContent:""},"browse-filter-summary":{tex
  "browse-video-codec":{value:"h264"},"browse-resolution":{value:"all"},
  "browse-duration-min":{value:""},"browse-duration-max":{value:""},"browse-media-type":{value:"all"}};
 const state={browse:{advanced:{},captureFrom:"2024-01-02T01:15:00",captureTo:"2024-01-03T01:15:00",dateDraftDirty:false}};
-const els={browseCaptureFrom:{value:""},browseCaptureTo:{value:""}};let opens=0;
-const context={state,els,document:{getElementById:id=>nodes[id]},Date,Number,Object,Boolean,
+const els={browseCaptureFrom:{value:"",validity:{valid:true}},browseCaptureTo:{value:"",validity:{valid:true}}};
+nodes["browse-duration-min"].validity = nodes["browse-duration-max"].validity = {valid:true}; let opens=0;
+const context={state,els,window:{clearTimeout(){}},document:{getElementById:id=>nodes[id]},Date,Number,Object,Boolean,
  showBrowseMode:()=>opens++};
 vm.runInNewContext(app.slice(start,end),context);
 context.applyAdvancedFilters(false);
@@ -36,6 +37,11 @@ assert.equal(state.browse.captureFrom,"2024-03-01T00:00:00");assert.equal(state.
 els.browseCaptureFrom.value="2024-03-05";state.browse.dateDraftDirty=true;
 context.applyAdvancedFilters(false);assert.equal(opens,2,"invalid draft must not replace effective results");
 assert.equal(state.browse.captureFrom,"2024-03-01T00:00:00");assert.match(nodes["browse-filter-error"].textContent,/无效/);
+els.browseCaptureFrom.value="2024-03-01"; nodes["browse-duration-min"].value="1.5";
+context.applyAdvancedFilters(false); assert.equal(state.browse.advanced.duration_min_ms,1500);
+assert.equal(opens,3); context.applyAdvancedFilters(false); assert.equal(opens,3,"same filters do not reload");
+els.browseCaptureFrom.value="10000-01-01"; els.browseCaptureTo.value="";state.browse.dateDraftDirty=true;
+context.applyAdvancedFilters(false); assert.equal(opens,3); assert.equal(state.browse.captureFrom,"2024-03-01T00:00:00");
 """
     result = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr
@@ -57,7 +63,7 @@ const state={browse:{scope:"all",mode:"timeline",sourceId:"",advanced:{},capture
 let adapter, changed=[];
 const window={PhotoTimeline:{mount:options=>{adapter=options.adapter;return {resume(){},setScope(scope){changed.push(scope);}};}}};
 const context={state,els,window,document:{getElementById:id=>controls[id]},Number,Object,JSON,
- timelineRenderAsset(){},restoreBrowseTimelinePosition(){},updateAdvancedSummary(){}};
+ timelineRenderAsset(){},restoreBrowseTimelinePosition(){},updateAdvancedSummary(){},cancelAdvancedFilterTimer(){}};
 vm.runInNewContext(app.slice(begin,end),context);
 context.showBrowseMode("timeline");
 adapter.onCaptureRangeCleared();
@@ -93,7 +99,7 @@ def test_photos_default_to_timeline_and_keep_filters_and_management_actions() ->
     assert '查看完整校验扫描' not in html  # Management stays in the per-source details.
     assert 'mode: "timeline"' in app
     assert "onRequest: function ()" in app and "timelineEmptyParams = null" in app
-    assert 'id="browse-filter-apply"' in html and 'id="browse-filter-clear"' in html
+    assert 'id="browse-filter-apply"' not in html and 'id="browse-filter-clear"' in html
     assert "browseCaptureFrom" in app and "function loadListWindow" not in app
     assert "timelineView: state.browse.mode" in app and "returnContext.timelineView" in app
     assert 'snapshot.mode === "timeline" ? String(snapshot.timelineReturnAnchor || "") : ""' in app
@@ -106,7 +112,7 @@ def test_photos_default_to_timeline_and_keep_filters_and_management_actions() ->
     assert 'method: "PATCH"' in app and 'body: { display_name: name }' in app
     assert 'request("/library/refresh"' in app
     assert 'request("/sources/" + encodeURIComponent(sourceId) + "/scan", { method: "POST" })' in app
-    assert 'item.filename || "文件信息不可用"' in app
+    assert 'item.filename || "文件信息不可用"' not in app
     assert 'var directory = window.PhotoTimeline.locationLabel(item)' in app
     assert 'card.title = directory' not in app  # The shared tooltip appears only on overflow.
     assert '.photo-timeline__directory' in (WEB / 'photo-info.js').read_text(encoding='utf-8')

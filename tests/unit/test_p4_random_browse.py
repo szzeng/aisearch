@@ -7,11 +7,10 @@ import subprocess
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from photo_search.api import queries, random_browse
+from photo_search.api import random_browse
 from photo_search.api.errors import ApiError
 from photo_search.api.queries import random_asset_summaries
 from photo_search.api.random_browse import sample_asset_ids, validate_ids
@@ -33,6 +32,7 @@ class MiniCatalog:
             CREATE VIEW asset_media_time_facts AS SELECT asset_id,taken_at_sort,time_source FROM asset_metadata;
             CREATE TABLE assets(asset_id INTEGER PRIMARY KEY, sha256 TEXT, byte_size INTEGER, created_at INTEGER);
             CREATE TABLE source_roots(source_id INTEGER PRIMARY KEY, display_name TEXT);
+            CREATE TABLE file_location_creation_times(location_id INTEGER PRIMARY KEY, created_ns INTEGER);
             CREATE TABLE file_locations(location_id INTEGER PRIMARY KEY, asset_id INTEGER, source_id INTEGER,
               relative_path TEXT, availability TEXT, size INTEGER, mtime_ns INTEGER);
             CREATE INDEX idx_file_locations_asset ON file_locations(asset_id);
@@ -165,7 +165,6 @@ def test_recent_exclusion_releases_old_ids_only_when_candidate_pool_is_small() -
 
 
 def test_random_summary_rechecks_scope_presence_and_preserves_sample_order(monkeypatch) -> None:
-    monkeypatch.setattr(queries, "resolve_present_locations", lambda *_: [])
     catalog = MiniCatalog()
     cards = random_asset_summaries(catalog, EmptyMediaCache(), [654, 652, 1, 653], source_id=None)
     assert [card["asset_id"] for card in cards] == [654, 652, 1]
@@ -181,50 +180,40 @@ def test_random_summary_time_priority_and_bounded_reads(monkeypatch) -> None:
     catalog.connection.executemany("INSERT INTO asset_metadata VALUES (?,?,?)", [
         (1, key, "EXIF_ORIGINAL"), (2, key, "EXIF_ROOT"), (3, key, "FILE_MTIME")])
     catalog.connection.commit()
-    calls = []
-    class File:
-        def stat(self):
-            return SimpleNamespace(st_birthtime_ns=1_600_000_000_000_000_000, st_ctime_ns=1)
-    def resolve(_catalog, asset_id):
-        calls.append(asset_id)
-        return [SimpleNamespace(absolute_path=File())] if asset_id == 2 else []
-    monkeypatch.setattr(queries, "resolve_present_locations", resolve)
+    catalog.connection.execute("INSERT INTO file_location_creation_times VALUES (?, ?)", (2, 1_600_000_000_000_000_000))
+    catalog.connection.commit()
+    def no_original_stat(*_args, **_kwargs):
+        raise AssertionError("random browse must not stat original files")
+    monkeypatch.setattr(Path, "stat", no_original_stat)
     cards = random_asset_summaries(catalog, EmptyMediaCache(), [3, 1, 2], source_id=None)
     assert [card["asset_id"] for card in cards] == [3, 1, 2]
     assert [card["display_time"]["source"] for card in cards] == ["unknown", "capture", "creation"]
     assert cards[1]["display_time"]["value"] == "2020-01-02T03:04:05.000"
-    assert calls == [3, 2]
+    assert sum("FROM file_location_creation_times" in sql for sql in catalog.query_log) == 1
     assert sum("FROM asset_media_time_facts" in sql for sql in catalog.query_log) == 1
     assert all(set(card["display_time"]) == {"source", "value"} for card in cards)
     assert all("created_at" not in card for card in cards)
 
 
-def test_random_summary_ignores_posix_ctime(monkeypatch) -> None:
+def test_random_creation_time_belongs_to_displayed_location() -> None:
     catalog = MiniCatalog()
-    class File:
-        def stat(self):
-            return SimpleNamespace(st_ctime_ns=1_600_000_000_000_000_000)
-    monkeypatch.setattr(queries, "resolve_present_locations", lambda *_: [SimpleNamespace(absolute_path=File())])
-    monkeypatch.setattr(queries, "OS_NAME", "posix")
-    assert random_asset_summaries(catalog, EmptyMediaCache(), [1], source_id=None)[0]["display_time"] == {
-        "source": "unknown", "value": None}
-    monkeypatch.setattr(queries, "OS_NAME", "nt")
-    assert random_asset_summaries(catalog, EmptyMediaCache(), [1], source_id=None)[0]["display_time"]["source"] == "creation"
+    catalog.connection.execute("INSERT INTO file_location_creation_times VALUES (?, ?)", (10000, 1_600_000_000_000_000_000))
+    catalog.connection.commit()
+    card = random_asset_summaries(catalog, EmptyMediaCache(), [1], source_id=None)[0]
+    assert card["current_location"]["relative_path"] == "1.jpg"
+    assert card["display_time"] == {"source": "unknown", "value": None}
+    catalog.connection.execute("INSERT INTO file_location_creation_times VALUES (?, ?)", (1, 1_500_000_000_000_000_000))
+    catalog.connection.commit()
+    card = random_asset_summaries(catalog, EmptyMediaCache(), [1], source_id=None)[0]
+    assert card["display_time"]["source"] == "creation"
 
 
-def test_random_time_ignores_stale_rules_and_tries_next_location(monkeypatch) -> None:
+def test_random_time_ignores_stale_rules_and_uses_registered_creation() -> None:
     catalog = MiniCatalog()
     catalog.connection.execute("UPDATE metadata SET value='999' WHERE key='taken_time_rules_version'")
     catalog.connection.execute("INSERT INTO asset_metadata VALUES (1, 1, 'EXIF_ORIGINAL')")
+    catalog.connection.execute("INSERT INTO file_location_creation_times VALUES (?, ?)", (1, 1_600_000_000_000_000_000))
     catalog.connection.commit()
-    class Broken:
-        def stat(self):
-            raise OSError("unavailable")
-    class Available:
-        def stat(self):
-            return SimpleNamespace(st_birthtime_ns=1_600_000_000_000_000_000)
-    monkeypatch.setattr(queries, "resolve_present_locations", lambda *_: [
-        SimpleNamespace(absolute_path=Broken()), SimpleNamespace(absolute_path=Available())])
     card = random_asset_summaries(catalog, EmptyMediaCache(), [1], source_id=None)[0]
     assert card["display_time"]["source"] == "creation"
 
@@ -337,3 +326,89 @@ def test_random_media_filter_applies_before_sampling() -> None:
     assert sample_asset_ids(catalog, source_id=2, count=10, media_type="video")["asset_ids"] == []
     with pytest.raises(ApiError):
         sample_asset_ids(catalog, source_id=None, count=1, media_type="invalid")
+
+
+def test_random_recycled_return_restores_bounded_window_and_retains_tail() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const app=fs.readFileSync("src/photo_search/web/app.js","utf8");
+const render=app.slice(app.indexOf("  function renderRandomAssets("),app.indexOf("  function readRandomPage("));
+const restore=app.slice(app.indexOf("  function loadRandomPage("),app.indexOf("  function requestNextRandomBatch("));
+const grid={children:[],set textContent(_){this.children=[]},appendChild(x){this.children.push(x)},
+ querySelector(selector){const id=selector.match(/data-asset-id="(\d+)"/)[1]; return this.children.find(x=>String(x.id)===id)||null}};
+const random={assets:Array.from({length:1000},(_,i)=>({asset_id:i+1})),batchIds:Array.from({length:1000},(_,i)=>i+1),loadedPages:20,hasMore:false,loading:false};
+const state={browse:{random,recycledCount:0,pager:{update(){}}}};const els={assetGrid:grid,loadMore:{},gridSentinel:{}};
+let focused=null;const window={PhotoScrollPager:{trimGrid(g,n){let excess=Math.max(0,g.children.length-n);g.children.splice(0,excess);return excess}}};
+function buildTile(a){return {id:a.asset_id,scrollIntoView(){},focus(){focused=this.id}}}
+const ctx={state,els,window,buildTile,PAGE_SIZE:50,Promise,Math};vm.createContext(ctx);vm.runInContext(render+restore,ctx);
+ctx.renderRandomAssets();assert.equal(grid.children.length,500);assert.equal(ctx.focusRandomAsset(20),true);
+assert.equal(focused,20);assert.ok(grid.children.length<=500);assert.equal(random.hasMore,true);const before=random.visibleThrough;
+ctx.loadRandomPage(false).then(ok=>{assert.equal(ok,true);assert.ok(random.visibleThrough>before);assert.ok(grid.children.length<=500);}).catch(e=>{console.error(e);process.exitCode=1});
+"""
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_random_scope_reset_clears_stale_restore_target() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const app=fs.readFileSync("src/photo_search/web/app.js","utf8");
+const code=app.slice(app.indexOf("  function resetRandomForSource("),app.indexOf("  function startRandomBatch("));
+const random={requestVersion:5,restorePagesTarget:8,returnAssetId:"123"};
+const context={state:{browse:{random,sourceId:"new"}},els:{assetGrid:{textContent:""}},window:{},persistRandomBrowse(){}};
+vm.runInNewContext(code,context);context.resetRandomForSource();
+assert.equal(random.restorePagesTarget,0);assert.equal(random.returnAssetId,null);assert.equal(random.sourceId,"new");
+const batch=app.slice(app.indexOf("  function readRandomPage("),app.indexOf("  function loadRandomPage("));
+assert.match(batch,/random\.batchIds = ids\.slice\(0, 1000\);\s*random\.restorePagesTarget = 0; random\.returnAssetId = null;/);
+"""
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_random_viewer_back_rechecks_after_browser_scroll_restoration() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const app=fs.readFileSync("src/photo_search/web/app.js","utf8");
+const recheck=app.slice(app.indexOf("  function recheckPhotoReturn("),app.indexOf("  var API ="));
+const detail=app.slice(app.indexOf("  function showDetail("),app.indexOf("  function renderDetail("));
+let y=0, options, frames=[], timers=[], listeners={}, reopened=false;
+const target={isConnected:true,getBoundingClientRect(){return y===0?{top:100,bottom:200}:{top:1800,bottom:1900}},scrollIntoView(){y=0},focus(){}};
+const original={isConnected:true,dataset:{mediaType:"photo"},querySelector(){return {focus(){y=1}}}};
+const grid={querySelector(sel){return sel.includes("thumb-frame")?target:original}};
+const random={batchIds:[1,80],assets:[{asset_id:1},{asset_id:80}],requestVersion:4,hasMore:false,loading:false};
+const state={currentView:"browse",detailViewer:null,detailRouteTransition:false,browse:{mode:"random",random,scope:"all",requestVersion:3}};
+const window={scrollY:0,innerHeight:800,requestAnimationFrame(fn){frames.push(fn)},
+ addEventListener(n,fn){listeners[n]=fn},removeEventListener(n){delete listeners[n]},
+ setTimeout(fn,ms){const t={fn,ms,dead:false};timers.push(t);return t},clearTimeout(t){t.dead=true},
+ AIPhotoInfo:{open(id,opts){options=opts;return {dialog:{open:true}}}}};
+const context={window,state,document:{querySelector(){return reopened ? {} : null}},els:{assetGrid:grid},photoReturnCheckSeq:0,persistRandomBrowse(){},
+ loadedViewerNavigation(){return {changed(){}}},focusRandomAsset(){y=0;return true},Promise,String,Math};
+vm.createContext(context);vm.runInContext(recheck+detail,context);
+(async()=>{context.showDetail(1); options.onClose(80); options.returnFocus(80).focus();
+ frames.shift()(); assert.equal(y,0,"initial return positions last asset");
+ y=1; await Promise.resolve(); const t=timers.find(x=>x.ms===120&&!x.dead); assert.ok(t); t.fn();
+ assert.equal(y,0,"late browser scroll restoration is corrected");
+ context.showDetail(1); options.onClose(80);frames.shift()();await Promise.resolve();y=1;
+ listeners.wheel(); const pending=timers.filter(x=>x.ms===120&&!x.dead);pending.forEach(x=>{if(!x.dead)x.fn()});
+ assert.equal(y,1,"user scroll cancels the delayed correction");
+ context.showDetail(1);options.onClose(80);frames.shift()();await Promise.resolve();y=1;
+ context.showDetail(1);timers.filter(x=>x.ms===120&&!x.dead).forEach(x=>x.fn());
+ assert.equal(y,1,"opening another viewer invalidates the old correction");
+ state.detailViewer=null;context.showDetail(1);options.onClose(80);frames.shift()();await Promise.resolve();y=1;
+ reopened=true;timers.filter(x=>x.ms===120&&!x.dead).forEach(x=>x.fn());
+ assert.equal(y,1,"history-reopened dialog invalidates the old correction");
+ reopened=false;context.showDetail(1);options.onClose(80);y=1;listeners.wheel();frames.shift()();await Promise.resolve();
+ assert.equal(y,1,"user input before the first animation frame cancels positioning");
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr

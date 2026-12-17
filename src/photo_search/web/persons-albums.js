@@ -71,7 +71,7 @@
   }
   // Old responses declared these reusable id URLs immutable for a year. A new
   // URL bypasses those already-fresh browser entries; new responses revalidate.
-  function mediaURL(url) { return url + "?v=person-media2"; }
+  function mediaURL(url) { return url + "?v=person-media2" + (/^\/api\/v1\/assets\/\d+\/thumbnail$/.test(url) ? "&verify_original=0" : ""); }
   function picture(url, label, className, priority) {
     const wrap = node("span", undefined, "pa-picture " + (className || ""));
     const fallback = node("span", url ? "正在加载图片…" : "没有可用人脸", "pa-image-fallback");

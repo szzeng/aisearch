@@ -128,6 +128,38 @@ def _asset_ids_by_name(api_env) -> dict[str, int]:
     return {str(row["relative_path"]): int(row["asset_id"]) for row in rows}
 
 
+def test_browse_cached_thumbnail_does_not_probe_original(api_env, monkeypatch) -> None:
+    from photo_search.api import routes
+
+    api_env.add_photo("browse-cache.jpg")
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+    api_env.service.generate_thumbnail(asset_ids=[asset_id])
+    (api_env.library / "browse-cache.jpg").unlink()
+    original = routes.resolve_optional_location
+    calls = []
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(routes, "resolve_optional_location", counted)
+
+    async def scenario(client: AsyncClient):
+        await api_env.authenticate(client)
+        url = f"/api/v1/assets/{asset_id}/thumbnail?verify_original=0"
+        first = await client.get(url)
+        conditional = await client.get(url, headers={"If-None-Match": first.headers["ETag"]})
+        assert first.status_code == 200 and conditional.status_code == 304
+        assert "X-Original-Available" not in first.headers
+        assert "X-Original-Available" not in conditional.headers
+        assert calls == []
+        live = await client.get(f"/api/v1/assets/{asset_id}/thumbnail")
+        assert live.headers["X-Original-Available"] == "false"
+        assert len(calls) == 1
+        original_response = await client.get(f"/api/v1/assets/{asset_id}/original")
+        assert original_response.status_code in (404, 409)
+    api_env.scenario(scenario)
+
+
 def test_thumbnail_cached_and_preview_serves_original(api_env) -> None:
     api_env.add_photo("big.jpg", size=(2400, 1800), color=(30, 120, 200))
     api_env.scan(api_env.register_source()["source_id"])

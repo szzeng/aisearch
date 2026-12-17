@@ -3730,8 +3730,6 @@
 
     var caption = element("div", "tile-caption");
     if (window.AIPhotoInfo && window.AIPhotoInfo.mediaBadge) window.AIPhotoInfo.mediaBadge(hit, tile);
-    var filename = window.PhotoTimeline && window.PhotoTimeline.filenameLabel ? window.PhotoTimeline.filenameLabel(hit) : "";
-    if (filename) caption.appendChild(element("span", "tile-filename", filename));
     var display = hit.display_time || {};
     var timeLabel = display.source === "capture" ? "拍摄时间：" : display.source === "creation" ? "文件创建时间：" : "时间未知";
     caption.appendChild(element("span", "hit-evidence", display.value ? timeLabel + window.AIPhotoTime.format(display.value, true) : "时间未知"));
@@ -4014,7 +4012,7 @@
     var assetId = frame.dataset.assetId;
     var perfRequestId = frame.dataset.perfRequestId || "";
     noteInFrame(frame, "tile-note", "缩略图加载中…");
-    fetchArtifact("/assets/" + encodeURIComponent(assetId) + "/thumbnail", frame)
+    fetchArtifact("/assets/" + encodeURIComponent(assetId) + "/thumbnail?verify_original=0", frame)
       .then(function (result) {
         if (result.cancelled) return;
         clearFrame(frame);

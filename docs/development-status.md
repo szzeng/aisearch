@@ -1,3 +1,6 @@
+## 当前任务：P4-PHOTO-BROWSE-CLOSEOUT-A（2026-12-17）
+
+**IMPLEMENTED / USER CHECKED**：用户反馈其他项目和随机返回定位测试可以（未逐项确认覆盖）；随机返回增加历史恢复后的可见性复核，最后增量版本是否已被测试页面加载未知。受影响组合 JUnit 49/49，独立 Sol 轻复看无确定阻塞。[任务卡](tasks/P4-PHOTO-BROWSE-CLOSEOUT-A.md) · [报告](reports/P4-PHOTO-BROWSE-CLOSEOUT-A.md)。
 ## 当前任务：P4-SHUTDOWN-STABILITY-A（2026-12-17）
 
 **IMPLEMENTED / USER CHECKED**：修复 Windows 监听器退出等待及媒体流释放；用户实测可以并授权提交推送，接受独立 Sol low 复核替代 DS-H；受影响 JUnit 81 + 5（重叠）通过，未逐项验证的场景保留。[任务卡](tasks/P4-SHUTDOWN-STABILITY-A.md) · [报告](reports/P4-SHUTDOWN-STABILITY-A.md)。

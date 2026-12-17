@@ -13,7 +13,7 @@
     button.dataset.memoryKey = item.memory_type + "-" + item.year;
     button.setAttribute("aria-label", item.title + "，精选 " + item.selected_count + " 张");
     var image = element("img", "thumbnail");
-    image.src = "/api/v1/assets/" + encodeURIComponent(item.cover_asset_id) + "/thumbnail";
+    image.src = "/api/v1/assets/" + encodeURIComponent(item.cover_asset_id) + "/thumbnail?verify_original=0";
     image.alt = ""; image.loading = "lazy"; image.decoding = "async";
     button.appendChild(image);
     var copy = element("span", "memory-card__copy");
@@ -31,12 +31,12 @@
     button.type = "button";
     button.setAttribute("aria-label", "查看照片 " + asset.asset_id);
     var image = element("img", "thumbnail");
-    image.src = "/api/v1/assets/" + encodeURIComponent(asset.asset_id) + "/thumbnail";
+    image.src = "/api/v1/assets/" + encodeURIComponent(asset.asset_id) + "/thumbnail?verify_original=0";
     image.alt = ""; image.loading = "lazy"; image.decoding = "async";
     image.addEventListener("error", function () { image.alt = "缩略图不可用"; });
     button.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, asset) : image);
-    if (window.AIPhotoTime && asset.display_time && asset.display_time.value)
-      button.appendChild(element("span", "tile-label", window.AIPhotoTime.format(asset.display_time.value, true)));
+    button.appendChild(element("span", "tile-label", window.AIPhotoTime && asset.display_time && asset.display_time.value
+      ? window.AIPhotoTime.format(asset.display_time.value, true) : "拍摄时间不可用"));
     if (window.PhotoTimeline && window.PhotoTimeline.locationLabel)
       button.appendChild(element("small", "location-label", window.PhotoTimeline.locationLabel(asset)));
     button.addEventListener("click", function () { onOpen(asset); });
