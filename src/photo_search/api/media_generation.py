@@ -43,15 +43,25 @@ def generate_one_in_worker(
     kind: str,
     *,
     generator: Callable[[Any, int, str], None] = generate_one,
+    stop: threading.Event | None = None,
 ) -> None:
     """Generate with a thread-owned RO catalog connection and bounded single-flight."""
     key = (str(kind), int(asset_id))
+    def check_stop() -> None:
+        if stop is not None and stop.is_set():
+            raise ApiError("MEDIA_INTERRUPTED", "media generation stopped during shutdown")
+
     with _MEDIA_GENERATION_CONDITION:
         while key in _MEDIA_GENERATION_INFLIGHT:
-            _MEDIA_GENERATION_CONDITION.wait()
+            check_stop()
+            _MEDIA_GENERATION_CONDITION.wait(timeout=0.1 if stop is not None else None)
+        check_stop()
         _MEDIA_GENERATION_INFLIGHT.add(key)
     try:
-        with _MEDIA_GENERATION_SLOTS:
+        while not _MEDIA_GENERATION_SLOTS.acquire(timeout=0.1):
+            check_stop()
+        try:
+            check_stop()
             try:
                 connection = open_readonly(service.catalog.db_path)
             except CatalogError as error:
@@ -67,6 +77,8 @@ def generate_one_in_worker(
                 generator(worker_service, int(asset_id), str(kind))
             finally:
                 connection.close()
+        finally:
+            _MEDIA_GENERATION_SLOTS.release()
     finally:
         with _MEDIA_GENERATION_CONDITION:
             _MEDIA_GENERATION_INFLIGHT.discard(key)

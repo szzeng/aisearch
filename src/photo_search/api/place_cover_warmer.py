@@ -26,8 +26,9 @@ CLOSE_TIMEOUT_SECONDS = 5.0
 class PlaceCoverWarmer:
     """Coalesce startup/scan triggers onto one worker that owns its catalog service."""
 
-    def __init__(self, service_factory: Callable[[], Any]) -> None:
+    def __init__(self, service_factory: Callable[[], Any], *, stop: threading.Event | None = None) -> None:
         self._service_factory = service_factory
+        self._stop = stop or threading.Event()
         self._condition = threading.Condition()
         self._pending = False
         self._running = False
@@ -42,7 +43,7 @@ class PlaceCoverWarmer:
     def request(self) -> bool:
         """Queue one bounded warm pass; repeated triggers collapse into at most one rerun."""
         with self._condition:
-            if self._closed:
+            if self._closed or self._stop.is_set():
                 return False
             already_pending = self._pending
             self._pending = True
@@ -61,6 +62,7 @@ class PlaceCoverWarmer:
             return True
 
     def close(self, *, timeout: float = CLOSE_TIMEOUT_SECONDS) -> bool:
+        self._stop.set()
         with self._condition:
             self._closed = True
             self._pending = False
@@ -133,7 +135,8 @@ class PlaceCoverWarmer:
                 ) as executor:
                     futures = {
                         executor.submit(
-                            generate_one_in_worker, self._service, asset_id, THUMBNAIL
+                            generate_one_in_worker, self._service, asset_id, THUMBNAIL,
+                            stop=self._stop,
                         ): (
                             kind,
                             asset_id,
@@ -146,6 +149,8 @@ class PlaceCoverWarmer:
                         try:
                             future.result()
                         except ApiError as error:
+                            if error.code == "MEDIA_INTERRUPTED" and self._stop.is_set():
+                                continue
                             logger.info(
                                 "place cover pre-generation skipped kind=%s asset_id=%s code=%s",
                                 kind,
@@ -184,5 +189,7 @@ class PlaceCoverWarmer:
             self._condition.notify_all()
 
     def _is_closed(self) -> bool:
+        if self._stop.is_set():
+            return True
         with self._condition:
             return self._closed

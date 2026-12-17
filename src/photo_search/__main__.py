@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import copy
 import dataclasses
 import json
@@ -10,6 +11,7 @@ import logging
 import multiprocessing
 import os
 import re
+import signal
 import socket
 import sqlite3
 import sys
@@ -105,6 +107,100 @@ def _open_browser_when_ready(url: str, host: str, port: int) -> None:
                 time.sleep(0.15)
 
     threading.Thread(target=_worker, name="photo-search-browser", daemon=True).start()
+
+
+class _ShutdownAwareServer(uvicorn.Server):
+    def __init__(self, config: uvicorn.Config, stop: threading.Event) -> None:
+        super().__init__(config)
+        self._stop = stop
+        self._finished = threading.Event()
+        self._exit_requested = False
+        self._owner_thread = threading.get_ident()
+        self._shutdown_phase = "signal received"
+        self._shutdown_succeeded = False
+
+    def handle_exit(self, sig: int, frame: Any) -> None:
+        first = not self._exit_requested
+        self._exit_requested = True
+        self._stop.set()
+        if first:
+            def warn_if_waiting() -> None:
+                if not self._finished.wait(5):
+                    frame = sys._current_frames().get(self._owner_thread)
+                    stack = []
+                    while frame is not None:
+                        module = str(frame.f_globals.get("__name__", "?"))
+                        stack.append(f"{module}.{frame.f_code.co_name}:{frame.f_lineno}")
+                        frame = frame.f_back
+                    logging.getLogger("uvicorn.error").warning(
+                        "Shutdown still waiting after 5s; phase=%s; %s HTTP tasks, %s connections; "
+                        "main thread stack (innermost first): %s",
+                        self._shutdown_phase,
+                        len(self.server_state.tasks),
+                        len(self.server_state.connections),
+                        " <- ".join(stack),
+                    )
+
+            threading.Thread(target=warn_if_waiting, name="shutdown-diagnostic", daemon=True).start()
+            super().handle_exit(sig, frame)
+
+    async def shutdown(self, sockets: Any = None) -> None:
+        self._shutdown_phase = "closing listeners and connections"
+        try:
+            await super().shutdown(sockets=sockets)
+            self._shutdown_succeeded = not (
+                self.force_exit
+                or getattr(self.lifespan, "shutdown_failed", False)
+                or getattr(self.lifespan, "error_occurred", False)
+            )
+        finally:
+            self._shutdown_phase = "server shutdown returned"
+
+    async def _wait_tasks_to_complete(self) -> None:
+        self._shutdown_phase = "waiting for connections, requests and listeners"
+        try:
+            if sys.platform != "win32":
+                await super()._wait_tasks_to_complete()
+                return
+            logger = logging.getLogger("uvicorn.error")
+            while True:
+                if self.server_state.connections and not self.force_exit:
+                    logger.info("Waiting for connections to close.")
+                    while self.server_state.connections and not self.force_exit:
+                        await asyncio.sleep(0.1)
+                if self.server_state.tasks and not self.force_exit:
+                    logger.info("Waiting for background tasks to complete.")
+                    while self.server_state.tasks and not self.force_exit:
+                        await asyncio.sleep(0.1)
+                for server in self.servers:
+                    try:
+                        await asyncio.wait_for(server.wait_closed(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        # Python 3.12 wait_closed also waits for transport accounting.
+                        # Never bypass live protocol connections or application tasks.
+                        if self.server_state.connections or self.server_state.tasks:
+                            break
+                        logger.warning(
+                            "Listener close still waiting without HTTP connections or tasks; "
+                            "continuing application shutdown (listener transport count=%s)",
+                            getattr(server, "_active_count", "unknown"),
+                        )
+                else:
+                    if not self.server_state.connections and not self.server_state.tasks:
+                        return
+        finally:
+            self._shutdown_phase = "application lifespan shutdown"
+
+    def run(self, *args: Any, **kwargs: Any) -> None:
+        try:
+            super().run(*args, **kwargs)
+        except KeyboardInterrupt:
+            # Uvicorn replays captured SIGINT after graceful shutdown. asyncio.run's
+            # own signal handler can turn that replay into a second interruption.
+            if not (self._shutdown_succeeded and signal.SIGINT in self._captured_signals):
+                raise
+        finally:
+            self._finished.set()
 
 
 def _serve(args: argparse.Namespace) -> int:
@@ -209,12 +305,13 @@ def _serve(args: argparse.Namespace) -> int:
         print(f"photo-search: credential file {bootstrap.path} ({bootstrap.permission})")
     sys.stdout.flush()
     try:
-        uvicorn.run(
+        config = uvicorn.Config(
             application,
             host=settings.bind_host,
             port=settings.bind_port,
             log_config=_log_config(),
         )
+        _ShutdownAwareServer(config, api.shutdown_requested).run()
     finally:
         if startup_lease is not None and not api._lease_release_deferred:
             api.set_data_root_lease(None)

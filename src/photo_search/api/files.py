@@ -28,6 +28,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
 
+import anyio
+from starlette.responses import StreamingResponse
+
 from photo_search.api.errors import (
     ACCESS_DENIED,
     INVALID_RANGE,
@@ -383,23 +386,79 @@ def original_etag(sha256: str, size: int, mtime_ns: int) -> str:
     return f'"{sha256}:{int(size)}:{int(mtime_ns)}"'
 
 
+async def _finish_worker(task: asyncio.Task[Any], *, propagate_cancel: bool = True) -> Any:
+    """Keep resource ownership through AnyIO and repeated asyncio cancellation."""
+    cancelled = False
+    with anyio.CancelScope(shield=True):
+        while True:
+            try:
+                result = await asyncio.shield(task)
+                break
+            except asyncio.CancelledError:
+                if task.done():
+                    result = task.result()
+                    cancelled = True
+                    break
+                cancelled = True
+    if cancelled and propagate_cancel:
+        raise asyncio.CancelledError
+    return result
+
+
+class FileStreamingResponse(StreamingResponse):
+    """Close the file iterator even when sending a yielded chunk is interrupted."""
+
+    async def stream_response(self, send: Any) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            close = getattr(self.body_iterator, "aclose", None)
+            if close is not None:
+                await _finish_worker(asyncio.create_task(close()))
+
+
 async def stream_file(path: Path, *, start: int = 0, length: int | None = None) -> AsyncIterator[bytes]:
     """Yield ``length`` bytes from ``start`` without blocking the event loop."""
     remaining = None if length is None else int(length)
-    with open(path, "rb") as stream:
-        if start:
-            stream.seek(int(start))
+    def open_stream() -> Any:
+        stream = open(path, "rb")
         try:
-            while remaining is None or remaining > 0:
-                request = READ_CHUNK_BYTES if remaining is None else min(READ_CHUNK_BYTES, remaining)
-                chunk = await asyncio.to_thread(stream.read, request)
-                if not chunk:
-                    break
-                if remaining is not None:
-                    remaining -= len(chunk)
-                yield chunk
-        finally:
-            await asyncio.to_thread(stream.close)
+            if start:
+                stream.seek(int(start))
+            return stream
+        except BaseException:
+            stream.close()
+            raise
+
+    opening = asyncio.create_task(asyncio.to_thread(open_stream))
+    try:
+        stream = await asyncio.shield(opening)
+    except asyncio.CancelledError:
+        try:
+            stream = await _finish_worker(opening, propagate_cancel=False)
+        except Exception:
+            raise
+        else:
+            await _finish_worker(asyncio.create_task(asyncio.to_thread(stream.close)))
+        raise
+    try:
+        while remaining is None or remaining > 0:
+            request = READ_CHUNK_BYTES if remaining is None else min(READ_CHUNK_BYTES, remaining)
+            reading = asyncio.create_task(asyncio.to_thread(stream.read, request))
+            try:
+                chunk = await asyncio.shield(reading)
+            except asyncio.CancelledError:
+                try:
+                    await _finish_worker(reading, propagate_cancel=False)
+                finally:
+                    raise
+            if not chunk:
+                break
+            if remaining is not None:
+                remaining -= len(chunk)
+            yield chunk
+    finally:
+        await _finish_worker(asyncio.create_task(asyncio.to_thread(stream.close)))
 
 
 def resolve_source_relative_location(

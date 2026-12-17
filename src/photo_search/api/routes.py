@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Query, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from photo_search import photo_collections, photo_smart_collections
 from photo_search.api import random_browse
@@ -43,6 +43,7 @@ from photo_search.api.errors import (
     ApiError,
 )
 from photo_search.api.files import (
+    FileStreamingResponse,
     artifact_etag,
     content_disposition,
     media_type_for,
@@ -2506,7 +2507,7 @@ async def asset_live_photo_video(request: Request, asset_id: int, location_id: i
     headers["Content-Type"] = str(pair["motion_mime"])
     if request.method.upper() == "HEAD":
         return Response(status_code=status, headers=headers)
-    return StreamingResponse(stream_file(location.absolute_path, start=offset + start, length=count),
+    return FileStreamingResponse(stream_file(location.absolute_path, start=offset + start, length=count),
                              status_code=status, headers=headers, media_type=None)
 
 
@@ -2554,7 +2555,7 @@ async def asset_original(request: Request, asset_id: int) -> Response:
                                else media_type_for(location.relative_path))
     if request.method.upper() == "HEAD":
         return Response(status_code=status, headers=headers)
-    return StreamingResponse(
+    return FileStreamingResponse(
         stream_file(location.absolute_path, start=start, length=length),
         status_code=status,
         headers=headers,
@@ -2662,7 +2663,16 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
             raise ApiError(
                 refusal.code, refusal.message, details=refusal.details, headers=refusal.headers
             ) from refusal
-        await asyncio.to_thread(_generate_one_in_worker, service, asset_id, kind)
+        work = asyncio.create_task(asyncio.to_thread(
+            _generate_one_in_worker, service, asset_id, kind, context_of(request).shutdown_requested
+        ))
+        try:
+            await asyncio.shield(work)
+        except asyncio.CancelledError:
+            try:
+                await work
+            finally:
+                raise
         state = media_state(service.catalog, cache, asset_id, kind)
     if state["state"] != MEDIA_STATE_READY:
         raise ApiError(
@@ -2767,7 +2777,7 @@ async def _photo_preview_response(request: Request, asset_id: int) -> Response:
                 headers["Content-Length"] = str(location.size)
                 if request.method.upper() == "HEAD":
                     return Response(status_code=200, headers=headers, media_type=mime)
-                return StreamingResponse(stream_file(location.absolute_path, length=location.size),
+                return FileStreamingResponse(stream_file(location.absolute_path, length=location.size),
                                          headers=headers, media_type=mime)
             headers["Content-Length"] = str(len(payload))
             headers["ETag"] = artifact_etag("temporary-preview@1", digest)
@@ -2802,10 +2812,10 @@ def _generate_one(service: CatalogService, asset_id: int, kind: str) -> None:
     _generate_one_core(service, asset_id, kind)
 
 
-def _generate_one_in_worker(service: CatalogService, asset_id: int, kind: str) -> None:
+def _generate_one_in_worker(service: CatalogService, asset_id: int, kind: str, stop: Any = None) -> None:
     """Generate on a worker with its own read-only SQLite connection."""
     _generate_one_in_worker_core(
-        service, asset_id, kind, generator=_generate_one
+        service, asset_id, kind, generator=_generate_one, stop=stop
     )
 
 

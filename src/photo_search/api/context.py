@@ -96,6 +96,7 @@ class ApiContext:
         self._shutdown_lock = threading.Lock()
         self._closed = False
         self._shutdown_complete = threading.Event()
+        self.shutdown_requested = threading.Event()
         self._lease_release_deferred = False
         self._deferred_cleanup_active = False
         self._close_running = False
@@ -364,7 +365,9 @@ class ApiContext:
             if self._place_cover_warmer is None:
                 from photo_search.api.place_cover_warmer import PlaceCoverWarmer
 
-                self._place_cover_warmer = PlaceCoverWarmer(self._service_factory)
+                self._place_cover_warmer = PlaceCoverWarmer(
+                    self._service_factory, stop=self.shutdown_requested
+                )
             self._place_cover_warmer.request()
         self.start_automatic_retention_cleanup()
 
@@ -641,6 +644,7 @@ class ApiContext:
 
     def close(self, *, person_write_timeout: float = PERSON_WRITE_CLOSE_GRACE_SECONDS) -> bool:
         """Request shutdown; return false while a worker still owns resources."""
+        self.shutdown_requested.set()
         try:
             shutdown_loop = asyncio.get_running_loop()
         except RuntimeError:
