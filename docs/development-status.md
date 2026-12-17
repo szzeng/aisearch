@@ -1,3 +1,7 @@
+## 当前任务：P4-PHOTO-BROWSE-SIMPLIFY-A（2026-12-17）
+
+**IMPLEMENTED / USER CHECKED**：独立 6.2 Sol 轻审核发现的日期范围缓存与统计接口整数上限问题已修复并经同一审核者复看；受影响 JUnit 55/55。用户接受轻审核替代 DS-H 完整审查，浏览器反馈“测试了下还行”，未逐项说明覆盖；用户授权提交推送。[任务卡](tasks/P4-PHOTO-BROWSE-SIMPLIFY-A.md) · [报告](reports/P4-PHOTO-BROWSE-SIMPLIFY-A.md)。
+
 ## 当前任务：P4-UI-BROWSE-CONSISTENCY（2026-12-17）
 
 **IMPLEMENTED / USER VALIDATION PENDING**：浏览缩略图收藏按钮已缩小并改为无外框的空心/红心，定向 JUnit 48/48，缓存及悬停修正复测 20/20，用户确认浏览器效果可以并授权提交推送。此前查看器 Live 标识用户已确认并推送 `1ff9dbd`；原卡未逐项确认的网络与资源边界保留。[任务卡](tasks/P4-UI-BROWSE-CONSISTENCY.md) · [报告](reports/P4-UI-BROWSE-CONSISTENCY.md)。

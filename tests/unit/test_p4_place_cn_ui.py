@@ -84,7 +84,7 @@ def test_place_page_defers_management_requests_and_supports_anchor_loading():
     page = (root / "src/photo_search/web/places.html").read_text(encoding="utf-8")
     script = (root / "src/photo_search/web/places.js").read_text(encoding="utf-8")
     assert page.index("places-albums.js") < page.index("places.js")
-    assert "places.js?v=p4-ui2-copy-daily-ux-3" in page
+    assert "places.js?v=p4-album-media-time-ux-a-2" in page
     boot = script[script.index("function boot()") : script.index('if (document.readyState')]
     assert "setupDeferredPanels();" in boot
     assert "probeCapabilities();\n    loadDatasets();" not in boot
@@ -109,7 +109,7 @@ const context={document,window,panelLoaded,
   loadDirectory(){calls.push('directory');panelLoaded.directory=true;},
   loadOperations(){calls.push('operations');panelLoaded.operations=true;}};
 vm.runInNewContext(extracted+'\nsetupDeferredPanels();',context);
-assert.deepEqual(calls,[]);assert.deepEqual(observed.map(node=>node.id),['panel-datasets','panel-operations']);
+assert.deepEqual(calls,[]);assert.deepEqual(observed.map(node=>node.id),['panel-datasets']);
 """
     # Inject the constructed observer callback into the harness without evaluating the full page boot.
     harness = harness.replace(
@@ -123,14 +123,14 @@ window.__callback([{isIntersecting:true,target:nodes.get('panel-datasets')}]);as
 nodes.get('panel-datasets').hidden=false;window.__callback([{isIntersecting:true,target:nodes.get('panel-datasets')}]);
 window.__callback([{isIntersecting:true,target:nodes.get('panel-datasets')}]);assert.deepEqual(calls,['datasets']);
 window.location.hash='#panel-directory';hashHandler();assert.deepEqual(calls,['datasets','directory']);
-window.location.hash='#panel-operations';hashHandler();assert.deepEqual(calls,['datasets','directory','operations']);
+window.location.hash='#panel-operations';hashHandler();assert.deepEqual(calls,['datasets','directory']);
 const fallback={document,window:{location:{hash:''},addEventListener(){}},panelLoaded:{datasets:false,directory:false,operations:false},
   loadDatasets(){calls.push('fallback-datasets');},loadDirectory(){calls.push('fallback-directory');},loadOperations(){calls.push('fallback-operations');}};
 vm.runInNewContext(extracted+'\nsetupDeferredPanels();',fallback);
-assert.deepEqual(calls,['datasets','directory','operations']);
+assert.deepEqual(calls,['datasets','directory']);
 document.body.dataset.placeAlbumView='manage';fallback.window.location.hash='#panel-datasets';
 vm.runInNewContext(extracted+'\nsetupDeferredPanels();',fallback);
-assert.deepEqual(calls,['datasets','directory','operations','fallback-datasets']);
+assert.deepEqual(calls,['datasets','directory','fallback-datasets']);
 """
     result = subprocess.run(
         [node, "-e", harness],

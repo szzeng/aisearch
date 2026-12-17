@@ -98,6 +98,9 @@
       seekYear: null, seekMonth: null,
       observer: null, request: null, periodsController: null, pagingPromise: null, localRecovery: null, returnEpoch: 0, returnPosition: null, protectedId: null, viewerRestore: false, restoredAssetId: options.returnAssetId || restore.assetId || null, lastGroupToken: null,
     };
+    if (state.scope.capture_from || state.scope.capture_to_exclusive) {
+      state.basis = "capture"; state.bucket = "capture"; state.year = null; state.month = null;
+    }
     host.classList.add("photo-timeline");
     var controls = element("div", "photo-timeline__controls");
     var basis = element("select", "photo-timeline__basis");
@@ -141,7 +144,7 @@
     function scopeParams() {
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis,
         group_by: state.group, bucket: state.bucket, limit: String(PAGE_SIZE) });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "capture_from", "capture_to_exclusive", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (state.year !== null) params.set("year", String(state.year));
@@ -158,9 +161,12 @@
 
     function scopeKey(scope) {
       var value = scope || {};
-      return [value.kind || "all", value.source_id || "", value.person_id || "", value.collection_id || "",
+      return JSON.stringify([value.kind || "all", value.source_id || "", value.person_id || "", value.collection_id || "",
         value.photo_collection_id || "", value.photo_collection_instance || "", value.photo_collection_revision || "",
-        value.place_kind || "", value.place_key || "", value.media_type || "all"].join(":");
+        value.place_kind || "", value.place_key || "", value.media_type || "all",
+        value.capture_from || "", value.capture_to_exclusive || "", value.video_codec || "all",
+        value.duration_min_ms == null ? "" : value.duration_min_ms,
+        value.duration_max_ms == null ? "" : value.duration_max_ms, value.resolution || "all"]);
     }
 
     function visibleAnchor() {
@@ -199,7 +205,19 @@
       });
     }
 
+    function clearCaptureRange() {
+      if (!state.scope.capture_from && !state.scope.capture_to_exclusive) return;
+      delete state.scope.capture_from; delete state.scope.capture_to_exclusive;
+      if (typeof adapter.onCaptureRangeCleared === "function") adapter.onCaptureRangeCleared();
+    }
+
+    function changedRange() {
+      if (typeof adapter.onRangeChange === "function") adapter.onRangeChange();
+    }
+
     function activateBucket(value) {
+      if (value === "library" || value === "unknown" || value === "pending") clearCaptureRange();
+      changedRange();
       state.year = null; state.month = null; state.seekYear = null; state.seekMonth = null;
       if (value === "library") { state.basis = "library"; state.bucket = "all"; }
       else { state.basis = "capture"; state.bucket = value; }
@@ -254,7 +272,7 @@
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       state.periodsController = controller;
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "capture_from", "capture_to_exclusive", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (selectedYear) params.set("year", String(selectedYear));
@@ -622,7 +640,11 @@
     function selectedYear() { return year.value ? Number(year.value) : null; }
     function selectedMonth() { return month.value ? Number(month.value) : null; }
     function reloadForFilters() {
+      clearCaptureRange();
+      changedRange();
       state.year = selectedYear(); state.month = selectedMonth();
+      if (state.basis === "capture" && state.year !== null) state.bucket = "capture";
+      updateBucketButtons();
       saveScopeView();
       reset();
       loadPeriods(state.year);
@@ -650,6 +672,8 @@
     }
 
     basis.addEventListener("change", function () {
+      if (basis.value === "library") clearCaptureRange();
+      changedRange();
       state.basis = basis.value; state.bucket = "all";
       state.year = null; state.month = null; state.seekYear = null; state.seekMonth = null;
       writePreferences(state);
@@ -658,16 +682,17 @@
       loadPeriods(null);
     });
     grouping.addEventListener("change", function () { state.group = grouping.value; writePreferences(state); reset(); });
-    year.addEventListener("change", function () { state.month = null; month.value = ""; saveScopeView(); loadPeriods(selectedYear()); });
+    year.addEventListener("change", function () { month.value = ""; loadPeriods(selectedYear()); });
     month.addEventListener("change", function () {});
     filter.addEventListener("click", reloadForFilters);
     jump.addEventListener("click", function () {
       var targetYear = selectedYear();
       var targetMonth = selectedMonth();
       if (targetYear === null) { setMessage("先选择要定位的年份。", true); return; }
-      state.year = null; state.month = null;
+      if (state.basis === "capture" && (state.bucket === "unknown" || state.bucket === "pending")) {
+        setMessage("当前日期状态无法按年月定位，请先选择可信拍摄日期。", true); return;
+      }
       state.seekYear = targetYear; state.seekMonth = targetMonth;
-      state.bucket = state.basis === "capture" ? "capture" : "all";
       updateBucketButtons();
       reset();
       loadPeriods(targetYear);
@@ -1145,12 +1170,18 @@
       setScope: function (scope, anchor, assetId) {
         saveScopeView();
         state.scope = Object.assign({}, scope || { kind: "all" });
+        if (state.scope.capture_from || state.scope.capture_to_exclusive) {
+          state.basis = "capture"; basis.value = "capture";
+        }
         var saved = state.scopeViews[scopeKey(state.scope)];
         var sameBasis = Boolean(saved && saved.basis === state.basis);
         state.bucket = state.basis === "capture" && sameBasis && ["all", "capture", "unknown", "pending"].indexOf(saved.bucket) >= 0
           ? saved.bucket : "all";
         state.year = sameBasis ? saved.year : null;
         state.month = sameBasis ? saved.month : null;
+        if (state.scope.capture_from || state.scope.capture_to_exclusive) {
+          state.bucket = "capture"; state.year = null; state.month = null;
+        }
         state.seekYear = sameBasis ? saved.seekYear : null;
         state.seekMonth = sameBasis ? saved.seekMonth : null;
         year.value = state.year === null ? "" : String(state.year);

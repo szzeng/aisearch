@@ -47,7 +47,9 @@ button.pa-person-card[aria-pressed="true"] { outline: 2px solid var(--accent); b
 .pa-avatar { width: 6.5rem; height: 6.5rem; border-radius: 50%; }
 .pa-face-button { border: none; background: transparent; padding: 0; border-radius: 50%; }
 .pa-photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); gap: 0.6rem; margin: 1rem 0; }
-.pa-photo-card { min-width: 0; padding: 0; border: none; border-radius: 0.7rem; overflow: hidden; }
+.pa-photo-card { min-width: 0; padding: 0; border: none; border-radius: 0.7rem; overflow: hidden; cursor:pointer; transition:background-color 120ms ease-out,box-shadow 120ms ease-out; }
+.pa-photo-card:hover { background:var(--tint); box-shadow:0 0 0 1px var(--accent),0 8px 22px rgb(24 45 36 / 12%); }
+@media (prefers-reduced-motion: reduce) { .pa-photo-card { transition:none; } }
 .pa-photo { width: 100%; aspect-ratio: 4 / 3; border: none; }
 .pa-photo-date { display: block; padding: 0.3rem 0.5rem; font-size: 0.75rem; color: var(--fg-muted); text-align: left; }
 .pa-dialog { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 1rem; width: min(35rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); padding: 1.5rem; overflow: auto; }
@@ -83,7 +85,8 @@ body.app-shell main > .pa-shell { padding: clamp(1rem, 2.4vw, 2rem); }
 .pa-section-heading .hint { margin: 0.25rem 0 0; }
 .pa-directory-tools { margin-top: 1.2rem; }
 .pa-directory-tools > .pa-search { margin: 0 0 0.65rem; }
-.pa-person-card { min-height: 12rem; padding: 1rem 0.65rem; border: 1px solid var(--line); background: var(--panel); box-shadow: var(--shadow-soft); transition: border-color 120ms ease, background-color 120ms ease; }
+.pa-person-card { min-height: 12rem; padding: 1rem 0.65rem; border: 1px solid var(--line); background: var(--panel); box-shadow: var(--shadow-soft); transition: border-color 120ms ease-out, background-color 120ms ease-out, box-shadow 120ms ease-out; }
+@media (prefers-reduced-motion: reduce) { .pa-person-card { transition:none; } }
 .pa-collection-face-card { min-height: 0; }
 button.pa-person-card:hover, button.pa-person-card:focus-visible { border-color: var(--accent); background: var(--tint); }
 button.pa-person-card[aria-pressed="true"] { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; background: var(--tint); }

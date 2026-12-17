@@ -22,11 +22,11 @@
 }
 
 .browse-controls #browse-list-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem 0.75rem;
+  display: block;
 }
+
+.browse-controls #browse-list-filters summary { cursor: pointer; }
+.browse-controls #browse-list-filters[open] > :not(summary) { margin: 0.35rem 0.3rem 0 0; }
 
 .browse-controls #browse-list-filters[hidden] {
   display: none;
@@ -162,15 +162,18 @@
   background: var(--panel);
   cursor: pointer;
   box-shadow: var(--shadow-soft);
-  transition: transform 140ms ease, box-shadow 140ms ease;
+  transition: border-color 120ms ease-out, background-color 120ms ease-out, box-shadow 120ms ease-out;
 }
 
 .photo-timeline__item > .photo-timeline__card { width: 100%; }
 
 .photo-timeline__card:hover {
-  transform: translateY(-2px);
+  border-color: var(--accent, #2c7955);
+  background: var(--tint, #eaf3ed);
   box-shadow: 0 8px 22px rgb(24 45 36 / 12%);
 }
+
+@media (prefers-reduced-motion: reduce) { .photo-timeline__card { transition: none; } }
 
 .photo-timeline__card:focus-visible {
   outline-offset: 3px;

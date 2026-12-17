@@ -863,7 +863,9 @@
           const faceOption = node("option", option.textContent); faceOption.value = option.value; faceSelect.append(faceOption);
           const card = node("article", undefined, "pa-collection-card");
           card.dataset.collectionId = id;
-          card.append(button(collection.name + " · " + collection.member_count + " 个人物 · " + Number(collection.face_member_count || 0) + " 张脸 · " + collection.photo_count + " 张照片", () => openCollection(collection), "pa-collection-open"));
+          const open = button(collection.name + " · " + collection.member_count + " 个人物 · " + Number(collection.face_member_count || 0) + " 张脸 · " + collection.photo_count + " 张照片", () => openCollection(collection), "pa-collection-open");
+          if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(card, open);
+          card.append(open);
           card.append(button("改名", () => renameCollection(collection), "pa-collection-action"));
           card.append(button("删除", () => deleteCollection(collection), "pa-collection-action"));
           $("collections").append(card);

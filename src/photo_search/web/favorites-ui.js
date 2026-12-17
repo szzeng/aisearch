@@ -183,10 +183,14 @@
       schedule(state);
     });
   }
-  function createBatchSelection(root, controls, onSuccess) {
+  function createBatchSelection(root, controls, onSuccess, options) {
     var state = { root: root, controls: controls, ids: new Set(), anchor: null, active: false, busy: false, observer: null, message: "" };
     selectionRoots.set(root, state);
+    function invalidateSelectionRoots() {
+      (options && options.invalidateRoots || [root]).forEach(invalidate);
+    }
     function currentItems() {
+      if (options && options.currentItems) return options.currentItems();
       return Array.from(root.children || []).flatMap(function (item) {
         if (item.classList && typeof item.classList.contains === "function" && item.classList.contains("photo-window-page")) {
           var list = item.querySelector(".photo-window-items"); return Array.from(list ? list.children : item.children || []);
@@ -200,7 +204,8 @@
         if (!box) {
           box = document.createElement("input"); box.type = "checkbox"; box.className = "photo-select-checkbox";
           box.setAttribute("aria-label", "选择照片 " + id);
-          var thumbnailContainer = item.querySelector(".thumbnail-container");
+          var isTimelineItem = item.classList && typeof item.classList.contains === "function" && item.classList.contains("photo-timeline__item");
+          var thumbnailContainer = isTimelineItem ? null : item.querySelector(".thumbnail-container");
           (thumbnailContainer || item).appendChild(box);
           box.addEventListener("click", function (event) {
             if (event.shiftKey) { event.preventDefault(); toggle(id, true); }
@@ -248,6 +253,12 @@
       if (event.target.closest && event.target.closest(".favorite-star, .photo-select-checkbox")) return;
       var item = event.target.closest ? event.target.closest("[data-asset-id]") : null;
       if (!item || !root.contains(item)) return;
+      var timelineItem = item.closest && item.closest(".photo-timeline__item");
+      if (timelineItem) {
+        if (event.target.closest && event.target.closest("button:not(.photo-timeline__card)")) return;
+        event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation();
+        toggle(timelineItem.dataset.assetId, event.shiftKey); return;
+      }
       while (item.parentNode && item.parentNode !== root &&
           !(item.parentNode.classList && typeof item.parentNode.classList.contains === "function" && (item.parentNode.classList.contains("photo-window-page") ||
             item.parentNode.classList.contains("photo-window-items")))) item = item.parentNode;
@@ -287,10 +298,10 @@
           state.ids.clear(); state.anchor = null;
           state.message = (body.is_favorite ? "已加入收藏 " : "已取消收藏 ") + body.changed + " 张，" + body.unchanged + " 张已是目标状态。";
           if (typeof onSuccess === "function") onSuccess(body);
-          invalidate(root);
+          invalidateSelectionRoots();
         }).catch(function (error) {
           state.message = "批量操作失败，选择已保留，可重试：" + error.message;
-          invalidate(root);
+          invalidateSelectionRoots();
         }).finally(function () { state.busy = false; sync(); });
     }
     controls.add.addEventListener("click", function () { submit(true); });
@@ -300,7 +311,10 @@
       state.active = false; state.ids.clear(); state.anchor = null; sync();
     });
     var observer = new MutationObserver(function () { sync(); });
-    observer.observe(root, { childList: true }); state.observer = observer;
+    (options && options.observeElements || [root]).forEach(function (node) {
+      observer.observe(node, { childList: true, subtree: Boolean(options && options.subtree) });
+    });
+    state.observer = observer;
     sync();
     return {
       reset: function () { state.ids.clear(); state.anchor = null; state.active = false; state.message = ""; sync(); },

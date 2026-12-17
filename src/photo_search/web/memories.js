@@ -27,6 +27,7 @@
     var card = element("article", "card-tile memory-asset");
     card.dataset.assetId = String(asset.asset_id);
     var button = element("button", "collection-asset-open memory-asset__open");
+    if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(card, button);
     button.type = "button";
     button.setAttribute("aria-label", "查看照片 " + asset.asset_id);
     var image = element("img", "thumbnail");

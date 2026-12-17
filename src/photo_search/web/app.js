@@ -62,14 +62,6 @@
     ONLINE: "在线",
     OFFLINE: "离线",
   };
-  //: P4-00B: the honest reading of the capture-time block (ADR-0011 §8.1). "PENDING" and
-  //: "PARTIAL" mean the empty result is not evidence that nothing matches.
-  var CAPTURE_STATE_TEXT = {
-    PENDING: "拍摄时间尚未抽取：现在的时间条件命中为空，并不代表没有这些照片。",
-    PARTIAL: "拍摄时间还在抽取中：时间条件的命中可能不完整。",
-    READY: "拍摄时间已抽取完成。",
-    NO_CAPTURE_TIME: "图库里没有任何可用的拍摄时间（只有文件时间），时间条件不会命中任何照片。",
-  };
   var TIME_SOURCE_TEXT = {
     EXIF_ORIGINAL: "EXIF 原始时间",
     EXIF_DIGITIZED: "EXIF 数字化时间",
@@ -116,12 +108,12 @@
     browse: {
       scope: "all",
       favoritesRevision: null, favoritesWindow: null, favoritesViewerTile: null,
-      listWindow: null, listViewerTile: null,
       favoritesOrder: "recent",
       sourceId: "",
-      order: "time_desc",
       captureFrom: "",
       captureTo: "",
+      advanced: {},
+      dateDraftDirty: false,
       //: The condition fingerprint this page-load is bound to; a changed control must not
       //: continue an old cursor (the server would refuse it, and the page would look broken).
       binding: null,
@@ -132,12 +124,6 @@
       count: 0,
       recycledCount: 0,
       pager: null,
-      //: A control can change while a page is still in flight; the reload it owes is served
-      //: as soon as that request settles, so the grid never keeps an older condition.
-      owed: false,
-      //: The honesty state of the last capture-conditioned page (``null`` when the page
-      //: carried no time condition). Used to word an empty result honestly.
-      captureState: null,
       //: Per-asset taken-time projections, fetched lazily for the visible tiles.
       requestVersion: 0,
       returnScrollY: 0,
@@ -557,7 +543,6 @@
         if (!els.views.sources.hidden && !sourcePathsCoverSources()) loadSourcePaths(true);
         if (state.browse.timelineEmptyParams) showTimelineEmptyMessage(state.browse.timelineEmptyParams);
         els.browseSource.value = state.browse.sourceId;
-        els.browseOrder.value = state.browse.order;
         els.browseCaptureFrom.value = state.browse.captureFrom;
         els.browseCaptureTo.value = state.browse.captureTo;
         setStatus(els.sourcesStatus, "已登记 " + state.sources.length + " 个图库来源。");
@@ -1811,9 +1796,10 @@
     if (state.browse.photoSelection) state.browse.photoSelection.reset();
     state.browse.scope = next;
     state.browse.sourceId = "";
-    state.browse.order = "time_desc";
     state.browse.captureFrom = "";
     state.browse.captureTo = "";
+    state.browse.advanced = {};
+    state.browse.dateDraftDirty = false;
     state.browse.favoritesRevision = null;
     state.browse.loaded = false;
     state.browse.cursor = null;
@@ -1821,9 +1807,11 @@
     state.browse.returnContext = null;
     state.browse.returnPending = false;
     if (els.browseSource) els.browseSource.value = "";
-    if (els.browseOrder) els.browseOrder.value = "time_desc";
     if (els.browseCaptureFrom) els.browseCaptureFrom.value = "";
     if (els.browseCaptureTo) els.browseCaptureTo.value = "";
+    ["video-codec", "resolution"].forEach(function (name) { var control = document.getElementById("browse-" + name); if (control) control.value = "all"; });
+    ["duration-min", "duration-max"].forEach(function (name) { var control = document.getElementById("browse-" + name); if (control) control.value = ""; });
+    updateAdvancedSummary();
     var favorites = next === "favorites";
     if (els.browseTitle) text(els.browseTitle, favorites ? "我的收藏" : "全部照片");
     if (els.browseIntro) {
@@ -1838,9 +1826,7 @@
     if (els.favoritesReload) els.favoritesReload.hidden = !favorites;
     if (els.browseControls) els.browseControls.hidden = favorites;
     if (els.browseScope) els.browseScope.hidden = favorites;
-    if (els.browseListTimeHint) els.browseListTimeHint.hidden = favorites || state.browse.mode === "timeline" || state.browse.mode === "random";
     if (els.browseTimelineNote) els.browseTimelineNote.hidden = favorites || state.browse.mode !== "timeline";
-    if (els.browseCaptureState) els.browseCaptureState.hidden = favorites || state.browse.mode === "timeline" || state.browse.mode === "random";
     if (els.browseTimeline) els.browseTimeline.hidden = favorites || state.browse.mode !== "timeline";
     if (els.browseListView) els.browseListView.hidden = false;
     if (state.browse.pager) state.browse.pager.setEnabled(!favorites && state.browse.mode === "random");
@@ -2495,20 +2481,12 @@
   }
 
   // --------------------------------------------------------------------- browse
-  function captureConditionActive() {
-    return (
-      state.browse.order === "capture_desc" ||
-      state.browse.captureFrom !== "" ||
-      state.browse.captureTo !== ""
-    );
-  }
-
   function browseFingerprint() {
     return JSON.stringify({
       source: state.browse.sourceId,
-      order: state.browse.order,
       captureFrom: state.browse.captureFrom,
       captureTo: state.browse.captureTo,
+      advanced: Object.assign({}, state.browse.advanced),
       mediaFilters: ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].map(function (name) {
         var control = document.getElementById("browse-" + name); return control ? control.value : "";
       }),
@@ -2639,7 +2617,6 @@
     if (random.loading || random.nextInFlight) return Promise.resolve(false);
     var version = ++random.requestVersion;
     state.browse.requestVersion += 1;
-    state.browse.owed = false;
     random.sourceId = String(state.browse.sourceId || "");
     random.batchSize = Math.max(1, Math.min(1000, Math.floor(Number(els.browseRandomSize.value) || 300)));
     var requestedCount = random.batchSize;
@@ -2845,6 +2822,61 @@
     return card;
   }
 
+  function updateAdvancedSummary() {
+    var parts = [], a = state.browse.advanced;
+    if (state.browse.captureFrom || state.browse.captureTo)
+      parts.push("拍摄 " + (state.browse.captureFrom || "不限") + " 至 " + (state.browse.captureTo || "不限") + "（不含结束）");
+    if (a.video_codec) parts.push(a.video_codec === "hevc" ? "H.265" : "H.264");
+    if (a.duration_min_ms != null || a.duration_max_ms != null)
+      parts.push("时长 " + (a.duration_min_ms == null ? "不限" : a.duration_min_ms / 1000 + "秒") + "–" + (a.duration_max_ms == null ? "不限" : a.duration_max_ms / 1000 + "秒"));
+    if (a.resolution) parts.push(({sd:"低于高清",hd:"高清",fhd:"全高清","4k":"4K及以上"})[a.resolution]);
+    var summary = document.getElementById("browse-filter-summary");
+    if (summary) summary.textContent = parts.length ? "· " + parts.join(" · ") : "";
+  }
+
+  function applyAdvancedFilters(clear) {
+    var error = document.getElementById("browse-filter-error");
+    var from = els.browseCaptureFrom.value, to = els.browseCaptureTo.value;
+    var codec = document.getElementById("browse-video-codec"), resolution = document.getElementById("browse-resolution");
+    var min = document.getElementById("browse-duration-min"), max = document.getElementById("browse-duration-max");
+    var preserveExact = !clear && !state.browse.dateDraftDirty && Boolean(state.browse.captureFrom || state.browse.captureTo);
+    if (clear) {
+      from = to = ""; codec.value = resolution.value = "all"; min.value = max.value = "";
+      els.browseCaptureFrom.value = els.browseCaptureTo.value = "";
+    }
+    var low = min.value === "" ? null : Number(min.value), high = max.value === "" ? null : Number(max.value);
+    if ((from && to && from > to) || (low !== null && (!Number.isFinite(low) || low < 0)) ||
+        (high !== null && (!Number.isFinite(high) || high < 0)) || (low !== null && high !== null && low > high) ||
+        (low !== null && low * 1000 > Number.MAX_SAFE_INTEGER) || (high !== null && high * 1000 > Number.MAX_SAFE_INTEGER)) {
+      error.textContent = "日期或时长范围无效，请检查后重试。"; return;
+    }
+    var end = "";
+    if (to) {
+      var next = new Date(to + "T00:00:00Z"); next.setUTCDate(next.getUTCDate() + 1);
+      if (!Number.isFinite(next.getTime()) || next.getUTCFullYear() > 9999) {
+        error.textContent = "结束日期超出可支持范围。"; return;
+      }
+      end = next.toISOString().slice(0, 10) + "T00:00:00";
+    }
+    var advanced = {};
+    if (codec.value !== "all") advanced.video_codec = codec.value;
+    if (resolution.value !== "all") advanced.resolution = resolution.value;
+    if (low !== null) advanced.duration_min_ms = Math.round(low * 1000);
+    if (high !== null) advanced.duration_max_ms = Math.round(high * 1000);
+    if (Object.keys(advanced).length && document.getElementById("browse-media-type").value !== "video") {
+      document.getElementById("browse-media-type").value = "video";
+    }
+    state.browse.advanced = advanced;
+    if (!preserveExact) {
+      state.browse.captureFrom = from ? from + "T00:00:00" : "";
+      state.browse.captureTo = end;
+    }
+    state.browse.dateDraftDirty = false;
+    state.browse.returnPending = false; state.browse.timelineReturnAnchor = "";
+    if (state.browse.photoSelection) state.browse.photoSelection.reset();
+    error.textContent = ""; updateAdvancedSummary(); showBrowseMode("timeline");
+  }
+
   function showTimelineEmptyMessage(params) {
     if (!params || !state.browse.timelineMount || !state.sourcesLoaded) return;
     var status = els.browseTimeline.querySelector(".photo-timeline__status");
@@ -2868,6 +2900,9 @@
         : "图库正在刷新，完成后即可查看最新结果。";
     } else if (source && source.last_successful_scan == null) {
       message = "这个图库目前没有可浏览的扫描结果。若正在扫描或建库，请等待完成；否则可在图库管理中点击“开始建库”。";
+    } else if (params.capture_from || params.capture_to_exclusive || params.video_codec ||
+        params.duration_min_ms !== undefined || params.duration_max_ms !== undefined || params.resolution) {
+      message = "当前高级筛选下没有匹配照片或视频。拍摄日期待就绪的媒体不会参与日期范围筛选，可调整或清除条件后查看。";
     } else if (params.year || params.month || params.seek_year || params.seek_month) {
       message = "这个年月在当前图库范围内没有匹配照片。可以清除年月筛选或直接定位其他年月。";
     } else if (params.bucket === "unknown") {
@@ -2901,18 +2936,12 @@
 
   function showBrowseMode(mode) {
     if (state.browse.scope === "favorites") mode = "list";
-    if (mode !== "timeline" && mode !== "list" && mode !== "random") mode = "list";
+    else if (mode !== "random") mode = "timeline";
     var previousMode = state.browse.mode;
     var useTimeline = mode === "timeline";
     var useRandom = mode === "random";
-    if (previousMode === "list" && (useTimeline || useRandom) && state.browse.listWindow) {
-      state.browse.listWindow.dispose(); state.browse.listWindow = null;
-      state.browse.listViewerTile = null; state.browse.loaded = false;
-      state.browse.requestVersion += 1; state.browse.loading = false;
-      releaseObjectUrls();
-    }
     if (useRandom) { els.assetGrid.classList.add("grid"); els.assetGrid.classList.remove("photo-window-list"); }
-    if (useTimeline && state.browse.photoSelection) state.browse.photoSelection.reset();
+    if (previousMode !== mode && state.browse.photoSelection) state.browse.photoSelection.reset();
     if (state.browse.mode === "random" && !useRandom) {
       state.browse.random.requestVersion += 1;
       state.browse.random.loading = false;
@@ -2929,17 +2958,13 @@
     els.browseTimeline.hidden = !useTimeline;
     els.browseListView.hidden = useTimeline;
     els.browseShowTimeline.hidden = state.browse.scope === "favorites";
-    els.browseShowList.hidden = state.browse.scope === "favorites";
     els.browseShowRandom.hidden = state.browse.scope === "favorites";
     els.browseShowTimeline.setAttribute("aria-pressed", useTimeline ? "true" : "false");
-    els.browseShowList.setAttribute("aria-pressed", mode === "list" ? "true" : "false");
     els.browseShowRandom.setAttribute("aria-pressed", useRandom ? "true" : "false");
-    els.browseCaptureState.hidden = useTimeline || useRandom;
-    els.browseListFilters.hidden = useTimeline || useRandom;
+    els.browseListFilters.hidden = !useTimeline || state.browse.scope === "favorites";
     els.browseRandomControls.hidden = !useRandom;
     els.browseRandomState.hidden = !useRandom;
-    if (els.photoSelectionWrap) els.photoSelectionWrap.hidden = state.browse.scope !== "favorites" && (useTimeline || useRandom);
-    els.browseListTimeHint.hidden = state.browse.scope === "favorites" || useTimeline || useRandom;
+    if (els.photoSelectionWrap) els.photoSelectionWrap.hidden = state.browse.scope !== "favorites" && useRandom;
     els.browseTimelineNote.hidden = !useTimeline;
     if (!useTimeline) {
       if (state.browse.timelineMount) state.browse.timelineMount.suspend();
@@ -2953,23 +2978,37 @@
     }
     if (state.browse.pager) state.browse.pager.setEnabled(false);
     if (!window.PhotoTimeline) {
+      els.browseListView.hidden = false; els.browseStatus.hidden = false;
+      document.getElementById("browse-timeline-retry").hidden = false;
       setStatus(els.browseStatus, "时间轴组件暂不可用，请刷新页面后重试。", "error");
-      showBrowseMode("list");
       return;
     }
+    document.getElementById("browse-timeline-retry").hidden = true;
     if (state.browse.timelineMount) state.browse.timelineMount.resume();
     var scope = state.browse.sourceId
       ? { kind: "source", source_id: Number(state.browse.sourceId) }
       : { kind: "all" };
     scope.media_type = document.getElementById("browse-media-type").value;
+    Object.assign(scope, state.browse.advanced);
+    if (state.browse.captureFrom) scope.capture_from = state.browse.captureFrom;
+    if (state.browse.captureTo) scope.capture_to_exclusive = state.browse.captureTo;
     if (!state.browse.timelineMount) {
       state.browse.timelineMount = window.PhotoTimeline.mount({
         host: els.browseTimeline,
         scope: scope,
+        restoreView: state.browse.returnPending && state.browse.returnContext ? state.browse.returnContext.timelineView : null,
         returnAnchor: state.browse.returnPending ? state.browse.timelineReturnAnchor : null,
         returnAssetId: state.browse.returnPending ? state.browse.returnAssetId : null,
         adapter: {
           renderAsset: timelineRenderAsset,
+          onRangeChange: function () { if (state.browse.photoSelection) state.browse.photoSelection.reset(); },
+          onCaptureRangeCleared: function () {
+            state.browse.captureFrom = ""; state.browse.captureTo = "";
+            state.browse.timelineScope = "";
+            state.browse.dateDraftDirty = false;
+            els.browseCaptureFrom.value = ""; els.browseCaptureTo.value = "";
+            updateAdvancedSummary();
+          },
           onRequest: function () {
             state.browse.timelineEmptyParams = null;
           },
@@ -3000,186 +3039,19 @@
   }
 
   function loadBrowse(reset, viewerRequest) {
-    if (state.browse.scope !== "favorites" && state.browse.mode === "timeline") return;
+    if (state.browse.scope !== "favorites") return Promise.resolve(false);
     if (reset) {
       if (state.browse.favoritesWindow) state.browse.favoritesWindow.dispose();
-      if (state.browse.listWindow) state.browse.listWindow.dispose();
-      state.browse.listWindow = null; state.browse.listViewerTile = null;
       state.browse.favoritesWindow = null; state.browse.favoritesViewerTile = null;
-      els.assetGrid.classList.remove("grid");
-      els.assetGrid.classList.add("photo-window-list");
+      els.assetGrid.classList.remove("grid"); els.assetGrid.classList.add("photo-window-list");
       if (state.browse.photoSelection) state.browse.photoSelection.reset();
-      state.browse.requestVersion += 1;
-      releaseObjectUrls();
-      state.browse.cursor = null;
-      state.browse.hasMore = false;
-      state.browse.count = 0;
-      state.browse.recycledCount = 0;
-      if (state.browse.pager) state.browse.pager.reset();
-      setStatus(els.browseCaptureState, "");
-      els.assetGrid.textContent = "";
-      els.loadMore.hidden = true;
-      els.gridSentinel.hidden = true;
+      state.browse.requestVersion += 1; releaseObjectUrls();
+      state.browse.cursor = null; state.browse.hasMore = false; state.browse.count = 0;
+      state.browse.recycledCount = 0; if (state.browse.pager) state.browse.pager.reset();
+      els.assetGrid.textContent = ""; els.loadMore.hidden = true; els.gridSentinel.hidden = true;
       state.browse.loading = false;
     }
-    if (state.browse.loading) {
-      if (reset) state.browse.owed = true;
-      return Promise.resolve(false);
-    }
-    if (state.browse.scope === "favorites") return loadFavorites(reset, viewerRequest);
-    if (state.browse.mode === "list") return loadListWindow(reset);
-    if (continuationRefused(reset)) {
-      return Promise.resolve(false);
-    }
-    updateBrowseScope();
-    state.browse.loading = true;
-    var requestVersion = state.browse.requestVersion;
-    setStatus(els.browseStatus, reset ? "正在加载图片…" : "正在加载下一页…");
-    var params = new URLSearchParams();
-    params.set("order", state.browse.order);
-    ["media-type", "video-codec", "resolution"].forEach(function (name) {
-      var control = document.getElementById("browse-" + name);
-      if (control && control.value && control.value !== "all") params.set(name.replace(/-/g, "_"), control.value);
-    });
-    ["min", "max"].forEach(function (name) {
-      var control = document.getElementById("browse-duration-" + name);
-      if (control && control.value !== "") params.set("duration_" + name + "_ms", String(Math.round(Number(control.value) * 1000)));
-    });
-    params.set("limit", String(PAGE_SIZE));
-    params.set("include_locations", "true");
-    if (captureConditionActive()) params.set("include_taken_time", "true");
-    if (state.browse.sourceId) {
-      params.set("source_id", state.browse.sourceId);
-    }
-    if (state.browse.captureFrom) {
-      params.set("capture_from", state.browse.captureFrom);
-    }
-    if (state.browse.captureTo) {
-      params.set("capture_to_exclusive", state.browse.captureTo);
-    }
-    if (state.browse.cursor) {
-      params.set("cursor", state.browse.cursor);
-    }
-    return request("/assets?" + params.toString())
-      .then(function (result) {
-        if (requestVersion !== state.browse.requestVersion) {
-          state.browse.loading = false;
-          if (state.browse.owed) {
-            state.browse.owed = false;
-            loadBrowse(true);
-          }
-          return;
-        }
-        var body = result.body || {};
-        var assets = body.assets || [];
-        assets.forEach(function (asset) {
-          els.assetGrid.appendChild(buildTile(asset));
-        });
-        if (window.PhotoFavorites) window.PhotoFavorites.mount(els.assetGrid);
-        if (window.PhotoScrollPager) {
-          state.browse.recycledCount += window.PhotoScrollPager.trimGrid(els.assetGrid, 500);
-        }
-        state.browse.count += assets.length;
-        state.browse.cursor = body.next_cursor || null;
-        state.browse.hasMore = Boolean(body.has_more);
-        state.browse.loaded = true;
-        state.browse.loading = false;
-        restoreBrowsePosition();
-        renderCaptureState(body);
-        setStatus(els.browseStatus, browseSummary());
-        els.loadMore.hidden = !state.browse.hasMore;
-        els.gridSentinel.hidden = !state.browse.hasMore;
-        if (state.browse.pager) state.browse.pager.update();
-        if (state.browse.owed) {
-          state.browse.owed = false;
-          loadBrowse(true);
-        }
-        return true;
-      })
-      .catch(function (failure) {
-        state.browse.loading = false;
-        if (requestVersion !== state.browse.requestVersion) {
-          if (state.browse.owed) {
-            state.browse.owed = false;
-            loadBrowse(true);
-          }
-          return true;
-        }
-        els.loadMore.hidden = false;
-        els.gridSentinel.hidden = !state.browse.hasMore;
-        var hint = "";
-        if (failure.code === "INVALID_TIME_RANGE") {
-          hint =
-            "拍摄时间范围只支持 YYYY-MM-DD 或 YYYY-MM-DDTHH:MM:SS[.毫秒] 的墙上时间写法，" +
-            "不接受时区后缀，且起始必须早于结束（左闭右开）。";
-        } else if (failure.code === "CATALOG_FILTER_REVISION_STALE") {
-          hint =
-            "拍摄时间列表绑定的权威 revision 在这次翻页期间变化了：服务端拒绝续页以避免重页或漏页，" +
-            "请点“刷新”从第一页重新开始。";
-        }
-        setStatus(
-          els.browseStatus,
-          "加载图片失败：" + describe(failure) + (hint ? "\n" + hint : ""),
-          "error"
-        );
-        if (state.browse.pager) state.browse.pager.update();
-        if (state.browse.owed) {
-          state.browse.owed = false;
-          loadBrowse(true);
-        }
-        if (viewerRequest && (failure.code === "CATALOG_FILTER_REVISION_STALE" || failure.code === "INVALID_CURSOR")) return {viewerInvalid:true};
-        return false;
-      });
-  }
-
-  function loadListWindow(reset) {
-    if (!reset) return state.browse.listWindow ? state.browse.listWindow.loadMore() : Promise.resolve(false);
-    if (!window.PhotoWindow) { setStatus(els.browseStatus, "照片浏览组件未加载，请刷新页面。", "error"); return Promise.resolve(false); }
-    state.browse.binding = browseFingerprint(); updateBrowseScope();
-    var version = state.browse.requestVersion, fingerprint = state.browse.binding, revision = null, owner;
-    var filters = new URLSearchParams(); filters.set("windowed", "true"); filters.set("order", state.browse.order);
-    filters.set("include_locations", "true");
-    if (captureConditionActive()) filters.set("include_taken_time", "true");
-    if (state.browse.sourceId) filters.set("source_id", state.browse.sourceId);
-    if (state.browse.captureFrom) filters.set("capture_from", state.browse.captureFrom);
-    if (state.browse.captureTo) filters.set("capture_to_exclusive", state.browse.captureTo);
-    ["media-type", "video-codec", "resolution"].forEach(function (name) {
-      var control = document.getElementById("browse-" + name);
-      if (control && control.value && control.value !== "all") filters.set(name.replace(/-/g, "_"), control.value);
-    });
-    ["min", "max"].forEach(function (name) {
-      var control = document.getElementById("browse-duration-" + name);
-      if (control && control.value !== "") filters.set("duration_" + name + "_ms", String(Math.round(Number(control.value) * 1000)));
-    });
-    if (state.browse.pager) state.browse.pager.setEnabled(false);
-    owner = window.PhotoWindow.create({host:els.assetGrid, itemTag:"li", pageSize:50,
-      isActive:function () { return state.browse.listWindow === owner && state.browse.mode === "list" &&
-        state.browse.scope !== "favorites" && !els.views.browse.hidden && !state.detailRouteActive && !state.browse.listViewerTile; },
-      protectedNode:function () { return state.browse.listViewerTile; },
-      fetchPage:function (values, signal) { var query = new URLSearchParams(filters);
-        Object.keys(values).forEach(function (key) { query.set(key, values[key]); });
-        return request("/assets?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
-      validate:function (body) {
-        if (version !== state.browse.requestVersion || state.browse.listWindow !== owner || fingerprint !== browseFingerprint()) return false;
-        if (revision === null) revision = body.catalog_filter_revision;
-        return String(body.catalog_filter_revision) === String(revision);
-      },
-      renderAsset:buildTile,
-      onPage:function (_body, page) { if (window.PhotoFavorites) window.PhotoFavorites.mount(page); },
-      onRelease:function (page) { Array.prototype.forEach.call(page.querySelectorAll(".thumb-frame"), function (frame) {
-        if (state.observer) state.observer.unobserve(frame);
-        if (state.thumbnailUrls) state.thumbnailUrls.release(frame);
-      }); },
-      onUpdate:function (body) { if (state.browse.listWindow !== owner) return;
-        state.browse.loaded = true; state.browse.loading = false; state.browse.count += (body.assets || []).length;
-        state.browse.cursor = body.next_cursor || null; state.browse.hasMore = Boolean(body.has_more);
-        renderCaptureState(body); setStatus(els.browseStatus, browseSummary());
-        els.loadMore.hidden = true; els.gridSentinel.hidden = true; restoreBrowsePosition(); },
-      onError:function (failure) { if (state.browse.listWindow !== owner) return;
-        state.browse.loading = false; setStatus(els.browseStatus, "照片读取失败：" + (failure.code ? describe(failure) : failure.message || "请重试。"), "error");
-        els.loadMore.textContent = "重新加载"; els.loadMore.hidden = false; }
-    });
-    state.browse.listWindow = owner; return owner.reset();
+    return loadFavorites(reset, viewerRequest);
   }
 
   function loadFavorites(reset, viewerRequest) {
@@ -3231,99 +3103,10 @@
     state.browse.favoritesWindow = owner; return owner.reset();
   }
 
-  function continuationRefused(reset) {
-    if (reset) {
-      state.browse.binding = browseFingerprint();
-      return false;
-    }
-    if (state.browse.binding && state.browse.binding !== browseFingerprint()) {
-      setStatus(
-        els.browseStatus,
-        "筛选条件已经改变：旧游标只能沿用首次加载时的条件，不能续页。请点“刷新”按当前条件重新开始。",
-        "error"
-      );
-      return true;
-    }
-    return false;
-  }
-
-  function renderCaptureState(body) {
-    var payload = body || {};
-    var block = payload.taken_time || null;
-    state.browse.captureState = block === null ? null : String(block.state);
-    var lines = [];
-    // The server's normalized echo: the fixed-width wall-clock spelling of what it *used*,
-    // which is the honest answer when the user typed the short ``2022-01-01`` form.
-    var from = payload.capture_from === undefined ? null : payload.capture_from;
-    var to = payload.capture_to_exclusive === undefined ? null : payload.capture_to_exclusive;
-    if (from !== null || to !== null) {
-      lines.push(
-        "实际生效的拍摄时间范围：" +
-          (from === null ? "开始不限" : safeText(from)) +
-          " 至 " +
-          (to === null ? "结束不限" : safeText(to)) +
-          "（含开始，不含结束）。"
-      );
-    }
-    if (block) {
-      lines.push(
-        "拍摄时间状态：" +
-          (CAPTURE_STATE_TEXT[block.state] || String(block.state)) +
-          "（已抽取 " +
-          Number(block.extracted_assets) +
-          "/" +
-          Number(block.assets_total) +
-          "，其中有拍摄时间 " +
-          Number(block.capture_time_assets) +
-          "）"
-      );
-    }
-    setStatus(els.browseCaptureState, lines.join(" "));
-  }
-
   function browseSummary() {
-    var orderText =
-      state.browse.order === "capture_desc"
-        ? "按拍摄时间从新到旧，无拍摄时间的排在最后"
-        : state.browse.order === "asset_id"
-          ? "按资产编号"
-          : "按加入时间从新到旧";
-    if (!state.browse.count) {
-      var captureActive = state.browse.captureFrom !== "" || state.browse.captureTo !== "";
-      var captureState = state.browse.captureState;
-      if (captureActive && (captureState === "PENDING" || captureState === "PARTIAL")) {
-        // "Not extracted yet" must never be reported as "no match".
-        return (
-          "这个时间范围内暂时没有结果，但" +
-          (CAPTURE_STATE_TEXT[captureState] || String(captureState)) +
-          "：先完成拍摄时间抽取，再判断是否真的没有命中。" +
-          orderText +
-          "排序仍然有效。"
-        );
-      }
-      if (captureActive && (captureState === "READY" || captureState === "NO_CAPTURE_TIME")) {
-        return (
-          "这个时间范围内确实没有命中的照片（" +
-          (CAPTURE_STATE_TEXT[captureState] || String(captureState)) +
-          "）。"
-        );
-      }
-      return (
-        "当前条件下没有找到照片，可以调整或清除筛选（" + orderText + "）。"
-      );
-    }
-    return (
-      "已加载 " +
-      state.browse.count +
-      " 张（" +
-      orderText +
-      "）" +
-      (state.browse.hasMore ? "，还有更多。" : "，已经到底。") +
-      (state.browse.recycledCount ? " 为保持浏览流畅，较早的 " + state.browse.recycledCount + " 张照片已从当前页面暂时移除，原照片没有删除。" : "")
-    );
+    return state.browse.count ? "已加载 " + state.browse.count + " 张收藏。" : "暂时没有收藏照片。";
   }
 
-  //: One normalized offset. A row without a recorded offset is never shown as UTC.
   function offsetText(minutes) {
     if (minutes === null || minutes === undefined) {
       return "";
@@ -3340,26 +3123,6 @@
       return (part < 10 ? "0" : "") + part;
     };
     return "（" + sign + pad(hours) + ":" + pad(rest) + "）";
-  }
-
-  //: The one sentence a tile or the detail view shows for a taken-time projection.
-  function captureLine(view) {
-    if (!view) {
-      return "拍摄时间未抽取";
-    }
-    var source = TIME_SOURCE_TEXT[view.time_source] || String(view.time_source || "未知来源");
-    if (view.label === "capture") {
-      return (
-        "拍摄时间 " +
-        window.AIPhotoTime.format(view.taken_at, true) +
-        "（" +
-        String(view.time_confidence) +
-        " · " +
-        source +
-        "）"
-      );
-    }
-    return "文件时间" + (view.taken_at ? " " + window.AIPhotoTime.format(view.taken_at, true) : "") + "（" + source + "）";
   }
 
   function buildTile(asset) {
@@ -3401,11 +3164,6 @@
         ? (asset.display_time.source === "capture" ? "拍摄时间 " : "创建时间 ") + window.AIPhotoTime.format(asset.display_time.value)
         : "时间未知") + " · " + asset.location_count + " 个位置"
       : "加入图库时间 " + formatMoment(asset.created_at));
-    if (state.browse.mode !== "random" && captureConditionActive()) {
-      var timeLine = element("span", "tile-time", captureLine(asset.taken_time || null));
-      timeLine.setAttribute("data-capture-time", String(asset.asset_id));
-      caption.appendChild(timeLine);
-    }
     caption.appendChild(meta);
     caption.appendChild(element("span", "location-label", locationLine));
     if (state.browse.mode !== "random") {
@@ -3417,6 +3175,7 @@
       caption.appendChild(open);
     }
     tile.appendChild(caption);
+    if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(tile, frame);
     return tile;
   }
 
@@ -3430,9 +3189,9 @@
       assetId: String(assetId),
       scope: state.browse.scope,
       sourceId: state.browse.sourceId,
-      order: state.browse.order,
       captureFrom: state.browse.captureFrom,
       captureTo: state.browse.captureTo,
+      advanced: Object.assign({}, state.browse.advanced),
       mediaFilters: ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].map(function (name) {
         var control = document.getElementById("browse-" + name); return control ? control.value : "";
       }),
@@ -3443,6 +3202,8 @@
       savedAt: Date.now(),
       mode: state.browse.mode,
       timelineReturnAnchor: state.browse.timelineReturnAnchor,
+      timelineView: state.browse.mode === "timeline" && state.browse.timelineMount && state.browse.timelineMount.snapshot
+        ? state.browse.timelineMount.snapshot() : null,
       random: state.browse.mode === "random" ? readRandomBrowse() : null,
     };
     state.browse.returnContext = snapshot;
@@ -3455,11 +3216,23 @@
     if (!snapshot || String(snapshot.assetId) !== String(assetId)) return false;
     setBrowseScope(snapshot.scope === "favorites" ? "favorites" : "all");
     state.browse.sourceId = String(snapshot.sourceId || "");
-    state.browse.order = String(snapshot.order || "time_desc");
     state.browse.captureFrom = String(snapshot.captureFrom || "");
     state.browse.captureTo = String(snapshot.captureTo || "");
-    state.browse.mode = snapshot.mode === "timeline" ? "timeline" : (snapshot.mode === "random" ? "random" : "list");
-    state.browse.timelineReturnAnchor = String(snapshot.timelineReturnAnchor || "");
+    state.browse.advanced = Object.assign({}, snapshot.advanced || {});
+    if (!snapshot.advanced && snapshot.mode === "list" && Array.isArray(snapshot.mediaFilters)) {
+      var old = snapshot.mediaFilters, oldMin = old[2] === "" ? null : Number(old[2]), oldMax = old[3] === "" ? null : Number(old[3]);
+      if (["h264", "hevc"].indexOf(old[1]) >= 0) state.browse.advanced.video_codec = old[1];
+      if (["sd", "hd", "fhd", "4k"].indexOf(old[4]) >= 0) state.browse.advanced.resolution = old[4];
+      if ((oldMin === null || Number.isFinite(oldMin) && oldMin >= 0 && oldMin * 1000 <= Number.MAX_SAFE_INTEGER) &&
+          (oldMax === null || Number.isFinite(oldMax) && oldMax >= 0 && oldMax * 1000 <= Number.MAX_SAFE_INTEGER) &&
+          (oldMin === null || oldMax === null || oldMin <= oldMax)) {
+        if (oldMin !== null) state.browse.advanced.duration_min_ms = Math.round(oldMin * 1000);
+        if (oldMax !== null) state.browse.advanced.duration_max_ms = Math.round(oldMax * 1000);
+      }
+    }
+    state.browse.dateDraftDirty = false;
+    state.browse.mode = snapshot.mode === "random" ? "random" : (state.browse.scope === "favorites" ? "list" : "timeline");
+    state.browse.timelineReturnAnchor = snapshot.mode === "timeline" ? String(snapshot.timelineReturnAnchor || "") : "";
     state.browse.returnScrollY = Math.max(0, Number(snapshot.scrollY) || 0);
     state.browse.returnAssetId = String(snapshot.returnAssetId || assetId);
     state.browse.returnAssetTop = Number.isFinite(Number(snapshot.returnAssetTop)) ? Number(snapshot.returnAssetTop) : null;
@@ -3472,13 +3245,19 @@
     // Sources may have finished loading while the full details page was open.
     // Restore visible filters now; loadSources repeats this if options arrive later.
     els.browseSource.value = state.browse.sourceId;
-    els.browseOrder.value = state.browse.order;
-    els.browseCaptureFrom.value = state.browse.captureFrom;
-    els.browseCaptureTo.value = state.browse.captureTo;
+    els.browseCaptureFrom.value = /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?$/.test(state.browse.captureFrom) ? state.browse.captureFrom.slice(0, 10) : "";
+    els.browseCaptureTo.value = "";
+    if (/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?$/.test(state.browse.captureTo)) {
+      var endDay = new Date(state.browse.captureTo.slice(0, 10) + "T00:00:00Z");
+      endDay.setUTCDate(endDay.getUTCDate() - 1); els.browseCaptureTo.value = endDay.toISOString().slice(0, 10);
+    }
     ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name, index) {
       var control = document.getElementById("browse-" + name); if (control && snapshot.mediaFilters) control.value = snapshot.mediaFilters[index] || (name === "duration-min" || name === "duration-max" ? "" : "all");
     });
+    if (document.getElementById("browse-media-type").value === "photo") state.browse.advanced = {};
+    else if (Object.keys(state.browse.advanced).length) document.getElementById("browse-media-type").value = "video";
     if (snapshot.random) restoreRandomSnapshot(snapshot.random);
+    updateAdvancedSummary();
     try { window.sessionStorage.removeItem(BROWSE_RETURN_KEY); } catch (_error) {}
     return true;
   }
@@ -3693,32 +3472,22 @@
     var randomNavigation = randomBatch && randomState.assets.some(function (item) { return String(item.asset_id) === String(assetId); })
       ? loadedViewerNavigation(function () { return randomState.assets; }, function () { return state.browse.mode === "random" && randomState.batchIds === randomBatch; },
         function () { return randomState.hasMore && !randomState.loading; }, function () { return loadRandomPage(false); }) : null;
-    var listVersion = state.browse.requestVersion, listScope = state.browse.scope, listMode = state.browse.mode;
-    function visibleBrowseItems() {
-      if (!els.assetGrid.querySelectorAll) return [];
-      return Array.prototype.map.call(els.assetGrid.querySelectorAll(".thumb-frame[data-asset-id]"), function (frame) { return { asset_id: frame.dataset.assetId }; });
-    }
+    var listVersion = state.browse.requestVersion;
     var favoritesOwner = state.browse.scope === "favorites" ? state.browse.favoritesWindow : null;
     var favoritesValid = function () { return state.browse.requestVersion === listVersion && state.browse.scope === "favorites" &&
       state.browse.favoritesWindow === favoritesOwner; };
     var favoritesNavigation = favoritesOwner && returnTile ? collectionWindowNavigation(favoritesOwner, returnTile, favoritesValid,
       function (node) { if (state.browse.favoritesWindow === favoritesOwner) state.browse.favoritesViewerTile = node; }) : null;
     if (favoritesNavigation) state.browse.favoritesViewerTile = returnTile;
-    var listOwner = state.browse.scope !== "favorites" && state.browse.mode === "list" ? state.browse.listWindow : null;
-    var listValid = function () { return state.browse.requestVersion === listVersion && state.browse.scope === listScope &&
-      state.browse.mode === listMode && state.browse.listWindow === listOwner; };
-    var listNavigation = listOwner && returnTile ? collectionWindowNavigation(listOwner, returnTile, listValid,
-      function (node) { if (state.browse.listWindow === listOwner) state.browse.listViewerTile = node; }) : null;
-    if (listNavigation) state.browse.listViewerTile = returnTile;
     var timelineNavigation = timelineMount && timelineMount.viewerNavigation ? timelineMount.viewerNavigation(timelineItem, function (item) {
       state.browse.timelineReturnAnchor = item.anchor || "";
       state.browse.returnAssetId = String(item.asset_id);
     }) : null;
     state.detailViewer = window.AIPhotoInfo.open(assetId, {
       mediaType: (timelineItem && timelineItem.media_type) || (returnTile && returnTile.dataset.mediaType),
-      navigation: timelineNavigation || randomNavigation || favoritesNavigation || listNavigation || undefined,
+      navigation: timelineNavigation || randomNavigation || favoritesNavigation || undefined,
       onAssetChange: function (id, viewer) { if (randomNavigation) randomNavigation.changed(id, viewer);
-        if (favoritesNavigation) favoritesNavigation.changed(id, viewer); if (listNavigation) listNavigation.changed(id, viewer); },
+        if (favoritesNavigation) favoritesNavigation.changed(id, viewer); },
       title: "查看照片", alt: state.browse.mode === "random" ? "照片" : "照片 #" + assetId,
       returnFocus: function (id) {
         if (timelineNavigation && timelineMount && timelineMount.viewerFocusTarget) return timelineMount.viewerFocusTarget(id);
@@ -3764,14 +3533,6 @@
         var traceId = lastTimelineItem && String(lastTimelineItem.asset_id);
         if (timelineNavigation) timelineNavigation.dispose();
         var lastFavorite = favoritesNavigation && favoritesNavigation.current(), favoriteStillValid = favoritesNavigation && favoritesValid();
-        var lastList = listNavigation && listNavigation.current(), listStillValid = listNavigation && listValid();
-        if (listNavigation) listNavigation.dispose();
-        if (state.browse.listWindow === listOwner) state.browse.listViewerTile = null;
-        if (listStillValid && lastList && lastList.isConnected !== false && String(lastList.dataset.assetId) !== String(assetId)) {
-          lastList.scrollIntoView({block:"center", inline:"nearest"});
-          recheckPhotoReturn(listOwner, lastList.dataset.assetId, true, listValid);
-        }
-        if (listOwner) listOwner.schedule();
         if (favoritesNavigation) favoritesNavigation.dispose();
         if (state.browse.favoritesWindow === favoritesOwner) state.browse.favoritesViewerTile = null;
         state.detailViewer = null;
@@ -4189,11 +3950,6 @@
   function showView(name) {
     var previousView = state.currentView;
     if (name !== "browse" && name !== "detail" && state.browse.timelineMount) state.browse.timelineMount.suspend();
-    if (previousView === "browse" && name !== "browse" && state.browse.listWindow) {
-      state.browse.listWindow.dispose(); state.browse.listWindow = null;
-      state.browse.listViewerTile = null; state.browse.requestVersion += 1;
-      state.browse.loaded = false; state.browse.loading = false; releaseObjectUrls();
-    }
     if (previousView === "detail" && name !== "detail") {
       state.detailSeq = (state.detailSeq || 0) + 1;
       if (state.detailUrls) state.detailUrls.releaseAll();
@@ -5061,6 +4817,7 @@
         }
         var open = element("a", null, item.name + " · " + item.member_count + " 张");
         open.href = "/?view=photo-collection&id=" + encodeURIComponent(item.collection_id);
+        if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(row, open);
         row.appendChild(open);
         var rename = element("button", null, "改名");
         rename.type = "button";
@@ -5118,6 +4875,7 @@
         var row = element("li", "smart-collection-card");
         var open = element("a", null, item.name);
         open.href = "/?view=photo-smart-collection&id=" + encodeURIComponent(item.smart_id);
+        if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(row, open);
         var heading = element("h3"); heading.appendChild(open); row.appendChild(heading);
         var kind = ({FILTER:"条件筛选", TEXT:"文字检索", COMBINED:"综合搜索"})[item.execution_kind] || "智能合集";
         var freshness = ({CHECK_ON_OPEN:"打开后检查", CURRENT:"已缓存", STALE:"待更新",
@@ -5308,6 +5066,7 @@
     var tile = element("div", "card-tile smart-collection-tile");
     tile.dataset.assetId = String(asset.asset_id); tile.dataset.mediaType = asset.media_type || "";
     var open = element("button", "collection-asset-open");
+    if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(tile, open);
     open.type = "button";
     open.setAttribute("aria-label", (excluded ? "查看已排除照片 #" : "查看照片 #") + asset.asset_id);
     var frame = element("span", "smart-thumbnail-frame");
@@ -5839,6 +5598,7 @@
   function renderPhotoCollectionTile(asset, cid, owner, bindingInstance, bindingRevision) {
     var tile = element("div", "card-tile"); tile.dataset.assetId = String(asset.asset_id); tile.dataset.mediaType = asset.media_type || "";
     var open = element("button", "collection-asset-open"); open.type = "button";
+    if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(tile, open);
     var thumb = element("img", "thumbnail"); thumb.src = API + "/assets/" + encodeURIComponent(asset.asset_id) + "/thumbnail";
     thumb.alt = "照片 #" + asset.asset_id; thumb.loading = "lazy";
     open.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(thumb, asset) : thumb);
@@ -6104,13 +5864,13 @@
     } else if (view === "memories-all") {
       state.browse.captureFrom = params.get("capture_from") || "";
       state.browse.captureTo = params.get("capture_to_exclusive") || "";
-      state.browse.mode = "list";
+      state.browse.dateDraftDirty = false;
+      els.browseCaptureFrom.value = ""; els.browseCaptureTo.value = "";
+      state.browse.mode = "timeline";
       showView("browse");
-      showBrowseMode("list");
-      els.browseCaptureFrom.value = state.browse.captureFrom;
-      els.browseCaptureTo.value = state.browse.captureTo;
+      showBrowseMode("timeline");
+      updateAdvancedSummary();
       if (params.get("memory_title")) text(els.browseTitle, params.get("memory_title") + " · 全部照片");
-      loadBrowse(true);
     } else {
       showView(view === "sources" ? "sources" : "browse");
     }
@@ -6189,7 +5949,6 @@
       browseTimeline: document.getElementById("browse-timeline"),
       browseListView: document.getElementById("browse-list-view"),
       browseShowTimeline: document.getElementById("browse-show-timeline"),
-      browseShowList: document.getElementById("browse-show-list"),
       browseShowRandom: document.getElementById("browse-show-random"),
       browseRandomControls: document.getElementById("browse-random-controls"),
       browseRandomSize: document.getElementById("browse-random-size"),
@@ -6201,15 +5960,12 @@
       browseModeControls: document.getElementById("browse-mode-controls"),
       browseControls: document.getElementById("browse-controls"),
       browseListFilters: document.getElementById("browse-list-filters"),
-      browseListTimeHint: document.getElementById("browse-list-time-hint"),
       browseTimelineNote: document.getElementById("browse-timeline-note"),
       browseScope: document.getElementById("browse-scope"),
       browseScopeName: document.getElementById("browse-scope-name"),
       browseSource: document.getElementById("browse-source"),
-      browseOrder: document.getElementById("browse-order"),
       browseCaptureFrom: document.getElementById("browse-capture-from"),
       browseCaptureTo: document.getElementById("browse-capture-to"),
-      browseCaptureState: document.getElementById("browse-capture-state"),
       assetGrid: document.getElementById("asset-grid"),
       favoritesOrderLabel: document.getElementById("favorites-order-label"),
       favoritesOrder: document.getElementById("favorites-order"),
@@ -6292,14 +6048,24 @@
       loadLabel:"加载更多", retryLabel:"重试加载"
     });
 
-    if (window.PhotoBatchSelect) state.browse.photoSelection = window.PhotoBatchSelect.create(els.assetGrid, {
+    if (window.PhotoBatchSelect) state.browse.photoSelection = window.PhotoBatchSelect.create(els.views.browse, {
       toggle: els.photoSelectionToggle, toolbar: els.photoSelectionToolbar, count: els.photoSelectionCount,
       all: els.photoSelectAll, invert: els.photoSelectInvert, clear: els.photoSelectClear,
       add: els.photoSelectAdd, remove: els.photoSelectRemove,
     }, function (body) {
       els.photoSelectionCount.textContent = (body.is_favorite ? "已加入收藏 " : "已取消收藏 ") + body.changed + " 张，" + body.unchanged + " 张已是目标状态。";
       if (state.browse.scope === "favorites" && !body.is_favorite) loadBrowse(true);
-    });
+    }, {subtree: true, observeElements: [els.assetGrid, els.browseTimeline],
+      invalidateRoots: [els.assetGrid, els.browseTimeline], currentItems: function () {
+      if (state.browse.scope !== "favorites" && state.browse.mode === "timeline")
+        return Array.from(els.browseTimeline.querySelectorAll(".photo-timeline__item[data-asset-id]"));
+      return Array.from(els.assetGrid.children).flatMap(function (item) {
+        if (item.classList.contains("photo-window-page")) {
+          var list = item.querySelector(".photo-window-items"); return Array.from(list ? list.children : item.children);
+        }
+        return [item];
+      }).filter(function (item) { return item.dataset && item.dataset.assetId; });
+    }});
 
     els.setSearchScopeAction = window.SearchScopeEntry && window.SearchScopeEntry.configure({
       button: els.searchScopeAction,
@@ -6496,19 +6262,13 @@
       }));
       window.location.href = "/search";
     });
-    document.getElementById("browse-reload").addEventListener("click", function () {
-      loadBrowse(true);
-    });
     els.favoritesReload.addEventListener("click", function () { loadBrowse(true); });
-    els.loadMore.addEventListener("click", function () {
-      if (state.browse.mode === "list" && state.browse.scope !== "favorites" && state.browse.listWindow && state.browse.listWindow.snapshot().blocked) loadBrowse(true);
-    });
     els.favoritesOrder.addEventListener("change", function () {
       state.browse.favoritesOrder = els.favoritesOrder.value === "capture_desc" ? "capture_desc" : "recent";
       loadBrowse(true);
     });
     els.browseShowTimeline.addEventListener("click", function () { showBrowseMode("timeline"); });
-    els.browseShowList.addEventListener("click", function () { showBrowseMode("list"); });
+    document.getElementById("browse-timeline-retry").addEventListener("click", function () { window.location.reload(); });
     els.browseShowRandom.addEventListener("click", function () { showBrowseMode("random"); });
     els.browseRandomSize.addEventListener("change", function () {
       var size = Math.floor(Number(els.browseRandomSize.value));
@@ -6520,6 +6280,7 @@
     });
     els.browseRandomNext.addEventListener("click", function () { requestNextRandomBatch(); });
     els.browseSource.addEventListener("change", function () {
+      if (state.browse.photoSelection) state.browse.photoSelection.reset();
       state.browse.sourceId = els.browseSource.value;
       updateSearchScopeAction();
       if (state.browse.mode === "timeline") showBrowseMode("timeline");
@@ -6530,6 +6291,7 @@
       else loadBrowse(true);
     });
     document.getElementById("clear-browse-source").addEventListener("click", function () {
+      if (state.browse.photoSelection) state.browse.photoSelection.reset();
       state.browse.sourceId = "";
       els.browseSource.value = "";
       updateSearchScopeAction();
@@ -6540,15 +6302,14 @@
       }
       else loadBrowse(true);
     });
-    els.browseOrder.addEventListener("change", function () {
-      state.browse.order = els.browseOrder.value;
-      loadBrowse(true);
-    });
     document.getElementById("browse-media-type").addEventListener("change", function () {
       if (this.value === "photo") {
         ["video-codec", "resolution"].forEach(function (name) { document.getElementById("browse-" + name).value = "all"; });
         ["duration-min", "duration-max"].forEach(function (name) { document.getElementById("browse-" + name).value = ""; });
+        state.browse.advanced = {}; updateAdvancedSummary();
       }
+      if (this.value === "all" && Object.keys(state.browse.advanced).length) this.value = "video";
+      if (state.browse.photoSelection) state.browse.photoSelection.reset();
       state.browse.returnPending = false;
       state.browse.timelineReturnAnchor = "";
       state.browse.returnAssetId = "";
@@ -6563,18 +6324,10 @@
       else if (state.browse.mode === "random") startRandomBatch(false);
       else loadBrowse(true);
     });
-    ["video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name) {
-      var control = document.getElementById("browse-" + name);
-      if (control) control.addEventListener("change", function () { loadBrowse(true); });
-    });
-    els.browseCaptureFrom.addEventListener("change", function () {
-      state.browse.captureFrom = els.browseCaptureFrom.value.trim();
-      loadBrowse(true);
-    });
-    els.browseCaptureTo.addEventListener("change", function () {
-      state.browse.captureTo = els.browseCaptureTo.value.trim();
-      loadBrowse(true);
-    });
+    document.getElementById("browse-filter-apply").addEventListener("click", function () { applyAdvancedFilters(false); });
+    document.getElementById("browse-filter-clear").addEventListener("click", function () { applyAdvancedFilters(true); });
+    els.browseCaptureFrom.addEventListener("input", function () { state.browse.dateDraftDirty = true; });
+    els.browseCaptureTo.addEventListener("input", function () { state.browse.dateDraftDirty = true; });
     state.browse.pager = window.PhotoScrollPager ? window.PhotoScrollPager.create({
       sentinel: els.gridSentinel,
       button: els.loadMore,

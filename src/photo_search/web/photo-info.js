@@ -1522,6 +1522,15 @@
     setAsset(assetId, {mediaType: options.mediaType});
     return handle;
   }
-  window.AIPhotoInfo = { render: render, open: open, navigateToDetails: saveDetailReturn, consumeDetailReturn: consumeDetailReturn, restoreDetailReturn: restoreDetailReturn,
+  function wholeCard(card, primary) {
+    if (card.classList) card.classList.add("media-card-clickable");
+    card.addEventListener("click", function (event) {
+      if (event.defaultPrevented || event.button !== 0 || !primary || primary.disabled) return;
+      if (event.target.closest && event.target.closest("button, a, input, select, textarea, summary, label")) return;
+      if (window.getSelection && String(window.getSelection())) return;
+      primary.click();
+    });
+  }
+  window.AIPhotoInfo = { render: render, open: open, navigateToDetails: saveDetailReturn, consumeDetailReturn: consumeDetailReturn, restoreDetailReturn: restoreDetailReturn, wholeCard: wholeCard,
     actionDialog: actionDialog, liveBadge: liveBadge, mediaBadge: mediaBadge, decorateThumbnail: decorateThumbnail, thumbnailFrame: thumbnailFrame };
 })();

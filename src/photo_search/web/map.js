@@ -554,6 +554,7 @@
     var tile = document.createElement("article"), img = document.createElement("img"), imageButton = document.createElement("button");
     addPhotoHoverData(tile, a.asset_id, a.longitude, a.latitude);
     tile.className = "tile"; tile.dataset.assetId = String(a.asset_id); tile.dataset.mediaType = a.media_type || ""; tile.mapAsset = a;
+    if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(tile, imageButton);
     img.loading = "lazy"; img.decoding = "async"; img.src = a.thumbnail || ("/api/v1/assets/" + encodeURIComponent(a.asset_id) + "/thumbnail"); img.alt = "照片 " + a.asset_id;
     imageButton.type = "button"; imageButton.className = "map-photo-open"; imageButton.setAttribute("aria-label", "打开媒体 " + a.asset_id); imageButton.onclick = function () { openAsset(a.asset_id); };
     imageButton.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(img, a) : img);

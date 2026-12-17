@@ -18,7 +18,7 @@ const context={window,document,state,els,AbortController,Promise,Array,Number,St
 function makeTile(x){let n=new Node(),f=new Node(),img=new Node();n.dataset.assetId=String(x.asset_id);f.frame=true;img.image=true;img.src='blob:x';f.appendChild(img);n.appendChild(f);created.push(f);return n}
 vm.createContext(context);vm.runInContext(fs.readFileSync('src/photo_search/web/photo-window.js','utf8'),context);
 const search=fs.readFileSync('src/photo_search/web/search.js','utf8');vm.runInContext(search.slice(search.indexOf('  function releaseWindowThumbnails('),search.indexOf('  function loadCandidateTimeBrowse(')),context);
-const app=fs.readFileSync('src/photo_search/web/app.js','utf8');vm.runInContext(app.slice(app.indexOf('  function loadFavorites('),app.indexOf('  function continuationRefused(')),context);
+const app=fs.readFileSync('src/photo_search/web/app.js','utf8');vm.runInContext(app.slice(app.indexOf('  function loadFavorites('),app.indexOf('  function browseSummary(')),context);
 (async()=>{
  await context.mountRankWindow(false);let rank=state.search.rankWindow;for(let i=0;i<8;i++)await rank.loadMore();assert.equal(released.length,1,'rank eviction releases frame');
  await rank.reset();assert.equal(released.length,9,'rank reset releases remaining pages');rank.dispose();assert.equal(released.length,10);
@@ -36,7 +36,7 @@ const app=fs.readFileSync('src/photo_search/web/app.js','utf8');vm.runInContext(
  Object.assign(state,{person:{person_id:7},albumViewSeq:1,photoSeq:0,photoListSeq:0,coverMode:true,searching:false});
  Object.assign(context,{$:id=>personElements[id]||(personElements[id]=new Node()),params:values=>'?' + new URLSearchParams(values),
   api:async path=>{let id=Number(new URL('http://x'+path).searchParams.get('cursor')||0)+1;return {person:{person_id:7},assets:[{asset_id:id}],start_cursor:String(id),end_cursor:String(id),next_cursor:String(id),has_more:true,catalog_filter_revision:1,search_session_id:'ps',taken_time_rules_version:1}},
-  buildPersonPhotoCard:item=>makeTile(item),syncDirectoryPagers(){},albumHeading(){},updatePreviewNavigation(){},errorText:e=>e.message,emptySearchNote:()=>''});
+  buildPersonPhotoCard:item=>makeTile(item),personPhotoWithFavorite:item=>makeTile(item),syncDirectoryPagers(){},albumHeading(){},updatePreviewNavigation(){},errorText:e=>e.message,emptySearchNote:()=>''});
  vm.runInContext(person.slice(person.indexOf('  function loadCoverWindow('),person.indexOf('  async function loadPhotos(')),context);
  let before=created.length;assert(await context.loadCoverWindow(false));let cover=state.photoWindow;for(let i=0;i<8;i++)await cover.loadMore();
  let coverFrames=created.slice(before);assert.equal(coverFrames[0].children[0].src,null,'person cover recycling clears image');cover.dispose();assert(coverFrames.every(f=>f.children[0].src===null));

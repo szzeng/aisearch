@@ -271,6 +271,7 @@
         renderAsset: function (item) {
           var card = el("article", "album-photo");
           var view = el("button", "album-photo-open"); view.type = "button";
+          if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(card, view);
           view.setAttribute("aria-label", "查看照片 " + item.asset_id);
           var image = el("img"); image.loading = "lazy"; image.decoding = "async"; image.alt = "";
           image.src = api + "/assets/" + encodeURIComponent(item.asset_id) + "/thumbnail";

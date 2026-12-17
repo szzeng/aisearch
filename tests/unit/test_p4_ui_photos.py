@@ -10,22 +10,82 @@ ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "src" / "photo_search" / "web"
 
 
-def test_photos_default_to_timeline_and_keep_list_and_management_actions() -> None:
+def test_advanced_filter_preserves_exact_memory_range_until_dates_are_edited() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+const fs=require("fs"), vm=require("vm"), assert=require("assert/strict");
+const app=fs.readFileSync("src/photo_search/web/app.js","utf8");
+const start=app.indexOf("  function updateAdvancedSummary()"),end=app.indexOf("  function showTimelineEmptyMessage(",start);
+assert.ok(start>=0 && end>start);
+const nodes={"browse-filter-error":{textContent:""},"browse-filter-summary":{textContent:""},
+ "browse-video-codec":{value:"h264"},"browse-resolution":{value:"all"},
+ "browse-duration-min":{value:""},"browse-duration-max":{value:""},"browse-media-type":{value:"all"}};
+const state={browse:{advanced:{},captureFrom:"2024-01-02T01:15:00",captureTo:"2024-01-03T01:15:00",dateDraftDirty:false}};
+const els={browseCaptureFrom:{value:""},browseCaptureTo:{value:""}};let opens=0;
+const context={state,els,document:{getElementById:id=>nodes[id]},Date,Number,Object,Boolean,
+ showBrowseMode:()=>opens++};
+vm.runInNewContext(app.slice(start,end),context);
+context.applyAdvancedFilters(false);
+assert.equal(state.browse.captureFrom,"2024-01-02T01:15:00");
+assert.equal(state.browse.captureTo,"2024-01-03T01:15:00");
+assert.equal(state.browse.advanced.video_codec,"h264");assert.equal(nodes["browse-media-type"].value,"video");
+els.browseCaptureFrom.value="2024-03-01";els.browseCaptureTo.value="2024-03-02";state.browse.dateDraftDirty=true;
+context.applyAdvancedFilters(false);
+assert.equal(state.browse.captureFrom,"2024-03-01T00:00:00");assert.equal(state.browse.captureTo,"2024-03-03T00:00:00");
+els.browseCaptureFrom.value="2024-03-05";state.browse.dateDraftDirty=true;
+context.applyAdvancedFilters(false);assert.equal(opens,2,"invalid draft must not replace effective results");
+assert.equal(state.browse.captureFrom,"2024-03-01T00:00:00");assert.match(nodes["browse-filter-error"].textContent,/无效/);
+"""
+    result = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_reapplying_cleared_capture_range_reopens_timeline_scope() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const app=fs.readFileSync("src/photo_search/web/app.js","utf8");
+const begin=app.indexOf("  function showBrowseMode("),end=app.indexOf("  function loadBrowse(",begin);
+const element=()=>({hidden:false,setAttribute(){},classList:{add(){},remove(){}}});
+const els={};for(const key of ["assetGrid","browseTimeline","browseListView","browseShowTimeline","browseShowRandom",
+ "browseListFilters","browseRandomControls","browseRandomState","browseTimelineNote","browseCaptureFrom","browseCaptureTo"]) els[key]=element();
+const controls={"browse-media-type":{value:"all"},"browse-timeline-retry":element()};
+const state={browse:{scope:"all",mode:"timeline",sourceId:"",advanced:{},captureFrom:"2024-01-01T00:00:00",
+ captureTo:"2024-02-01T00:00:00",returnPending:false,timelineMount:null}};
+let adapter, changed=[];
+const window={PhotoTimeline:{mount:options=>{adapter=options.adapter;return {resume(){},setScope(scope){changed.push(scope);}};}}};
+const context={state,els,window,document:{getElementById:id=>controls[id]},Number,Object,JSON,
+ timelineRenderAsset(){},restoreBrowseTimelinePosition(){},updateAdvancedSummary(){}};
+vm.runInNewContext(app.slice(begin,end),context);
+context.showBrowseMode("timeline");
+adapter.onCaptureRangeCleared();
+state.browse.captureFrom="2024-01-01T00:00:00";state.browse.captureTo="2024-02-01T00:00:00";
+context.showBrowseMode("timeline");
+assert.equal(changed.length,1);assert.equal(changed[0].capture_from,"2024-01-01T00:00:00");
+assert.equal(changed[0].capture_to_exclusive,"2024-02-01T00:00:00");
+"""
+    result = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_photos_default_to_timeline_and_keep_filters_and_management_actions() -> None:
     html = (WEB / "index.html").read_text(encoding="utf-8")
     app = (WEB / "app.js").read_text(encoding="utf-8")
     styles = (WEB / "styles.css").read_text(encoding="utf-8")
     timeline_styles = (WEB / "photo-timeline.css").read_text(encoding="utf-8")
 
     assert 'class="view photos-page"' in html
-    assert 'id="browse-show-list" aria-pressed="false"' in html
+    assert 'id="browse-show-list"' not in html
     assert 'id="browse-show-timeline" aria-pressed="true"' in html
     assert 'id="browse-show-random" aria-pressed="false">随机浏览</button>' in html
     assert 'id="browse-list-filters" hidden' in html
-    assert 'id="browse-list-time-hint" class="hint" hidden' in html
+    assert 'id="browse-list-time-hint"' not in html
     assert 'id="browse-time-policy" class="browse-time-policy hint"' in html
     assert "拍摄时间只读取照片文件声明。" in html
     assert "文件系统修改时间与 EXIF 根时间显示为“文件时间”，不参与拍摄时间范围筛选。" in html
-    assert "时间轴使用独立的年月定位与时间分组" in html
+    assert "时间轴可按拍摄或加入图库时间浏览" in html
     assert 'if (els.browseTimePolicy) els.browseTimePolicy.hidden = favorites || state.browse.mode === "random";' in app
     assert ".browse-controls #browse-list-filters[hidden] {\n  display: none;\n}" in timeline_styles
     assert 'photo-timeline.css?v=p4-auto-restore-a-1' in html
@@ -33,7 +93,10 @@ def test_photos_default_to_timeline_and_keep_list_and_management_actions() -> No
     assert '查看完整校验扫描' not in html  # Management stays in the per-source details.
     assert 'mode: "timeline"' in app
     assert "onRequest: function ()" in app and "timelineEmptyParams = null" in app
-    assert 'id="browse-show-list"' in html and "browseCaptureFrom" in app
+    assert 'id="browse-filter-apply"' in html and 'id="browse-filter-clear"' in html
+    assert "browseCaptureFrom" in app and "function loadListWindow" not in app
+    assert "timelineView: state.browse.mode" in app and "returnContext.timelineView" in app
+    assert 'snapshot.mode === "timeline" ? String(snapshot.timelineReturnAnchor || "") : ""' in app
     assert 'id="favorites-reload"' in html
     assert 'data-shell-page="favorites" href="/?view=favorites"' in html
     assert 'request("/favorites?" + query.toString(), {signal:signal})' in app
@@ -231,6 +294,8 @@ const find=(selector)=>host.querySelector(selector);
   assert.match(requests[0],/time_basis=library/);
   const unknown=find(".photo-timeline__bucket").parent.children.find(b=>b.dataset.bucket==="unknown");
   unknown.fire("click");await settle();
+  const unknownHeading=host.querySelectorAll(".photo-timeline__heading").find(h=>h.textContent.includes("\u65e5\u671f\u672a\u77e5"));
+  assert.ok(unknownHeading,"unknown dates are headed as library-date groups");
   assert.equal(mount.snapshot().timeBasis,"capture");
   assert.equal(mount.snapshot().bucket,"unknown");
   assert.equal(JSON.parse(storage.get("photo-timeline.preferences.v1")).timeBasis,"capture");
@@ -244,6 +309,7 @@ const find=(selector)=>host.querySelector(selector);
   year.value="2022";year.fire("change");await settle();month.value="2";
   find(".photo-timeline__controls").children.find(b=>b.textContent==="\u7b5b\u9009\u5e74\u6708").fire("click");await settle();
   assert.equal(mount.snapshot().year,2022);assert.equal(mount.snapshot().month,2);
+  assert.equal(mount.snapshot().bucket,"capture");
   const allAnchor=host.querySelectorAll(".photo-timeline__card")[0].dataset.anchor;
   await mount.setScope({kind:"source",source_id:7});await settle();
   assert.equal(mount.snapshot().scope.source_id,7);
@@ -253,14 +319,12 @@ const find=(selector)=>host.querySelector(selector);
   await mount.setScope({kind:"all"});await settle();
   assert.equal(mount.snapshot().year,2022);assert.equal(mount.snapshot().month,2);
   const restored=requests.filter(path=>path.includes("/timeline/assets")&&!path.includes("source_id=")).at(-1);
-  assert.match(restored,/anchor=unknown-asset/);
-  assert.equal(allAnchor,"unknown-asset");
-  const unknownHeading=host.querySelectorAll(".photo-timeline__heading").find(h=>h.textContent.includes("\u65e5\u671f\u672a\u77e5"));
-  assert.ok(unknownHeading,"unknown dates are headed as library-date groups");
+  assert.match(restored,/anchor=all-asset/);
+  assert.equal(allAnchor,"all-asset");
   year.value="2022";year.fire("change");await settle();month.value="2";
   find(".photo-timeline__controls").children.find(b=>b.textContent==="\u5b9a\u4f4d\u5230\u5e74\u6708").fire("click");await settle();
   const seek=requests.filter(path=>path.includes("/timeline/assets?")).at(-1);
-  assert.match(seek,/seek_year=2022/);assert.match(seek,/seek_month=2/);assert.doesNotMatch(seek,/\b(?:year|month)=2022/);
+  assert.match(seek,/seek_year=2022/);assert.match(seek,/seek_month=2/);assert.match(seek,/[?&]year=2022/);assert.match(seek,/[?&]month=2/);
   find(".photo-timeline__bucket").parent.children.find(b=>b.dataset.bucket==="library").fire("click");await settle();
   assert.equal(mount.snapshot().timeBasis,"library");assert.equal(mount.snapshot().bucket,"all");
   const restoredHost=new Element("div");
@@ -281,7 +345,7 @@ const find=(selector)=>host.querySelector(selector);
   assert.equal(restoredTimeline.snapshot().year,2022,"a later catalog revision does not discard the user's selected year");
   assert.equal(restoredTimeline.snapshot().month,2);
   const userFilterRequest=requests.filter(path=>path.includes("/timeline/assets")&&path.includes("place_key=cn%3A3")).at(-1);
-  assert.match(userFilterRequest,/year=2022/);assert.match(userFilterRequest,/month=2/);assert.match(userFilterRequest,/bucket=unknown/);
+  assert.match(userFilterRequest,/year=2022/);assert.match(userFilterRequest,/month=2/);assert.match(userFilterRequest,/bucket=capture/);
   const staleRequestStart=requests.length;
   const staleHost=new Element("div");
   const restoredAssets=[];
@@ -298,6 +362,19 @@ const find=(selector)=>host.querySelector(selector);
   assert.match(staleRequests[0],/bucket=unknown/);assert.match(staleRequests[0],/year=2022/);assert.match(staleRequests[0],/month=2/);assert.match(staleRequests[0],/anchor=unknown-asset/);
   assert.match(staleRequests[1],/bucket=all/);assert.doesNotMatch(staleRequests[1],/year=2022|month=2|anchor=unknown-asset/);
   assert.match(staleHost.querySelectorAll(".photo-timeline__status")[0].textContent,/已更新/,"degraded restore is visible");
+  const filterHost=new Element("div"), filterStart=requests.length;
+  const filterScope={kind:"all",media_type:"video",capture_from:"2024-01-01T00:00:00",capture_to_exclusive:"2024-02-01T00:00:00",video_codec:"h264",duration_min_ms:0,resolution:"hd"};
+  const filteredTimeline=context.window.PhotoTimeline.mount({host:filterHost,scope:filterScope});
+  await settle();
+  const filteredRequests=requests.slice(filterStart).filter(path=>path.includes("/timeline/"));
+  assert.ok(filteredRequests.some(path=>path.includes("/assets?")) && filteredRequests.some(path=>path.includes("/periods?")));
+  for(const path of filteredRequests) {
+    const p=new URL(path,"http://local").searchParams;
+    assert.equal(p.get("capture_from"),filterScope.capture_from);assert.equal(p.get("capture_to_exclusive"),filterScope.capture_to_exclusive);
+    assert.equal(p.get("video_codec"),"h264");assert.equal(p.get("duration_min_ms"),"0");assert.equal(p.get("resolution"),"hd");
+    assert.equal(p.get("time_basis"),"capture");
+  }
+  assert.equal(filteredTimeline.snapshot().bucket,"capture");filteredTimeline.dispose();
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
     result = subprocess.run(

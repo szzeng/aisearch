@@ -19,6 +19,15 @@ async function main() {
   const fetch=url=>{ liveRequests.push(url); return new Promise(resolve=>{resolveLive=resolve;}); };
   const ctx={window,document,fetch,Promise,Set,Map,Number,String,Object,Array,Math,Date,URL,AbortController,setTimeout:f=>timers.push(f)};
   vm.createContext(ctx); vm.runInContext(fs.readFileSync('src/photo_search/web/photo-info.js','utf8'),ctx);
+  const clickable=new Element('article'), primary=new Element('button'); let opens=0;
+  primary.click=()=>{opens++;}; window.AIPhotoInfo.wholeCard(clickable,primary);
+  const plain={closest:()=>null}, control={closest:()=>primary};
+  clickable.fire('click',{target:plain,button:0}); assert.equal(opens,1,'caption opens the media once');
+  clickable.fire('click',{target:control,button:0}); assert.equal(opens,1,'independent controls do not trigger the card');
+  window.getSelection=()=>({toString:()=>"selected"});
+  clickable.fire('click',{target:plain,button:0}); assert.equal(opens,1,'text selection does not open the media');
+  window.getSelection=()=>''; primary.disabled=true;
+  clickable.fire('click',{target:plain,button:0}); assert.equal(opens,1,'disabled media is not opened');
   const text=new Element('span'); text.textContent='完整文件名称'; text.clientWidth=20; text.scrollWidth=21; text.clientHeight=text.scrollHeight=10;
   events.mouseover({target:text}); assert.equal(text.getAttribute('title'),'完整文件名称');
   events.mouseout({target:text,relatedTarget:null}); assert.equal(text.getAttribute('title'),null);

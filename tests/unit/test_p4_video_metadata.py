@@ -7,7 +7,12 @@ from PIL import Image
 
 from photo_search.catalog.db import Catalog
 from photo_search.catalog.image_policy import is_image_path
-from photo_search.catalog.video import is_supported_video_path, media_asset_sql, photo_asset_sql
+from photo_search.catalog.video import (
+    is_supported_video_path,
+    media_asset_sql,
+    media_filter_sql,
+    photo_asset_sql,
+)
 from photo_search.media import video
 from photo_search.media.video import VideoProcessCancelled, VideoProcessError, parse_probe
 from photo_search.media.video_store import publish_video_facts
@@ -41,6 +46,24 @@ def test_media_membership_is_source_scoped_before_pagination():
         global_predicate, params = media_asset_sql()
         assert connection.execute(f"SELECT asset_id FROM assets a WHERE {global_predicate} "
                                   "ORDER BY asset_id", params).fetchall() == [(1,), (3,), (4,), (5,)]
+    finally:
+        connection.close()
+
+
+def test_video_filter_uses_asset_key_and_no_filter_adds_no_video_probe():
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.executescript("CREATE TABLE assets(asset_id INTEGER PRIMARY KEY,sha256 TEXT);"
+                                 "CREATE TABLE asset_video_metadata(asset_id INTEGER PRIMARY KEY,"
+                                 "input_revision TEXT,video_codec TEXT,duration_ms INTEGER,width INTEGER,height INTEGER);")
+        plain, plain_args = media_filter_sql()
+        plain_plan = connection.execute("EXPLAIN QUERY PLAN SELECT a.asset_id FROM assets a WHERE " + plain,
+                                        plain_args).fetchall()
+        assert not any("vm" in str(row[3]) for row in plain_plan)
+        filtered, args = media_filter_sql(codec="h264", duration_min_ms=1000, resolution="hd")
+        plan = connection.execute("EXPLAIN QUERY PLAN SELECT a.asset_id FROM assets a WHERE " + filtered,
+                                  args).fetchall()
+        assert any("SEARCH vm USING INTEGER PRIMARY KEY" in str(row[3]) for row in plan)
     finally:
         connection.close()
 
@@ -215,6 +238,17 @@ def test_facts_are_revision_bound_idempotent_and_invalidate_cursors(tmp_path):
         assert geo2[0] != geo[0] and geo2[1] == 2
         assert catalog.read_one("SELECT revision FROM map_member_revision")[0] == map_before + 1
         assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == after
+        # Changing only a technical filter must invalidate existing scoped cursors.
+        technical = parse_probe({"streams": [{"codec_type": "video", "codec_name": "hevc",
+                                               "width": 1920, "height": 1080}],
+                                 "format": {"duration": "1.5", "tags": {
+                                     "creation_time": "2025-01-02T03:04:05Z",
+                                     "location": "+01.0+001.0/"}}})
+        assert save(video_facts=technical)
+        assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == after + 1
+        assert catalog.read_one("SELECT cause FROM catalog_filter_revision")[0] == "VIDEO_METADATA_CHANGED"
+        assert save(video_facts=technical)
+        assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == after + 1
 
 
 def test_poster_cache_gc_recognizes_only_stale_or_retired_content(tmp_path):

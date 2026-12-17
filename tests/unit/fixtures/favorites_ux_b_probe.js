@@ -101,6 +101,44 @@ async function nestedWindowSelectionProbe() {
   assert.deepEqual([...selection.selected], ["2"], "selection resolves the tile inside a window page");
 }
 
+async function timelineSelectionProbe() {
+  const document = { addEventListener() {}, querySelector() { return null; }, createElement: name => new FakeNode(name) };
+  const {api} = loadHelper({document, fetch: async () => { throw new Error("unexpected fetch"); }});
+  const root = new FakeRoot(document), timeline = new FakeNode("section"), controls = fakeControls();
+  let items = [1, 2].map(id => {
+    const item = new FakeNode("div"); item.dataset.assetId = String(id);
+    item.classList = {contains:name => name === "photo-timeline__item", toggle(){}};
+    item.closest = selector => selector === ".photo-timeline__item" || selector === "[data-asset-id]" ? item : null;
+    root.appendChild(item); return item;
+  });
+  const selection=api.PhotoBatchSelect.create(root, controls, null, {subtree:true, observeElements:[timeline], currentItems:()=>items});
+  controls.toggle.handlers.click[0]();
+  root.handlers.click[0]({target:items[0], shiftKey:false, preventDefault(){}, stopPropagation(){}, stopImmediatePropagation(){}});
+  assert.deepEqual([...selection.selected], ["1"]);
+  items = [items[1]]; controls.all.handlers.click[0]();
+  assert.deepEqual([...selection.selected].sort(), ["1","2"], "only visible items are added without losing recycled IDs");
+  controls.invert.handlers.click[0](); assert.deepEqual([...selection.selected], ["1"]);
+  selection.reset(); assert.equal(selection.selected.size, 0, "scope reset clears selection");
+}
+
+async function batchInvalidatesMountedTimelineProbe() {
+  const document = {cookie:"", addEventListener(){}, querySelector(){return null;}, createElement:name=>new FakeNode(name)};
+  let reads=0;
+  const fetch=async url => {
+    if (url.includes('/favorites/batch')) return {ok:true,json:async()=>({is_favorite:true,changed:1,unchanged:0,favorites_revision:2})};
+    reads++; return {ok:true,json:async()=>({favorites_revision:reads, favorite_asset_ids:reads>1?[1]:[]})};
+  };
+  const {api}=loadHelper({document,fetch}), root=new FakeRoot(document), timeline=new FakeRoot(document);
+  const item=new FakeNode('div');item.dataset.assetId='1';root.appendChild(item);
+  const star=api.PhotoFavorites.button(1);timeline.appendChild(star);api.PhotoFavorites.mount(timeline);
+  await new Promise(resolve=>setImmediate(resolve));
+  const controls=fakeControls(), selection=api.PhotoBatchSelect.create(root,controls,null,{invalidateRoots:[timeline]});
+  controls.toggle.handlers.click[0]();controls.all.handlers.click[0]();selection.submit(true);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,2,'batch operation invalidates the mounted timeline root');
+  assert.equal(star.favoriteState,true,'timeline favorite state reflects the batch');
+}
+
 async function recycledLateStateProbe() {
   const document = { cookie: "", createElement: (name) => new FakeNode(name) };
   let resolveFirst;
@@ -201,6 +239,8 @@ async function focusablePendingProbe() {
   await focusablePendingProbe();
   await selectionLimitProbe();
   await nestedWindowSelectionProbe();
+  await timelineSelectionProbe();
+  await batchInvalidatesMountedTimelineProbe();
   await recycledLateStateProbe();
   await boundedStatusBatchProbe();
   process.stdout.write("favorites UX B behavior probes passed\n");

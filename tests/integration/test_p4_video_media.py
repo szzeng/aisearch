@@ -109,9 +109,80 @@ def test_video_capture_time_timeline_pagination_and_revision(api_env):
         periods = await client.get("/api/v1/timeline/periods", params={"kind": "source", "source_id": source_id})
         assert periods.status_code == 200, periods.text
         assert periods.json()["counts"]["trusted"] == 3
+        filtered = {**params, "capture_from": "2024-01-02T00:00:00",
+                    "capture_to_exclusive": "2024-01-04T00:00:00", "video_codec": "h264"}
+        page = await client.get("/api/v1/timeline/assets", params=filtered)
+        assert page.status_code == 200, page.text
+        assert [r["asset_id"] for r in page.json()["assets"]] == [rows[2]["asset_id"], rows[1]["asset_id"]]
+        facets = await client.get("/api/v1/timeline/periods", params=filtered)
+        assert facets.status_code == 200, facets.text
+        assert facets.json()["counts"]["trusted"] == 2
+        wrong_codec = await client.get("/api/v1/timeline/assets", params={**filtered, "video_codec": "hevc"})
+        assert wrong_codec.status_code == 200 and wrong_codec.json()["assets"] == []
+        unknown_duration = await client.get("/api/v1/timeline/assets", params={**filtered, "duration_min_ms": 0})
+        assert unknown_duration.status_code == 200 and unknown_duration.json()["assets"] == []
+        invalid_range = await client.get("/api/v1/timeline/assets", params={**filtered, "duration_min_ms": 5,
+                                                                            "duration_max_ms": 4})
+        assert invalid_range.status_code == 422
+        invalid_date = await client.get("/api/v1/timeline/periods", params={**filtered,
+            "capture_from": "2024-01-04T00:00:00", "capture_to_exclusive": "2024-01-02T00:00:00"})
+        assert invalid_date.status_code == 422
+        mismatched = await client.get("/api/v1/timeline/assets", params={**filtered, "cursor": cursor})
+        assert mismatched.status_code == 409
         update(rows[0], 4)
         stale = await client.get("/api/v1/timeline/assets", params={**params, "cursor": cursor})
         assert stale.status_code == 409
+    api_env.scenario(scenario)
+
+
+def test_advanced_video_filters_facets_and_revision(api_env):
+    for number in range(3):
+        (api_env.library / f"advanced-{number}.mp4").write_bytes(f"advanced-{number}".encode())
+    source_id = int(api_env.register_source()["source_id"])
+    api_env.scan(source_id)
+    rows = api_env.service.catalog.read_all(
+        "SELECT l.*,a.sha256 FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id ORDER BY l.relative_path"
+    )
+
+    def publish(row, *, codec="h264", width=1920, seconds="10", day=1):
+        facts = parse_probe({"streams": [{"codec_type": "video", "codec_name": codec,
+                                           "width": width, "height": 720}],
+                             "format": {"duration": seconds, "tags": {
+                                 "creation_time": f"2024-01-0{day}T01:00:00Z"}}})
+        with api_env.service.catalog.write() as db:
+            assert publish_video_facts(db, asset_id=int(row["asset_id"]), location_id=int(row["location_id"]),
+                input_revision=str(row["sha256"]), observed_size=int(row["size"]),
+                observed_mtime_ns=int(row["mtime_ns"]), poster_time_ms=None, now_ms=api_env.clock(), facts=facts)
+
+    publish(rows[0])
+    publish(rows[1], day=2)
+    publish(rows[2], codec="hevc", width=3840, seconds="20", day=3)
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        params = {"kind": "source", "source_id": source_id, "media_type": "video", "video_codec": "h264",
+                  "duration_min_ms": 10000, "duration_max_ms": 10000, "resolution": "fhd", "limit": 1}
+        first = await client.get("/api/v1/timeline/assets", params=params)
+        assert first.status_code == 200, first.text
+        assert first.json()["assets"][0]["asset_id"] == rows[1]["asset_id"]
+        cursor = first.json()["next_cursor"]
+        facets = await client.get("/api/v1/timeline/periods", params=params)
+        assert facets.status_code == 200 and facets.json()["counts"]["effective_total"] == 2
+        for field in ("duration_min_ms", "duration_max_ms"):
+            oversized = {"media_type": "video", field: "9223372036854775808"}
+            for endpoint in ("assets", "periods"):
+                refused = await client.get(f"/api/v1/timeline/{endpoint}", params=oversized)
+                assert refused.status_code == 422, refused.text
+        second = await client.get("/api/v1/timeline/assets", params={**params, "cursor": cursor})
+        assert second.status_code == 200 and second.json()["assets"][0]["asset_id"] == rows[0]["asset_id"]
+        wrong = await client.get("/api/v1/timeline/assets", params={**params, "resolution": "hd"})
+        assert wrong.status_code == 200 and not wrong.json()["assets"]
+        publish(rows[0], width=1280)
+        stale = await client.get("/api/v1/timeline/assets", params={**params, "cursor": cursor})
+        assert stale.status_code == 409
+        after = await client.get("/api/v1/timeline/periods", params=params)
+        assert after.status_code == 200 and after.json()["counts"]["effective_total"] == 1
+
     api_env.scenario(scenario)
 
 

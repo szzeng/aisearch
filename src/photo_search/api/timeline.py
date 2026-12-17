@@ -64,7 +64,9 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
            photo_collection_id: int | None = None, photo_collection_instance: str | None = None,
            photo_collection_revision: int | None = None,
            place_kind: str | None = None, place_key: str | None = None,
-           data_root: Any = None, member_joined: bool = False, media_type: str = "all") -> tuple[str, list[Any], dict[str, Any]]:
+           data_root: Any = None, member_joined: bool = False, media_type: str = "all",
+           video_codec: str = "all", duration_min_ms: int | None = None,
+           duration_max_ms: int | None = None, resolution: str = "all") -> tuple[str, list[Any], dict[str, Any]]:
     if kind not in SCOPES:
         if kind == "place":
             raise ApiError("TIMELINE_SCOPE_DEFERRED", "地点时间轴由 P4-UI-PLACES-E 提供", status=501)
@@ -94,9 +96,10 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
         source_id=int(source_id) if kind == "source" else None
     )
     try:
-        media_sql, media_params = media_filter_sql(media_type=media_type)
+        media_sql, media_params = media_filter_sql(media_type=media_type, codec=video_codec,
+            duration_min_ms=duration_min_ms, duration_max_ms=duration_max_ms, resolution=resolution)
     except ValueError as error:
-        raise _fail("unsupported media type", field="media_type") from error
+        raise _fail(str(error), field="media_type") from error
     clauses = ["a.state = 'ACTIVE'", photo_sql, media_sql]
     params: list[Any] = [*photo_params, *media_params]
     binding: dict[str, Any] = {"kind": kind, "media_type": media_type, "source_id": None, "person_id": None,
@@ -104,6 +107,9 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
                                "collection_revision": None,
                                "photo_collection_id": None, "photo_collection_instance": None,
                                "photo_collection_revision": None}
+    if video_codec != "all" or duration_min_ms is not None or duration_max_ms is not None or resolution != "all":
+        binding.update(video_codec=video_codec, duration_min_ms=duration_min_ms,
+                       duration_max_ms=duration_max_ms, resolution=resolution)
     if kind == "source":
         row = catalog.connection.execute(
             "SELECT source_id FROM source_roots WHERE source_id = ?", (int(source_id),)
@@ -178,6 +184,24 @@ def _params(*, kind: str, scope: dict[str, Any], time_basis: str, group_by: str,
 def _fingerprint(parameters: dict[str, Any]) -> str:
     raw = json.dumps(parameters, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(raw.encode("ascii")).hexdigest()
+
+
+def _capture_filter(where: str, values: list[Any], capture: Any, rules_match: bool) -> tuple[str, list[Any]]:
+    if capture is None:
+        return where, values
+    clauses = [where]
+    params = list(values)
+    if not rules_match:
+        clauses.append("0")
+    else:
+        clauses.append("m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER')")
+        if capture.from_key is not None:
+            clauses.append("m.taken_at_sort >= ?")
+            params.append(capture.from_key)
+        if capture.to_key is not None:
+            clauses.append("m.taken_at_sort < ?")
+            params.append(capture.to_key)
+    return " AND ".join(f"({clause})" for clause in clauses), params
 
 
 def _encode_cursor(binding: str, revision_value: int, position: list[int]) -> str:
@@ -479,9 +503,20 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                   seek_year: int | None = None, seek_month: int | None = None,
                   cursor: str | None = None, anchor: str | None = None,
                   before_cursor: str | None = None, before_anchor: str | None = None, limit: int | None = None,
-                  media_type: str = "all") -> dict[str, Any]:
+                  media_type: str = "all", capture_from: str | None = None,
+                  capture_to_exclusive: str | None = None, video_codec: str = "all",
+                  duration_min_ms: int | None = None, duration_max_ms: int | None = None,
+                  resolution: str = "all") -> dict[str, Any]:
     """Return one read-snapshot page with date projections and a scope-bound continuation."""
     _validate(time_basis, group_by, bucket, year, month)
+    capture = time_contract.parse_capture_range(capture_from, capture_to_exclusive)
+    advanced = capture is not None or video_codec != "all" or duration_min_ms is not None or duration_max_ms is not None or resolution != "all"
+    if advanced and kind not in ("all", "source"):
+        raise _fail("advanced filters require all or source scope", field="kind")
+    if capture is not None:
+        if time_basis != "capture" or bucket in ("unknown", "pending"):
+            raise _fail("capture range requires trusted capture dates", field="capture_from")
+        bucket = "capture"
     if time_basis == "capture" and bucket == "all" and year is not None:
         bucket = "capture"
     page_limit = _limit(limit)
@@ -489,12 +524,16 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         where, params, scope = _scope(catalog, kind, source_id, person_id, collection_id,
                                       photo_collection_id, photo_collection_instance, photo_collection_revision,
                                       place_kind, place_key, data_root,
-                                      member_joined=kind == "photo_collection", media_type=media_type)
+                                      member_joined=kind == "photo_collection", media_type=media_type,
+                                      video_codec=video_codec, duration_min_ms=duration_min_ms,
+                                      duration_max_ms=duration_max_ms, resolution=resolution)
         revision_value = revision.read_filter_revision(connection)
         cursor_revision = (place_timeline.cursor_revision(revision_value, scope["place_revisions"])
                            if kind == "place" else revision_value)
         rules = time_read.rules_version(connection)
         rules_match = rules == time_contract.RULES_VERSION
+        if capture is not None:
+            scope.update(capture_from=capture.from_text, capture_to_exclusive=capture.to_text)
         binding_parameters = _params(kind=kind, scope=scope, time_basis=time_basis,
                                      group_by=group_by, bucket=bucket, year=year, month=month,
                                       rules_version=rules)
@@ -512,6 +551,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         where, params = _where_for_bucket(where, params, bucket=bucket, time_basis=time_basis,
                                          rules_match=rules_match, year=year, month=month,
                                          capture_source_scoped=kind == "photo_collection")
+        where, params = _capture_filter(where, params, capture, rules_match)
         rows = _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
                               rules_match=rules_match, after=after, inclusive=anchor is not None or before_anchor is not None,
                               size=page_limit + 1, before=before_cursor is not None or before_anchor is not None,
@@ -594,16 +634,27 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
                      place_kind: str | None = None, place_key: str | None = None,
                      data_root: Any = None,
                      time_basis: str = "capture", year: int | None = None,
-                     media_type: str = "all") -> dict[str, Any]:
+                     media_type: str = "all", capture_from: str | None = None,
+                     capture_to_exclusive: str | None = None, video_codec: str = "all",
+                     duration_min_ms: int | None = None, duration_max_ms: int | None = None,
+                     resolution: str = "all") -> dict[str, Any]:
     """Exact scoped date facets and mutually exclusive capture-time readiness counts."""
     if time_basis not in BASES:
         raise _fail("time_basis must be capture or library", field="time_basis")
     if year is not None and not 1 <= int(year) <= 9999:
         raise _fail("year is outside 0001..9999", field="year")
+    capture = time_contract.parse_capture_range(capture_from, capture_to_exclusive)
+    advanced = capture is not None or video_codec != "all" or duration_min_ms is not None or duration_max_ms is not None or resolution != "all"
+    if advanced and kind not in ("all", "source"):
+        raise _fail("advanced filters require all or source scope", field="kind")
+    if capture is not None and time_basis != "capture":
+        raise _fail("capture range requires capture time", field="capture_from")
     with catalog.read_snapshot() as connection:
         base, params, scope = _scope(catalog, kind, source_id, person_id, collection_id,
                                      photo_collection_id, photo_collection_instance, photo_collection_revision,
-                                     place_kind, place_key, data_root, media_type=media_type)
+                                     place_kind, place_key, data_root, media_type=media_type,
+                                     video_codec=video_codec, duration_min_ms=duration_min_ms,
+                                     duration_max_ms=duration_max_ms, resolution=resolution)
         revision_value = revision.read_filter_revision(connection)
         rules = time_read.rules_version(connection)
         rules_match = rules == time_contract.RULES_VERSION
@@ -645,6 +696,10 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
                    "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED')")
         effective_source = "(CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END)"
         effective_sort = "(CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END)"
+        if capture is not None:
+            scope.update(capture_from=capture.from_text, capture_to_exclusive=capture.to_text)
+            base, params = _capture_filter(base, params, capture, rules_match)
+            base = base.replace("m.time_source", effective_source).replace("m.taken_at_sort", effective_sort)
         rank_sql = rank_sql.replace("m.time_source", effective_source).replace("m.taken_at_sort", effective_sort)
         period_sql = period_sql.replace("m.time_source", effective_source).replace("m.taken_at_sort", effective_sort)
         rows = connection.execute(

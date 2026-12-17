@@ -98,3 +98,7 @@
 - Do not download large model files without explicit confirmation.
 
 - Generated indexes, databases, and embeddings must remain separated from source code.
+
+### 照片浏览卡片
+
+新增浏览入口优先复用公共卡片、缩略图、媒体标识、文字溢出提示和查看器。普通卡片提供手形指针、整卡默认点击、轻量悬停及明确的焦点和选中状态；独立控件保持自身操作。特殊页面仅扩展业务必需差异，并保持分页与资源释放有界。

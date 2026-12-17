@@ -169,7 +169,7 @@ def test_the_shipped_shell_has_no_external_reference_or_credential() -> None:
     assert "PATH_LIKE" in script
     # The browsing dimension is honestly labelled and uses the documented ordering.
     assert "加入时间" in shell + script
-    assert "time_desc" in script
+    assert '["library", "加入图库时间"]' in (read_static("photo-timeline.js") or b"").decode("utf-8")
 
 
 # ---------------------------------------------------------------------------------------
@@ -1053,70 +1053,35 @@ def test_the_search_page_keeps_the_person_choice_out_of_the_url_and_the_html_sin
 
 def test_the_browse_page_binds_the_capture_order_and_the_two_bounds() -> None:
     shell, script, _ = _web_documents()
-
-    for element_id in (
-        "browse-order",
-        "browse-capture-from",
-        "browse-capture-to",
-        "browse-capture-state",
-    ):
-        assert 'id="' + element_id + '"' in shell, element_id
-    assert "按拍摄时间（无拍摄时间的排最后）" in shell
-    assert 'params.set("order", state.browse.order);' in script
-    assert 'params.set("capture_from", state.browse.captureFrom);' in script
-    assert 'params.set("capture_to_exclusive", state.browse.captureTo);' in script
-    # A changed condition must not continue an old cursor: the fingerprint refuses it.
-    assert "function browseFingerprint()" in script
-    assert "function continuationRefused(reset)" in script
-    # A condition changed while the previous page was in flight is never silently dropped.
-    assert "state.browse.owed = true;" in script
-    assert "if (state.browse.owed) {" in script
-    assert "旧游标只能沿用首次加载时的条件，不能续页" in script
-    assert "capture_from" in script and "capture_to_exclusive" in script
+    timeline = (read_static("photo-timeline.js") or b"").decode("utf-8")
+    for element_id in ("browse-capture-from", "browse-capture-to", "browse-filter-apply", "browse-filter-clear"):
+        assert 'id="' + element_id + '"' in shell
+    assert "function applyAdvancedFilters(clear)" in script
+    assert "capture_from" in timeline and "capture_to_exclusive" in timeline
+    assert "duration_min_ms" in timeline and "video_codec" in timeline
+    assert "state.generation += 1" in timeline and "state.request.controller.abort()" in timeline
+    assert "generation !== state.generation" in timeline
+    assert 'scopeParams()' in timeline
 
 
 def test_the_browse_page_labels_file_time_and_never_invents_a_timezone() -> None:
-    _, script, _ = _web_documents()
-
-    # Ordinary list tiles use the optional batch projection of the same closed time object.
-    assert 'params.set("include_taken_time", "true")' in script
-    assert 'captureLine(asset.taken_time || null)' in script
-    assert "function captureLine(view)" in script
-    assert "拍摄时间 " in script and "文件时间" in script
-    assert "拍摄时间未抽取" in script
-    assert "EXIF 根时间（文件时间）" in script
-    assert "文件修改时间" in script
-    # Thumbnail captions preserve the recorded wall-clock time to seconds without
-    # displaying its offset or deriving another timezone from the browser.
-    assert 'window.AIPhotoTime.format(view.taken_at, true)' in script
-    assert "function offsetText(minutes)" in script
+    shell, script, _ = _web_documents()
+    timeline = (read_static("photo-timeline.js") or b"").decode("utf-8")
+    assert "文件时间" in shell and "不参与拍摄时间范围筛选" in shell
+    assert "不含结束" in script and "setUTCDate" in script
+    assert "capture_from" in timeline and "capture_to_exclusive" in timeline
     assert "getTimezoneOffset" not in script
-    assert "toISOString" not in script
-    # "UTC" appears only inside the two honesty sentences that say it is *not* used; the
-    # capture rendering itself never derives or prints one.
-    assert "A row without a recorded offset is never shown as UTC." in script
     assert "文件未记录（不会显示或推断为 UTC）" in script
 
 
 def test_the_browse_page_states_the_honest_capture_state_and_refusals() -> None:
     _, script, _ = _web_documents()
-
-    for state in ("PENDING", "PARTIAL", "READY", "NO_CAPTURE_TIME"):
-        assert state + ":" in script, state
-    # The server's normalized echo is what the page shows for the active condition.
-    assert "服务端回显（规范化墙上时间，左闭右开）：capture_from=" in script
-    assert 'payload.capture_to_exclusive === undefined ? null' in script
-    assert "拍摄时间尚未抽取：现在的时间条件命中为空，并不代表没有这些照片。" in script
-    assert "拍摄时间还在抽取中：时间条件的命中可能不完整。" in script
-    assert "图库里没有任何可用的拍摄时间（只有文件时间），时间条件不会命中任何照片。" in script
-    # An empty page is never reported as "no match" when the extraction has not caught up.
-    assert "这个时间范围内暂时没有结果，但" in script
-    assert "先完成拍摄时间抽取，再判断是否真的没有命中。" in script
-    assert "这个时间范围内确实没有命中的照片（" in script
-    assert "INVALID_TIME_RANGE" in script
-    assert "CATALOG_FILTER_REVISION_STALE" in script
-    assert "不接受时区后缀" in script
-    assert "请点“刷新”从第一页重新开始" in script
+    timeline = (read_static("photo-timeline.js") or b"").decode("utf-8")
+    assert "日期或时长范围无效" in script
+    assert "日期未知" in timeline and "日期待就绪" in timeline
+    assert "CATALOG_FILTER_REVISION_STALE" in timeline
+    assert "重新定位时间轴" in timeline
+    assert "不含结束" in script
 
 
 def test_the_asset_detail_view_shows_the_capture_truth_without_the_raw_text() -> None:

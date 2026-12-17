@@ -88,6 +88,9 @@ def publish_video_facts(
         "input_revision", "capture_time_sort", "time_source", "time_confidence", "timezone_offset",
         "processor_id", "poster_time_ms", "probe_status",
     ))
+    filter_fields = ("input_revision", "video_codec", "duration_ms", "width", "height")
+    old_filter = None if previous is None else tuple(previous[name] for name in filter_fields)
+    new_filter = tuple(values[name] for name in filter_fields)
     columns = ["asset_id", *values, "updated_at"]
     parameters = [asset_id, *values.values(), now_ms]
     assignments = ",".join(f"{name}=excluded.{name}" for name in columns if name != "asset_id")
@@ -99,7 +102,8 @@ def publish_video_facts(
     suggestions.reconcile_suggestion_visibility(
         connection, before={asset_id: previous_suggestions}, asset_ids=[asset_id], now_ms=now_ms,
     )
-    if old_time != new_time:
-        revision.bump_filter_revision(connection, cause="CAPTURE_TIME_CHANGED",
+    if old_time != new_time or old_filter != new_filter:
+        cause = "CAPTURE_TIME_CHANGED" if old_time != new_time else "VIDEO_METADATA_CHANGED"
+        revision.bump_filter_revision(connection, cause=cause,
                                       now_ms=now_ms, asset_ids=[asset_id])
     return True

@@ -3743,6 +3743,7 @@
     caption.appendChild(head);
     caption.appendChild(element("span", "hit-reason", HIT_REASON_TEXT[hit.hit_reason] || String(hit.hit_reason)));
     tile.appendChild(caption);
+    if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(tile, frame);
     return tile;
   }
 

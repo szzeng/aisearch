@@ -232,10 +232,10 @@ def test_random_time_ignores_stale_rules_and_tries_next_location(monkeypatch) ->
 def test_random_tile_time_does_not_change_regular_added_time() -> None:
     app = (WEB / "app.js").read_text(encoding="utf-8")
     tile = app.split("function buildTile(asset)", 1)[1].split("// --------------------------------------------------------------------- detail", 1)[0]
-    random_part, regular_part = tile.split('var meta = element("span", "meta", state.browse.mode === "random"', 1)[1].split(' : "资产 #"', 1)
+    random_part, regular_part = tile.split('var meta = element("span", "meta", state.browse.mode === "random"', 1)[1].split(' : "加入图库时间 "', 1)
     assert "加入时间" not in random_part
     assert all(label in random_part for label in ("拍摄时间", "创建时间", "时间未知"))
-    assert "加入时间" in regular_part
+    assert "formatMoment(asset.created_at)" in regular_part
 
 
 def test_random_id_validation_rejects_invalid_and_oversized_payloads() -> None:
@@ -262,7 +262,7 @@ def test_random_browse_uses_the_shared_photo_page_and_explicit_next_batch() -> N
     assert "random.batchIds.slice(0, 1000)" in app
     assert "random.recentIds.slice(0, 1200)" in app
     assert "els.browseRandomSize.disabled = random.loading || random.nextInFlight || Boolean(random.pendingBatch);" in app
-    assert "state.browse.mode !== \"random\" && captureConditionActive()" in app
+    assert 'state.browse.mode === "random"' in app and '"时间未知"' in app
     assert "random.recentIds = Array.from(new Set(random.batchIds.concat(random.recentIds))).slice(0, 1200)" in app
     activation = app.split("function activateRandomBrowse()", 1)[1].split("function resetRandomForSource()", 1)[0]
     assert "requestNextRandomBatch()" not in activation
