@@ -8,3 +8,5 @@
 .search-history-row button:hover, .search-history-row button:focus-visible { background: var(--bg); }
 .search-history-text { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-history-remove { flex: none; min-width: 2.5rem; font-size: 1.2rem; }
+
+.search-history-detail { min-width: 0; max-width: 45%; overflow: hidden; color: var(--fg-muted); text-overflow: ellipsis; white-space: nowrap; }

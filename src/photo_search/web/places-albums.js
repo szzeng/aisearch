@@ -447,25 +447,33 @@
     }).catch(function (error) { backfillStatus.textContent = error.message; }).finally(function () { backfill.disabled = false; });
   });
   var timer = null;
-  var composingName = false, provisionalName = null, originalNames = null;
+  var composingName = false, originalNames = null, lastFilterHistory = null;
   if (window.SearchHistory) window.SearchHistory.mount(name, { category: "place-album", select: function (value) {
-    window.clearTimeout(timer); name.value = value; provisionalName = null; window.SearchHistory.remember("place-album", value); loadAlbums();
+    window.clearTimeout(timer); timer = null; name.value = value; originalNames = null; lastFilterHistory = null; window.SearchHistory.remember("place-album", value); loadAlbums();
   }});
   function scheduleNameFilter() {
     window.clearTimeout(timer);
     if (composingName) return;
     timer = window.setTimeout(function () {
+      timer = null;
       var value = name.value.trim();
       if (window.SearchHistory && value) {
-        window.SearchHistory.remember("place-album", value, provisionalName);
-        provisionalName = document.activeElement === name && originalNames && originalNames.indexOf(value) < 0 ? value : null;
+        var currentNames = window.SearchHistory.read("place-album");
+        if (originalNames && lastFilterHistory && JSON.stringify(currentNames) === JSON.stringify(lastFilterHistory)) {
+          window.SearchHistory.write("place-album", [value].concat(originalNames.filter(function (old) { return old !== value; })));
+        } else {
+          originalNames = currentNames;
+          window.SearchHistory.remember("place-album", value);
+        }
+        lastFilterHistory = document.activeElement === name ? window.SearchHistory.read("place-album") : null;
+        if (!lastFilterHistory) originalNames = null;
       }
       loadAlbums();
     }, 220);
   }
-  name.addEventListener("compositionstart", function () { if (!originalNames && window.SearchHistory) originalNames = window.SearchHistory.read("place-album"); composingName = true; window.clearTimeout(timer); });
+  name.addEventListener("compositionstart", function () { if (!originalNames && window.SearchHistory) originalNames = window.SearchHistory.read("place-album"); composingName = true; window.clearTimeout(timer); timer = null; });
   name.addEventListener("compositionend", function () { composingName = false; scheduleNameFilter(); });
-  name.addEventListener("blur", function () { provisionalName = null; originalNames = null; });
+  name.addEventListener("blur", function () { if (timer === null) { originalNames = null; lastFilterHistory = null; } });
   name.addEventListener("input", function () {
     if (!originalNames && window.SearchHistory) originalNames = window.SearchHistory.read("place-album");
     scheduleNameFilter();

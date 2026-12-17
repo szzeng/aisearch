@@ -501,6 +501,18 @@
   }
 
   // -------------------------------------------------------------------- sources
+  function syncBrowseDateControls() {
+    var from = state.browse.captureFrom, to = state.browse.captureTo;
+    els.browseCaptureFrom.value = /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?$/.test(from) ? from.slice(0, 10) : "";
+    els.browseCaptureTo.value = "";
+    if (/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?$/.test(to)) {
+      var endDay = new Date(to.slice(0, 10) + "T00:00:00Z");
+      if (Number.isFinite(endDay.getTime()) && endDay.toISOString().slice(0, 10) === to.slice(0, 10)) {
+        endDay.setUTCDate(endDay.getUTCDate() - 1); els.browseCaptureTo.value = endDay.toISOString().slice(0, 10);
+      }
+    }
+  }
+
   function loadSources() {
     state.sourcesRequestVersion += 1;
     var requestVersion = state.sourcesRequestVersion;
@@ -544,8 +556,7 @@
         if (!els.views.sources.hidden && !sourcePathsCoverSources()) loadSourcePaths(true);
         if (state.browse.timelineEmptyParams) showTimelineEmptyMessage(state.browse.timelineEmptyParams);
         els.browseSource.value = state.browse.sourceId;
-        els.browseCaptureFrom.value = state.browse.captureFrom;
-        els.browseCaptureTo.value = state.browse.captureTo;
+        if (!state.browse.dateDraftDirty) syncBrowseDateControls();
         setStatus(els.sourcesStatus, "已登记 " + state.sources.length + " 个图库来源。");
       })
       .catch(function (failure) {
@@ -3288,12 +3299,7 @@
     // Sources may have finished loading while the full details page was open.
     // Restore visible filters now; loadSources repeats this if options arrive later.
     els.browseSource.value = state.browse.sourceId;
-    els.browseCaptureFrom.value = /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?$/.test(state.browse.captureFrom) ? state.browse.captureFrom.slice(0, 10) : "";
-    els.browseCaptureTo.value = "";
-    if (/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?$/.test(state.browse.captureTo)) {
-      var endDay = new Date(state.browse.captureTo.slice(0, 10) + "T00:00:00Z");
-      endDay.setUTCDate(endDay.getUTCDate() - 1); els.browseCaptureTo.value = endDay.toISOString().slice(0, 10);
-    }
+    syncBrowseDateControls();
     ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name, index) {
       var control = document.getElementById("browse-" + name); if (control && snapshot.mediaFilters) control.value = snapshot.mediaFilters[index] || (name === "duration-min" || name === "duration-max" ? "" : "all");
     });

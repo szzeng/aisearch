@@ -85,6 +85,7 @@
     regionHistoryMount = window.SearchHistory.mount(input, {
       read: loadRegionSearchHistory,
       label: function (entry) { return entry.label; },
+      detail: function (entry) { return entry.detail; },
       select: function (entry) {
         if (!regionSearchMap || !regionAutocomplete || regionSearchMap !== map || regionSearchLifecycle !== mapLifecycle || engineName !== "baidu") return;
         input.value = entry.label;

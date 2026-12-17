@@ -69,20 +69,32 @@
       panel.style.maxHeight = height + "px";
     }
     function render() {
+      var renderedCategory = category();
       var values = get(); panel.replaceChildren();
       if (!values.length) { close(); return; }
       var head = document.createElement("div"); head.className = "search-history-heading";
       var title = document.createElement("span"); title.textContent = "最近搜索"; head.appendChild(title);
       var clear = document.createElement("button"); clear.type = "button"; clear.textContent = "清空历史";
-      clear.addEventListener("click", function () { if (options.clear) options.clear(); else write(category(), []); close(); }); head.appendChild(clear); panel.appendChild(head);
+      clear.addEventListener("click", function () { if (category() !== renderedCategory) { close(); return; } if (options.clear) options.clear(); else write(renderedCategory, []); close(); }); head.appendChild(clear); panel.appendChild(head);
       values.forEach(function (entry) {
         var row = document.createElement("div"); row.className = "search-history-row";
         var select = document.createElement("button"); select.type = "button"; select.className = "search-history-select";
         var icon = document.createElement("span"); icon.textContent = "◷"; icon.setAttribute("aria-hidden", "true");
-        var text = document.createElement("span"); text.className = "search-history-text"; text.textContent = label(entry); text.title = label(entry);
-        select.append(icon, text); select.addEventListener("click", function () { close(); options.select(entry); });
+        var text = document.createElement("span"); text.className = "search-history-text"; text.textContent = label(entry);
+        var detail = options.detail && options.detail(entry);
+        text.title = detail ? label(entry) + " — " + detail : label(entry);
+        select.append(icon, text);
+        if (detail && detail !== label(entry)) {
+          var secondary = document.createElement("small"); secondary.className = "search-history-detail";
+          secondary.textContent = detail; secondary.title = detail; select.appendChild(secondary);
+        } select.addEventListener("click", function () {
+          close();
+          if (category() !== renderedCategory) return;
+          var identity = JSON.stringify(entry);
+          if (get().some(function (current) { return JSON.stringify(current) === identity; })) options.select(entry);
+        });
         var remove = document.createElement("button"); remove.type = "button"; remove.className = "search-history-remove"; remove.textContent = "×"; remove.setAttribute("aria-label", "删除 " + label(entry));
-        remove.addEventListener("click", function () { if (options.remove) options.remove(entry); else write(category(), read(category()).filter(function (item) { return item !== entry; })); render(); });
+        remove.addEventListener("click", function () { if (category() !== renderedCategory) { close(); return; } if (options.remove) options.remove(entry); else write(renderedCategory, read(renderedCategory).filter(function (item) { return item !== entry; })); render(); });
         row.append(select, remove); panel.appendChild(row);
       });
       panel.hidden = false; position();

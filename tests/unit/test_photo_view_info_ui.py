@@ -119,13 +119,13 @@ def test_home_detail_back_restores_browse_and_source_filter() -> None:
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict"),values=new Map();
 const location={hash:"",pathname:"/",search:"",replace(){}},sections={sources:{hidden:false},browse:{hidden:true},detail:{hidden:true}};
 const timelineMounts=[];let pendingIntent=null,consumedIntents=0;
-const window={location,scrollY:0,history:{replaceState:(state,title,url)=>timelineMounts.push({historyReplace:url}),pushState:(state,title,url)=>timelineMounts.push({historyPush:url})},PhotoTimeline:{mount:options=>{timelineMounts.push(options);const instance={setReturnAnchor(){},setScope(){},suspend(){},resume(){},snapshot(){return {generation:1,suspended:false};}};ui.state.browse.timelineMount=instance;options.adapter.onRestoreAsset({getBoundingClientRect:()=>({top:620})});return instance;}},sessionStorage:{getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)},
+const window={location,scrollY:0,history:{replaceState:(state,title,url)=>timelineMounts.push({historyReplace:url}),pushState:(state,title,url)=>timelineMounts.push({historyPush:url})},PhotoTimeline:{mount:options=>{timelineMounts.push(options);const instance={setReturnAnchor(...args){timelineMounts.push({returnAnchorArgs:args});},setScope(...args){timelineMounts.push({setScopeArgs:args});},suspend(){},resume(){},snapshot(){return {generation:1,suspended:false};}};ui.state.browse.timelineMount=instance;options.adapter.onRestoreAsset({getBoundingClientRect:()=>({top:620})});return instance;}},sessionStorage:{getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)},
   requestAnimationFrame:fn=>fn(),scrollTo:(_x,y)=>{window.restoredScroll=y;}};
 const document={readyState:"loading",addEventListener(){}};
 let code=fs.readFileSync("src/photo_search/web/app.js","utf8");
 code=code.replace('  if (document.readyState === "loading")',
   '  globalThis.ui={state,handleHash,restoreBrowseReturn,browseFingerprint,probeCapabilities,setElements(value){els=value;},setRenderDetail(fn){renderDetail=fn;}};\n  if (document.readyState === "loading")');
-document.getElementById=id=>id==="browse-media-type"?{value:"all"}:null;
+document.getElementById=id=>id==="browse-media-type"?{value:"all"}:id==="browse-timeline-retry"?{hidden:false}:null;
 const context={document,window,location,history:{replaceState(){}},URLSearchParams,URL,console,fetch:async()=>({status:200,headers:{get:()=>"application/json"},ok:true,json:async()=>({app_version:"test",schema_version:13,schema_status:"ok"})})};
 vm.createContext(context);vm.runInContext(code,context);
 const ui=context.ui,main={focus(){}},assetGrid={querySelector(){return null;},setAttribute(){}};
@@ -156,21 +156,20 @@ assert.equal(consumedIntents,3,"the prior same-asset intent is no longer replaya
 assert.equal(timelineMounts.find(item=>item.historyReplace).historyReplace,"/","a later direct route after the stale intent is consumed gets a safe Back predecessor");
 timelineMounts.length=0;
 ui.state.detailRouteActive=false;ui.state.detailAssetId=null;location.hash="";
-const saved={assetId:"42",sourceId:"12",order:"time_asc",captureFrom:"2025-01-01",captureTo:"2025-02-01",scrollY:420,returnAssetId:"42",returnAssetTop:20,count:125};
+const saved={assetId:"42",sourceId:"12",captureFrom:"2025-01-01T00:00:00",captureTo:"2025-02-02T00:00:00",scrollY:420,returnAssetId:"42",returnAssetTop:20,count:125,mode:"timeline"};
 window.sessionStorage.setItem("aisearch.home-browse-return.v1",JSON.stringify(saved));
 assert.equal(ui.restoreBrowseReturn("42"),true);
-assert.equal(ui.state.browse.sourceId,"12");assert.equal(ui.state.browse.order,"time_asc");
-assert.equal(ui.state.browse.captureFrom,"2025-01-01");assert.equal(ui.state.browse.captureTo,"2025-02-01");
+assert.equal(ui.state.browse.sourceId,"12");assert.equal(ui.state.browse.mode,"timeline");
+assert.equal(ui.state.browse.captureFrom,"2025-01-01T00:00:00");assert.equal(ui.state.browse.captureTo,"2025-02-02T00:00:00");
 assert.equal(ui.state.browse.returnTargetCount,125,"the snapshot records how many browse results to reload");
 ui.state.browse.loaded=true;ui.state.browse.count=125;ui.state.browse.binding=ui.browseFingerprint();ui.state.detailRouteActive=true;location.hash="";ui.handleHash();
 assert.equal(sections.browse.hidden,false,"Back from an asset detail returns to the browse grid");
-assert.equal(sections.sources.hidden,true);assert.equal(window.restoredScroll,420);
+assert.equal(sections.sources.hidden,true);assert.equal(window.restoredScroll,600,"the restored tile retains its viewport offset");
 assert.equal(window.sessionStorage.getItem("aisearch.home-browse-return.v1"),null,"the return snapshot is consumed once");
 const timelineReturn={assetId:"99",sourceId:"12",order:"time_desc",scrollY:500,returnAssetId:"99",returnAssetTop:20,count:30,mode:"timeline",timelineReturnAnchor:"time-anchor-99"};
 window.sessionStorage.setItem("aisearch.home-browse-return.v1",JSON.stringify(timelineReturn));
 assert.equal(ui.restoreBrowseReturn("99"),true);ui.state.detailRouteActive=true;location.hash="";ui.handleHash();
-assert.equal(timelineMounts.length,1);assert.equal(timelineMounts[0].returnAnchor,"time-anchor-99");
-assert.equal(timelineMounts[0].returnAssetId,"99");assert.equal(window.restoredScroll,600,"timeline return restores the asset's prior viewport position after detail reset the page scroll");
+assert.equal(timelineMounts.length,2);assert.deepEqual(timelineMounts[1].setScopeArgs.slice(1),["time-anchor-99","99"]);assert.equal(window.restoredScroll,600,"timeline return restores the asset's prior viewport position after detail reset the page scroll");
 assert.equal(ui.state.browse.returnPending,false);
 ui.state.detailRouteActive=false;ui.state.detailAssetId=null;ui.state.detailReturnIntent=null;window.AIPhotoInfo={consumeDetailReturn:()=>({invalid:true})};location.hash="#/asset/123/details";ui.handleHash();
 assert.match(stub.textContent,/原来源状态已失效或不可用/,"an invalid or unavailable origin is explained while preserving the current asset details");
@@ -223,7 +222,7 @@ function page(url,referrer=""){
   const window={location,scrollY:420,sessionStorage:{getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)},
     requestAnimationFrame:fn=>fn(),scrollTo(){},history:{replaceState(_s,_t,u){location.replace(u);},pushState(_s,_t,u){location.replace(u);}},
     PhotoTimeline:{mount:()=>({setReturnAnchor(){},setScope(){},suspend(){},resume(){}})}};
-  const document={readyState:"loading",referrer,addEventListener(){},getElementById:id=>id==="browse-media-type"?{value:"all"}:null,createElement:tag=>new Element(tag),querySelectorAll:()=>[]};
+  const document={readyState:"loading",referrer,addEventListener(){},getElementById:id=>id==="browse-media-type"?{value:"all"}:id==="browse-timeline-retry"?new Element():null,createElement:tag=>new Element(tag),querySelectorAll:()=>[]};
   const context={window,document,location,history:window.history,URL,URLSearchParams,console,
     fetch:async url=>{assert.equal(url,"/api/v1/sources/summary");return{status:200,ok:true,headers:{get:()=>"application/json"},json:async()=>({sources:[{source_id:1,display_name:"synthetic"}]})};}};
   vm.createContext(context);
@@ -238,7 +237,7 @@ function page(url,referrer=""){
 }
 (async()=>{
   const original=page("/?view=sources");
-  Object.assign(original.ui.state.browse,{sourceId:"1",order:"capture_desc",captureFrom:"2025-01-01",captureTo:"2025-02-01",mode:"timeline",timelineReturnAnchor:"anchor-14"});
+  Object.assign(original.ui.state.browse,{sourceId:"1",captureFrom:"2025-01-01T00:00:00",captureTo:"2025-02-02T00:00:00",mode:"timeline",timelineReturnAnchor:"anchor-14"});
   await original.ui.loadSources();
   original.ui.showDetail(14);
   original.options().onOpenFullDetails("14");
@@ -258,8 +257,14 @@ function page(url,referrer=""){
     assert.equal(returned.controls.browseSource.value,"","a select cannot choose a source option that has not arrived");
     await returned.ui.loadSources();
   }
-  const restored={browseSource:"1",browseOrder:"capture_desc",browseCaptureFrom:"2025-01-01",browseCaptureTo:"2025-02-01"};
+  const restored={browseSource:"1",browseCaptureFrom:"2025-01-01",browseCaptureTo:"2025-02-01"};
   for(const [key,value] of Object.entries(restored))assert.equal(returned.controls[key].value,value,key+" must match the active browse scope");
+  returned.controls.browseCaptureFrom.value="2025-03-05"; returned.ui.state.browse.dateDraftDirty=true;
+  await returned.ui.loadSources();
+  assert.equal(returned.controls.browseCaptureFrom.value,"2025-03-05","late source loading preserves an uncommitted date draft");
+  returned.ui.state.browse.dateDraftDirty=false; returned.ui.state.browse.captureTo="2025-13-01T00:00:00";
+  await returned.ui.loadSources();
+  assert.equal(returned.controls.browseCaptureTo.value,"","invalid saved dates do not break source loading");
   returned.options().onClose();
   assert.equal(returned.location.hash,"");
   assert.equal(returned.ui.state.browse.sourceId,"1");

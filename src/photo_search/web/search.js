@@ -102,6 +102,7 @@
       intentPlan: null,
       selectedScope: null,
       favoritesOnly: false,
+      historyFavoritesScope: false,
       requestGeneration: 0,
       hits: [],
       windowOffset: 0,
@@ -1497,6 +1498,7 @@
     state.search.assetQuery = null;
     state.search.selectedScope = null;
     state.search.favoritesOnly = false;
+    state.search.historyFavoritesScope = false;
     state.search.placeAware = null;
     state.search.intentPlan = null;
     state.search.lastBody = null;
@@ -1672,6 +1674,7 @@
     });
     if (els.queryFavoritesOnly) els.queryFavoritesOnly.checked = Boolean(form.favoritesOnly);
     state.search.favoritesOnly = Boolean(form.favoritesOnly);
+    state.search.historyFavoritesScope = Boolean(form.historyFavoritesScope && state.search.favoritesOnly);
     state.search.selectedScope = selectedScope || null;
     updatePersonSelection();
     renderScopeControls();
@@ -2501,6 +2504,7 @@
     if (state.search.favoritesOnly) {
       add("仅搜索收藏", function () {
         state.search.favoritesOnly = false;
+        state.search.historyFavoritesScope = false;
         if (els.queryFavoritesOnly) els.queryFavoritesOnly.checked = false;
         invalidateSearchForScopeChange("已取消收藏限制，点击搜索后按当前其它条件重新查询。");
       });
@@ -3204,6 +3208,7 @@
         return;
       }
       clearSearchSnapshot();
+      state.search.historyFavoritesScope = entry.scope.kind === "favorites";
       if (entry.scope.kind === "favorites") {
         state.search.selectedScope = null;
         state.search.favoritesOnly = true;
@@ -3243,6 +3248,10 @@
     if (els.querySource) els.querySource.disabled = Boolean(selected && selected.kind === "source");
   }
 
+  function keywordHistoryCategory() {
+    return state.search.selectedScope || (state.search.historyFavoritesScope && state.search.favoritesOnly) ? "scope" : "global";
+  }
+
   function bindQuerySubmission() {
     var composingQuery = false;
     els.queryText.addEventListener("compositionstart", function () {
@@ -3257,13 +3266,13 @@
       }
     });
     if (window.SearchHistory) window.SearchHistory.mount(els.queryText, {
-      category: function () { return state.search.selectedScope ? "scope" : "global"; },
+      category: keywordHistoryCategory,
       select: function (value) { els.queryText.value = value; els.searchForm.requestSubmit(); }
     });
     els.searchForm.addEventListener("submit", function (event) {
       event.preventDefault();
       if (composingQuery) return;
-      if (window.SearchHistory && !collectFilters().problem) window.SearchHistory.remember(state.search.selectedScope ? "scope" : "global", els.queryText.value);
+      if (window.SearchHistory && !collectFilters().problem) window.SearchHistory.remember(keywordHistoryCategory(), els.queryText.value);
       submitSearch();
     });
   }
@@ -3286,6 +3295,7 @@
       personIds: selectedPersonIds(),
       personMatch: els.queryPersonMatch.value,
       favoritesOnly: Boolean(state.search.favoritesOnly),
+      historyFavoritesScope: Boolean(state.search.historyFavoritesScope && state.search.favoritesOnly),
     };
   }
 
@@ -3540,6 +3550,7 @@
     state.search.favoritesOnly = Boolean(form.favoritesOnly ||
       (saved.lastRequestBody && saved.lastRequestBody.favorites_only));
     if (els.queryFavoritesOnly) els.queryFavoritesOnly.checked = state.search.favoritesOnly;
+    state.search.historyFavoritesScope = Boolean(form.historyFavoritesScope && state.search.favoritesOnly);
     state.search.binding = saved.binding || null;
     state.search.lastBody = null;
     state.search.confirmedSearch = null;
@@ -4908,6 +4919,7 @@
     if (els.queryFavoritesOnly) {
       els.queryFavoritesOnly.addEventListener("change", function () {
         state.search.favoritesOnly = Boolean(els.queryFavoritesOnly.checked);
+        if (!state.search.favoritesOnly) state.search.historyFavoritesScope = false;
         invalidateSearchForScopeChange(state.search.favoritesOnly
           ? "已启用收藏限制，点击搜索后生效；旧结果已清除。"
           : "已取消收藏限制，点击搜索后按当前其它条件重新查询。未自动扩大范围。");

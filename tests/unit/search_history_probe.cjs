@@ -24,6 +24,12 @@ input.fire('focus'); assert.equal(panel.hidden,false); assert.equal(panel.childr
 panel.children[1].children[1].fire('click'); assert.equal(panel.hidden,false); assert.deepEqual(Array.from(h.read('global')),['first']); assert.deepEqual(selected,[]);
 panel.children[1].children[0].fire('click'); assert.equal(panel.hidden,true); assert.deepEqual(selected,['first']);
 input.fire('focus'); panel.children[0].children[1].fire('click'); assert.equal(panel.hidden,true); assert.deepEqual(Array.from(h.read('global')),[]);
+h.remember('global','stale'); input.fire('focus'); h.write('global',[]); panel.children[1].children[0].fire('click'); assert.deepEqual(selected,['first']); assert.deepEqual(Array.from(h.read('global')),[]);
 h.remember('global','long'); input.fire('focus'); input.fire('input'); assert.equal(panel.hidden,true);
 input.fire('focus'); document.fire('keydown',{key:'Escape'}); assert.equal(panel.hidden,true);
 input.fire('focus'); input.isConnected=false; observer.fn([{type:"childList",removedNodes:[input]}]); assert.equal(observer.disconnected,true); assert.equal(panel.isConnected,false);
+
+let activeCategory='scope'; const secondInput=new Element(); h.write('global',[]); h.remember('scope','old'); h.remember('global','kept');
+h.mount(secondInput,{category:()=>activeCategory,select:()=>{throw Error('stale selection must not run');}});
+const secondPanel=document.body.children[1]; secondInput.fire('focus'); activeCategory='global'; secondPanel.children[0].children[1].fire('click');
+assert.deepEqual(Array.from(h.read('global')),['kept']); assert.deepEqual(Array.from(h.read('scope')),['old']); assert.equal(secondPanel.hidden,true);
