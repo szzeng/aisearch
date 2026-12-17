@@ -2276,7 +2276,7 @@ def _thumbnail_stage(
         thumb_pair = pair["thumbnail"]
         preview_pair = pair["preview"]
         summary = {
-            "assets_considered": len(targets),
+            "assets_considered": int(ordinary["assets_considered"]) + int(thumb_pair["assets_considered"]),
             "generated": int(ordinary["generated"]) + int(thumb_pair["generated"]),
             "already_published": int(ordinary["already_published"])
             + int(thumb_pair["already_published"]),
@@ -2311,16 +2311,20 @@ def _cr2_assets_in_page(
     """Read CR2 candidate identity and locations with one bounded page query."""
     if not asset_ids:
         return [], []
+    from photo_search.catalog.video import media_filter_sql
+
     placeholders = ",".join("?" for _ in asset_ids)
+    photo_filter, photo_parameters = media_filter_sql(asset_alias="a", media_type="photo")
     sql = (
         "SELECT DISTINCT l.asset_id, a.sha256, l.relative_path, s.root_path "
         "FROM file_locations AS l "
         "JOIN source_roots AS s ON s.source_id = l.source_id "
         "JOIN assets AS a ON a.asset_id = l.asset_id "
         f"WHERE l.availability = 'PRESENT' AND l.asset_id IN ({placeholders}) "
-        "AND (lower(l.relative_path) LIKE '%.cr2' OR lower(l.relative_path) LIKE '%.arw')"
+        "AND (lower(l.relative_path) LIKE '%.cr2' OR lower(l.relative_path) LIKE '%.arw') "
+        f"AND {photo_filter}"
     )
-    parameters: tuple[Any, ...] = tuple(int(value) for value in asset_ids)
+    parameters: tuple[Any, ...] = (*tuple(int(value) for value in asset_ids), *photo_parameters)
     if source_ids is not None and None not in source_ids:
         selected_sources = sorted({int(value) for value in source_ids})
         if not selected_sources:

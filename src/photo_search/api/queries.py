@@ -968,9 +968,8 @@ def asset_detail(
             details={"asset_id": int(asset_id)},
         )
     locations = locations_by_asset(catalog, [int(asset_id)]).get(int(asset_id), [])
-    states = asset_media_states(catalog, cache, asset_id=int(asset_id), sha256=str(row["sha256"]))
     video = catalog.read_one(
-        "SELECT video_codec,duration_ms,width,height,fps_num,fps_den,poster_time_ms,probe_status "
+        "SELECT video_codec,duration_ms,width,height,fps_num,fps_den,poster_time_ms,probe_status,processor_id "
         "FROM asset_video_metadata WHERE asset_id=? AND input_revision=?",
         (int(asset_id), str(row["sha256"])),
     )
@@ -980,6 +979,23 @@ def asset_detail(
         any(is_supported_video_path(item["relative_path"]) for item in locations)
         and not any(is_image_path(item["relative_path"]) for item in locations)
     )
+    if is_video:
+        from photo_search.media.video_processing import POSTER_SPEC
+
+        probe = str(video["probe_status"]) if video is not None else None
+        poster_ready = (video is not None and video["processor_id"] == POSTER_SPEC.processor_id
+                        and video["poster_time_ms"] is not None
+                        and cache.is_published(cache.artifact_path(spec=POSTER_SPEC, sha256=str(row["sha256"]))))
+        poster_state = "ready" if poster_ready else ("unsupported" if probe == "UNSUPPORTED" else "pending")
+        metadata_state = "ready" if probe in ("READY", "UNSUPPORTED") else ("failed" if probe == "FAILED" else "pending")
+        states = {
+            "video_poster": {"kind": "video_poster", "processor_id": POSTER_SPEC.processor_id,
+                             "long_edge": POSTER_SPEC.long_edge, "state": poster_state, "code": None, "record": None},
+            "video_metadata": {"kind": "video_metadata", "processor_id": POSTER_SPEC.processor_id,
+                               "long_edge": 0, "state": metadata_state, "code": None, "record": None},
+        }
+    else:
+        states = asset_media_states(catalog, cache, asset_id=int(asset_id), sha256=str(row["sha256"]), is_video=False)
     return {
         "asset_id": int(row["asset_id"]),
         "sha256": str(row["sha256"]),
@@ -997,7 +1013,7 @@ def asset_detail(
         "location_count": len(locations),
         "locations": locations,
         "media_type": "video" if is_video else "photo",
-        "video": dict(video) if video is not None else None,
+        "video": {key: video[key] for key in video.keys() if key != "processor_id"} if video is not None else None,
         # P4-00B (ADR-0011 §8.1 item 3): the closed per-asset taken-time object, or ``null``
         # when this build has no trustworthy row for the asset. ``taken_at_raw`` never leaves
         # the catalog.

@@ -1,3 +1,7 @@
+## 当前任务：P4-VIDEO-ARTIFACT-STATE-A（2026-12-18）
+
+**IMPLEMENTED / VALIDATION PENDING**：修正视频详情、照片产物目标与统计适用范围，保留历史缓存；受影响组合 185/185，查看器及状态增量 37/37、33/33（重叠）；用户反馈浏览器视频详情和播放正常（其余场景未逐项说明）；扩大组合中 14 项旧前端静态断言待核对。详见[任务卡](tasks/P4-VIDEO-ARTIFACT-STATE-A.md)及[报告](reports/P4-VIDEO-ARTIFACT-STATE-A.md)。
+
 ## 当前任务：P4-RELEASE-SMOKE-SYNC-A（2026-12-17）
 
 **IMPLEMENTED / VALIDATION PENDING**：修复打包冒烟契约并增加失败诊断；用户反馈测试可以（未逐项确认），定向 78 passed、PowerShell 分支故障注入通过；首轮 2 项旧数据安全测试失败未闭合，完整发布故障注入及独立复核待完成。验证增量未提交。[任务卡](tasks/P4-RELEASE-SMOKE-SYNC-A.md) · [报告](reports/P4-RELEASE-SMOKE-SYNC-A.md)。

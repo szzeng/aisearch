@@ -1010,10 +1010,10 @@
     }
     kinds.forEach(function (kind) {
       var item = body.media[kind] || {};
-      var label = kind === "thumbnail" ? "缩略图" : kind === "preview" ? "预览" : kind;
-      mediaList.appendChild(element("dt", null, label + "（" + item.processor_id + "）"));
+      var label = kind === "thumbnail" ? "缩略图" : kind === "preview" ? "预览" : kind === "video_poster" ? "视频封面" : kind === "video_metadata" ? "视频元数据" : kind;
+      mediaList.appendChild(element("dt", null, body.media_type === "video" ? label : label + "（" + item.processor_id + "）"));
       var detail =
-        (MEDIA_STATE_TEXT[item.state] || item.state) +
+        (kind === "video_metadata" && item.state === "ready" ? "已解析" : (MEDIA_STATE_TEXT[item.state] || item.state)) +
         (item.code ? "：代码 " + item.code : "") +
         (item.message ? "（" + safeText(item.message) + "）" : "");
       mediaList.appendChild(element("dd", null, detail));

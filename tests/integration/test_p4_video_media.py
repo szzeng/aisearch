@@ -845,3 +845,107 @@ def test_map_cluster_projection_includes_current_video_duration(api_env):
         assert stale.status_code == 422
 
     api_env.scenario(scenario)
+
+
+def test_video_artifact_states_and_photo_only_generation(api_env):
+    from PIL import Image
+
+    from photo_search.media.contract import THUMBNAIL_SPEC
+    from photo_search.media.pipeline import MediaGenerator, MediaTarget, select_targets
+
+    Image.new("RGB", (8, 8), "red").save(api_env.library / "photo.jpg")
+    (api_env.library / "broken.jpg").write_bytes(b"broken image")
+    (api_env.library / "movie.mp4").write_bytes(b"synthetic video")
+    source_id = api_env.register_source()["source_id"]
+    api_env.scan(source_id)
+    catalog = api_env.service.catalog
+    rows = {row["relative_path"]: row for row in catalog.read_all(
+        "SELECT l.*,a.sha256,a.byte_size FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id"
+    )}
+    video = rows["movie.mp4"]
+    asset_id, digest = int(video["asset_id"]), str(video["sha256"])
+    cache = api_env.service.media_cache()
+    failure = cache.write_failure(spec=THUMBNAIL_SPEC, sha256=digest,
+                                  record={"code": "DECODE_FAILED", "message": "old failure"})
+    assert asset_id not in [target.asset_id for target in select_targets(catalog)]
+    direct = MediaGenerator(catalog, cache=cache, data_root=api_env.service.data_root)
+    target = MediaTarget(asset_id, digest, int(video["byte_size"]))
+    assert direct.build(THUMBNAIL_SPEC, target, retry_failed=True).state == "SKIPPED"
+    result = api_env.service.generate_thumbnail(retry_failed=True)
+    assert result["generated"] == 1 and result["failed"] == 1
+    report = api_env.service.media_report(include_failures=True)
+    assert report["assets_total"] == 3
+    assert report["kinds"]["thumbnail"]["failed"] == 1
+    assert all(item["asset_id"] != asset_id for item in report["failures"])
+    assert failure.exists()
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        async def detail():
+            response = await client.get(f"/api/v1/assets/{asset_id}")
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["media_type"] == "video"
+            assert set(data["media"]) == {"video_poster", "video_metadata"}
+            return data["media"]
+        initial = await detail()
+        assert initial["video_poster"]["state"] == initial["video_metadata"]["state"] == "pending"
+        with catalog.write() as db:
+            assert publish_video_facts(
+                db, asset_id=asset_id, location_id=int(video["location_id"]), input_revision=digest,
+                observed_size=int(video["size"]), observed_mtime_ns=int(video["mtime_ns"]),
+                poster_time_ms=1000, now_ms=api_env.clock(),
+                facts=parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}]}),
+            )
+        missing = await detail()
+        assert missing["video_metadata"]["state"] == "ready"
+        assert missing["video_poster"]["state"] == "pending"
+        poster = cache.artifact_path(spec=video_processing.POSTER_SPEC, sha256=digest)
+        cache.publish(poster, b"poster")
+        with catalog.write() as db:
+            db.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=?", (asset_id,))
+        assert (await detail())["video_poster"]["state"] == "ready"
+        assert (await detail())["video_poster"]["state"] == "ready"
+        with catalog.write() as db:
+            db.execute("UPDATE asset_video_metadata SET processor_id='obsolete@1' WHERE asset_id=?", (asset_id,))
+        assert (await detail())["video_poster"]["state"] == "pending"
+        with catalog.write() as db:
+            db.execute("UPDATE asset_video_metadata SET probe_status='UNSUPPORTED', poster_time_ms=NULL WHERE asset_id=?", (asset_id,))
+        unsupported = await detail()
+        assert unsupported["video_poster"]["state"] == "unsupported"
+        assert unsupported["video_metadata"]["state"] == "ready"
+        with catalog.write() as db:
+            db.execute("UPDATE asset_video_metadata SET probe_status='FAILED' WHERE asset_id=?", (asset_id,))
+        failed = await detail()
+        assert failed["video_poster"]["state"] == "pending"
+        assert failed["video_metadata"]["state"] == "failed"
+        assert failed["video_poster"]["code"] is None
+        assert failure.exists() and poster.read_bytes() == b"poster"
+    api_env.scenario(scenario)
+
+
+def test_photo_alias_and_current_video_metadata_share_classification(api_env):
+    from photo_search.catalog.video import is_video_asset
+    from photo_search.media.pipeline import select_targets
+
+    payload = b"same bytes under two names"
+    (api_env.library / "same.jpg").write_bytes(payload)
+    (api_env.library / "same.mp4").write_bytes(payload)
+    api_env.scan(api_env.register_source()["source_id"])
+    catalog = api_env.service.catalog
+    rows = catalog.read_all("SELECT l.*,a.sha256 FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id")
+    assert len(rows) == 2 and rows[0]["asset_id"] == rows[1]["asset_id"]
+    video = next(row for row in rows if row["relative_path"].endswith(".mp4"))
+    asset_id = int(video["asset_id"])
+    assert not is_video_asset(catalog.connection, asset_id)
+    assert [item.asset_id for item in select_targets(catalog)] == [asset_id]
+    with catalog.write() as db:
+        assert publish_video_facts(
+            db, asset_id=asset_id, location_id=int(video["location_id"]),
+            input_revision=str(video["sha256"]), observed_size=int(video["size"]),
+            observed_mtime_ns=int(video["mtime_ns"]), poster_time_ms=None, now_ms=api_env.clock(),
+            facts=parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}]}),
+        )
+    assert is_video_asset(catalog.connection, asset_id)
+    assert not select_targets(catalog)
+    assert api_env.service.media_report()["kinds"]["thumbnail"]["failed"] == 0

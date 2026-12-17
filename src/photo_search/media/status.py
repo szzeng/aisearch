@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from photo_search.catalog.errors import FORMAT_UNSUPPORTED
+from photo_search.catalog.video import is_video_asset, media_filter_sql
 from photo_search.media.cache import MediaCache
 from photo_search.media.contract import KINDS, PREVIEW, RAW_PREVIEW_SPEC, MediaSpec, spec_for
 from photo_search.media.pipeline import STATE_UNSUPPORTED
 
 _ASSET_SQL = """
-SELECT a.asset_id, a.sha256
+SELECT a.asset_id, a.sha256, ({photo_filter}) AS photo_applicable
   FROM assets AS a
  WHERE EXISTS (
        SELECT 1 FROM file_locations AS l
@@ -49,6 +50,7 @@ def asset_media_states(
     asset_id: int,
     sha256: str,
     kinds: tuple[str, ...] = KINDS,
+    is_video: bool | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Per-kind artifact state of one asset, using the same rule as ``media_status``.
 
@@ -56,6 +58,10 @@ def asset_media_states(
     the asset detail view, so a caller can never see "ready" where the report counts
     "failed" (or the other way round).
     """
+    if is_video is None:
+        is_video = is_video_asset(catalog.connection, asset_id)
+    if is_video:
+        return {}
     states: dict[str, dict[str, Any]] = {}
     reachable: bool | None = None
     for kind in kinds:
@@ -116,7 +122,10 @@ def media_status(
     specs: list[MediaSpec] = [spec_for(kind) for kind in kinds]
     source_filter = "" if source_id is None else " AND l.source_id = ?"
     parameters: tuple[Any, ...] = () if source_id is None else (int(source_id),)
-    assets = catalog.read_all(_ASSET_SQL.format(source_filter=source_filter), parameters)
+    photo_sql, _ = media_filter_sql(asset_alias="a", media_type="photo")
+    assets = catalog.read_all(
+        _ASSET_SQL.format(source_filter=source_filter, photo_filter=photo_sql), parameters
+    )
     examined = assets if asset_limit is None else assets[: max(int(asset_limit), 0)]
 
     counts: dict[str, dict[str, Any]] = {
@@ -145,13 +154,16 @@ def media_status(
     pruned: list[str] = []
 
     for row in examined:
+        if not row["photo_applicable"]:
+            continue
         asset_id = int(row["asset_id"])
         sha256 = str(row["sha256"])
         # The per-kind state is decided once, by the same helper the API uses. Reachability
         # is only probed when an asset has something left to generate, so an offline source
         # is reported as ``source_missing`` instead of being re-listed as pending.
         states = asset_media_states(
-            catalog, cache, asset_id=asset_id, sha256=sha256, kinds=tuple(spec.kind for spec in specs)
+            catalog, cache, asset_id=asset_id, sha256=sha256, kinds=tuple(spec.kind for spec in specs),
+            is_video=False
         )
         for spec in specs:
             bucket = counts[spec.kind]

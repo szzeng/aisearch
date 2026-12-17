@@ -255,6 +255,8 @@ def test_non_cr2_pair_fallback_stays_within_selected_source(tmp_path, monkeypatc
             return [selected_row]
 
     catalog = Catalog()
+    monkeypatch.setattr(pipeline, "is_video_asset", lambda connection, asset_id: False)
+    catalog.connection = object()
     decoded_paths = []
 
     def fake_decode(path, *, long_edge):

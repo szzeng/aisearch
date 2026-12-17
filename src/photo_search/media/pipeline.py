@@ -33,6 +33,7 @@ from photo_search.catalog.errors import (
     SOURCE_FILE_MISSING,
     CatalogError,
 )
+from photo_search.catalog.video import is_video_asset, media_filter_sql
 from photo_search.media.cache import MediaCache
 from photo_search.media.contract import MediaSpec
 from photo_search.media.decode import load_normalized, render_jpeg, render_jpeg_from_source
@@ -105,6 +106,7 @@ class MediaTarget:
     asset_id: int
     sha256: str
     byte_size: int
+    photo_checked: bool = False
 
 
 @dataclass(frozen=True)
@@ -201,6 +203,9 @@ def select_targets(
             "WHERE l.asset_id = a.asset_id AND l.source_id = ?)"
         )
         parameters.append(int(source_id))
+    photo_filter, photo_parameters = media_filter_sql(asset_alias="a", media_type="photo")
+    conditions.append(photo_filter)
+    parameters.extend(photo_parameters)
     sql = "SELECT a.asset_id, a.sha256, a.byte_size FROM assets AS a"
     if conditions:
         sql += " WHERE " + " AND ".join(conditions)
@@ -213,6 +218,7 @@ def select_targets(
             asset_id=int(row["asset_id"]),
             sha256=str(row["sha256"]),
             byte_size=int(row["byte_size"]),
+            photo_checked=True,
         )
         for row in catalog.read_all(sql, tuple(parameters))
     ]
@@ -249,6 +255,8 @@ class MediaGenerator:
         wait_check: Callable[[], None] | None = None,
     ) -> MediaAttempt:
         started = time.perf_counter()
+        if not target.photo_checked and is_video_asset(self.catalog.connection, target.asset_id):
+            return self._attempt(spec, target, "SKIPPED", started, message="not applicable to video")
         artifact = self.cache.artifact_path(spec=spec, sha256=target.sha256)
         if self.cache.is_published(artifact):
             return self._attempt(
@@ -373,6 +381,10 @@ class MediaGenerator:
         from photo_search.media.contract import PREVIEW_SPEC, RAW_PREVIEW_SPEC, THUMBNAIL_SPEC
 
         specs = (THUMBNAIL_SPEC, RAW_PREVIEW_SPEC)
+        if not target.photo_checked and is_video_asset(self.catalog.connection, target.asset_id):
+            started = time.perf_counter()
+            return ({spec.kind: self._attempt(spec, target, "SKIPPED", started,
+                                             message="not applicable to video") for spec in specs}, 0)
         retry_kinds = {str(kind) for kind in retry_failed_kinds}
         started = {spec.kind: time.perf_counter() for spec in specs}
         outcomes: dict[str, MediaAttempt] = {}
