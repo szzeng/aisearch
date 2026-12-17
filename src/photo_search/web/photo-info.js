@@ -1000,7 +1000,18 @@
       if (dragging && dragging.id === event.pointerId) clearDrag(true, event.type === "pointerup");
     };
     var onWindowBlur = function () { clearDrag(true, false); draggedClickPending = false; previousClickDragged = false; suppressNextDoubleClick = false; };
-    var onWindowResize = function () { if (!dialog.open) return; if (preview.mode === "fit") fitPreview(); else clampPan(); };
+    var resizeFrame = null;
+    function applyViewerResize() {
+      resizeFrame = null;
+      if (!dialog.open) return;
+      if (preview.mode === "fit") fitPreview(); else clampPan();
+      ensureCurrentThumbVisible();
+    }
+    var onWindowResize = function () {
+      if (!dialog.open || resizeFrame !== null) return;
+      if (typeof window.requestAnimationFrame === "function") resizeFrame = window.requestAnimationFrame(applyViewerResize);
+      else applyViewerResize();
+    };
     if (window.addEventListener) {
       window.addEventListener("resize", onWindowResize);
       window.addEventListener("pointerup", onWindowPointerEnd);
@@ -1340,7 +1351,7 @@
         thumb.setAttribute("aria-current", String(thumb.dataset.assetId === String(currentAssetId)));
       });
     }
-    function revealCurrentThumbnail() {
+    function ensureCurrentThumbVisible() {
       if (!strip || strip.hidden || !dialog.open || !strip.clientWidth) return;
       var active = Array.prototype.find.call(strip.children, function (thumb) { return thumb.dataset.assetId === String(currentAssetId); });
       if (!active) return;
@@ -1349,6 +1360,11 @@
       var delta = rect.left < outer.left + margin ? rect.left - outer.left - margin :
         rect.right > outer.right - margin ? rect.right - outer.right + margin : 0;
       if (delta) { strip.scrollLeft += delta; markStripPosition(); }
+      return true;
+    }
+    function revealCurrentThumbnail() {
+      if (!strip || strip.hidden || !dialog.open || !strip.clientWidth) return;
+      if (!ensureCurrentThumbVisible()) return;
       var index = stripItems.findIndex(function (item) { return String(item.asset_id) === String(currentAssetId); });
       var direction = index >= 0 && index < 2 ? -1 : index >= 0 && stripItems.length - index - 1 < 2 ? 1 : 0;
       if (!direction) return;
@@ -1478,7 +1494,7 @@
       refreshNavigationWindow: refreshNavigationWindow,
       setNote: function (value) { imageNote.textContent = value || ""; } };
     if (options.navigation) { controls.children[5].addEventListener("click", function () { runNavigation(function () { return options.navigation.previous && options.navigation.previous(currentAssetId, handle); }); }); controls.children[7].addEventListener("click", function () { runNavigation(function () { return options.navigation.next && options.navigation.next(currentAssetId, handle); }); }); }
-    if (typeof ResizeObserver !== "undefined") { var observer = new ResizeObserver(function () { if (!dialog.open) return; if (preview.mode === "fit") fitPreview(); else clampPan(); }); observer.observe(stage); observer.observe(panel); dialog.addEventListener("close", function () { observer.disconnect(); }); }
+    if (typeof ResizeObserver !== "undefined") { var observer = new ResizeObserver(onWindowResize); observer.observe(stage); observer.observe(panel); dialog.addEventListener("close", function () { observer.disconnect(); }); }
     close.addEventListener("click", dismiss);
     dialog.addEventListener("cancel", function (event) { if (!canClose()) event.preventDefault(); });
     dialog.addEventListener("keydown", function (event) {
@@ -1492,6 +1508,8 @@
     });
     dialog.addEventListener("close", function () {
       clearDrag(true);
+      if (resizeFrame !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(resizeFrame);
+      resizeFrame = null;
       generation++;
       releasePhoto();
       if (window.removeEventListener) {

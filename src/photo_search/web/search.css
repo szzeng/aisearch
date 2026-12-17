@@ -1,6 +1,6 @@
 /* Search-only presentation. Keep every rule under the page root. */
 body.search-page .app-workspace > main {
-  max-width: 1320px;
+  max-width: none;
   padding-top: 1rem;
 }
 
@@ -365,7 +365,7 @@ body.search-page .error {
 
 body.search-page #result-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
   gap: 0.9rem;
   margin: 0.75rem 0 1rem;
 }
@@ -375,7 +375,7 @@ body.search-page #result-grid.photo-window-list {
 }
 
 body.search-page #result-grid .photo-window-items {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
   gap: 0.9rem;
 }
 

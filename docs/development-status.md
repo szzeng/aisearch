@@ -1,3 +1,7 @@
+## 当前任务：P4-UI-RESPONSIVE-LAYOUT-A（2026-12-17）
+
+**IMPLEMENTED PARTIAL / VALIDATION PENDING**：浏览区、搜索网格及查看器自适应已调整，地图范围浏览按用户补充取消宽度上限；地图定向 CLI 72 passed / 1 基线失败；用户反馈整体与地图效果可以，深滚动缩放、视频缩放及查看器返回测试无问题；CLI 主组合 171 passed / 3 基线失败，追加 85 passed / 3 基线失败，查看器增量 15/15；Sol low 独立轻量复核指出 resize 重复计算已修并复看，增量 15/15；极端深滚动占位、修复后浏览器、请求及资源仍待验。[任务卡](tasks/P4-UI-RESPONSIVE-LAYOUT-A.md) · [报告](reports/P4-UI-RESPONSIVE-LAYOUT-A.md)。
+
 ## 当前任务：P4-SEARCH-HISTORY-UNIFY-A（2026-12-17）
 
 **IMPLEMENTED / VALIDATION PENDING**：原五项基线失败已修复，并修正日期回显及 Sol low 轻量复核发现的历史边界；原定向组合 JUnit 101/101，额外旧基线失败见报告；用户反馈本轮浏览器测试可以（未逐项说明覆盖）。[任务卡](tasks/P4-SEARCH-HISTORY-UNIFY-A.md) · [报告](reports/P4-SEARCH-HISTORY-UNIFY-A.md)。

@@ -165,7 +165,7 @@
   isolation: isolate;
   z-index: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 7.5rem), 1fr));
   gap: 0.5rem;
 }
 
@@ -297,5 +297,5 @@
 }
 
 #grid.map-window-host { display: block; }
-.map-window-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); gap: 0.5rem; padding-bottom: 0.5rem; }
+.map-window-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 7.5rem), 1fr)); gap: 0.5rem; padding-bottom: 0.5rem; }
 #grid > .photo-window-page, #grid > .photo-window-spacer { grid-column: 1 / -1; }

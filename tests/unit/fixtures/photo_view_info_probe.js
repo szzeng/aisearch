@@ -26,7 +26,7 @@ class Element {
   releasePointerCapture(id) { if(this.captured)this.captured.delete(id); }
   fire(event,extra={}) { (this.events[event]||[]).forEach(fn=>fn(Object.assign({target:this,key:""},extra))); }
   getBoundingClientRect() {
-    if(this.className==="photo-viewer-strip") return {left:0,right:300,top:0,bottom:78,width:300,height:78};
+    if(this.className==="photo-viewer-strip") { const width=this.clientWidth || 300; return {left:0,right:width,top:0,bottom:78,width,height:78}; }
     if(this.className==="photo-viewer-thumb") { const left=this.parentNode.children.indexOf(this)*60-(this.parentNode.scrollLeft||0);return {left,right:left+56,top:0,bottom:56,width:56,height:56}; }
     return {left:0,right:this.clientWidth||800,top:0,bottom:this.clientHeight||600,width:this.clientWidth||800,height:this.clientHeight||600};
   }
@@ -48,7 +48,8 @@ const BMap={Map:FakeMap,Point:class { constructor(lng,lat){this.lng=lng;this.lat
 const resizeObservers=[];
 class FakeResizeObserver { constructor(callback){this.callback=callback;this.disconnected=false;resizeObservers.push(this);} observe(){} disconnect(){this.disconnected=true;} }
 let preferredMap="baidu", libreMarkerRemoved=0;
-const window={location:{href:"/"},AIPhotoTime:{format:value=>String(value||"").replace("T"," ").replace(/(\d{2}:\d{2}:\d{2})\.\d+(?=(?:Z|[+-]\d{2}:?\d{2})?$)/,"$1")},AISEARCH_MAP_ENGINE:{preferred:async()=>preferredMap,loadLibre:async()=>{}},AISEARCH_BAIDU:{load:async()=>BMap},addEventListener(){},removeEventListener(){}};
+const windowEvents={};
+const window={location:{href:"/"},AIPhotoTime:{format:value=>String(value||"").replace("T"," ").replace(/(\d{2}:\d{2}:\d{2})\.\d+(?=(?:Z|[+-]\d{2}:?\d{2})?$)/,"$1")},AISEARCH_MAP_ENGINE:{preferred:async()=>preferredMap,loadLibre:async()=>{}},AISEARCH_BAIDU:{load:async()=>BMap},addEventListener(name,fn){(windowEvents[name] ||= new Set()).add(fn);},removeEventListener(name,fn){windowEvents[name]?.delete(fn);}};
 const fetches=[]; const faceWrites=[]; const changeTokens=[]; let releaseDetail,releaseFavoriteState,releaseOcr,releaseFavoriteWrite,holdFavoriteWrite=false,faceWriteStatus=200,holdFaceWrite=false,releaseFaceWrite,holdFaceRead=false,releaseFaceRead;
 window.localStorage={setItem:(key,value)=>changeTokens.push({key,value}),getItem:()=>null};
 const ok=body=>({ok:true,status:200,json:async()=>body});
@@ -295,10 +296,26 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   followViewer=context.window.AIPhotoInfo.open(50,{history:false,navigation:followNav});
   await flush();await flush();
   const followStrip=all(followViewer.dialog,n=>n.className==="photo-viewer-strip")[0];followStrip.clientWidth=300;
+  followStrip.scrollLeft=0; followStrip.clientWidth=180;
+  const resizeCalls=followCalls.length, resizeFetches=fetches.length, resizeSrcWrites=followViewer.image.srcWrites;
+  let pendingResize=null, resizeFrameCount=0;
+  window.requestAnimationFrame=fn=>{pendingResize=fn; return ++resizeFrameCount;};
+  window.cancelAnimationFrame=()=>{pendingResize=null;};
+  for(const listener of windowEvents.resize || []) listener();
+  for(const listener of windowEvents.resize || []) listener();
+  resizeObservers.at(-1).callback();
+  assert.equal(resizeFrameCount,1,"resize and observer changes share one animation frame");
+  pendingResize(); pendingResize=null;
+  const resizedSelection=followStrip.children.find(n=>n.dataset.assetId==="50").getBoundingClientRect();
+  assert(resizedSelection.left>=0 && resizedSelection.right<=180,"resizing keeps the selected thumbnail visible");
+  assert.equal(followCalls.length,resizeCalls); assert.equal(fetches.length,resizeFetches); assert.equal(followViewer.image.srcWrites,resizeSrcWrites);
   followStrip.children[10].click();await flush();await flush();
   assert.deepEqual(followCalls,[[1,55,10]],"selection near the loaded edge requests only one bounded continuation");
   assert(followStrip.children.some(n=>n.dataset.assetId==="55" && n.attributes["aria-current"]==="true"));
-  assert(followStrip.children.length<=31);followViewer.close();
+  assert(followStrip.children.length<=31);
+  for(const listener of windowEvents.resize || []) listener();
+  assert(pendingResize); followViewer.close(); assert.equal(pendingResize,null,"closing cancels pending resize work");
+  delete window.requestAnimationFrame; delete window.cancelAnimationFrame;
   let raceViewer, releaseFollow, followSignal;
   const raceNav={getWindow:()=>[], previous(){}, next(){}, select:id=>raceViewer.setAsset(id),
     getThumbnailWindow:()=>({items:axisRows.slice(44,55),hasPrevious:true,hasNext:true}),

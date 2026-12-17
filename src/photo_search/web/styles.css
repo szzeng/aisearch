@@ -1404,6 +1404,15 @@ body.app-shell {
   scroll-margin-top: var(--app-sticky-header-height, 0px);
 }
 
+/* Browsing views may use the workspace; management views retain their reading width. */
+body.browse-directory-page .app-workspace > main:not(:has(> #place-management:not([hidden]))),
+body.app-shell:not(.map-page) .app-workspace > main:has(> #view-browse:not([hidden])),
+body.app-shell:not(.map-page) .app-workspace > main:has(> #view-detail:not([hidden])),
+body.app-shell:not(.map-page) .app-workspace > main:has(> #view-photo-collections:not([hidden])),
+body.app-shell:not(.map-page) .app-workspace > main:has(> #view-photo-collection:not([hidden])),
+body.app-shell:not(.map-page) .app-workspace > main:has(> #view-photo-smart-collection:not([hidden])),
+body.app-shell:not(.map-page) .app-workspace > main:has(> #view-memories:not([hidden])) { max-width: none; }
+
 .map-page.app-shell {
   height: 100vh;
   min-height: 34rem;
@@ -1418,7 +1427,7 @@ body.app-shell {
   height: 100%;
 }
 
-.map-page .app-workspace > .map-page-main { min-height: 0; padding-bottom: 0.75rem; }
+.map-page .app-workspace > .map-page-main { min-height: 0; max-width: none; padding-bottom: 0.75rem; }
 
 /* Preserve the left rail at the common 1440px / 200% effective width. */
 @media (max-width: 680px) {
