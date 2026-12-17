@@ -151,10 +151,24 @@ try {
     $smokeWork = Join-Path $stage 'smoke-work'
     $smokeOutput = Join-Path $stage 'packaged-smoke.json'
     $smokeTimer = [Diagnostics.Stopwatch]::StartNew()
-    Invoke-Checked $pythonExe @($smokeScript, '--bundle', $bundle, '--in-place', '--work-dir', $smokeWork, '--output', $smokeOutput) 'packaged API smoke'
+    $previousErrorPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $pythonExe $smokeScript --bundle $bundle --in-place --work-dir $smokeWork --output $smokeOutput
+        $smokeExit = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $previousErrorPreference }
     $smokeTimer.Stop()
-    $smoke = Get-Content -LiteralPath $smokeOutput -Raw | ConvertFrom-Json
-    if ($smoke.status -ne 'ok' -or $smoke.checks.in_place_frozen_run -ne $true) { throw 'Packaged API smoke did not pass in-place.' }
+    $smoke = $null
+    if ($smokeExit -eq 0) {
+        try { $smoke = Get-Content -LiteralPath $smokeOutput -Raw | ConvertFrom-Json } catch { $smoke = $null }
+    }
+    if ($smokeExit -ne 0 -or -not $smoke -or $smoke.status -ne 'ok' -or $smoke.checks.in_place_frozen_run -ne $true) {
+        try {
+            & $pythonExe $helper smoke-failure --report $smokeOutput --releases $releases --version $version --sha $sha --code $smokeExit
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not save smoke failure diagnostics.' }
+        } catch { Write-Warning 'Could not save smoke failure diagnostics.' }
+        throw "packaged API smoke failed with exit code $smokeExit"
+    }
 
     $gpuSummary = $null
     $gpuValidation = 'GPU_NOT_TESTED'

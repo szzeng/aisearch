@@ -30,3 +30,9 @@ Get-Content .\releases\PhotoSearch-v0.7.0-win-x64.zip.sha256
 ```
 
 Replace `0.7.0` with the version in the filenames. A future public release needs a separate license and redistribution review. Uploading a candidate manually is a separate user action.
+
+## Diagnosing a failed release
+
+The console identifies the failed phase and exit code. For packaged API smoke failures it also prints the failed checks and the location of a bounded, redacted JSON report under `releases/diagnostics/release-failed-*.json`. An early exception is identified by its type and source location; exception messages and paths are omitted to avoid recording credentials or private paths. Inspect the report's `problems` and numeric/boolean `checks`. A diagnostic write failure is reported separately and does not turn a failed release into a success.
+
+The staging directory is cleaned on failure; diagnostic reports are not release artifacts and do not block retrying the same version. After correcting the failure and committing the changes, rerun `./tools/packaging/release_windows.ps1` from a clean worktree. Existing successful release artifacts still require separate handling under the normal preflight rules.

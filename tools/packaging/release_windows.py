@@ -6,6 +6,8 @@ import argparse
 import hashlib
 import json
 import math
+import os
+from datetime import datetime, timezone
 import re
 import sys
 import uuid
@@ -604,6 +606,50 @@ def verify_zip(path: Path) -> list[str]:
         return actual
 
 
+def save_smoke_failure(report_path: Path, releases: Path, version: str, sha: str, exit_code: int) -> Path:
+    """Save bounded, allowlisted diagnostics before the owned stage is removed."""
+    document: dict[str, Any] = {}
+    try:
+        if report_path.stat().st_size <= 256 * 1024:
+            document = json.loads(report_path.read_text(encoding="utf-8"))
+            if not isinstance(document, dict):
+                document = {}
+    except (OSError, ValueError):
+        pass
+    problems = document.get("problems", [])
+    if not isinstance(problems, list):
+        problems = []
+    problems = [p for p in problems[:100] if isinstance(p, str)
+                and re.fullmatch(r"[A-Za-z0-9 _.,():-]{1,160}", p)
+                and not re.search(r"(?i)token|csrf|password|secret", p)]
+    if not problems:
+        problems = ["smoke report missing, invalid, or failed in-place validation"]
+    checks = document.get("checks", {})
+    if not isinstance(checks, dict):
+        checks = {}
+    safe_checks = {k: v for k, v in list(checks.items())[:300]
+                   if isinstance(k, str) and re.fullmatch(r"[a-zA-Z0-9_]{1,100}", k)
+                   and not re.search(r"(?i)token|csrf|password|secret", k)
+                   and (type(v) is bool or (type(v) is int and abs(v) < 10**15))}
+    exception = document.get("exception", "")
+    if not isinstance(exception, str) or not re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]{0,80} at [A-Za-z0-9_.-]{1,100}:\d{1,8} \([A-Za-z0-9_<>]{1,100}\)", exception
+    ):
+        exception = "No safe exception summary available" if exit_code else ""
+    result = {"version": version, "git_sha": sha, "stage": "packaged API smoke",
+              "exit_code": exit_code, "problems": problems, "checks": safe_checks,
+              "exception": exception}
+    diagnostics = releases / "diagnostics"
+    if diagnostics.is_symlink() or os.path.isjunction(diagnostics):
+        raise ValueError("diagnostics directory must not be a link or junction")
+    diagnostics.mkdir(exist_ok=True)
+    target = diagnostics / f"release-failed-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}.json"
+    with target.open("x", encoding="utf-8", newline="\n") as output:
+        json.dump(result, output, ensure_ascii=False, indent=2)
+        output.write("\n")
+    return target
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -631,8 +677,23 @@ def main() -> int:
     exit_parser.add_argument("--phase", required=True)
     gpu_parser = subparsers.add_parser("gpu-summary")
     gpu_parser.add_argument("--path", type=Path, required=True)
+    failure_parser = subparsers.add_parser("smoke-failure")
+    failure_parser.add_argument("--report", type=Path, required=True)
+    failure_parser.add_argument("--releases", type=Path, required=True)
+    failure_parser.add_argument("--version", required=True)
+    failure_parser.add_argument("--sha", required=True)
+    failure_parser.add_argument("--code", type=int, required=True)
     args = parser.parse_args()
     try:
+        if args.command == "smoke-failure":
+            path = save_smoke_failure(args.report, args.releases, args.version, args.sha, args.code)
+            result = json.loads(path.read_text(encoding="utf-8"))
+            print(f"Packaged API smoke failed (exit {args.code}); report: {path}")
+            for problem in result["problems"]:
+                print(f"  - {problem}")
+            if result["exception"]:
+                print(f"  {result['exception']}")
+            return 0
         if args.command == "metadata":
             result = release_metadata(args.root.resolve())
         elif args.command == "prepare-cache":

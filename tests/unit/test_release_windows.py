@@ -500,3 +500,47 @@ def test_release_script_publishes_without_overwriting() -> None:
     assert "archive_seconds" in script
     assert "[Parameter(Mandatory = $true)][string]$PlaceDatasetDir" not in script
     assert "resources\\place-datasets\\$datasetId" in script
+
+
+def test_smoke_failure_report_is_bounded_and_does_not_block_retry(tmp_path: Path) -> None:
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    releases = tmp_path / "releases"
+    releases.mkdir()
+    source = stage / "packaged-smoke.json"
+    source.write_text(json.dumps({"problems": ["packaged persons list"], "checks": {
+        "persons_list_status": 404, "private_path": "C:/private/photos", "csrf_token": "secret"
+    }}), encoding="utf-8")
+    report = release.save_smoke_failure(source, releases, "0.8.0", "a" * 40, 1)
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["problems"] == ["packaged persons list"]
+    assert payload["checks"]["persons_list_status"] == 404
+    assert "private" not in report.read_text(encoding="utf-8")
+    assert "secret" not in report.read_text(encoding="utf-8")
+    source.unlink()
+    stage.rmdir()
+    assert report.is_file()
+    release.require_new_outputs([releases / "PhotoSearch-v0.8.0-win-x64.zip"])
+
+
+def test_smoke_failure_preserves_early_exit_without_report(tmp_path: Path) -> None:
+    report = release.save_smoke_failure(tmp_path / "missing", tmp_path, "0.8.0", "b" * 40, 7)
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["exit_code"] == 7
+    assert payload["problems"]
+    assert payload["exception"] == "No safe exception summary available"
+
+
+def test_smoke_failure_keeps_safe_exception_without_message(tmp_path: Path) -> None:
+    source = tmp_path / "source.json"
+    source.write_text(json.dumps({"problems": ["smoke exited early"],
+        "exception": "RuntimeError at packaged_api_smoke.py:42 (run_smoke)"}), encoding="utf-8")
+    result = release.save_smoke_failure(source, tmp_path, "0.8.0", "c" * 40, 1)
+    assert json.loads(result.read_text(encoding="utf-8"))["exception"].startswith("RuntimeError at")
+
+
+def test_smoke_no_longer_uses_deleted_person_history_contract() -> None:
+    source = (_MODULE_PATH.parents[1] / "diagnostics" / "packaged_api_smoke.py").read_text(encoding="utf-8")
+    assert "/api/v1/person-operations" not in source
+    assert "person_operations_without_session" not in source
+    assert "packaged_person_schema" in source

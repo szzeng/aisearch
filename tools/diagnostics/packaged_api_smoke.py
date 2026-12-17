@@ -1140,15 +1140,6 @@ def run_smoke(
             manual_body = manual_list.json() if manual_list.status_code == 200 else {}
             checks["manual_faces_view"] = manual_body.get("view")
             checks["manual_faces_rows"] = len(manual_body.get("faces") or [])
-            operations_list = client.get("/api/v1/person-operations", params={"limit": 5})
-            checks["person_operations_status"] = operations_list.status_code
-            operations_body = (
-                operations_list.json() if operations_list.status_code == 200 else {}
-            )
-            checks["person_operations_shape"] = {
-                "operations": len(operations_body.get("operations") or []),
-                "has_more": operations_body.get("has_more"),
-            }
             face_crop = client.get("/api/v1/faces/" + "0" * 64 + "/thumbnail")
             checks["face_crop_missing_status"] = face_crop.status_code
             checks["face_crop_missing_code"] = (
@@ -1160,7 +1151,6 @@ def run_smoke(
                     persons_list.text,
                     faces_list.text,
                     manual_list.text,
-                    operations_list.text,
                     face_crop.text,
                 )
                 for needle in (
@@ -1177,9 +1167,6 @@ def run_smoke(
                 checks["persons_without_session"] = anonymous.get("/api/v1/persons").status_code
                 checks["faces_without_session"] = anonymous.get(
                     "/api/v1/faces", params={"person_id": 1}
-                ).status_code
-                checks["person_operations_without_session"] = anonymous.get(
-                    "/api/v1/person-operations"
                 ).status_code
                 checks["face_crop_without_session"] = anonymous.get(
                     "/api/v1/faces/" + "0" * 64 + "/thumbnail"
@@ -1585,10 +1572,6 @@ def summarize(report: dict[str, Any]) -> list[str]:
         "manual_faces_rows"
     ) != 0:
         problems.append("packaged manual-unassigned list shape")
-    if checks.get("person_operations_status") != 200:
-        problems.append("packaged person operation log")
-    if "operations" not in (checks.get("person_operations_shape") or {}):
-        problems.append("packaged person operation log shape")
     if checks.get("face_crop_missing_status") != 404 or checks.get(
         "face_crop_missing_code"
     ) != "FACE_NOT_FOUND":
@@ -1598,7 +1581,6 @@ def summarize(report: dict[str, Any]) -> list[str]:
     for key in (
         "persons_without_session",
         "faces_without_session",
-        "person_operations_without_session",
         "face_crop_without_session",
     ):
         if checks.get(key) != 401:
@@ -1752,18 +1734,33 @@ def main() -> int:
     if not (args.bundle / "PhotoSearch.exe").is_file():
         print(f"error: no packaged executable under {args.bundle}", file=sys.stderr)
         return 2
-    report = run_smoke(
-        args.bundle.resolve(),
-        # The packaged process is started with its *own* working directory, so every path
-        # handed to it has to be absolute: with a relative ``--work-dir`` the registered
-        # source root would point somewhere the bundle cannot see and the scan would answer
-        # SOURCE_OFFLINE instead of cataloguing the fixtures.
-        args.work_dir.resolve(),
-        timeout=args.timeout,
-        heif_degraded=args.heif_degraded,
-        in_place=args.in_place,
-    )
-    problems = summarize(report)
+    try:
+        report = run_smoke(
+            args.bundle.resolve(),
+            # The packaged process is started with its *own* working directory, so every path
+            # handed to it has to be absolute: with a relative ``--work-dir`` the registered
+            # source root would point somewhere the bundle cannot see and the scan would answer
+            # SOURCE_OFFLINE instead of cataloguing the fixtures.
+            args.work_dir.resolve(),
+            timeout=args.timeout,
+            heif_degraded=args.heif_degraded,
+            in_place=args.in_place,
+        )
+        problems = summarize(report)
+    except Exception as exc:
+        import traceback
+
+        frame = traceback.extract_tb(exc.__traceback__)[-1]
+        summary = f"{type(exc).__name__} at {Path(frame.filename).name}:{frame.lineno} ({frame.name})"
+        report = {"status": "error", "problems": ["smoke exited early"], "checks": {}, "exception": summary}
+        if args.output is not None:
+            try:
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(json.dumps(report, ensure_ascii=False) + "\n", encoding="utf-8")
+            except OSError:
+                pass
+        print(f"packaged API smoke: {summary}", file=sys.stderr)
+        return 1
     report["problems"] = problems
     report["status"] = "ok" if not problems else "failed"
     rendered = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True)
