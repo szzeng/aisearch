@@ -1,3 +1,7 @@
+## 当前任务：P4-SEARCH-HISTORY-UNIFY-A（2026-12-17）
+
+**IMPLEMENTED / VALIDATION PENDING**：统一搜索历史、地图旧记录兼容及动态入口已接入；定向 JUnit 95 passed / 5 failed，五项均在原 HEAD 重现；用户反馈浏览器测试可以（未逐项说明覆盖），独立 DS-H 复核待完成。[任务卡](tasks/P4-SEARCH-HISTORY-UNIFY-A.md) · [报告](reports/P4-SEARCH-HISTORY-UNIFY-A.md)。
+
 ## 当前任务：P4-PHOTO-BROWSE-CLOSEOUT-A（2026-12-17）
 
 **IMPLEMENTED / USER CHECKED**：用户反馈其他项目和随机返回定位测试可以（未逐项确认覆盖）；随机返回增加历史恢复后的可见性复核，最后增量版本是否已被测试页面加载未知。受影响组合 JUnit 49/49，独立 Sol 轻复看无确定阻塞。[任务卡](tasks/P4-PHOTO-BROWSE-CLOSEOUT-A.md) · [报告](reports/P4-PHOTO-BROWSE-CLOSEOUT-A.md)。

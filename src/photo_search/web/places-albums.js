@@ -447,7 +447,29 @@
     }).catch(function (error) { backfillStatus.textContent = error.message; }).finally(function () { backfill.disabled = false; });
   });
   var timer = null;
-  name.addEventListener("input", function () { window.clearTimeout(timer); timer = window.setTimeout(loadAlbums, 220); });
+  var composingName = false, provisionalName = null, originalNames = null;
+  if (window.SearchHistory) window.SearchHistory.mount(name, { category: "place-album", select: function (value) {
+    window.clearTimeout(timer); name.value = value; provisionalName = null; window.SearchHistory.remember("place-album", value); loadAlbums();
+  }});
+  function scheduleNameFilter() {
+    window.clearTimeout(timer);
+    if (composingName) return;
+    timer = window.setTimeout(function () {
+      var value = name.value.trim();
+      if (window.SearchHistory && value) {
+        window.SearchHistory.remember("place-album", value, provisionalName);
+        provisionalName = document.activeElement === name && originalNames && originalNames.indexOf(value) < 0 ? value : null;
+      }
+      loadAlbums();
+    }, 220);
+  }
+  name.addEventListener("compositionstart", function () { if (!originalNames && window.SearchHistory) originalNames = window.SearchHistory.read("place-album"); composingName = true; window.clearTimeout(timer); });
+  name.addEventListener("compositionend", function () { composingName = false; scheduleNameFilter(); });
+  name.addEventListener("blur", function () { provisionalName = null; originalNames = null; });
+  name.addEventListener("input", function () {
+    if (!originalNames && window.SearchHistory) originalNames = window.SearchHistory.read("place-album");
+    scheduleNameFilter();
+  });
   window.addEventListener("popstate", handlePopState);
   window.addEventListener("hashchange", handleHashChange);
 

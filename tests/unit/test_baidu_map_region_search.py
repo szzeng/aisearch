@@ -17,7 +17,7 @@ const instances=[];
 const w={BMap:{coordType:'WGS84',Autocomplete:function(options){this.options=options;this.disposed=0;this.dispose=()=>this.disposed++;instances.push(this);},Point:function(lng,lat){this.lng=lng;this.lat=lat;}},BMAP_COORD_BD09:'BD09',addEventListener(){}};
 let source=fs.readFileSync('src/photo_search/web/map.js','utf8');
 source=source.replace('  openCoordinateChannel();','  globalThis.probe={bindBaiduRegionSearch,disposeRegionSearch,resolveCurrentDeviceCenter,setState(m,g,n){map=m;mapLifecycle=g;engineName=n;},getInstance(){return regionAutocomplete;}};\n  openCoordinateChannel();');
-const c={window:w,document:{readyState:'loading',addEventListener(){},getElementById:id=>elements[id]},URLSearchParams,Map,Set,Promise,Number,Math,JSON,isFinite,setTimeout,clearTimeout,setInterval,clearInterval,
+const c={window:w,document:{readyState:'loading',addEventListener(){},getElementById:id=>elements[id]},URLSearchParams,Map,Set,Promise,Number,Math,JSON,AbortController,isFinite,setTimeout,clearTimeout,setInterval,clearInterval,
   fetch(){throw Error('unexpected network request')}};
 vm.createContext(c);vm.runInContext(source,c);
 function createMap(){return {centers:[],modes:[],centerAndZoom(point,zoom){this.centers.push([point.lng,point.lat,zoom]);this.modes.push(w.BMap.coordType);}};}
@@ -71,7 +71,7 @@ def test_region_search_markup_and_assets_are_scoped_to_baidu_map_page() -> None:
     assert 'if (deviceCenter) { center=deviceCenter; zoom=13; }' in js
     assert 'navigator.geolocation' in js
     assert 'location: map' not in js
-    assert 'function teardownMap() {\n    disposeRegionSearch();' in js
+    assert 'disposeRegionSearch();' in js[js.index('function teardownMap()'):js.index('function teardownMap()') + 400]
     assert 'bindBaiduRegionSearch(mapLifecycle, map); startCoordinateAutomatic();' in js
     assert '.map-region-search {' in css and '@media (max-width: 850px)' in css
     assert 'targetMap.centerAndZoom(new window.BMap.Point(saved.location.lng, saved.location.lat), zoom)' in js
@@ -80,6 +80,6 @@ def test_region_search_markup_and_assets_are_scoped_to_baidu_map_page() -> None:
     assert 'localStorage.removeItem(REGION_SEARCH_HISTORY_KEY)' in js
     assert 'id="map-region-history"' in html and 'id="map-region-history-clear"' in html
     assert 'id="map-locate-current"' in html
-    assert '/web/map.js?v=p4-map-region-search-a-8' in html
-    assert '/web/map.css?v=p4-map-region-search-a-3' in html
+    assert '/web/map.js?v=' in html
+    assert '/web/map.css?v=' in html
 

@@ -49,76 +49,55 @@
     var detail = saved.address || [saved.province, saved.city, saved.district, saved.street].filter(Boolean).join(" · ");
     return { label: label.slice(0, 240), detail: detail.slice(0, 360), value: saved };
   }
+  var regionHistoryMount = null, regionHistoryStorageFailed = false;
   function loadRegionSearchHistory() {
-    if (regionSearchHistory) return regionSearchHistory;
-    regionSearchHistory = [];
+    if (regionHistoryStorageFailed) return regionSearchHistory || [];
     try {
       var stored = JSON.parse(window.localStorage.getItem(REGION_SEARCH_HISTORY_KEY) || "[]");
-      if (Array.isArray(stored)) regionSearchHistory = stored.slice(0, REGION_SEARCH_HISTORY_LIMIT).map(function (entry) {
-        return entry && regionHistoryEntry(entry.value);
-      }).filter(Boolean);
-    } catch (_) { regionSearchHistory = []; }
+      var seen = new Set();
+      regionSearchHistory = (Array.isArray(stored) ? stored : []).map(function (entry) { return entry && regionHistoryEntry(entry.value); }).filter(function (entry) {
+        if (!entry) return false;
+        var id = JSON.stringify([entry.label, entry.value.location.lng, entry.value.location.lat]);
+        if (seen.has(id)) return false; seen.add(id); return true;
+      }).slice(0, REGION_SEARCH_HISTORY_LIMIT);
+    } catch (_) { regionSearchHistory = regionSearchHistory || []; regionHistoryStorageFailed = true; }
     return regionSearchHistory;
   }
-  function renderRegionSearchHistory() {
-    var list = $("map-region-history-list"), panel = $("map-region-history"), clear = $("map-region-history-clear");
-    if (!list || !panel) return;
-    var history = loadRegionSearchHistory();
-    list.textContent = "";
-    history.forEach(function (entry, index) {
-      var button = document.createElement("button");
-      button.type = "button"; button.className = "map-region-history-item"; button.dataset.historyIndex = String(index);
-      var label = document.createElement("span"); label.textContent = entry.label; button.appendChild(label);
-      if (entry.detail && entry.detail !== entry.label) { var detail = document.createElement("small"); detail.textContent = entry.detail; button.appendChild(detail); }
-      list.appendChild(button);
-    });
-    if (clear) clear.disabled = history.length === 0;
-    if (!history.length) panel.hidden = true;
+  function saveRegionSearchHistory(entries) {
+    regionSearchHistory = entries.slice(0, REGION_SEARCH_HISTORY_LIMIT);
+    try { window.localStorage.setItem(REGION_SEARCH_HISTORY_KEY, JSON.stringify(regionSearchHistory)); }
+    catch (_) { regionHistoryStorageFailed = true; }
   }
-  function showRegionSearchHistory() {
-    renderRegionSearchHistory();
-    var panel = $("map-region-history");
-    if (panel && loadRegionSearchHistory().length) panel.hidden = false;
-  }
-  function hideRegionSearchHistory() {
-    var panel = $("map-region-history");
-    if (panel) panel.hidden = true;
-  }
+  function hideRegionSearchHistory() { if (regionHistoryMount) regionHistoryMount.close(); }
   function rememberRegionSearch(value) {
     var entry = regionHistoryEntry(value);
     if (!entry) return;
-    var history = loadRegionSearchHistory(), identity = JSON.stringify([entry.label, entry.value.location.lng, entry.value.location.lat]);
-    regionSearchHistory = [entry].concat(history.filter(function (old) {
+    var identity = JSON.stringify([entry.label, entry.value.location.lng, entry.value.location.lat]);
+    saveRegionSearchHistory([entry].concat(loadRegionSearchHistory().filter(function (old) {
       return JSON.stringify([old.label, old.value.location.lng, old.value.location.lat]) !== identity;
-    })).slice(0, REGION_SEARCH_HISTORY_LIMIT);
-    try { window.localStorage.setItem(REGION_SEARCH_HISTORY_KEY, JSON.stringify(regionSearchHistory)); } catch (_) { /* Keep this session's history available. */ }
-    renderRegionSearchHistory();
+    })));
   }
   function bindRegionSearchHistoryUi() {
-    if (regionHistoryUiBound) return;
-    var input = $("map-region-query"), list = $("map-region-history-list"), clear = $("map-region-history-clear"), control = $("map-region-search");
-    if (!input || typeof input.addEventListener !== "function" || !list || !clear || !control) return;
-    regionHistoryUiBound = true; loadRegionSearchHistory(); renderRegionSearchHistory();
-    input.addEventListener("focus", showRegionSearchHistory);
-    input.addEventListener("input", hideRegionSearchHistory);
-    input.addEventListener("keydown", function (event) { if (event.key === "Escape") hideRegionSearchHistory(); });
-    input.addEventListener("blur", function () { setTimeout(hideRegionSearchHistory, 120); });
-    list.addEventListener("mousedown", function (event) { if (event.target && event.target.closest && event.target.closest("button")) event.preventDefault(); });
-    list.addEventListener("click", function (event) {
-      var button = event.target && event.target.closest ? event.target.closest(".map-region-history-item") : null;
-      if (!button || !regionSearchMap || !regionAutocomplete) return;
-      var entry = loadRegionSearchHistory()[Number(button.dataset.historyIndex)];
-      if (!entry || regionSearchMap !== map || regionSearchLifecycle !== mapLifecycle || engineName !== "baidu") return;
-      input.value = entry.label; hideRegionSearchHistory();
-      if (locateBaiduRegionValue(entry.value, regionSearchMap)) rememberRegionSearch(entry.value);
-    });
-    clear.addEventListener("click", function (event) {
-      event.preventDefault(); event.stopPropagation(); regionSearchHistory = [];
-      try { window.localStorage.removeItem(REGION_SEARCH_HISTORY_KEY); } catch (_) {}
-      renderRegionSearchHistory(); input.focus();
-    });
-    if (typeof document.addEventListener === "function") document.addEventListener("pointerdown", function (event) {
-      if (!control.contains(event.target)) hideRegionSearchHistory();
+    if (regionHistoryUiBound || !window.SearchHistory) return;
+    var input = $("map-region-query");
+    if (!input || typeof input.addEventListener !== "function") return;
+    regionHistoryUiBound = true;
+    regionHistoryMount = window.SearchHistory.mount(input, {
+      read: loadRegionSearchHistory,
+      label: function (entry) { return entry.label; },
+      select: function (entry) {
+        if (!regionSearchMap || !regionAutocomplete || regionSearchMap !== map || regionSearchLifecycle !== mapLifecycle || engineName !== "baidu") return;
+        input.value = entry.label;
+        if (locateBaiduRegionValue(entry.value, regionSearchMap)) rememberRegionSearch(entry.value);
+      },
+      remove: function (entry) {
+        var id = JSON.stringify([entry.label, entry.value.location.lng, entry.value.location.lat]);
+        saveRegionSearchHistory(loadRegionSearchHistory().filter(function (old) { return JSON.stringify([old.label, old.value.location.lng, old.value.location.lat]) !== id; }));
+      },
+      clear: function () {
+        regionSearchHistory = [];
+        try { window.localStorage.removeItem(REGION_SEARCH_HISTORY_KEY); } catch (_) { regionHistoryStorageFailed = true; }
+      }
     });
   }
   function bindMapCurrentLocationButton() {
@@ -220,6 +199,7 @@
     coordinateChannel.onmessage=function (event) { if (event.data === "cancel") cancelCoordinatePreparation(false); };
   }
   function disposeRegionSearch() {
+    hideRegionSearchHistory();
     var autocomplete = regionAutocomplete;
     regionAutocomplete = null; regionSearchMap = null; regionSearchLifecycle = null;
     if (autocomplete && typeof autocomplete.dispose === "function") {

@@ -91,8 +91,9 @@ location.search="";ui.restoreOrStartSearch();assert.deepEqual(sent,["restored"])
 let submits=0;ui.setSubmit(()=>submits++);ui.bindQuerySubmission();
 query.fire("compositionstart");let prevented=false;query.fire("keydown",{key:"Enter",preventDefault(){prevented=true;}});
 assert.equal(prevented,true);form.fire("submit",{preventDefault(){}});
-assert.equal(submits,1,"form submit event is wired once");
-query.fire("compositionend");prevented=false;query.fire("keydown",{key:"Enter",preventDefault(){prevented=true;}});
+assert.equal(submits,0,"composition does not submit a search");
+query.fire("compositionend");form.fire("submit",{preventDefault(){}});assert.equal(submits,1,"completed input submits once");
+prevented=false;query.fire("keydown",{key:"Enter",preventDefault(){prevented=true;}});
 assert.equal(prevented,false,"Enter after composition can submit normally");
 
 const filters={queryText:query,querySource:new Element(),queryAvailability:new Element(),queryPlaceState:new Element(),

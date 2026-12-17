@@ -1,7 +1,10 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>地图相册 - 本机图片搜索</title>
-<script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
+<link rel="stylesheet" href="/web/search-history.css?v=1" />
+    <script src="/web/search-history.js?v=1" defer></script>
+    <script src="/web/search-history-entries.js?v=1" defer></script>
+    <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
 
 <link rel="stylesheet" href="/web/styles.css?v=p4-location-summary-a-3-browse-consistency-1-heart-2-browse-simplify-a-1">
 <link rel="stylesheet" href="/web/map.css?v=p4-map-bounded-window-a-2-browse-consistency-2-closeout-a-1">
@@ -10,10 +13,10 @@
 <script src="/web/maplibre-map-engine.js?v=p4-dual-engine-a-8-closeout-a-1" defer></script>
 <script src="/web/baidu-map-engine.js?v=p4-dual-engine-b-4-closeout-a-1" defer></script>
 <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1" defer></script>
+    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1" defer></script>
 <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1" defer></script>
 <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
-<script src="/web/map.js?v=p4-video-viewer-startup-a-1-browse-consistency-3-browse-simplify-a-1-closeout-a-1" defer></script>    <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
+<script src="/web/map.js?v=p4-video-viewer-startup-a-1-browse-consistency-3-browse-simplify-a-1-closeout-a-1-search-history-a1" defer></script>    <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell map-page"><a class="skip-link" href="#main">跳到主要内容</a>
 <aside class="app-sidebar" aria-label="应用导航"><a class="app-brand" href="/" aria-label="本机图片搜索首页"><span class="app-meta app-version" id="app-meta" role="status" aria-live="polite">读取版本…</span></a>
@@ -21,7 +24,7 @@
 <nav class="app-nav app-nav-secondary" aria-label="其他入口"><a class="nav-link" data-shell-page="map" href="/map" aria-current="page"><span class="nav-icon" aria-hidden="true">⌖</span>地图相册</a><a class="nav-link" data-shell-page="management" href="/?view=sources"><span class="nav-icon" aria-hidden="true">⚙</span>图库管理</a></nav></aside>
 <div class="app-workspace">
 <header class="app-header has-global-search map-page-header"><a href="/places">返回地点相册</a><h1>地图相册</h1>
-<form class="global-search-form" action="/search" method="get" role="search">
+<form id="global-search-form" class="global-search-form" action="/search" method="get" role="search">
         <label class="sr-only" for="global-search-query">搜索照片</label>
         <input id="global-search-query" name="q" type="search" maxlength="256" autocomplete="off" placeholder="描述你想找的照片，例如：海边日落" />
         <button type="submit">搜索</button>

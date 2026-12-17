@@ -514,6 +514,9 @@
                   }).catch(function (error) { status.textContent = error.message || "人物暂时无法读取。"; }).then(function () { find.disabled = false; });
                 });
                 card.append(query, find, choices);
+                if (window.SearchHistory) {
+                  window.SearchHistory.bindButton(query, find, "person-picker");
+                }
               }); card.append(change);
             } else if (face.ignore_state) {
               var restore = node("button", "恢复"); restore.type = "button";
@@ -531,6 +534,9 @@
                   .catch(function (error) { status.textContent = error.message || "人物暂时无法读取。"; }).then(function () { choose.disabled = false; });
               });
               card.append(query, choose, choices);
+              if (window.SearchHistory) {
+                window.SearchHistory.bindButton(query, choose, "person-picker");
+              }
               var create = node("button", "新建未命名人物"); create.type = "button";
               create.addEventListener("click", function () { create.disabled = true; writeFace("/faces/" + encodeURIComponent(face.face_id) + "/create-person", "POST", { contract_version: "p4-person-create-from-face.v1", request_id: create.dataset.requestId || (create.dataset.requestId = faceRequestId()), expected_control_revision: Number(face.control_revision || 0) }).then(reload).catch(function (error) { if (error.status >= 500 || !error.status) setStale("新建结果暂时无法确认。请刷新照片状态，不要使用新请求重复创建。"); else status.textContent = error.status === 409 ? "人脸状态已变化，请刷新后重试。" : error.message || "创建人物失败。"; }).then(function () { create.disabled = false; }); }); card.append(create);
               ["TEMPORARY", "EXCLUDED"].forEach(function (ignoreState) { var ignore = node("button", ignoreState === "TEMPORARY" ? "暂时忽略" : "明确排除"); ignore.type = "button"; ignore.addEventListener("click", function () { applyVisibility([face.face_id], true, ignoreState); }); card.append(ignore); });

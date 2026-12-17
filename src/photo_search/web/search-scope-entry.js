@@ -46,6 +46,7 @@
         }
         return;
       }
+      if (window.SearchHistory) window.SearchHistory.remember("scope", query);
       window.location.href = "/search?scope_entry=" + encodeURIComponent(token);
     });
     return function (scope, label) {

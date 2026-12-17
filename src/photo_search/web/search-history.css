@@ -1,0 +1,10 @@
+.search-history-panel { position: fixed; z-index: 10000; box-sizing: border-box; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--fg); box-shadow: var(--shadow-soft); }
+.search-history-panel[hidden] { display: none; }
+.search-history-heading { position: sticky; top: 0; display: flex; justify-content: space-between; align-items: center; padding: .35rem .6rem; background: var(--panel); border-bottom: 1px solid var(--line); font-size: .8rem; }
+.search-history-heading button { min-height: 1.8rem; padding: .1rem .4rem; font-size: .8rem; }
+.search-history-row { display: flex; align-items: stretch; }
+.search-history-select { display: flex; flex: 1; min-width: 0; gap: .6rem; align-items: center; text-align: left; }
+.search-history-row button { border: 0; border-radius: 0; background: transparent; color: inherit; }
+.search-history-row button:hover, .search-history-row button:focus-visible { background: var(--bg); }
+.search-history-text { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-history-remove { flex: none; min-width: 2.5rem; font-size: 1.2rem; }

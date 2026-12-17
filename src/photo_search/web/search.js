@@ -3256,8 +3256,14 @@
         event.preventDefault();
       }
     });
+    if (window.SearchHistory) window.SearchHistory.mount(els.queryText, {
+      category: function () { return state.search.selectedScope ? "scope" : "global"; },
+      select: function (value) { els.queryText.value = value; els.searchForm.requestSubmit(); }
+    });
     els.searchForm.addEventListener("submit", function (event) {
       event.preventDefault();
+      if (composingQuery) return;
+      if (window.SearchHistory && !collectFilters().problem) window.SearchHistory.remember(state.search.selectedScope ? "scope" : "global", els.queryText.value);
       submitSearch();
     });
   }

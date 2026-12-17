@@ -2941,7 +2941,7 @@
     if (edit.mode === "name") {
       const value = $("edit-query").value.trim(); if (!value) { $("edit-error").textContent = "请填写名字。"; return; }
       write("/persons/" + edit.person.person_id + "/label", { request_id: requestId(), name: value, expected_revision: edit.person.revision }, "PUT", "已保存名字“" + value + "”");
-    } else if (!state.chosen) loadChoices(false);
+    } else if (!state.chosen) { if (window.SearchHistory) window.SearchHistory.remember("person-picker", $("edit-query").value); loadChoices(false); }
     else if (edit.mode === "face") writeFace("assign");
     else if (edit.mode === "batchFaces") write("/face-assignments/batch", { contract_version: "p3-face-correction-contracts.v1",
       items: edit.faces.map((face) => ({ face_id: face.face_id, action: "assign", target_person_id: state.chosen.person_id, expected_revision: face.control_revision })) }, "POST", "已更正所选人脸归属");

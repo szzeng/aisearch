@@ -6,6 +6,9 @@
     <meta name="color-scheme" content="light dark" />
     <title>地点整理</title>
     <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/web/search-history.css?v=1" />
+    <script src="/web/search-history.js?v=1" defer></script>
+    <script src="/web/search-history-entries.js?v=1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
     <link rel="stylesheet" href="/web/styles.css?v=p4-album-media-time-ux-a-2-browse-consistency-1-heart-2-browse-simplify-a-1" />
     <link rel="stylesheet" href="/web/places.css?v=p4-location-summary-a-2-browse-simplify-a-1" />
@@ -13,10 +16,10 @@
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
     <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1" defer></script>
+    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1" defer></script>
     <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1" defer></script>
-    <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1" defer></script>
-    <script src="/web/places-albums.js?v=p4-place-region-album-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1" defer></script>
+    <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
+    <script src="/web/places-albums.js?v=p4-place-region-album-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a1" defer></script>
     <script src="/web/places.js?v=p4-album-media-time-ux-a-2" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
@@ -41,7 +44,7 @@
     <div class="app-workspace">
 <header class="app-header has-global-search">
       <h1>地点相册</h1>
-      <form class="global-search-form" action="/search" method="get" role="search">
+      <form id="global-search-form" class="global-search-form" action="/search" method="get" role="search">
         <label class="sr-only" for="global-search-query">搜索照片</label>
         <input id="global-search-query" name="q" type="search" maxlength="256" autocomplete="off" placeholder="描述你想找的照片，例如：海边日落" />
         <button type="submit">全库搜索</button>
