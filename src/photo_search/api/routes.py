@@ -248,6 +248,7 @@ from photo_search.places import choices as place_choices
 from photo_search.places import cn_facets
 from photo_search.places import datasets as place_datasets_module
 from photo_search.places import revision as place_revision
+from photo_search.places import search_picker as place_search_picker
 from photo_search.places.contracts import fail as place_fail
 from photo_search.places.service import PlaceService, clamp_place_limit
 from photo_search.refresh import progress as refresh_progress
@@ -2878,6 +2879,17 @@ async def list_place_choices(
             "package_revision": cn_facets.revisions(service.catalog)[2]}
 
 
+@router.get("/places/search-picker", summary="Paged place identities for search")
+async def search_place_picker(
+    request: Request, name: str = Query(min_length=1, max_length=200),
+    source: Literal["cn", "geo"] = "cn",
+    kind: Literal["country", "province", "city", "district"] | None = None,
+    limit: int = Query(default=30, ge=1, le=30), cursor: str | None = Query(default=None, max_length=512),
+) -> dict[str, Any]:
+    return await run_catalog_read(service_of(request).catalog, place_search_picker.search_page,
+                                  name=name, source=source, kind=kind, limit=limit, cursor=cursor)
+
+
 @router.get("/places/albums", summary="Photo albums grouped by current GPS or manual place")
 async def list_place_albums(
     request: Request,
@@ -4510,6 +4522,9 @@ async def post_place_aware_search(
     auth_session_id = request.cookies.get(SESSION_COOKIE)
     if source_mode and auth_session_id and payload.cursor is None:
         source_payload = payload.model_dump(mode="json")
+        # The picker revision protects a click on a stale directory. Saved rules
+        # revalidate their place identity and must not freeze that transient guard.
+        source_payload["manual_place_revision"] = None
         # A combined search may resolve a server-authored intent plan on the first
         # request. Its continuation must reuse that exact accepted plan; replaying only
         # the user's raw text loses the plan and is refused as a stale/missing cursor.
@@ -4594,6 +4609,21 @@ def _place_aware_search_worker(
     favorites_only = bool(payload.favorites_only)
     favorites_revision = _favorites_revision(catalog) if favorites_only else None
     original = payload.original_query
+    if payload.manual_person_override and not payload.person_ids:
+        raise ApiError("VALIDATION_ERROR", "手动人物条件缺少人物", status=422)
+    if payload.manual_source_override and payload.source_id is None:
+        raise ApiError("VALIDATION_ERROR", "手动来源条件缺少来源", status=422)
+    manual_time = {"time_basis": payload.manual_time_basis, "capture_status": payload.manual_capture_status,
+                   "library_from": payload.manual_library_from, "library_to_exclusive": payload.manual_library_to_exclusive}
+    if not payload.manual_time_override and (payload.manual_time_basis != "capture" or payload.manual_capture_status is not None
+            or payload.manual_library_from is not None or payload.manual_library_to_exclusive is not None):
+        raise ApiError("VALIDATION_ERROR", "手动时间条件缺少覆盖标记", status=422)
+    if payload.manual_time_override and (
+        (payload.manual_time_basis == "library" and (payload.manual_capture_status is not None or payload.capture_from is not None or payload.capture_to_exclusive is not None))
+        or (payload.manual_time_basis == "capture" and (payload.manual_library_from is not None or payload.manual_library_to_exclusive is not None))
+        or (payload.manual_capture_status is not None and (payload.capture_from is not None or payload.capture_to_exclusive is not None))
+    ):
+        raise ApiError("VALIDATION_ERROR", "时间范围与日期状态不能同时使用", status=422)
     text_mode = payload.retrieval_mode == "text"
     if text_mode:
         SearchRequest(
@@ -4608,6 +4638,12 @@ def _place_aware_search_worker(
         if (payload.place_kind is None) != (payload.place_key is None):
             raise ApiError("VALIDATION_ERROR", "地点范围需要同时提供类型和标识", status=422)
     kind, key, content = payload.place_kind, payload.place_key, payload.content_query
+    if payload.manual_place_override and (kind is None or key is None or payload.place_cancelled):
+        raise ApiError("VALIDATION_ERROR", "手动地点需要有效的地点类型和标识", status=422)
+    if payload.manual_place_revision is not None and (
+        not payload.manual_place_override or payload.manual_place_revision != place_search_picker.identity_revision(catalog)
+    ):
+        raise ApiError(CATALOG_FILTER_REVISION_STALE, "地点目录已变化，请重新选择", status=409)
     selected_scope = payload.search_scope
     if selected_scope is not None:
         if not isinstance(selected_scope, dict) or len(selected_scope) > 8:
@@ -4625,6 +4661,15 @@ def _place_aware_search_worker(
             raise ApiError(INVALID_CURSOR, "搜索范围无效，请重新选择", status=409)
     parse_notice = None
     intent_plan = payload.intent_plan
+    if (payload.manual_time_override or payload.manual_person_override or payload.manual_source_override) and intent_plan is not None:
+        intent_plan = dict(intent_plan)
+        if payload.manual_time_override:
+            intent_plan.update({"capture_from": None, "capture_to_exclusive": None, "capture_status": None,
+                                "time_basis": "capture", "library_from": None, "library_to_exclusive": None})
+        if payload.manual_person_override:
+            intent_plan.update({"person_ids": [], "person_names": [], "person_match": "any"})
+        if payload.manual_source_override:
+            intent_plan.update({"source_id": None, "source_name": None})
     client_plan_supplied = intent_plan is not None
     collection_scope = None
     query_source = original
@@ -4642,12 +4687,42 @@ def _place_aware_search_worker(
             perf_metrics["intent_parse_ms"] = perf_diagnostics.elapsed_ms(intent_started)
         if (kind is not None and key is not None and unified.get("place_kind") is not None
                 and (kind != unified.get("place_kind") or str(key) != str(unified.get("place_key")))):
-            raise ApiError(INVALID_CURSOR, "自动识别地点与手动地点条件冲突，请重新搜索", status=409)
+            if not payload.manual_place_override:
+                raise ApiError(INVALID_CURSOR, "自动识别地点与手动地点条件冲突，请重新搜索", status=409)
+        if payload.manual_place_override:
+            unified["place_kind"] = unified["place_key"] = None
+            unified["place_name"] = unified["place_selection"] = None
+        if payload.manual_time_override:
+            unified.update({"capture_from": None, "capture_to_exclusive": None, "capture_status": None,
+                            "time_basis": "capture", "library_from": None, "library_to_exclusive": None})
+        if payload.manual_person_override:
+            unified.update({"person_ids": [], "person_names": [], "person_match": "any"})
+        if payload.manual_source_override:
+            unified.update({"source_id": None, "source_name": None})
+        pending_choices = [candidate for candidate in unified.get("candidates", [])
+                           if candidate.get("status") == "needs_choice"]
+        if unified.get("state") == "needs_choice" and pending_choices and all(
+            (candidate.get("type") == "place" and payload.manual_place_override)
+            or (candidate.get("type") == "time" and payload.manual_time_override)
+            or (candidate.get("type") == "person" and payload.manual_person_override)
+            or (candidate.get("type") == "source" and payload.manual_source_override)
+            for candidate in pending_choices
+        ):
+            unified["state"] = "ready"
+        choice_candidates = unified.get("candidates", [])
+        if any((payload.manual_place_override, payload.manual_time_override,
+                payload.manual_person_override, payload.manual_source_override)):
+            choice_candidates = [candidate for candidate in choice_candidates
+                                 if candidate.get("status") == "needs_choice"
+                                 and not ((candidate.get("type") == "place" and payload.manual_place_override)
+                                     or (candidate.get("type") == "time" and payload.manual_time_override)
+                                     or (candidate.get("type") == "person" and payload.manual_person_override)
+                                     or (candidate.get("type") == "source" and payload.manual_source_override))]
         if unified["state"] == "needs_choice":
-            choice_types = {str(candidate.get("type")) for candidate in unified.get("candidates", [])}
+            choice_types = {str(candidate.get("type")) for candidate in choice_candidates}
             if choice_types == {"collection"}:
                 choices = []
-                for candidate in unified.get("candidates", []):
+                for candidate in choice_candidates:
                     scope = {key: candidate[key] for key in
                              ("collection_id", "instance_token", "revision", "name")}
                     choices.append({**scope, "label": str(candidate["name"]), "intent_plan": {
@@ -4697,7 +4772,7 @@ def _place_aware_search_worker(
                 return {"needs_scope_choice": True, "original_query": original,
                         "scope_choices": choices, "content_query": unified.get("content_query")}
             choices = []
-            for candidate in unified.get("candidates", []):
+            for candidate in choice_candidates:
                 plan = {"plan_version": unified["plan_version"], "original_query": original,
                         "collection_query": unified.get("content_query") or "",
                         "content_query": unified.get("content_query"),
@@ -4905,6 +4980,10 @@ def _place_aware_search_worker(
         album = next((item for item in collection["albums"] if item["key"] == str(key)), None)
         revision = (revision["catalog_filter_revision"], revision["suggestion_revision"],
                     revision["package_revision"], kind, str(key))
+        if payload.manual_place_revision is not None and (
+            revision[2] is None or str(revision[2]).rsplit(":", 1)[0] != payload.manual_place_revision
+        ):
+            raise ApiError(CATALOG_FILTER_REVISION_STALE, "地点目录已变化，请重新选择", status=409)
         collection["catalog_filter_revision"], collection["suggestion_revision"], \
             collection["package_revision"] = revision[:3]
         if album is None and kind in ("city", "country") and not str(key).startswith("cn:"):
@@ -4934,6 +5013,8 @@ def _place_aware_search_worker(
             place_source = None if source_choice is None else source_choice["source"]
         else:
             place_source = place_selection.get("source")
+        if payload.manual_place_override and place_source is None:
+            raise ApiError(CATALOG_FILTER_REVISION_STALE, "地点身份已变化，请重新选择", status=409)
         place_block = {"kind": kind, "key": str(key), "name": album["name"], "parent": album.get("parent", ""), "origin": album.get("origin"), "source": place_source, "catalog_filter_revision": revision[0], "suggestion_revision": revision[1], "package_revision": revision[2]}
     # A continuation reuses the structured first-page plan and never re-parses relative dates.
     if not text_mode and payload.cursor is None and intent_plan is None:
@@ -5106,10 +5187,14 @@ def _place_aware_search_worker(
             resolved_search_scope = {"kind": "place", "place_kind": kind, "place_key": str(key),
                                      "name": str(selected_choice.get("name") or ""),
                                      "parent": str(selected_choice.get("parent") or "")}
+    if payload.manual_time_override and intent_plan is not None:
+        intent_plan.update(manual_time)
+        intent_plan["capture_from"] = payload.capture_from
+        intent_plan["capture_to_exclusive"] = payload.capture_to_exclusive
     if intent_plan is not None:
         coordinator.refresh_person_names(intent_plan)
     search_time_sql, search_time_parameters, search_time_identity = _search_time_condition(
-        service.catalog, intent_plan,
+        service.catalog, manual_time if payload.manual_time_override else intent_plan,
     )
     if fixed_person_sql is not None:
         search_time_sql = (
@@ -5126,7 +5211,7 @@ def _place_aware_search_worker(
         search_time_parameters += photo_collection_parameters
         search_time_identity += ("photo_collection", photo_collection_scope["photo_collection_id"],
                                  photo_collection_scope["instance_token"], photo_collection_scope["revision"])
-    values = payload.model_dump(exclude={"original_query", "content_query", "place_kind", "place_key", "place_cancelled", "intent_plan", "search_scope", "favorites_only"})
+    values = payload.model_dump(exclude={"original_query", "content_query", "place_kind", "place_key", "place_cancelled", "manual_place_override", "manual_place_revision", "manual_person_override", "manual_source_override", "manual_time_override", "manual_time_basis", "manual_capture_status", "manual_library_from", "manual_library_to_exclusive", "intent_plan", "search_scope", "favorites_only"})
     values["text"] = query_text
     if intent_plan is not None:
         for bound in ("capture_from", "capture_to_exclusive"):
@@ -5429,11 +5514,11 @@ def _search_time_condition(catalog: Any, plan: dict[str, Any] | None) -> tuple[s
             if not time_read.rules_version_matches(catalog.connection):
                 return "0", (), (basis, status, "rules-mismatch")
             marks = ",".join("?" for _ in UNKNOWN_SOURCES)
-            return (f"EXISTS (SELECT 1 FROM asset_metadata AS tm WHERE tm.asset_id=a.asset_id "
+            return (f"EXISTS (SELECT 1 FROM asset_media_time_facts AS tm WHERE tm.asset_id=a.asset_id "
                     f"AND tm.time_source IN ({marks}))", tuple(UNKNOWN_SOURCES), (basis, status))
         if not time_read.rules_version_matches(catalog.connection):
             return "1", (), (basis, status, "rules-mismatch")
-        return ("NOT EXISTS (SELECT 1 FROM asset_metadata AS tm WHERE tm.asset_id=a.asset_id)",
+        return ("NOT EXISTS (SELECT 1 FROM asset_media_time_facts AS tm WHERE tm.asset_id=a.asset_id)",
                 (), (basis, status))
     return None, (), ()
 

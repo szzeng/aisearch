@@ -714,6 +714,14 @@ def run_smoke(
             checks["csrf_cookie_readable"] = bool(csrf)
             headers = {"Origin": base, "X-CSRF-Token": csrf}
 
+            place_picker = client.get(
+                "/api/v1/places/search-picker", params={"name": "测试", "source": "cn", "limit": 1}
+            )
+            checks["search_place_picker_status"] = place_picker.status_code
+            checks["search_place_picker_shape"] = (
+                place_picker.status_code == 200 and isinstance(place_picker.json().get("places"), list)
+            )
+
             created = client.post(
                 "/api/v1/sources",
                 json={"display_name": "中文 来源", "root_path": str(library)},
@@ -1384,6 +1392,8 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("search script external references")
     if checks.get("search_style_status") != 200:
         problems.append("packaged search stylesheet")
+    if checks.get("search_place_picker_status") != 200 or not checks.get("search_place_picker_shape"):
+        problems.append("packaged search place picker")
     if checks.get("places_script_status") != 200 or "javascript" not in str(
         checks.get("places_script_content_type")
     ):

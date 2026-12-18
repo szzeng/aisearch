@@ -10,6 +10,8 @@
 
 ## 2. 当前任务
 
+- **P4-SEARCH-UX-SIMPLIFY-A — IN PROGRESS**：主要搜索交互及地点路径优化已实施；后续根据截图修复面板间距及越界、统一控件高度与媒体标签；CLI 定向 111 项通过，修复后浏览器验收待用户完成。先前独立 Sol low 已复核原改动，后续 UI 修复未独立复审；不新增自定义地点搜索。[任务卡](tasks/P4-SEARCH-UX-SIMPLIFY-A.md) · [报告](reports/P4-SEARCH-UX-SIMPLIFY-A.md)。
+
 - **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。未提交。
 
 ## 3. 已确认待办

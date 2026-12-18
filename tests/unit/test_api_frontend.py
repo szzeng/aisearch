@@ -670,7 +670,7 @@ def test_the_search_page_uploads_without_adding_anything_to_the_catalog() -> Non
     assert "multipart/form-data" not in script
     assert "不会加入图库" in shell
     assert "图片只用于本次搜索，不会加入图库" in shell
-    assert 'id="open-upload" type="button">以图搜图</button>' in shell
+    assert 'id="open-upload" type="button" title="以图搜图" aria-label="以图搜图"' in shell
     assert 'id="upload-submit" type="submit">搜索相似照片</button>' in shell
     assert ".heic,.heif" in shell and ".mpo" in shell
     assert 'showModal()' in script and 'addEventListener("close"' in script

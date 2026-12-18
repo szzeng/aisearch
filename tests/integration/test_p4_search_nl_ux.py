@@ -80,7 +80,7 @@ def test_named_person_natural_query_uses_canonical_all_and_any_scope(tmp_path: A
     env.link(face_b, b)
     env.link(face_a_second, a)
 
-    async def scenario(client: AsyncClient) -> tuple[dict[str, Any], dict[str, Any]]:
+    async def scenario(client: AsyncClient) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         csrf = await env.search.authenticate(client)
         replies = []
         for index, query in enumerate(("张三和李四的合照", "张三或者李四的照片")):
@@ -91,10 +91,17 @@ def test_named_person_natural_query_uses_canonical_all_and_any_scope(tmp_path: A
             )
             assert response.status_code == 200, response.text
             replies.append(response.json())
-        return replies[0], replies[1]
+        manual = await client.post(
+            "/api/v1/search/place-aware",
+            json={"request_id": "nl-manual-person", "original_query": "张三的照片", "page_size": 20,
+                  "person_ids": [b], "person_match": "all", "manual_person_override": True},
+            headers=env.search.post_headers(csrf),
+        )
+        assert manual.status_code == 200, manual.text
+        return replies[0], replies[1], manual.json()
 
     try:
-        all_page, any_page = env.search.scenario(scenario)
+        all_page, any_page, manual_page = env.search.scenario(scenario)
         assert [hit["asset_id"] for hit in all_page["hits"]] == [first]
         assert all_page["filters"]["person_ids"] == [a, b]
         assert all_page["filters"]["person_match"] == "all"
@@ -102,6 +109,8 @@ def test_named_person_natural_query_uses_canonical_all_and_any_scope(tmp_path: A
         assert any_page["filters"]["person_ids"] == [a, b]
         assert any_page["filters"]["person_match"] == "any"
         assert all_page["channels"]["vector"]["engaged"] is False
+        assert [hit["asset_id"] for hit in manual_page["hits"]] == [first]
+        assert manual_page["filters"]["person_ids"] == [b]
     finally:
         env.close()
 
@@ -170,6 +179,56 @@ def test_library_and_capture_status_filters_use_authoritative_sql_only(tmp_path:
                 )
                 assert response.status_code == 200, response.text
                 results[request_id] = response.json()
+            for request_id, extra in (
+                ("manual-library", {"manual_time_basis": "library", "manual_library_from": "2020-01-01", "manual_library_to_exclusive": "2021-01-01"}),
+                ("manual-unknown", {"manual_capture_status": "unknown"}),
+                ("manual-pending", {"manual_capture_status": "pending"}),
+            ):
+                response = await client.post(
+                    "/api/v1/search/place-aware",
+                    json={"request_id": request_id, "original_query": "", "retrieval_mode": "text",
+                          "manual_time_override": True, "page_size": 10, **extra},
+                    headers=env.post_headers(csrf),
+                )
+                assert response.status_code == 200, response.text
+                results[request_id] = response.json()
+            conflict = await client.post(
+                "/api/v1/search/place-aware",
+                json={"request_id": "manual-invalid", "original_query": "", "manual_time_override": True,
+                      "manual_capture_status": "unknown", "capture_from": "2020-01-01"},
+                headers=env.post_headers(csrf),
+            )
+            assert conflict.status_code == 422
+            overridden = await client.post(
+                "/api/v1/search/place-aware",
+                json={"request_id": "manual-replace", "original_query": "2021年入库的照片",
+                      "manual_time_override": True, "manual_time_basis": "library",
+                      "manual_library_from": "2020-01-01", "manual_library_to_exclusive": "2021-01-01"},
+                headers=env.post_headers(csrf),
+            )
+            assert overridden.status_code == 200, overridden.text
+            results["manual-replace"] = overridden.json()
+            first_page = await client.post(
+                "/api/v1/search/place-aware",
+                json={"request_id": "manual-page-1", "original_query": "", "manual_time_override": True,
+                      "manual_time_basis": "library", "manual_library_from": "2020-01-01",
+                      "manual_library_to_exclusive": "2021-01-01", "page_size": 1},
+                headers=env.post_headers(csrf),
+            )
+            assert first_page.status_code == 200, first_page.text
+            first_body = first_page.json()
+            second_page = await client.post(
+                "/api/v1/search/place-aware",
+                json={"request_id": "manual-page-2", "original_query": "", "manual_time_override": True,
+                      "manual_time_basis": "library", "manual_library_from": "2020-01-01",
+                      "manual_library_to_exclusive": "2021-01-01", "page_size": 1,
+                      "intent_plan": first_body["intent_plan"], "search_session_id": first_body["search_session_id"],
+                      "cursor": first_body["next_cursor"]},
+                headers=env.post_headers(csrf),
+            )
+            assert second_page.status_code == 200, second_page.text
+            results["manual-first-page"] = first_body
+            results["manual-second-page"] = second_page.json()
             return results
 
         results = env.scenario(scenario)
@@ -178,6 +237,11 @@ def test_library_and_capture_status_filters_use_authoritative_sql_only(tmp_path:
         assert [hit["asset_id"] for hit in results["capture-unknown"]["hits"]] == [asset_ids[0]]
         assert results["capture-unknown"]["intent_plan"]["capture_status"] == "unknown"
         assert [hit["asset_id"] for hit in results["capture-pending"]["hits"]] == [asset_ids[1]]
+        assert [hit["asset_id"] for hit in results["manual-library"]["hits"]] == [asset_ids[0], asset_ids[2]]
+        assert [hit["asset_id"] for hit in results["manual-unknown"]["hits"]] == [asset_ids[0]]
+        assert [hit["asset_id"] for hit in results["manual-pending"]["hits"]] == [asset_ids[1]]
+        assert [hit["asset_id"] for hit in results["manual-replace"]["hits"]] == [asset_ids[0], asset_ids[2]]
+        assert [results["manual-first-page"]["hits"][0]["asset_id"], results["manual-second-page"]["hits"][0]["asset_id"]] == [asset_ids[0], asset_ids[2]]
         assert results["capture-pending"]["intent_plan"]["capture_status"] == "pending"
         assert all(result["channels"]["vector"]["engaged"] is False for result in results.values())
     finally:
@@ -269,3 +333,42 @@ def test_filter_window_first_page_rejects_changed_original_scope(tmp_path: Any) 
     finally:
         env.context.close()
         env.library.close()
+
+
+def test_manual_place_combines_with_fixed_person_without_widening(tmp_path: Any) -> None:
+    from p2_search_fixtures import assign_place
+    from p4_cn_fixtures import install
+
+    env = build_person_search_env(tmp_path)
+    try:
+        install(env.search.catalog, tmp_path / "fixed-person-place")
+        first = int(env.assets["beach sunset.jpg"])
+        second = int(env.assets["杭州西湖 照片.jpg"])
+        person = env.person("固定人物")
+        env.link(env.face(first), person)
+        env.link(env.face(second), person)
+        city_id = int(env.search.catalog.read_one(
+            "SELECT place_id FROM place_external_refs WHERE external_id='city-hangzhou'"
+        )["place_id"])
+        assign_place(env.search.catalog, asset_id=first, place_id=city_id, request_id="fixed-place-one")
+
+        async def scenario(client: AsyncClient) -> dict[str, Any]:
+            csrf = await env.search.authenticate(client)
+            picker = await client.get("/api/v1/places/search-picker", params={"name": "杭州", "source": "cn", "kind": "city"})
+            assert picker.status_code == 200, picker.text
+            chosen = picker.json()["places"][0]
+            response = await client.post(
+                "/api/v1/search/place-aware", headers=env.search.post_headers(csrf),
+                json={"request_id": "fixed-person-manual-place", "original_query": "",
+                      "search_scope": {"kind": "person", "person_id": person},
+                      "place_kind": chosen["kind"], "place_key": chosen["key"], "manual_place_override": True},
+            )
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        body = env.search.scenario(scenario)
+        assert [hit["asset_id"] for hit in body["hits"]] == [first]
+        assert body["search_scope"]["person_id"] == person
+        assert body["place_scope"]["kind"] == "city"
+    finally:
+        env.close()

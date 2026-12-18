@@ -204,6 +204,7 @@ class Element {
   get textContent() { return this.text || this.children.map(child=>child.textContent).join(""); }
   get firstChild() { return this.children[0] || null; }
   appendChild(child) { this.children.push(child); return child; }
+  setAttribute(name, value) { this[name]=String(value); }
   removeChild(child) { this.children.splice(this.children.indexOf(child),1); }
   addEventListener(name, callback) { this.events[name]=callback; }
   fire(name) { if(this.events[name]) this.events[name]({preventDefault(){}}); }

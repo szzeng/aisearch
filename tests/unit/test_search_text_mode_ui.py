@@ -17,7 +17,7 @@ def test_search_layout_keeps_one_search_form_and_groups_common_filters() -> None
     model_link = html.index('id="current-search-model"')
     more_menu = html.index('class="search-more-options-menu"')
     app_meta = html.index('id="app-meta"')
-    assert app_meta < header_tools < model_link < more_menu
+    assert app_meta < header_tools < more_menu < model_link
     common = html.index('class="search-common-controls"')
     advanced = html.index('class="advanced-search-filter wide"')
     results = html.index('id="panel-results"')
@@ -25,8 +25,11 @@ def test_search_layout_keeps_one_search_form_and_groups_common_filters() -> None
     for removed_id in ("query-place-name", "query-place-find", "query-place-state", "query-place-ids", "query-descendants"):
         assert f'id="{removed_id}"' not in html
     assert 'id="query-text"' in html and 'id="result-place-scope"' in html
-    for control_id in ("query-retrieval-mode", "query-favorites-only", "query-availability"):
+    for control_id in ("query-retrieval-mode", "query-favorites-only", "query-media-type"):
         assert html.index(f'id="{control_id}"') < advanced
+    for control_id in ("query-availability", "query-source", "query-video-codec"):
+        assert advanced < html.index(f'id="{control_id}"') < results
+    assert 'id="mode-combined"' in html and 'id="mode-text"' in html
     assert '<option value="present" selected>在库</option>' in html
     assert 'id="open-coverage"' in html and 'class="search-more-options"' in html
     assert ".advanced-filter-grid" in styles and "@media (max-width: 40rem)" in styles
@@ -43,7 +46,7 @@ def test_upload_from_legacy_similar_search_uses_present_and_restores_on_failure(
     start = source.index("  function submitUpload(event)")
     end = source.index("\n  function resetFilters()", start)
     script = r'''
-const assert=require("assert/strict");let sent=null,committedQuery="",filterFingerprint=null;
+const assert=require("assert/strict");let sent=null,committedQuery="",filterFingerprint=null,dateInputPending=false;
 function updateFilterDisplay(){}
 const state={search:{mode:"asset_image",selectedScope:null,favoritesOnly:false,intentPlan:null,placeAware:null,
 loading:false,requestGeneration:1,timeBrowse:{},hits:[],assetQueryId:1}};
@@ -800,7 +803,7 @@ function assertLiteral(request){
   assert.equal(auto.searchCalls().length,priorCount,"unchanged conditions do not requery");
   auto.get("query-capture-from").value="2026-0";auto.ui.scheduleAutomaticFilters();auto.runFilterTimer();await flush();
   assert.equal(auto.searchCalls().length,priorCount,"incomplete dates are not submitted");
-  assert.match(auto.get("query-status").textContent,/有效的拍摄时间/);
+  assert.match(auto.get("query-status").textContent,/有效的时间范围/);
   auto.get("query-capture-from").value="";auto.get("query-reset").fire("click");auto.runFilterTimer();await flush();
   assert.equal(auto.searchCalls().length,priorCount+1,"clear all issues one query");
   assert.equal(auto.searchCalls().at(-1).body.text,"已提交");
@@ -821,7 +824,7 @@ function assertLiteral(request){
   inferred.ui.state.search.placeAware={original_query:"2024年爸爸在济南拍的日落",content_query:"日落",place_kind:"city",place_key:"jn"};
   inferred.get("query-text").value="尚未提交";inferred.get("query-reset").fire("click");inferred.runFilterTimer();await flush();
   const cleaned=inferred.searchCalls().at(-1).body;
-  assert.equal(cleaned.text,"2024年爸爸在济南拍的日落");assert.equal(cleaned.intent_plan.content_query,"日落");
+  assert.equal(cleaned.text,"日落");assert.equal(cleaned.intent_plan.content_query,"日落");
   assert.deepEqual(cleaned.intent_plan.person_ids,[]);assert.equal(cleaned.intent_plan.capture_from,null);
   assert.equal(cleaned.intent_plan.source_id,null);assert.equal(cleaned.intent_plan.place_kind,null);assert.equal(cleaned.place_cancelled,true);
   assert.equal(inferred.get("query-text").value,"尚未提交","clearing conditions does not submit or erase the draft");

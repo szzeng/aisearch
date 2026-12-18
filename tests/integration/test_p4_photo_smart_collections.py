@@ -988,3 +988,82 @@ def test_place_filter_window_keeps_membership_and_reverse_boundaries(api_env, mo
     assert first.json()["assets"][0]["asset_id"] == ids[0]
     assert second.json()["assets"][0]["asset_id"] == ids[1]
     assert prior.json()["assets"] == first.json()["assets"]
+
+
+def test_manual_library_time_smart_collection_replays_same_rule(api_env):
+    from datetime import datetime
+
+    seeded = seed_library(api_env, {"one.jpg": [], "two.jpg": []})
+    first = int(seeded["one.jpg"]["asset_id"])
+    second = int(seeded["two.jpg"]["asset_id"])
+    with api_env.service.catalog.write() as connection:
+        connection.execute("UPDATE assets SET created_at=? WHERE asset_id=?", (int(datetime(2020, 6, 1).timestamp() * 1000), first))
+        connection.execute("UPDATE assets SET created_at=? WHERE asset_id=?", (int(datetime(2021, 6, 1).timestamp() * 1000), second))
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        search = await client.post("/api/v1/search/place-aware", headers=headers, json={
+            "request_id": "manual-time-smart-search", "retrieval_mode": "text", "original_query": "",
+            "manual_time_override": True, "manual_time_basis": "library",
+            "manual_library_from": "2020-01-01", "manual_library_to_exclusive": "2021-01-01",
+        })
+        assert search.status_code == 200, search.text
+        assert [hit["asset_id"] for hit in search.json()["hits"]] == [first]
+        saved = await client.post("/api/v1/photo-smart-collections/from-search", headers=headers, json={
+            "name": "Manual time", "create_request_id": "manual-time-smart-save",
+            "source_token": search.json()["photo_collection_source_token"],
+        })
+        assert saved.status_code == 200, saved.text
+        collection = saved.json()["collection"]
+        page = await client.get(
+            f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets"
+            f"?instance_token={collection['instance_token']}&limit=50"
+        )
+        assert page.status_code == 200, page.text
+        assert [asset["asset_id"] for asset in page.json()["assets"]] == [first]
+
+    api_env.scenario(scenario)
+
+
+def test_manual_place_smart_collection_replays_same_scope(api_env):
+    from p2_search_fixtures import assign_place
+    from p4_cn_fixtures import install
+
+    seeded = seed_library(api_env, {"inside.jpg": [], "outside.jpg": []})
+    first = int(seeded["inside.jpg"]["asset_id"])
+    install(api_env.service.catalog, api_env.tmp_path / "smart-place")
+    city = int(api_env.service.catalog.read_one(
+        "SELECT place_id FROM place_external_refs WHERE external_id='city-hangzhou'"
+    )["place_id"])
+    assign_place(api_env.service.catalog, asset_id=first, place_id=city, request_id="smart-manual-place")
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        picker = await client.get("/api/v1/places/search-picker", params={"name": "杭州", "source": "cn", "kind": "city"})
+        assert picker.status_code == 200, picker.text
+        chosen = picker.json()["places"][0]
+        search = await client.post("/api/v1/search/place-aware", headers=headers, json={
+            "request_id": "manual-place-smart-search", "original_query": "",
+            "place_kind": chosen["kind"], "place_key": chosen["key"], "manual_place_override": True,
+            "manual_place_revision": picker.json()["selection_revision"],
+        })
+        assert search.status_code == 200, search.text
+        assert [hit["asset_id"] for hit in search.json()["hits"]] == [first]
+        saved = await client.post("/api/v1/photo-smart-collections/from-search", headers=headers, json={
+            "name": "Manual place", "create_request_id": "manual-place-smart-save",
+            "source_token": search.json()["photo_collection_source_token"],
+        })
+        assert saved.status_code == 200, saved.text
+        collection = saved.json()["collection"]
+        with api_env.service.catalog.write() as connection:
+            connection.execute("UPDATE map_member_revision SET revision=revision+1 WHERE singleton=1")
+        page = await client.get(
+            f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets"
+            f"?instance_token={collection['instance_token']}&limit=50"
+        )
+        assert page.status_code == 200, page.text
+        assert [asset["asset_id"] for asset in page.json()["assets"]] == [first]
+
+    api_env.scenario(scenario)

@@ -2,10 +2,10 @@ from p2_dataset_fixtures import build_package, mini_spec
 from p2_search_api_fixtures import build_search_env
 from p2_search_fixtures import assign_place, write_jpeg
 
-from photo_search.places import albums, datasets, timeline
+from photo_search.places import albums, datasets, search_picker, timeline
 
 
-def test_region_city_albums_reuse_country_membership_and_preserve_old_links(tmp_path):
+def test_region_city_albums_reuse_country_membership_and_preserve_old_links(tmp_path, monkeypatch):
     env = build_search_env(tmp_path)
     try:
         places = []
@@ -40,8 +40,26 @@ def test_region_city_albums_reuse_country_membership_and_preserve_old_links(tmp_
         assert {(x["name"], x["kind"], x["total"]) for x in result} == {
             ("香港", "country", 3), ("澳门", "country", 2), ("深圳", "city", 1)}
         assert [x["name"] for x in albums.albums(env.catalog, env.data_root, kind="city", name="香港")["albums"]] == ["香港"]
+        observed = []
+        original_rows = albums._album_rows
+
+        def count_rows(*args, **kwargs):
+            rows, revision = original_rows(*args, **kwargs)
+            observed.append((kwargs.get("selected_kind"), len(rows)))
+            return rows, revision
+
+        monkeypatch.setattr(albums, "_album_rows", count_rows)
         for code, expected in (("hk", {ids[0], ids[1], ids[5]}), ("mo", {ids[2], ids[3]})):
             key = str(refs[f"geonames-country-{code}"])
+            old_ids, old_collection = albums.album_member_ids(env.catalog, env.data_root, kind="country", key=key)
+            no_ids, focused = albums.album_member_ids(env.catalog, env.data_root, kind="country", key=key, include_ids=False)
+            old_album = next(item for item in old_collection["albums"] if item["key"] == key)
+            assert no_ids == [] and set(old_ids) == expected
+            assert focused["albums"] == [old_album]
+            assert observed[-1] == ("country", len(expected))
+            assert any(kind is None and count > len(expected) for kind, count in observed)
+            picker = search_picker.search_page(env.catalog, name=code, source="geo", kind="country", limit=10, cursor=None)
+            assert any(item["kind"] == "country" and item["key"] == key for item in picker["places"])
             pages, cursor = set(), None
             while True:
                 page = albums.album_assets(env.catalog, env.data_root, kind="country", key=key, limit=1, cursor=cursor)

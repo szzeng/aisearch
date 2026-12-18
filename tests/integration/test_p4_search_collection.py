@@ -738,3 +738,32 @@ def test_same_name_source_choices_include_source_identity(api_env: ApiEnv) -> No
         }
 
     api_env.scenario(scenario)
+
+
+def test_manual_place_override_does_not_offer_confirmed_or_overridden_scope_choices(api_env, monkeypatch):
+    from photo_search.search.personal_search import PersonalSearchCoordinator
+
+    plan = {"plan_version": 1, "state": "needs_choice", "original_query": "杭州小明照片",
+            "content_query": "", "place_kind": "city", "place_key": "old",
+            "place_selection": {"kind": "city", "key": "old"},
+            "person_ids": [], "person_names": [], "person_match": "any",
+            "candidates": [
+                {"type": "place", "kind": "city", "key": "old", "name": "杭州", "status": "confirmed"},
+                {"type": "person", "person_id": 1, "name": "小明", "status": "needs_choice"},
+                {"type": "person", "person_id": 2, "name": "小明", "status": "needs_choice"},
+            ]}
+    monkeypatch.setattr(PersonalSearchCoordinator, "collect", lambda *args, **kwargs: plan)
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        response = await client.post("/api/v1/search/place-aware", headers=api_env.post_headers(csrf), json={
+            "request_id": "manual-place-person-choice", "original_query": "杭州小明照片",
+            "place_kind": "city", "place_key": "new", "manual_place_override": True,
+        })
+        assert response.status_code == 200, response.text
+        choices = response.json()["scope_choices"]
+        assert [choice["type"] for choice in choices] == ["person", "person"]
+        assert {choice["intent_plan"]["person_ids"][0] for choice in choices} == {1, 2}
+        assert all(choice["intent_plan"]["place_kind"] is None for choice in choices)
+
+    api_env.scenario(scenario)

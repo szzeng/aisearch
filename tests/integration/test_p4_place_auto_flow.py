@@ -169,9 +169,14 @@ def test_place_album_flow_groups_deduplicates_pages_and_respects_manual_control(
         province = (await client.get("/api/v1/places/albums", params={"kind": "province", "name": "Zhejiang"})).json()
         assert province["albums"][0]["total"] == 20
         province_key = str(province["albums"][0]["key"])
-        old_province_ids, _ = albums.album_member_ids(
+        old_province_ids, original_province = albums.album_member_ids(
             catalog, api_env.data_root, kind="province", key=province_key
         )
+        no_ids, focused_province = albums.album_member_ids(
+            catalog, api_env.data_root, kind="province", key=province_key, include_ids=False
+        )
+        assert no_ids == []
+        assert focused_province["albums"] == [item for item in original_province["albums"] if item["key"] == province_key]
         province_timeline = timeline_page(
             catalog, kind="place", place_kind="province", place_key=province_key,
             data_root=api_env.data_root, time_basis="library", limit=60,

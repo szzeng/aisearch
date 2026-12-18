@@ -11,7 +11,7 @@
     <script src="/web/search-history-entries.js?v=1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
     <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1" />
-    <link rel="stylesheet" href="/web/search.css?v=p4-search-card-time-path-a-1-responsive-layout-a-1-personal-album-b-3-p4-ui-flat-icon-theme-a-1" />
+    <link rel="stylesheet" href="/web/search.css?v=p4-search-card-time-path-a-1-responsive-layout-a-1-personal-album-b-3-p4-ui-flat-icon-theme-a-1-search-ux-a-7" />
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
     <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-personal-album-b-1-p4-ui-flat-icon-theme-a-1" defer></script>
@@ -20,7 +20,7 @@
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
-    <script src="/web/search.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-b-4" defer></script>
+    <script src="/web/search.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-b-4-search-ux-a-4" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
   <body class="app-shell search-page">
@@ -46,25 +46,15 @@
       <h1>搜索图片</h1>
       <form id="search-form" class="global-search-form search-entry-form" action="/search" method="get" role="search" novalidate>
         <label class="sr-only" for="query-text">搜索照片</label>
-        <input id="query-text" name="q" type="search" maxlength="256" autocomplete="off" placeholder="例如：2023年张三在济南拍的日落" />
+        <input id="query-text" name="q" type="search" maxlength="256" autocomplete="off" placeholder="描述你想找的照片或视频" />
         <button id="search-submit" type="submit">全库搜索</button>
-        <button id="open-upload" type="button">以图搜图</button>
-      </form>
+        <button id="open-upload" type="button" title="以图搜图" aria-label="以图搜图"><svg class="search-entry-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#photos"></use></svg></button>
       <div class="search-header-toolbar" role="group" aria-label="搜索工具">
-        <a id="current-search-model" class="search-model-link" href="/?view=sources#search-model-panel">当前：读取中…</a>
         <details class="search-more-options">
-          <summary>更多选项</summary>
+          <summary title="更多选项" aria-label="更多选项">⋯</summary>
           <div class="search-more-options-menu">
+            <a id="current-search-model" class="search-model-link" href="/?view=sources#search-model-panel">当前：读取中…</a>
             <button id="open-coverage" class="search-coverage-entry" type="button">索引状态</button>
-
-          </div>
-        </details>
-      </div>
-    </header>
-
-    <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
-
-    <main id="main" tabindex="-1">
       <details class="search-explainer">
         <summary>搜索帮助</summary>
         <p>描述照片里的内容、人物、地点或时间；已识别的条件会列在下方，可继续调整筛选。</p>
@@ -72,20 +62,91 @@
         <p>两种方式都支持手动筛选。搜索最多保留5000条候选，达到上限时可缩小范围；只使用筛选、不输入文字时可以继续翻页到末尾。结果会说明匹配原因，排序分数不代表准确率。</p>
       </details>
 
+          </div>
+        </details>
+      </div>
+      </form>
+    </header>
+
+    <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
+
+    <main id="main" tabindex="-1">
+
       <section id="panel-query" class="panel" aria-labelledby="query-title">
-        <h2 id="query-title">常用条件</h2>
+        <h2 id="query-title" class="sr-only">搜索条件</h2>
         <div id="search-filter-controls" class="filters">
           <div class="search-common-controls" aria-label="常用搜索条件">
             <p>
-              <label for="query-retrieval-mode">搜索方式</label>
-              <select id="query-retrieval-mode">
+              <span>搜索方式</span>
+              <select id="query-retrieval-mode" class="sr-only" tabindex="-1" aria-hidden="true">
                 <option value="combined">综合搜索</option>
                 <option value="text">按文字找</option>
               </select>
+              <span class="search-mode-buttons" role="group" aria-label="搜索方式"><button id="mode-combined" type="button" aria-pressed="true">综合搜索</button><button id="mode-text" type="button" aria-pressed="false">文字搜索</button></span>
             </p>
             <p class="favorite-search-filter">
-              <label for="query-favorites-only"><input id="query-favorites-only" type="checkbox" /> 仅搜索收藏</label>
+              <label for="query-favorites-only"><input id="query-favorites-only" type="checkbox" /><svg class="favorite-filter-icon favorite-filter-empty" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#heart"></use></svg><svg class="favorite-filter-icon favorite-filter-filled" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#heart-filled"></use></svg> 仅收藏</label>
             </p>
+              <p><label for="query-media-type" class="sr-only">媒体</label><select id="query-media-type"><option value="all">媒体：全部</option><option value="photo">媒体：照片</option><option value="video">媒体：视频</option></select></p>
+              <details id="time-picker" class="time-picker">
+                <summary id="query-time-label">拍摄时间</summary>
+                <div class="time-picker-panel">
+                  <p><label for="query-time-preset">快捷时间</label><select id="query-time-preset"><option value="">快捷时间</option><option value="none">不限</option><option value="today">今天</option><option value="7">最近7天</option><option value="30">最近30天</option><option value="month">本月</option><option value="last-month">上个月</option><option value="year">今年</option><option value="last-year">去年</option></select></p>
+                  <p><label for="query-time-year">按年份</label><input id="query-time-year" type="number" min="1" max="9998" step="1" placeholder="年份" /></p>
+                  <p><label for="query-date-from">开始日期</label><input id="query-date-from" type="date" /></p>
+                  <p><label for="query-date-to">结束日期（含）</label><input id="query-date-to" type="date" /></p>
+                </div>
+              </details>
+          </div>
+          <details id="person-picker" class="wide"><summary id="person-picker-summary">人物</summary>
+          <fieldset id="person-filter" class="person-filter wide">
+            <legend>人物筛选（只作用于普通搜索）</legend>
+            <p class="hint" id="person-hint">
+              选择照片中需要出现的人物。“任一”表示至少有一个所选人物，
+              “全部”表示所有所选人物同框。人物条件与来源、地点和时间条件同时生效；
+              同名人物用编号区分。上传搜图暂不支持人物筛选。
+            </p>
+            <div class="person-controls">
+              <p>
+                <label for="query-person-match">人物匹配方式</label>
+                <select id="query-person-match">
+                  <option value="any">任一人物出现</option>
+                  <option value="all">全部人物同框</option>
+                </select>
+              </p>
+              <p class="filter-actions">
+                <button type="button" id="person-clear">清空人物选择</button>
+                <button type="button" id="person-reload">重新载入人物</button>
+              </p>
+            </div>
+            <p class="hint" id="person-selection"></p>
+            <p><label for="person-name-query">查找人物</label><input id="person-name-query" type="search" autocomplete="off" /></p>
+            <ul
+              id="person-options"
+              class="person-options"
+              aria-label="可选人物"
+            ></ul>
+            <p>
+              <button type="button" id="person-more" hidden>加载更多人物</button>
+            </p>
+            <p class="hint" id="person-echo"></p>
+            <p class="state-block" id="person-status" role="status" aria-live="polite"></p>
+          </fieldset>
+          </details>
+          <details id="place-picker" class="wide"><summary id="place-picker-summary">地点</summary>
+            <div class="place-picker-panel">
+              <label for="place-picker-name">地点名称</label><input id="place-picker-name" type="search" autocomplete="off" />
+              <label for="place-picker-source">地点目录</label><select id="place-picker-source"><option value="cn">中国行政区</option><option value="geo">国家及其他城市</option></select>
+              <label for="place-picker-kind">地点层级</label><select id="place-picker-kind"><option value="">全部层级</option><option value="country">国家或地区</option><option value="province">省级</option><option value="city">城市</option><option value="district">区县</option></select>
+              <p id="place-picker-status" role="status" aria-live="polite">输入名称查找地点。</p>
+              <ul id="place-picker-options"></ul><button id="place-picker-more" type="button" hidden>加载更多地点</button>
+            </div>
+          </details>
+          <details id="advanced-filter" class="advanced-search-filter wide">
+            <summary id="advanced-filter-summary">高级筛选</summary>
+            <div class="advanced-filter-grid">
+            <div class="advanced-panel-heading"><strong>高级筛选</strong><button id="advanced-close" type="button">关闭</button></div>
+            <fieldset class="advanced-group"><legend>图库范围</legend>
             <p>
               <label for="query-availability">文件状态</label>
               <select id="query-availability">
@@ -100,23 +161,20 @@
                   <option value="">全部来源</option>
                 </select>
               </p>
-              <p><label for="query-media-type">媒体</label><select id="query-media-type"><option value="all">全部</option><option value="photo">照片</option><option value="video">视频</option></select></p>
-          </div>
-          <div id="result-place-scope" class="wide" hidden aria-live="polite"></div>
-          <div id="result-intent-scope" class="wide" hidden aria-live="polite"></div>
-          <details class="advanced-search-filter wide">
-            <summary id="advanced-filter-summary">高级筛选</summary>
-            <div class="advanced-filter-grid">
+            </fieldset>
+            <fieldset id="video-filter-group" class="advanced-group"><legend>视频技术参数</legend>
               <p><label for="query-video-codec">视频编码</label><select id="query-video-codec"><option value="all">不限</option><option value="h264">H.264</option><option value="hevc">H.265</option></select></p>
-              <p><label for="query-duration-min">最短时长（秒）</label><input id="query-duration-min" type="number" min="0" step="1" /></p>
-              <p><label for="query-duration-max">最长时长（秒）</label><input id="query-duration-max" type="number" min="0" step="1" /></p>
+              <p><label for="query-duration-preset">视频时长</label><select id="query-duration-preset"><option value="">自定义 / 不限</option><option value="short">少于30秒</option><option value="half">30秒至不足1分钟</option><option value="medium">1分钟至不足5分钟</option><option value="long">5分钟及以上</option></select></p>
+              <p><label for="query-duration-min">最短时长（秒，含）</label><input id="query-duration-min" type="number" min="0" step="0.001" /></p>
+              <p><label for="query-duration-max">最长时长（秒，含）</label><input id="query-duration-max" type="number" min="0" step="0.001" /></p>
               <p><label for="query-resolution">分辨率</label><select id="query-resolution"><option value="all">不限</option><option value="sd">低于高清</option><option value="hd">高清</option><option value="fhd">全高清</option><option value="4k">4K 及以上</option></select></p>
+            </fieldset>
           <fieldset id="capture-filter" class="capture-filter wide">
-            <legend>拍摄时间范围（只作用于普通搜索）</legend>
+            <legend>精确时间与日期状态</legend>
+            <p><label for="query-time-basis">时间依据</label><select id="query-time-basis"><option value="capture">拍摄时间</option><option value="library">入库时间</option></select></p>
+            <p><label for="query-capture-status">拍摄日期状态</label><select id="query-capture-status"><option value="">不限</option><option value="unknown">未知</option><option value="pending">待处理</option></select></p>
             <p class="hint" id="capture-hint">
-              按照片记录的拍摄时间筛选，包含开始日期，不包含结束日期。
-              例如查2023年，填写2023-01-01至2024-01-01。
-              没有拍摄时间的照片不参与此筛选；如需填写具体时刻，请使用不带时区的日期时间。
+              按天筛选可使用上方的“拍摄时间”。这里还可筛选入库时间、日期状态或精确时刻；范围包含开始、不包含结束。入库时间使用日期；拍摄时间可输入不带时区的具体时刻。
             </p>
             <div class="capture-controls">
               <p>
@@ -144,62 +202,31 @@
                 />
               </p>
               <p class="filter-actions">
-                <button type="button" id="capture-clear">清空拍摄时间</button>
+                <button type="button" id="capture-clear">清空时间范围</button>
               </p>
             </div>
             <p class="hint" id="capture-echo"></p>
             <p class="state-block" id="capture-state" role="status" aria-live="polite"></p>
           </fieldset>
-          <fieldset id="person-filter" class="person-filter wide">
-            <legend>人物筛选（只作用于普通搜索）</legend>
-            <p class="hint" id="person-hint">
-              选择照片中需要出现的人物。“任一”表示至少有一个所选人物，
-              “全部”表示所有所选人物同框。人物条件与来源、地点和时间条件同时生效；
-              同名人物用编号区分。上传搜图暂不支持人物筛选。
-            </p>
-            <div class="person-controls">
-              <p>
-                <label for="query-person-match">人物匹配方式</label>
-                <select id="query-person-match">
-                  <option value="any">任一人物出现</option>
-                  <option value="all">全部人物同框</option>
-                </select>
-              </p>
-              <p class="filter-actions">
-                <button type="button" id="person-clear">清空人物选择</button>
-                <button type="button" id="person-reload">重新载入人物</button>
-              </p>
-            </div>
-            <p class="hint" id="person-selection"></p>
-            <ul
-              id="person-options"
-              class="person-options"
-              aria-label="可选人物"
-            ></ul>
-            <p>
-              <button type="button" id="person-more" hidden>加载更多人物</button>
-            </p>
-            <p class="hint" id="person-echo"></p>
-            <p class="state-block" id="person-status" role="status" aria-live="polite"></p>
-          </fieldset>
-              <p>
+              <p hidden>
                 <label for="query-page-size">每页数量</label>
                 <input id="query-page-size" type="number" min="1" max="100" step="1" value="20" />
               </p>
             </div>
           </details>
+          <div id="result-place-scope" class="wide" hidden aria-live="polite"></div>
+          <div id="result-intent-scope" class="wide" hidden aria-live="polite"></div>
           <button type="button" id="query-reset">清除筛选</button>
         </div>
         <p id="search-draft-note" class="hint" hidden></p>
         <p class="hint" id="binding-hint"></p>
-        <div id="query-status" class="state-block" role="status" aria-live="polite"></div>
         <div id="query-actions" class="row-actions" hidden>
           <button type="button" id="query-retry">重新搜索</button>
         </div>
       </section>
 
       <section id="panel-results" class="panel" aria-labelledby="results-title">
-        <h2 id="results-title">结果</h2>
+        <h2 id="results-title" class="sr-only">结果</h2>
         <input id="search-perf-toggle" type="checkbox" hidden />
         <section id="search-perf-panel" class="search-perf-panel" aria-labelledby="search-perf-title" hidden>
           <h3 id="search-perf-title">搜索性能测试</h3>
@@ -225,6 +252,8 @@
           </div>
         </div>
         <div id="result-notices" class="notices" role="status" aria-live="polite"></div>
+        <div class="search-result-toolbar">
+        <div id="query-status" class="state-block" role="status" aria-live="polite"></div>
         <p id="search-sort-wrap" hidden><label for="search-sort">排序</label> <select id="search-sort"><option value="rank">相关度</option><option value="time">拍摄时间</option></select><button type="button" id="candidate-time-toggle" style="display:none" hidden>按时间查看当前语义候选</button></p>
         <div id="search-photo-selection" class="photo-selection">
           <button type="button" id="search-photo-select-toggle" aria-pressed="false">选择照片</button>
@@ -255,6 +284,7 @@
           <p id="search-smart-time-browse-hint" class="hint" hidden>按时间查看时保存的仍是原始搜索规则，不会保存临时时间排序。</p>
           </div>
         </details>
+        </div>
         <ol id="result-grid" class="grid" aria-label="搜索结果"></ol>
         <div id="search-grid-sentinel" class="sentinel" hidden></div>
         <p>

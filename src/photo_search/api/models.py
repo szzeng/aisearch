@@ -1571,6 +1571,15 @@ class PlaceAwareSearchRequestModel(SearchRequestModel):
     place_kind: Literal["city", "province", "country", "district"] | None = None
     place_key: str | None = Field(default=None, max_length=128)
     place_cancelled: bool = False
+    manual_place_override: StrictBool = False
+    manual_place_revision: str | None = Field(default=None, max_length=512)
+    manual_person_override: StrictBool = False
+    manual_source_override: StrictBool = False
+    manual_time_override: StrictBool = False
+    manual_time_basis: Literal["capture", "library"] = "capture"
+    manual_capture_status: Literal["unknown", "pending"] | None = None
+    manual_library_from: str | None = Field(default=None, max_length=32)
+    manual_library_to_exclusive: str | None = Field(default=None, max_length=32)
     intent_plan: dict[str, Any] | None = None
     #: Identity-only handoff from a selected album title. The API resolves the current
     #: members and revisions; clients never send asset IDs as the authority.

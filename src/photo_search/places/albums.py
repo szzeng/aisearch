@@ -55,10 +55,44 @@ def _index(catalog: Any, data_root: Any) -> tuple[dict[str, Any], str | None, st
     return dict(cached), stamp, str(active["provider"]), True
 
 
-def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True) -> tuple[list[dict[str, Any]], str | None]:
+def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True,
+                selected_kind: str | None = None, selected_key: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
     province_index, package_revision, provider, package_available = _index(catalog, data_root)
     city_regions = province_index.get("city_to_admin1", {})
     photo_sql, photo_parameters = media_asset_sql()
+    selected_sql = ""
+    selected_parameters: tuple[Any, ...] = ()
+    if selected_kind == "province":
+        external_ids = {
+            int(row["place_id"]): str(row["external_id"])
+            for row in catalog.read_all(
+                "SELECT place_id, external_id FROM place_external_refs WHERE provider = ?", (provider,),
+            )
+        } if provider else {}
+        matching_ids = [place_id for place_id, external_id in external_ids.items()
+                        if isinstance(city_regions.get(external_id), dict)
+                        and str(city_regions[external_id].get("id", "")) == str(selected_key)]
+        selected_sql = (" AND (CASE WHEN ap.mode='MANUAL_ASSIGNED' THEN p.kind ELSE candidate.kind END)='city' "
+                        "AND (CASE WHEN ap.mode='MANUAL_ASSIGNED' THEN p.place_id ELSE candidate.place_id END) "
+                        "IN (SELECT value FROM json_each(?))")
+        selected_parameters = (json.dumps(matching_ids),)
+    if selected_kind in {"city", "country"}:
+        try:
+            selected_id = int(str(selected_key))
+            if selected_id < 1 or selected_id > 9223372036854775807:
+                raise ValueError
+        except (TypeError, ValueError) as error:
+            raise ApiError("VALIDATION_ERROR", "invalid place key", status=422) from error
+        effective_id = "(CASE WHEN ap.mode='MANUAL_ASSIGNED' THEN p.place_id ELSE candidate.place_id END)"
+        effective_kind = "(CASE WHEN ap.mode='MANUAL_ASSIGNED' THEN p.kind ELSE candidate.kind END)"
+        effective_parent = "(CASE WHEN ap.mode='MANUAL_ASSIGNED' THEN p.parent_place_id ELSE candidate.parent_place_id END)"
+        if selected_kind == "city":
+            selected_sql = f" AND {effective_kind}='city' AND {effective_id}=?"
+            selected_parameters = (selected_id,)
+        else:
+            selected_sql = (f" AND (({effective_kind}='country' AND {effective_id}=?) OR "
+                            f"({effective_kind}='city' AND {effective_parent}=?))")
+            selected_parameters = (selected_id, selected_id)
     rows = catalog.read_all(
         f"""SELECT a.asset_id, a.sha256, a.byte_size, a.created_at,
                   CASE WHEN ap.mode = 'MANUAL_ASSIGNED' THEN ap.place_id
@@ -94,6 +128,7 @@ def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True) -> tu
                     SELECT asset_id FROM place_resolutions WHERE status='CANDIDATES'
                   )
               AND ({photo_sql})
+              {selected_sql}
               AND EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id = a.asset_id
                            AND l.availability = 'PRESENT')
               AND (ap.mode = 'MANUAL_ASSIGNED' OR
@@ -115,7 +150,7 @@ def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True) -> tu
                       AND EXISTS(SELECT 1 FROM cn_base_china_places cp
                            WHERE cp.dataset_id=active.dataset_id AND cp.place_id=pc.local_place_id))))
             ORDER BY a.asset_id""",
-        (*photo_parameters, AUTO_MAX_DISTANCE_M, int(package_available), int(suppress_cn)),
+        (*photo_parameters, *selected_parameters, AUTO_MAX_DISTANCE_M, int(package_available), int(suppress_cn)),
     )
     result: list[dict[str, Any]] = []
     external_ids: dict[int, str] = {}
@@ -374,6 +409,28 @@ def album_member_ids(catalog: Any, data_root: Any, *, kind: str, key: str, inclu
         if cn_facets.revisions(catalog) != before:
             raise ApiError(CATALOG_FILTER_REVISION_STALE, "the administrative album changed", status=409)
         return ids, {"albums": selected, "catalog_filter_revision": before[0], "suggestion_revision": before[1], "package_revision": before[2]}
+    if not include_ids and kind in {"city", "country", "province"}:
+        before_filter = revision_module.read_filter_revision(catalog.connection)
+        before_suggestion = revision_module.read_suggestion_revision(catalog.connection)
+        rows, package_revision = _album_rows(catalog, data_root, suppress_cn=kind != "country",
+                                             selected_kind=kind, selected_key=str(key))
+        selected = _group_rows(catalog, kind, rows).get((kind, str(key)))
+        result = []
+        if selected is not None and selected["asset_ids"]:
+            selected["total"] = len(selected.pop("asset_ids"))
+            selected.pop("asset_id_set", None)
+            selected["aliases"] = sorted(set(selected["aliases"]))
+            origins = selected.pop("origins")
+            selected["origin"] = "MIXED" if len(origins) > 1 else next(iter(origins))
+            selected.pop("_latest_added_at", None)
+            result.append(selected)
+        _, current_package_revision, _, _ = _index(catalog, data_root)
+        if (revision_module.read_filter_revision(catalog.connection),
+                revision_module.read_suggestion_revision(catalog.connection), current_package_revision) != (
+                    before_filter, before_suggestion, package_revision):
+            raise ApiError(CATALOG_FILTER_REVISION_STALE, "the album changed; reload the page", status=409)
+        return [], {"kind": kind, "catalog_filter_revision": before_filter,
+                    "suggestion_revision": before_suggestion, "package_revision": package_revision, "albums": result}
     collection = albums(catalog, data_root, kind=kind, include_covered=True)
     selected = next((item for item in collection["albums"] if item["key"] == str(key)), None)
     if selected is None:
