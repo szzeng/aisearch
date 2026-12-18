@@ -144,6 +144,23 @@ def test_global_build_request_builds_every_registered_synthetic_source(tmp_path:
         env.close()
 
 
+def test_scoped_build_does_not_scan_unselected_source(tmp_path: Path) -> None:
+    env = RefreshEnv.build(tmp_path, photos=1, adapter=StubPinnedAdapter(), manifest=MANIFEST)
+    try:
+        for index in (2, 3):
+            root = tmp_path / f"scoped-{index}"
+            write_jpeg(root / f"photo-{index}.jpg", noise=index + 200)
+            register_source(env, f"scoped-{index}", root)
+        before = source_payload(env, 2)["last_successful_scan"]
+        status = run(env, mode="build", source_ids=[1, 3])
+        assert status["source_ids"] == [1, 3]
+        assert {item["source_id"] for item in status["sources"]} == {1, 3}
+        assert status["counters"]["sources_requested"] == 2
+        assert source_payload(env, 2)["last_successful_scan"] == before
+    finally:
+        env.close()
+
+
 def test_one_build_click_on_a_new_source_scans_indexes_and_searches(tmp_path: Path) -> None:
     env = RefreshEnv.build(tmp_path, photos=2, adapter=StubPinnedAdapter(), manifest=MANIFEST)
     try:

@@ -30,10 +30,10 @@ u.state.refreshStatusReadFailed=false; u.state.refreshStatus={state:"COMPLETE",m
 u.state.sources=[{source_id:1}]; u.state.sourceBuildProgress={"1":{built:true, stages:{semantic:{state:"SEARCHABLE"},ocr:{state:"COMPLETE"}}}};
 u.updateGlobalRefreshActions(); assert.equal(build.hidden,true); assert.equal(retry.hidden,false);assert.match(unknown.textContent,/未发现需要继续/);
 u.state.sourceBuildProgress["1"].stages.gps={state:"NOT_STARTED",total:0};u.updateGlobalRefreshActions();assert.equal(retry.hidden,false);
-u.state.sourceBuildProgress["1"].stages.gps.total=1;u.updateGlobalRefreshActions();assert.equal(retry.hidden,false);assert.match(unknown.textContent,/定位信息尚未开始/);
+u.state.sourceBuildProgress["1"].stages.gps.total=1;u.updateGlobalRefreshActions();assert.equal(retry.hidden,false);assert.match(unknown.textContent,/可继续建库/);
 u.state.sources[0].display_name="旅行";u.state.sourceBuildProgress["1"].stages.gps={state:"UNAVAILABLE",total:5};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/图库「旅行」定位信息不可用/);
 u.state.sourceBuildProgress["1"].stages.gps={state:"BLOCKED",total:5};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/定位信息受阻/);delete u.state.sourceBuildProgress["1"].stages.gps;
-u.state.sourceBuildProgress["1"].stages.face={state:"PENDING",total:5,pending:0};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/人物识别尚未完成/);delete u.state.sourceBuildProgress["1"].stages.face;
+u.state.sourceBuildProgress["1"].stages.face={state:"PENDING",total:5,pending:0};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/可继续建库/);delete u.state.sourceBuildProgress["1"].stages.face;
 u.state.sourceStatisticsBatch={};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/正在读取图库建库进度/);assert.doesNotMatch(unknown.textContent,/建库进度尚未读到/);
 u.state.sourceStatisticsBatch=null;u.state.sourceStatisticsBatchError="[NETWORK_ERROR] 读取失败";u.updateGlobalRefreshActions();assert.match(unknown.textContent,/图库建库进度读取失败/);u.state.sourceStatisticsBatchError=null;
 u.state.sourceBuildProgress["1"].stages.semantic.state="BUILDING";u.updateGlobalRefreshActions(); assert.equal(build.hidden,false);
@@ -112,6 +112,33 @@ const ctx={document,window,setTimeout,clearTimeout};vm.createContext(ctx);vm.run
 ctx.openPanel("sources","");assert.equal(panel.open,false);assert.equal(panel.scrolls,0);
 ctx.openPanel("browse","#search-model-panel");assert.equal(panel.open,false);
 ctx.openPanel("sources","#search-model-panel");assert.equal(panel.open,true);assert.equal(panel.scrolls,1);
+'''
+    result = subprocess.run([node, "-e", script], text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_continue_build_targets_only_checked_sources_and_stops_on_errors():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for the JavaScript probe")
+    script = r'''
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const build={},sync={},msg={},retry={},unknown={},feedback={};const calls=[];
+const document={readyState:"loading",addEventListener(){},getElementById(id){return id==="build-status-retry"?retry:id==="build-status-unknown"?unknown:id==="build-continue-error"?feedback:null}};
+const window={};let code=fs.readFileSync("src/photo_search/web/app.js","utf8");
+code=code.replace('  if (document.readyState === "loading")', `  globalThis.ui={state,updateGlobalRefreshActions,continueCheckedBuild,setup(b,s,m,c){els={buildAllLibrary:b,refreshLibrary:s,refreshStatus:m};refreshLibrary=(ids,mode,done)=>c.push({ids,mode,done});}};
+  if (document.readyState === "loading")`);
+const ctx={document,window,setTimeout,clearTimeout};vm.createContext(ctx);vm.runInContext(code,ctx);const u=ctx.ui;
+u.setup(build,sync,msg,calls);u.state.sourcesLoaded=true;u.state.sourcePathsLoaded=true;u.state.sourceStatisticsStatusKnown=true;u.state.buildStatusCheckRequested=true;
+function sources(n,pending){u.state.sources=[];u.state.sourcePathsById={};u.state.sourceBuildProgress={};for(let i=1;i<=n;i++){u.state.sources.push({source_id:i});u.state.sourcePathsById[i]="path"+i;u.state.sourceBuildProgress[i]={built:true,stages:{semantic:{state:pending.includes(i)?"BUILDING":"SEARCHABLE"}}};}}
+(async()=>{
+ sources(3,[1,3]);u.state.sourceBuildProgress[2].stages.face={state:"PENDING",total:3,pending:0,attempted:2,handled:1};u.updateGlobalRefreshActions();u.continueCheckedBuild();assert.equal(calls.length,1);assert.deepEqual(Array.from(calls[0].ids),[1,2,3]);assert.equal(calls[0].mode,"build");calls[0].done(true);await Promise.resolve();
+ calls.length=0;sources(3,[1,3]);u.updateGlobalRefreshActions();u.continueCheckedBuild();assert.deepEqual(Array.from(calls[0].ids),[1,3]);calls[0].done(true);await Promise.resolve();
+ calls.length=0;sources(2,[]);u.continueCheckedBuild();assert.equal(calls.length,0);assert.match(msg.textContent,/范围尚未确认/);
+ sources(65,Array.from({length:65},(_,i)=>i+1));u.continueCheckedBuild();assert.equal(calls.length,1);assert.equal(calls[0].ids.length,64);calls[0].done(true);await Promise.resolve();assert.equal(calls.length,2);assert.deepEqual(Array.from(calls[1].ids),[65]);calls[1].done(false);assert.match(feedback.textContent,/已确认提交 64 个图库/);msg.textContent="后续任务进度";u.updateGlobalRefreshActions();assert.match(feedback.textContent,/已确认提交 64 个图库/);
+ calls.length=0;sources(65,Array.from({length:65},(_,i)=>i+1));u.continueCheckedBuild();calls[0].done(true);u.state.sourcePathsById[65]="replaced";await Promise.resolve();assert.equal(calls.length,1);assert.match(feedback.textContent,/图库列表已变化/);
+ calls.length=0;sources(3,[1]);u.state.sourceStatisticsBatch={};u.continueCheckedBuild();assert.equal(calls.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
 '''
     result = subprocess.run([node, "-e", script], text=True, capture_output=True, check=False)
     assert result.returncode == 0, result.stderr

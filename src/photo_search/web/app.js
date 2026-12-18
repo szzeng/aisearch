@@ -83,6 +83,8 @@
     sourceDetails: {},
     sourceBuildProgress: {},
     buildStatusCheckRequested: false,
+    buildContinueSourceIds: [],
+    buildContinueSubmitting: false,
     sourceStatisticsSnapshots: {},
     sourceStatisticsFingerprints: {},
     sourceStatisticsLastFingerprints: {},
@@ -1664,7 +1666,7 @@
     if (state.refreshRunning || state.sourceStatisticsActive || state.sourceStatisticsStartPending) unknownReasons.push("建库或同步任务正在进行");
     var progressUsable = statusUsable && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending && !state.sourceStatisticsBatch && !state.sourceStatisticsBatchError && !state.refreshPollInFlight;
     // A previous failed run is history, not proof that the current durable backlog still exists.
-    var unfinished = false;
+    var unfinishedIds = [];
     state.sources.forEach(function (source) {
       var progress = progressUsable ? state.sourceBuildProgress[String(source.source_id)] : null;
       var semantic = progress && progress.stages && progress.stages.semantic;
@@ -1677,14 +1679,19 @@
       if (semantic.state === "UNINDEXABLE") { known = false; unknownReasons.push("图库「" + sourceName + "」画面搜索索引无法建立"); }
       if (semantic.state === "BUILDING" || (progress.built && Object.keys(progress.stages).some(function (key) {
         var stage = progress.stages[key];
-        return stage && (stage.state === "IN_PROGRESS" || (stage.state === "PENDING" && (Number(stage.pending) > 0 || Number(stage.unattempted) > 0)));
-      }))) unfinished = true;
+        return stage && (stage.state === "IN_PROGRESS" || stage.state === "PENDING" ||
+          (stage.state === "NOT_STARTED" && stage.total != null && Number(stage.total) > 0));
+      }))) {
+        var id = Number(source.source_id);
+        if (Number.isSafeInteger(id) && id > 0) unfinishedIds.push(id);
+        else { known = false; unknownReasons.push("图库「" + sourceName + "」身份无效，请重新检查"); }
+      }
       if (progress.built) {
         var stageNames = {taken_time:"拍摄时间", gps:"定位信息", place:"地点识别", face:"人物识别", ocr:"文字识别"};
         Object.keys(progress.stages).forEach(function (key) {
           if (key === "semantic") return;
           var stage = progress.stages[key];
-          var uncertain = !stage || !stage.state || ["BLOCKED", "UNAVAILABLE"].indexOf(stage.state) >= 0 || (stage.state === "NOT_STARTED" && (stage.total == null || Number(stage.total) > 0)) || (stage.state === "PENDING" && !Number(stage.pending) && !Number(stage.unattempted));
+          var uncertain = !stage || !stage.state || ["BLOCKED", "UNAVAILABLE"].indexOf(stage.state) >= 0 || (stage.state === "NOT_STARTED" && stage.total == null);
           if (!uncertain) return;
           known = false;
           var reason = stage && stage.state === "UNAVAILABLE" ? "不可用" : stage && stage.state === "BLOCKED" ? "受阻" : stage && stage.state === "NOT_STARTED" ? "尚未开始" : stage && stage.state === "PENDING" ? "尚未完成" : "状态未确认";
@@ -1698,8 +1705,9 @@
       return Boolean(progress && progress.stages && progress.stages.semantic && progress.stages.semantic.state);
     });
     var checked = state.buildStatusCheckRequested && progressUsable && sourcePathsCoverSources() && sourcesRead;
-    els.buildAllLibrary.hidden = noSources || !checked || !unfinished;
-    els.buildAllLibrary.disabled = noSources || !checked;
+    state.buildContinueSourceIds = checked ? unfinishedIds : [];
+    els.buildAllLibrary.hidden = noSources || !checked || !unfinishedIds.length;
+    els.buildAllLibrary.disabled = noSources || !checked || state.buildContinueSubmitting;
     var retry = typeof document.getElementById === "function" ? document.getElementById("build-status-retry") : null;
     var unknown = typeof document.getElementById === "function" ? document.getElementById("build-status-unknown") : null;
     if (retry) {
@@ -1710,7 +1718,7 @@
       unknown.hidden = !state.buildStatusCheckRequested || noSources;
       unknown.textContent = unknownReasons.length
         ? "状态尚未确认：" + unknownReasons.slice(0, 5).join("；") + (unknownReasons.length > 5 ? "；另有 " + (unknownReasons.length - 5) + " 项" : "") + "。"
-        : (checked && unfinished ? "已检查，有可继续的建库任务。" :
+        : (checked && unfinishedIds.length ? "按最近检查结果，有 " + unfinishedIds.length + " 个图库可继续建库。" :
           (checked && known ? "已检查，未发现需要继续的建库任务。新图库可在对应卡片开始建库。" : "建库状态尚未确认，请检查后重试。"));
     }
     els.refreshLibrary.disabled = !state.sources.length || state.refreshRunning;
@@ -1725,6 +1733,57 @@
     pollRefresh();
     maybeRefreshSourceStatistics();
     updateGlobalRefreshActions();
+  }
+
+  function continueCheckedBuild() {
+    if (state.buildContinueSubmitting) return;
+    var feedback = document.getElementById("build-continue-error");
+    if (feedback) { feedback.hidden = true; feedback.textContent = ""; }
+    updateGlobalRefreshActions();
+    var ids = state.buildContinueSourceIds.slice();
+    if (els.buildAllLibrary.hidden || els.buildAllLibrary.disabled || !ids.length) {
+      setStatus(els.refreshStatus, "建库范围尚未确认，请先检查建库状态。", "error");
+      return;
+    }
+    var version = state.sourcesRequestVersion;
+    var paths = {};
+    ids.forEach(function (id) { paths[String(id)] = state.sourcePathsById[String(id)]; });
+    var offset = 0;
+    state.buildContinueSubmitting = true;
+    els.buildAllLibrary.disabled = true;
+    function submitNext() {
+      if (offset >= ids.length) {
+        state.buildContinueSubmitting = false;
+        updateGlobalRefreshActions();
+        return;
+      }
+      var remainingValid = state.sourcesRequestVersion === version && state.sourcePathsLoaded && ids.slice(offset).every(function (id) {
+        return state.sources.some(function (source) { return Number(source.source_id) === id; }) &&
+          state.sourcePathsById[String(id)] === paths[String(id)];
+      });
+      if (!remainingValid) {
+        state.buildContinueSubmitting = false;
+        updateGlobalRefreshActions();
+        var changedMessage = "图库列表已变化，已提交 " + offset + " 个图库；其余图库请重新检查后再继续。";
+        if (feedback) { feedback.textContent = changedMessage; feedback.hidden = false; }
+        else setStatus(els.refreshStatus, changedMessage, "error");
+        return;
+      }
+      var batch = ids.slice(offset, offset + 64);
+      refreshLibrary(batch, "build", function (ok) {
+        if (!ok) {
+          state.buildContinueSubmitting = false;
+          updateGlobalRefreshActions();
+          var failureMessage = "未能确认本批是否提交成功，之前已确认提交 " + offset + " 个图库；请先核对任务状态，避免重复提交。";
+          if (feedback) { feedback.textContent = failureMessage; feedback.hidden = false; }
+          else setStatus(els.refreshStatus, failureMessage, "error");
+          return;
+        }
+        offset += batch.length;
+        Promise.resolve().then(submitNext);
+      });
+    }
+    submitNext();
   }
 
   function updateSourceActions(container) {
@@ -6603,9 +6662,7 @@
     els.refreshLibrary.addEventListener("click", function () {
       refreshLibrary(null, "refresh");
     });
-    els.buildAllLibrary.addEventListener("click", function () {
-      refreshLibrary(null, "build");
-    });
+    els.buildAllLibrary.addEventListener("click", continueCheckedBuild);
     document.getElementById("build-status-retry").addEventListener("click", retryBuildStatus);
     document.getElementById("storage-summary-refresh").addEventListener("click", loadStorageSummary);
     document.getElementById("storage-deep-check").addEventListener("click", runStorageDeepCheck);

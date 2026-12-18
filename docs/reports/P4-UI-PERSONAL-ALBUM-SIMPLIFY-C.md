@@ -201,3 +201,15 @@ CLI：受影响组合 `test-results/personal-album-c-review-7.xml` 29 passed、0
 ## 更新远端后的验证
 
 按用户要求先将 `origin/master` 的 `0e85089` 快进合入（图标与主题文档及资源），再恢复本任务改动；状态文档自动合并，未产生冲突。更新后增量 `test-results/personal-album-after-update.xml`：28 passed、0 skipped、退出 0；与前述证据重叠。用户授权提交推送；本轮两步检查和模型卡布局的浏览器验证尚未逐项确认。
+
+## 仅对检查出需要继续的图库建库
+
+全局“继续建库”根据最近一次检查中明确有画面索引或识别阶段待处理的图库，提交非空来源 ID；已完成来源不在本次检查结果中时不纳入请求。识别阶段 PENDING 或有内容但 NOT_STARTED 视作待处理，UNAVAILABLE/BLOCKED 等保留原因，不强行归为完成。超过 64 来源按原接口上限分批排队；响应丢失时停止后续提交并保留单独提示，让用户核对已提交状态。来源列表/路径变化时停止后续批次。沿用后端现有构建、扫描及排队机制，没有新增全库统计、定时器或自动建库。
+
+独立 GPT-6.2 Sol / low 轻量复核指出：检查结果不是事务性快照，其他窗口、CLI 或前一批在任务实际开工前改变进度时，已排队来源可能已不再需要建库但仍会被扫描；当前仅按最近检查结果限定范围，未实现服务端开工前复核，不能保证并发下绝不重复扫描。该点保留为 PENDING。复核同时发现分批错误提示可能被轮询覆盖、待处理文案和状态冲突，已改为独立提示并修正，审查者复看直接修复面无新确定问题。轻量复核不声称 DS-H 完整受影响面审核。
+
+隔离组合 `test-results/personal-album-scoped-build-5.xml` 73 passed、0 skipped，退出 0；最后修正文案后和新增真实隔离 HTTP 范围回归 `personal-album-scoped-build-6.xml` 5 passed，0 skipped，退出 0；两批重叠，不能称最终一次完整组合。后者验证显式来源 [1,3] 建库不会扫描未选择来源 2；前端探针覆盖空范围、混合状态、64 项分批、失败停止、来源身份变化和任务状态失效。未测真实图库与浏览器。
+
+复现：项目内设置 TEMP、TMP、UV_CACHE_DIR、PYTHONPATH 和 PHOTO_SEARCH_DATA_ROOT，运行 `.venv\Scripts\python.exe -m pytest -q tests/unit/test_personal_album_c_management.py tests/unit/test_source_statistics_cache.py tests/unit/test_api_refresher_queue.py tests/unit/test_build_status_accuracy.py tests/integration/test_p4_02y_i_source_build.py tests/integration/test_p4_source_detail_stability.py --basetemp=.pytest-tmp\scoped-build-reproduce --junitxml=test-results\scoped-build-reproduce.xml --tb=short`。前端资源缓存版本保留了并行回忆时间轴改动并追加 scoped-build 标识；当前工作区包括另一未提交任务，不能将其测试证据归给本任务。
+
+用户反馈本次限定图库继续建库“测试可以了”，未逐项说明覆盖；并发期间检查结果可能过期的限制仍未关闭。用户授权提交推送。

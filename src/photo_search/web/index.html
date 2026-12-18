@@ -23,7 +23,7 @@
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-scoped-build-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -92,6 +92,7 @@
           </div>
         <div id="refresh-status" class="hint" role="status" aria-live="polite"></div>
         <ul id="sources-list" class="sources"></ul>
+          <p id="build-continue-error" class="error" role="alert" hidden></p>
           <div class="library-actions">
             <button type="button" id="build-all-library" hidden disabled>继续建库</button>
             <button type="button" id="build-status-retry">检查建库状态</button>
