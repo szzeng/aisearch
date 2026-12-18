@@ -134,10 +134,10 @@ window.AISEARCH_MAP_CONFIG={buildStyle:()=>({})};
 vm.createContext(context); vm.runInContext(fs.readFileSync("src/photo_search/web/photo-info.js","utf8"),context);
 const mediaHost = new Element("div");
 context.window.AIPhotoInfo.mediaBadge({asset_id: 1, media_type: "video", duration_ms: 12500}, mediaHost);
-assert.equal(mediaHost.children[0].textContent, "▶ 12.5 秒");
+assert.equal(mediaHost.children[0].children[1].textContent, " 12.5 秒"); assert.equal(mediaHost.children[0].children[0].children[0].attributes.href, "/web/assets/icons/sprite.svg#play");
 context.window.AIPhotoInfo.mediaBadge({asset_id: 2, media_type: "video", duration_ms: -1}, mediaHost);
 assert.equal(mediaHost.children.length, 1, "reused cards do not retain an old media label");
-assert.equal(mediaHost.children[0].textContent, "▶", "invalid duration is not presented as a real time");
+assert.equal(mediaHost.children[0].children[0].children[0].attributes.href, "/web/assets/icons/sprite.svg#play", "invalid duration still displays the play icon");
 
 const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function walk(n){if(fn(n))out.push(n);(n.children||[]).forEach(walk);}walk(root);return out;};
 (async()=>{
@@ -458,7 +458,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   navViewer.setNavigationEnabled(true, true);
   const strip = all(navViewer.dialog, n=>n.className==="photo-viewer-strip")[0]; strip.clientWidth=300;
   assert.equal(strip.children.length,31,"the thumbnail window has a hard DOM bound");
-  assert.equal(strip.children[24].children[1].textContent,"▶","known videos retain their strip marker");
+  assert.equal(strip.children[24].children[1].children[0].children[0].attributes.href,"/web/assets/icons/sprite.svg#play","known videos retain their strip marker");
   assert.equal(strip.children[23].children.length,1,"ordinary photos have no video marker");
   assert.equal(strip.children.filter(n=>n.attributes["aria-current"]==="true").length,1);
   strip.children[24].click();
@@ -751,6 +751,9 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   await flush(); await flush();
   const dialog=document.body.children.find(n=>n.className==="photo-viewer-dialog");
   assert.ok(dialog.attributes["aria-labelledby"],"the shared viewer has an accessible title");
+  const collectionButton=all(dialog,n=>n.className==="photo-viewer-collection")[0];
+  const hasCollectionIcon=()=>collectionButton.children.some(icon=>icon.tagName==="svg"&&icon.children.some(use=>use.attributes.href==="/web/assets/icons/sprite.svg#collection-add"));
+  assert(hasCollectionIcon(),"the ready viewer action retains its visible collection icon");
   const closeButton=all(dialog,n=>n.className==="photo-viewer-close")[0];
   assert.equal(closeButton.focused,true,"opening the viewer places keyboard focus on its visible close button");
   const viewerImage=all(dialog,n=>n.tagName==="img")[0];
@@ -764,7 +767,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.match(all(dialog,n=>n.className==="photo-viewer-image-note")[0].textContent,/当前只能显示低清缩略图/);
   const zoom=all(dialog,n=>n.className==="photo-viewer-zoom-label")[0];
   assert.equal(zoom.textContent,"50%","opening a 1600x1200 preview fits the 800x600 stage without cropping");
-  all(dialog,n=>n.tagName==="button"&&n.textContent==="+")[0].fire("click");
+  all(dialog,n=>n.tagName==="button"&&n.attributes["aria-label"]==="放大预览")[0].fire("click");
   assert.equal(zoom.textContent,"63%","zoom buttons use the 1.25 step and report the actual scale");
   all(dialog,n=>n.tagName==="button"&&n.textContent==="适合窗口")[0].fire("click");
   function nativeDoubleClick(id, firstDetail=1) {
@@ -809,7 +812,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   nativeDoubleClick(30); assert.equal(zoom.textContent,"50%","a clean native double click works again after a drag");
   viewer.setNavigationEnabled(true,true);
   viewer.setPosition("第 2 张");
-  assert.equal(viewer.controls.children[5].textContent,"← 上一张","setting position does not overwrite the previous button label");
+  assert.equal(viewer.controls.children[5].textContent,"上一张","setting position does not overwrite the previous button label");
   assert.equal(viewer.controls.children[6].textContent,"第 2 张","the position status is rendered in its own navigation slot");
   dialog.fire("keydown",{target:closeButton,key:"ArrowRight",preventDefault(){this.prevented=true;}});
   assert.equal(next,1,"right arrow advances the viewer sequence");
@@ -856,6 +859,8 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   const historyClosed=[];
   const backForwardViewer=context.window.AIPhotoInfo.open(105,{onClose:id=>historyClosed.push(id)});
   backForwardViewer.setAsset(135);
+  const navigatedCollectionButton=all(backForwardViewer.dialog,n=>n.className==="photo-viewer-collection")[0];
+  assert(navigatedCollectionButton.children.some(icon=>icon.tagName==="svg"&&icon.children.some(use=>use.attributes.href==="/web/assets/icons/sprite.svg#collection-add")),"changing the viewed asset restores the collection icon");
   assert.equal(window.history.state.searchHistoryEntryId,"search-entry-test","the viewer marker preserves the owning search history entry");
   assert.equal(window.history.state.searchSnapshotToken,"search-snapshot-test","the viewer marker preserves the owning search snapshot");
   assert.equal(popstateListeners.size,1,"opening a new viewer releases the closed viewer listener whose Forward entry was replaced");

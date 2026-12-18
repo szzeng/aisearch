@@ -25,6 +25,14 @@
     if (className) item.className = className;
     return item;
   }
+  function svgIcon(name, className) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true"); svg.setAttribute("focusable", "false");
+    if (className) svg.setAttribute("class", className);
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use"); use.setAttribute("href", "/web/assets/icons/sprite.svg#" + name); svg.appendChild(use);
+    return svg;
+  }
+  function setBackLabel(label) { $("back").replaceChildren(svgIcon("arrow-left", "pa-inline-icon"), node("span", label)); }
   function contains(root, target) {
     if (!root || !target) return false;
     if (root === target) return true;
@@ -293,8 +301,8 @@
   }
   function updateDirectoryBackLabel() {
     if (!state.libraryNavigationReady || photoReturnRequested()) return;
-    $("back").textContent = state.returnCollection || state.libraryView === "collections" ? "← 返回合集"
-      : state.libraryView === "unnamed" ? "← 未命名人物" : state.libraryView === "faces" ? "← 未识别人脸" : state.libraryView === "ignored" ? "← 已忽略" : "← 所有人物";
+    setBackLabel(state.returnCollection || state.libraryView === "collections" ? "返回合集"
+      : state.libraryView === "unnamed" ? "未命名人物" : state.libraryView === "faces" ? "未识别人脸" : state.libraryView === "ignored" ? "已忽略" : "所有人物");
   }
   function writeLibraryRoute(replace) {
     const url = new URL(window.location.href);
@@ -1629,7 +1637,7 @@
         action: "assign", target_person_id: person.person_id,
         expected_revision: face.control_revision,
       }, "PUT");
-      card.confirmed = true; confirm.textContent = "✓ 已确认是" + name(person); confirm.setAttribute("aria-pressed", "true");
+      card.confirmed = true; confirm.replaceChildren(svgIcon("check", "pa-inline-icon"), node("span", "已确认是" + name(person))); confirm.setAttribute("aria-pressed", "true");
       notifyPeopleChanged();
       if (card.hiddenFace) {
         const refreshed = await refreshPeopleViews().catch(() => ({ hiddenRefreshed: false }));
@@ -3154,7 +3162,7 @@
     $("detail-resume").addEventListener("click", () => changeDetailBatch("resume"));
     $("detail-retry").addEventListener("click", () => changeDetailBatch("retry"));
     const photoReturn = photoReturnRequested();
-    if (photoReturn) $("back").textContent = "← 返回查看照片";
+    if (photoReturn) setBackLabel("返回查看照片");
     $("back").addEventListener("click", () => {
       const historyState = window.history && window.history.state;
       if (state.albumHistoryEntryId && historyState && historyState.personAlbumHistoryEntryId === state.albumHistoryEntryId) { window.history.back(); return; }

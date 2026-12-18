@@ -79,7 +79,7 @@
       values.forEach(function (entry) {
         var row = document.createElement("div"); row.className = "search-history-row";
         var select = document.createElement("button"); select.type = "button"; select.className = "search-history-select";
-        var icon = document.createElement("span"); icon.textContent = "◷"; icon.setAttribute("aria-hidden", "true");
+        var icon = document.createElementNS("http://www.w3.org/2000/svg", "svg"); icon.setAttribute("viewBox", "0 0 24 24"); icon.setAttribute("aria-hidden", "true"); icon.setAttribute("focusable", "false"); icon.setAttribute("class", "search-history-icon"); var use = document.createElementNS("http://www.w3.org/2000/svg", "use"); use.setAttribute("href", "/web/assets/icons/sprite.svg#history"); icon.appendChild(use);
         var text = document.createElement("span"); text.className = "search-history-text"; text.textContent = label(entry);
         var detail = options.detail && options.detail(entry);
         text.title = detail ? label(entry) + " — " + detail : label(entry);
@@ -93,7 +93,7 @@
           var identity = JSON.stringify(entry);
           if (get().some(function (current) { return JSON.stringify(current) === identity; })) options.select(entry);
         });
-        var remove = document.createElement("button"); remove.type = "button"; remove.className = "search-history-remove"; remove.textContent = "×"; remove.setAttribute("aria-label", "删除 " + label(entry));
+        var remove = document.createElement("button"); remove.type = "button"; remove.className = "search-history-remove"; var removeIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg"); removeIcon.setAttribute("viewBox", "0 0 24 24"); removeIcon.setAttribute("aria-hidden", "true"); removeIcon.setAttribute("focusable", "false"); var removeUse = document.createElementNS("http://www.w3.org/2000/svg", "use"); removeUse.setAttribute("href", "/web/assets/icons/sprite.svg#close"); removeIcon.appendChild(removeUse); remove.appendChild(removeIcon); remove.setAttribute("aria-label", "删除 " + label(entry));
         remove.addEventListener("click", function () { if (category() !== renderedCategory) { close(); return; } if (options.remove) options.remove(entry); else write(renderedCategory, read(renderedCategory).filter(function (item) { return item !== entry; })); render(); });
         row.append(select, remove); panel.appendChild(row);
       });

@@ -5,24 +5,24 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <title>人物相册</title>
-    <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="/web/search-history.css?v=2" />
-    <script src="/web/search-history.js?v=2" defer></script>
+    <link id="app-favicon" rel="icon" type="image/svg+xml" href="/web/assets/brand/favicon-light.svg" /><script src="/web/theme.js?v=p4-ui-flat-icon-theme-a-1"></script>
+    <link rel="stylesheet" href="/web/search-history.css?v=2-p4-ui-flat-icon-theme-a-1" />
+    <script src="/web/search-history.js?v=2-p4-ui-flat-icon-theme-a-1" defer></script>
     <script src="/web/search-history-entries.js?v=1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
-    <link rel="stylesheet" href="/web/styles.css?v=p4-album-media-time-ux-a-2-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1" />
-    <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1" />
-    <link rel="stylesheet" href="/web/persons.css?v=p4-person-cover-window-a-1-browse-consistency-1-browse-simplify-a-1" />
-    <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6" />
+    <link rel="stylesheet" href="/web/styles.css?v=p4-album-media-time-ux-a-2-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1" />
+    <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1" />
+    <link rel="stylesheet" href="/web/persons.css?v=p4-person-cover-window-a-1-browse-consistency-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1" />
+    <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
-    <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1" defer></script>
+    <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1" defer></script>
+    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1" defer></script>
     <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6" defer></script>
     <script src="/web/persons.js?v=p4-ui2-person-batch-ux-fix-a-1-personal-album-b-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
-    <script src="/web/persons-albums.js?v=p4-video-viewer-startup-a-1-browse-consistency-2-browse-simplify-a-1-closeout-a-1-search-history-a1-personal-album-b-1" defer></script>
+    <script src="/web/persons-albums.js?v=p4-video-viewer-startup-a-1-browse-consistency-2-browse-simplify-a-1-closeout-a-1-search-history-a1-personal-album-b-1-p4-ui-flat-icon-theme-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
   <body class="app-shell browse-directory-page">
@@ -31,16 +31,16 @@
     <aside class="app-sidebar" aria-label="应用导航">
       <a class="app-brand" href="/" aria-label="本机图片搜索首页"><span class="app-meta app-version" id="app-meta" role="status" aria-live="polite">读取版本…</span></a>
       <nav class="app-nav" aria-label="主要导航">
-        <a class="nav-link" data-shell-page="photos" href="/"><span class="nav-icon" aria-hidden="true">▦</span>相册</a>
-        <a class="nav-link" data-shell-page="memories" href="/?view=memories"><span class="nav-icon" aria-hidden="true">◷</span>回忆</a><a class="nav-link" data-shell-page="favorites" href="/?view=favorites"><span class="nav-icon" aria-hidden="true">☆</span>收藏</a>
-        <a class="nav-link" data-shell-page="photo-collections" href="/?view=photo-collections"><span class="nav-icon" aria-hidden="true">▤</span>合集</a>
+        <a class="nav-link" data-shell-page="photos" href="/"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#photos"></use></svg>相册</a>
+        <a class="nav-link" data-shell-page="memories" href="/?view=memories"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#memories"></use></svg>回忆</a><a class="nav-link" data-shell-page="favorites" href="/?view=favorites"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#heart"></use></svg>收藏</a>
+        <a class="nav-link" data-shell-page="photo-collections" href="/?view=photo-collections"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#collections"></use></svg>合集</a>
         <!-- The existing page capability probe reveals this entry when person data is readable. -->
-        <a class="nav-link" id="nav-persons" href="/persons" hidden data-shell-page="persons" aria-current="page"><span class="nav-icon" aria-hidden="true">♙</span>人物</a>
-        <a class="nav-link" data-shell-page="places" href="/places"><span class="nav-icon" aria-hidden="true">⌖</span>地点</a>
+        <a class="nav-link" id="nav-persons" href="/persons" hidden data-shell-page="persons" aria-current="page"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#person"></use></svg>人物</a>
+        <a class="nav-link" data-shell-page="places" href="/places"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#place"></use></svg>地点</a>
       </nav>
       <nav class="app-nav app-nav-secondary" aria-label="其他入口">
-        <a class="nav-link" data-shell-page="map" href="/map"><span class="nav-icon" aria-hidden="true">⌖</span>地图相册</a>
-        <a class="nav-link" data-shell-page="management" href="/?view=sources"><span class="nav-icon" aria-hidden="true">⚙</span>图库管理</a>
+        <a class="nav-link" data-shell-page="map" href="/map"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#map"></use></svg>地图相册</a>
+        <a class="nav-link" data-shell-page="management" href="/?view=sources"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#library"></use></svg>图库管理</a>
       </nav>
     </aside>
 
@@ -185,7 +185,7 @@
         </section>
       </section>
       <section id="pa-album" class="panel pa-shell" aria-label="人物照片" hidden>
-        <button id="pa-back" type="button">← 所有人物</button>
+        <button id="pa-back" type="button"><svg class="pa-inline-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#arrow-left"></use></svg> 所有人物</button>
         <div id="pa-collection-view-controls" class="pa-collection-toolbar" hidden><div class="pa-mode-switch row-actions"><button id="pa-collection-photos-tab" type="button" aria-pressed="true">照片</button><button id="pa-collection-people-tab" type="button" aria-pressed="false">人物</button></div><div class="row-actions"><button id="pa-collection-rename" type="button">改名</button><button id="pa-collection-delete" type="button" class="danger-action">删除合集</button></div></div>
         <div id="pa-collection-people-actions" class="row-actions" hidden><button id="pa-collection-manage-toggle" type="button" aria-pressed="false">管理合集人物</button><span id="pa-collection-people-selected" class="hint" hidden></span><button id="pa-collection-people-select-loaded" type="button" hidden>全选已加载</button><button id="pa-collection-people-invert-loaded" type="button" hidden>反选已加载</button><button id="pa-collection-remove" type="button" hidden disabled>移出所选</button><button id="pa-collection-selection-clear" type="button" hidden>清空选择</button><button id="pa-collection-people-reload" type="button" hidden>刷新合集人物</button><span class="hint">按住 Shift 连选，仅限已加载人物</span></div><div id="pa-collection-people" class="pa-people-grid" hidden></div><button id="pa-collection-people-retry" type="button" hidden>重试加载合集人物</button><div id="pa-collection-people-sentinel" class="pa-scroll-sentinel" aria-hidden="true"></div><button id="pa-collection-people-more" type="button" hidden>更多人物</button>
         <details id="pa-collection-face-section" class="pa-collection-faces" hidden><summary>单独收录的人脸</summary><p id="pa-collection-faces-note" class="hint" role="status" aria-live="polite"></p><div class="row-actions"><button id="pa-collection-faces-manage" type="button" aria-pressed="false">管理已收录人脸</button><span id="pa-collection-faces-selected" class="hint" hidden></span><button id="pa-collection-faces-select-loaded" type="button" hidden>全选已加载</button><button id="pa-collection-faces-clear" type="button" hidden>清空选择</button><button id="pa-collection-faces-remove" type="button" hidden disabled>移出合集</button><button id="pa-collection-faces-reload" type="button" hidden>刷新人脸</button></div><div id="pa-collection-faces" class="pa-people-grid"></div><button id="pa-collection-faces-retry" type="button" hidden>重试加载已收录人脸</button><div id="pa-collection-faces-sentinel" class="pa-scroll-sentinel" aria-hidden="true"></div><button id="pa-collection-faces-more" type="button" hidden>更多人脸</button></details>
@@ -201,7 +201,7 @@
       </section>
       <p id="pa-status" class="notice" role="status" aria-live="polite" hidden></p>
       <button id="pa-write-retry" type="button" hidden>重试上次保存</button>
-      <dialog id="pa-preview" class="pa-dialog pa-preview"><div class="pa-heading"><h2>查看照片</h2><button id="pa-preview-close" type="button">关闭</button></div><img id="pa-preview-image" alt="整张照片" /><aside id="pa-preview-photo-info" class="photo-info-panel"></aside><nav id="pa-preview-nav" class="pa-preview-nav" aria-label="切换人物照片" hidden><button id="pa-preview-prev" type="button" disabled>← 上一张</button><span id="pa-preview-position" class="hint" role="status" aria-live="polite"></span><button id="pa-preview-next" type="button" disabled>下一张 →</button></nav><p id="pa-preview-note" class="hint" role="status"></p><button id="pa-face-detail" type="button" hidden>尝试原图细节识别</button><div id="pa-preview-faces" class="pa-face-row"></div><button id="pa-review" type="button" hidden>查看识别更新待确认</button></dialog>
+      <dialog id="pa-preview" class="pa-dialog pa-preview"><div class="pa-heading"><h2>查看照片</h2><button id="pa-preview-close" type="button">关闭</button></div><img id="pa-preview-image" alt="整张照片" /><aside id="pa-preview-photo-info" class="photo-info-panel"></aside><nav id="pa-preview-nav" class="pa-preview-nav" aria-label="切换人物照片" hidden><button id="pa-preview-prev" type="button" disabled><svg class="pa-inline-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#arrow-left"></use></svg> 上一张</button><span id="pa-preview-position" class="hint" role="status" aria-live="polite"></span><button id="pa-preview-next" type="button" disabled>下一张 <svg class="pa-inline-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#arrow-right"></use></svg></button></nav><p id="pa-preview-note" class="hint" role="status"></p><button id="pa-face-detail" type="button" hidden>尝试原图细节识别</button><div id="pa-preview-faces" class="pa-face-row"></div><button id="pa-review" type="button" hidden>查看识别更新待确认</button></dialog>
       <dialog id="pa-edit" class="pa-dialog"><h2 id="pa-edit-title"></h2><p id="pa-edit-note" class="hint"></p>
         <form id="pa-edit-form"><label for="pa-edit-query" id="pa-edit-label">名字</label><input id="pa-edit-query" maxlength="200" autocomplete="off" /><button id="pa-edit-find" type="button" hidden>查找人物</button><div id="pa-choices" class="pa-choices"></div><button id="pa-choice-more" type="button" hidden>更多人物</button><button id="pa-create-person" type="button" hidden>新建未命名人物（仅这张脸）</button><p id="pa-create-person-note" hidden>只用这张脸建立人物</p><p id="pa-edit-error" class="error" role="alert"></p><div class="row-actions"><button id="pa-edit-submit">保存</button><button id="pa-edit-cancel" type="button">取消</button></div></form>
       </dialog>

@@ -1,6 +1,7 @@
 /* Offline-only stylesheet: system fonts, relative units, no external reference. */
 
 :root {
+  color-scheme: light;
   --fg: #253a38;
   --fg-muted: #5f7068;
   --bg: #f6f8f7;
@@ -8,6 +9,10 @@
   --line: #e3eae5;
   --accent: #247967;
   --tint: #eaf3ed;
+  --favorite: #b83248;
+  --favorite-overlay: #ff5263;
+  --panel-muted: #eaf3ed;
+  --surface-muted: #eaf3ed;
   --danger: #a63232;
   --warn-bg: #fff4d6;
   --warn-fg: #6b4a00;
@@ -26,21 +31,8 @@
   --font-size-meta: 0.75rem;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --fg: #e3ece4;
-    --fg-muted: #a3b3a7;
-    --bg: #182320;
-    --panel: #22312b;
-    --line: #36483b;
-    --accent: #9ac8ac;
-    --tint: #2d4436;
-    --danger: #ff9c91;
-    --warn-bg: #3a2f10;
-    --warn-fg: #ffdf8a;
-    --error-bg: #3d1c1c;
-    --error-fg: #ffb3b3;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark; --fg:#e3ece4; --fg-muted:#a3b3a7; --bg:#182320; --panel:#22312b; --line:#36483b; --accent:#9ac8ac; --tint:#2d4436; --favorite:#ff8290; --favorite-overlay:#ff5263; --panel-muted:#2d4436; --surface-muted:#2d4436; --danger:#ff9c91; --warn-bg:#3a2f10; --warn-fg:#ffdf8a; --error-bg:#3d1c1c; --error-fg:#ffb3b3;
 }
 
 * {
@@ -146,6 +138,8 @@ a {
 .nav-icon {
   display: inline-grid;
   width: 1.25rem;
+  height: 1.25rem;
+  flex: 0 0 1.25rem;
   margin-right: 0.55rem;
   place-items: center;
   font-size: 1.15rem;
@@ -883,15 +877,15 @@ main {
   color: var(--fg-muted);
   padding: 0.25rem 0;
 }
-.gallery-management-page .first-use-guide > summary::before { content: "▸ "; }
+
 .gallery-management-page .first-use-guide[open] {
   padding: 0.75rem 1rem;
-  border: 1px solid var(--border, #cbd5e1);
+  border: 1px solid var(--line);
   border-radius: 0.75rem;
   background: var(--tint);
 }
 .gallery-management-page .first-use-guide[open] > summary { margin-bottom: 0.5rem; }
-.gallery-management-page .first-use-guide[open] > summary::before { content: "▾ "; }
+
 .gallery-management-page .first-use-guide ol { margin: 0; padding-left: 1.4rem; }
 .gallery-management-page .first-use-guide li { margin: 0.45rem 0; line-height: 1.55; }
 .gallery-management-page .first-use-guide code { overflow-wrap: anywhere; }
@@ -1354,11 +1348,10 @@ body.app-shell {
   margin-right: 0.65rem;
   place-items: center;
   border-radius: 0.65rem;
-  background: var(--accent);
-  box-shadow: 0 4px 10px color-mix(in srgb, var(--accent) 18%, transparent);
+  background: center / contain no-repeat url("/web/assets/brand/logo-light.svg");
   color: var(--panel);
-  content: "▧";
-  font-size: 1.2rem;
+  content: "";
+  font-size: 0;
   line-height: 1;
 }
 
@@ -1475,7 +1468,7 @@ body.app-shell:not(.map-page) .app-workspace > main:has(> #view-memories:not([hi
   .app-nav { display: flex; flex-wrap: wrap; gap: 0.25rem; }
   .app-nav-secondary { margin-top: 0; padding-top: 0.35rem; border-top: 0; }
   .app-sidebar .nav-link { min-height: 2.25rem; padding: 0.35rem 0.6rem; }
-  .nav-icon { width: 1rem; margin-right: 0.35rem; }
+  .nav-icon { width: 1rem; height:1rem; margin-right: 0.35rem; flex:0 0 1rem; }
 
   .app-workspace > .app-header { gap: 0.5rem; padding: 0.65rem clamp(0.75rem, 3vw, 1.25rem) 0.5rem; }
   .app-workspace > .app-header .app-meta { width: 100%; margin-left: 0; text-align: left; }
@@ -1511,7 +1504,7 @@ body.app-shell:not(.map-page) .app-workspace > main:has(> #view-memories:not([hi
   transition: background-color 120ms ease, transform 120ms ease;
 }
 .favorite-star__icon { display: block; width: 1.1rem; height: 1.1rem; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85)); }
-.favorite-star[aria-pressed="true"] { color: #ff5263; }
+.favorite-star[aria-pressed="true"] { color: var(--favorite-overlay); }
 .favorite-star:hover:not(:disabled) { background: transparent; border: 0; box-shadow: none; transform: scale(1.06); }
 .favorite-star:focus-visible { outline: 3px solid #59baff; outline-offset: 2px; }
 .favorite-star:disabled { cursor: default; }
@@ -1580,3 +1573,16 @@ body.app-shell:not(.map-page) .app-workspace > main:has(> #view-memories:not([hi
 #photo-collections-list.sources { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 20rem)); justify-content: start; }
 #photo-collections-list .collection-directory-card, #photo-smart-collections-list .collection-directory-card { gap: .45rem; padding: .8rem; }
 #photo-collections-list .collection-cover, #photo-smart-collections-list .collection-cover { width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; margin: 0; }
+
+:root[data-theme="dark"] .app-brand::before { background-image:url("/web/assets/brand/logo-dark.svg"); }
+
+.appearance-setting { display:flex; align-items:center; gap:.55rem; margin:.5rem 0 1rem; color:var(--fg-muted); }
+.appearance-setting select { min-height:2rem; padding:.25rem 1.8rem .25rem .55rem; border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--panel); color:var(--fg); font:inherit; }
+
+.inline-icon, .photo-viewer-control-icon { display:inline-block; width:1.15rem; height:1.15rem; vertical-align:middle; flex:none; }
+
+.gallery-management-page .guide-chevron { width:.8rem; height:.8rem; margin-right:.35rem; color:currentColor; vertical-align:middle; }
+.gallery-management-page .guide-chevron-down { display:none; }
+.gallery-management-page .first-use-guide[open] .guide-chevron-right { display:none; }
+.gallery-management-page .first-use-guide[open] .guide-chevron-down { display:inline-block; }
+.semantic-state-value { display:inline-flex; align-items:baseline; gap:.25rem; } .semantic-state-icon { width:.9rem; height:.9rem; color:var(--accent); vertical-align:middle; flex:none; }

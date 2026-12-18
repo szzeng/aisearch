@@ -5,25 +5,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <title>本机图片搜索</title>
-    <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="/web/search-history.css?v=2" />
-    <script src="/web/search-history.js?v=2" defer></script>
+    <link id="app-favicon" rel="icon" type="image/svg+xml" href="/web/assets/brand/favicon-light.svg" /><script src="/web/theme.js?v=p4-ui-flat-icon-theme-a-1"></script>
+    <link rel="stylesheet" href="/web/search-history.css?v=2-p4-ui-flat-icon-theme-a-1" />
+    <script src="/web/search-history.js?v=2-p4-ui-flat-icon-theme-a-1" defer></script>
     <script src="/web/search-history-entries.js?v=1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
-    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-personal-album-b-1-personal-album-c-5" />
-    <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1" />
+    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-personal-album-b-1-personal-album-c-5-p4-ui-flat-icon-theme-a-1" />
+    <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1" />
     <link rel="stylesheet" href="/web/memories.css?v=p4-photo-memories-ux-a-1-browse-consistency-1-browse-simplify-a-1-personal-album-b-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
-    <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6" />
-    <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1" defer></script>
+    <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1" />
+    <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1" defer></script>
+    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1" defer></script>
     <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-1-personal-album-b-1" defer></script>
     <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-memories-timeline-a-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -32,16 +32,16 @@
     <aside class="app-sidebar" aria-label="应用导航">
       <a class="app-brand" href="/" aria-label="本机图片搜索首页"><span class="app-meta app-version" id="app-meta" role="status" aria-live="polite">读取版本…</span></a>
       <nav class="app-nav" aria-label="主要导航">
-        <a class="nav-link" data-shell-page="photos" href="/" aria-current="page"><span class="nav-icon" aria-hidden="true">▦</span>相册</a>
-        <a class="nav-link" data-shell-page="memories" href="/?view=memories"><span class="nav-icon" aria-hidden="true">◷</span>回忆</a>
-        <a class="nav-link" data-shell-page="favorites" href="/?view=favorites"><span class="nav-icon" aria-hidden="true">☆</span>收藏</a>
-        <a class="nav-link" data-shell-page="photo-collections" href="/?view=photo-collections"><span class="nav-icon" aria-hidden="true">▤</span>合集</a>
-        <a class="nav-link" id="nav-persons" href="/persons" hidden data-shell-page="persons"><span class="nav-icon" aria-hidden="true">♙</span>人物</a>
-        <a class="nav-link" data-shell-page="places" href="/places"><span class="nav-icon" aria-hidden="true">⌖</span>地点</a>
+        <a class="nav-link" data-shell-page="photos" href="/" aria-current="page"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#photos"></use></svg>相册</a>
+        <a class="nav-link" data-shell-page="memories" href="/?view=memories"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#memories"></use></svg>回忆</a>
+        <a class="nav-link" data-shell-page="favorites" href="/?view=favorites"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#heart"></use></svg>收藏</a>
+        <a class="nav-link" data-shell-page="photo-collections" href="/?view=photo-collections"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#collections"></use></svg>合集</a>
+        <a class="nav-link" id="nav-persons" href="/persons" hidden data-shell-page="persons"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#person"></use></svg>人物</a>
+        <a class="nav-link" data-shell-page="places" href="/places"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#place"></use></svg>地点</a>
       </nav>
       <nav class="app-nav app-nav-secondary" aria-label="其他入口">
-        <a class="nav-link" data-shell-page="map" href="/map"><span class="nav-icon" aria-hidden="true">⌖</span>地图相册</a>
-        <a class="nav-link" data-shell-page="management" href="/?view=sources"><span class="nav-icon" aria-hidden="true">⚙</span>图库管理</a>
+        <a class="nav-link" data-shell-page="map" href="/map"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#map"></use></svg>地图相册</a>
+        <a class="nav-link" data-shell-page="management" href="/?view=sources"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#library"></use></svg>图库管理</a>
       </nav>
     </aside>
 
@@ -62,6 +62,7 @@
       <section id="view-sources" class="view gallery-management-page" hidden aria-labelledby="view-sources-title">
         <h2 id="view-sources-title">图库管理</h2>
         <p class="page-intro">管理图库来源、搜索模型与本地空间维护。</p>
+        <div class="appearance-setting"><label for="appearance-mode">外观</label><select id="appearance-mode" aria-label="外观"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">暗色</option></select></div>
         <div id="management-overview" class="management-overview" aria-label="页面概况">
           <section class="management-overview-item" aria-labelledby="gallery-overview-title">
             <h3 id="gallery-overview-title">图库概况</h3>
@@ -74,7 +75,7 @@
           </section>
         </div>
         <details id="first-use-guide" class="first-use-guide">
-          <summary id="first-use-guide-title">首次使用说明</summary>
+          <summary id="first-use-guide-title"><svg class="guide-chevron guide-chevron-right" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#chevron-right"></use></svg><svg class="guide-chevron guide-chevron-down" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#chevron-down"></use></svg>首次使用说明</summary>
           <ol>
             <li><strong>运行环境：</strong>Qwen 语义搜索需要兼容的 NVIDIA 显卡和驱动；本应用不会把 Qwen 静默切换到 CPU。无模型时仍可先浏览已登记照片。</li>
             <li><strong>准备模型：</strong>解压目录中双击 <code>Setup-AI-Models.cmd</code>，可单独选择准备 Qwen、离线 OCR 和可选 Face。Qwen 约 4.3 GB；Face 预训练模型仅限非商业研究用途，脚本会单独询问许可确认。OCR 使用安装包内资源，不联网。</li>
@@ -163,7 +164,7 @@
                 <fieldset id="storage-maintenance-operations" class="storage-operation-groups">
                   <legend>选择维护项目</legend>
                   <section class="storage-operation-group" aria-labelledby="storage-cache-title">
-                    <div class="storage-operation-group-heading"><span class="storage-operation-icon" aria-hidden="true">⌁</span><div><h4 id="storage-cache-title">缓存清理与孤立产物</h4><p class="hint">仅处理预览列出的候选；不处理原始照片。</p></div></div>
+                    <div class="storage-operation-group-heading"><svg class="storage-operation-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#cache"></use></svg><div><h4 id="storage-cache-title">缓存清理与孤立产物</h4><p class="hint">仅处理预览列出的候选；不处理原始照片。</p></div></div>
                     <div class="storage-operation-grid">
                       <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:artifacts"><span><strong>清理无关联文件</strong><small>只处理已确认无关联记录的文件。</small></span></label>
                       <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="clean:media-cache"><span><strong>清理旧媒体缓存</strong><small>清理可重新生成的媒体转换缓存。</small></span></label>
@@ -172,7 +173,7 @@
                     </div>
                   </section>
                   <section class="storage-operation-group" aria-labelledby="storage-index-title">
-                    <div class="storage-operation-group-heading"><span class="storage-operation-icon" aria-hidden="true">⌘</span><div><h4 id="storage-index-title">索引与数据库</h4><p class="hint">整理本地搜索索引和数据库文件。</p></div></div>
+                    <div class="storage-operation-group-heading"><svg class="storage-operation-icon" aria-hidden="true" focusable="false"><use href="/web/assets/icons/sprite.svg#index"></use></svg><div><h4 id="storage-index-title">索引与数据库</h4><p class="hint">整理本地搜索索引和数据库文件。</p></div></div>
                     <div class="storage-operation-grid storage-operation-grid-compact">
                       <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="optimize-vectors"><span><strong>优化向量索引</strong><small>按维护预览列出的范围整理索引。</small></span></label>
                       <label class="storage-operation-card"><input type="checkbox" name="storage-maintenance-operation" value="vacuum"><span><strong>整理图库数据库</strong><small>整理数据库文件中的可回收空间。</small></span><span class="storage-operation-badge">需重启</span></label>

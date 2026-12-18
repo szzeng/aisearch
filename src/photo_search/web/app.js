@@ -205,6 +205,17 @@
     return node;
   }
 
+  function semanticStateValue(value) {
+    var label = String(value == null ? "" : value);
+    var holder = element("span", "semantic-state-value");
+    if (label.charAt(0) !== "✓") return text(holder, label);
+    var icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("viewBox", "0 0 24 24"); icon.setAttribute("aria-hidden", "true"); icon.setAttribute("focusable", "false"); icon.setAttribute("class", "semantic-state-icon");
+    var use = document.createElementNS("http://www.w3.org/2000/svg", "use"); use.setAttribute("href", "/web/assets/icons/sprite.svg#check"); icon.appendChild(use);
+    holder.append(icon, element("span", null, label.slice(1).trimStart()));
+    return holder;
+  }
+
   function element(tag, className, value) {
     var node = document.createElement(tag);
     if (className) {
@@ -1198,7 +1209,9 @@
       overviewLabels.forEach(function (label) {
         var row = snapshot && (snapshot.detail_rows || []).find(function (item) { return item[0] === label; });
         overview.appendChild(element("dt", null, label === "语义索引" ? "画面搜索索引" : label));
-        overview.appendChild(element("dd", null, row ? row[1] : "未知"));
+        if (row && label === "语义状态") {
+          var semanticValue = element("dd"); semanticValue.appendChild(semanticStateValue(row[1])); overview.appendChild(semanticValue);
+        } else overview.appendChild(element("dd", null, row ? row[1] : "未知"));
       });
       card.appendChild(overview);
       var actions = element("div", "source-card-actions");
@@ -1571,7 +1584,9 @@
       );
       rows.forEach(function (pair) {
         list.appendChild(element("dt", null, pair[0] === "语义索引" ? "画面搜索索引" : pair[0]));
-        list.appendChild(element("dd", null, pair[1]));
+        if (pair[0] === "语义状态") {
+          var semanticValue = element("dd"); semanticValue.appendChild(semanticStateValue(pair[1])); list.appendChild(semanticValue);
+        } else list.appendChild(element("dd", null, pair[1]));
       });
       container.appendChild(list);
       }
@@ -3398,7 +3413,7 @@
         state.browse.hasMore = Boolean(body.has_more); state.browse.favoritesRevision = Number(body.favorites_revision);
         state.browse.loaded = true; state.browse.loading = false;
         restoreBrowsePosition();
-        setStatus(els.browseStatus, state.browse.count ? "按" + (order === "recent" ? "最近收藏" : "可信拍摄时间，未知时间置尾") + "排列" : "还没有收藏照片。打开照片后点击“☆ 收藏”即可加入。");
+        setStatus(els.browseStatus, state.browse.count ? "按" + (order === "recent" ? "最近收藏" : "可信拍摄时间，未知时间置尾") + "排列" : "还没有收藏照片。打开照片后点击“收藏”即可加入。");
         if (els.favoritesReload) els.favoritesReload.hidden = true;
         els.loadMore.hidden = true; els.gridSentinel.hidden = true;
       },

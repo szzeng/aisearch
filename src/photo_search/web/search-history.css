@@ -10,3 +10,5 @@
 .search-history-remove { flex: none; min-width: 2.5rem; font-size: 1.2rem; }
 
 .search-history-detail { min-width: 0; max-width: 45%; overflow: hidden; color: var(--fg-muted); text-overflow: ellipsis; white-space: nowrap; }
+.search-history-icon { width:1rem; height:1rem; flex:none; color:currentColor; }
+.search-history-remove svg { display:block; width:1rem; height:1rem; }

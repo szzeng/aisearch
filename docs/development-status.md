@@ -10,11 +10,10 @@
 
 ## 2. 当前任务
 
-- **P4-DEV-DOCS-COMPACT-A — 已完成（纯文档）**：状态页、长期维护规则和本次历史快照已整理；详见[执行报告](reports/P4-DEV-DOCS-COMPACT-A.md)。未提交、推送或创建 PR。
+- **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。未提交。
 
 ## 3. 已确认待办
 
-- **P4-UI-FLAT-ICON-THEME-A — READY / 待实施**：用户已确认 A 方案；任务范围和资源见[任务卡](tasks/P4-UI-FLAT-ICON-THEME-A.md)。
 - **P4-PHOTO-MEMORIES-TIMELINE-A — 必要验收待确认**：用户反馈浏览器检查可以，但覆盖未逐项说明；真实应用退出检查仍待确认。见[任务卡](tasks/P4-PHOTO-MEMORIES-TIMELINE-A.md)及[报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 
 ## 4. 已知问题与验证边界
@@ -31,6 +30,7 @@
 
 ## 5. 最近完成的任务
 
+- 2026-12-18 | P4-DEV-DOCS-COMPACT-A | 状态页与交接规则压缩 | 文档核对通过 | [报告](reports/P4-DEV-DOCS-COMPACT-A.md)
 - 2026-12-18 | P4-PERSON-RENAME-LATENCY-A | 人物改名与索引状态诊断修正 | USER CHECKED（浏览器覆盖未逐项确认） | [报告](reports/P4-PERSON-RENAME-LATENCY-A.md)
 - 2026-12-17 | P4-PHOTO-BROWSE-CLOSEOUT-A | 浏览及随机返回收尾 | USER CHECKED（覆盖范围未逐项确认） | [报告](reports/P4-PHOTO-BROWSE-CLOSEOUT-A.md)
 - 2026-12-17 | P4-SHUTDOWN-STABILITY-A | Windows 退出等待及媒体流释放修正 | USER CHECKED | [报告](reports/P4-SHUTDOWN-STABILITY-A.md)

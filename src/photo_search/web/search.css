@@ -541,3 +541,4 @@ body.search-page .search-preview-person img { width: 3rem; height: 3rem; border-
 /* The performance test reuses the authenticated search flow inside maintenance. */
 body.search-page.search-perf-mode { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "workspace"; column-gap: 0; }
 body.search-page.search-perf-mode .app-sidebar { display: none; }
+.search-preview-nav-icon { display:inline-block; width:1rem; height:1rem; vertical-align:middle; }

@@ -120,6 +120,13 @@
     if (className) item.className = className;
     return item;
   }
+  function svgIcon(name, className) {
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true"); svg.setAttribute("focusable", "false");
+    if (className) svg.setAttribute("class", className);
+    var use = document.createElementNS("http://www.w3.org/2000/svg", "use"); use.setAttribute("href", "/web/assets/icons/sprite.svg#" + name); svg.appendChild(use);
+    return svg;
+  }
   function request(path) {
     return fetch(API + path, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })
       .then(function (response) {
@@ -183,7 +190,7 @@
       container._liveBadgeSerial = (container._liveBadgeSerial || 0) + 1;
       var duration = Number(item.duration_ms);
       var known = item.duration_ms != null && String(item.duration_ms).trim() !== "" && Number.isFinite(duration) && duration >= 0;
-      var badge = node("small", "▶" + (known ? " " + (duration / 1000).toFixed(1) + " 秒" : ""), "video-badge");
+      var badge = node("small", null, "video-badge"); badge.append(svgIcon("play", "video-play-icon")); if (known) badge.appendChild(node("span", " " + (duration / 1000).toFixed(1) + " 秒"));
       badge.setAttribute("aria-label", known ? "视频，时长 " + (duration / 1000).toFixed(1) + " 秒" : "视频");
       container._mediaBadgeNode = badge; container.appendChild(badge);
     } else liveBadge(item.asset_id, container);
@@ -1033,28 +1040,15 @@
     var similarSearch = node("button", undefined, "photo-viewer-similar"); similarSearch.type = "button";
     similarSearch.setAttribute("aria-label", "查找与当前照片相似的照片");
     similarSearch.title = "找相似照片";
-    var similarIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    similarIcon.setAttribute("class", "photo-viewer-similar-icon");
-    similarIcon.setAttribute("viewBox", "0 0 24 24");
-    similarIcon.setAttribute("fill", "none");
-    similarIcon.setAttribute("stroke", "currentColor");
-    similarIcon.setAttribute("stroke-width", "2");
-    similarIcon.setAttribute("stroke-linecap", "round");
-    similarIcon.setAttribute("aria-hidden", "true");
-    similarIcon.setAttribute("focusable", "false");
-    var similarLens = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    similarLens.setAttribute("cx", "10.8"); similarLens.setAttribute("cy", "10.8"); similarLens.setAttribute("r", "6.3");
-    var similarHandle = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    similarHandle.setAttribute("d", "m15.5 15.5 4.2 4.2");
-    similarIcon.append(similarLens, similarHandle);
+    var similarIcon = svgIcon("search", "photo-viewer-similar-icon");
     similarSearch.append(similarIcon, node("span", "找相似照片", "photo-viewer-similar-label"));
-    var favoriteButton = node("button", "☆ 收藏", "photo-viewer-favorite"); favoriteButton.type = "button";
+    var favoriteButton = node("button", null, "photo-viewer-favorite"); favoriteButton.type = "button"; favoriteButton.appendChild(svgIcon("heart", "photo-viewer-control-icon"));
     favoriteButton.disabled = true;
     favoriteButton.setAttribute("aria-pressed", "false");
     favoriteButton.setAttribute("aria-label", "正在读取收藏状态");
-    var photoCollectionButton = node("button", "加入合集", "photo-viewer-collection"); photoCollectionButton.type = "button";
+    var photoCollectionButton = node("button", null, "photo-viewer-collection"); photoCollectionButton.type = "button"; photoCollectionButton.appendChild(svgIcon("collection-add", "photo-viewer-control-icon"));
     photoCollectionButton.title = "加入合集"; photoCollectionButton.setAttribute("aria-label", "加入合集");
-    var liveButton = node("button", "▶ Live", "photo-viewer-live"); liveButton.type = "button"; liveButton.hidden = true;
+    var liveButton = node("button", null, "photo-viewer-live"); liveButton.type = "button"; liveButton.append(svgIcon("play", "photo-viewer-control-icon"), node("span", "Live")); liveButton.hidden = true;
     var cleanupButton = node("button", "清理此失效记录"); cleanupButton.type = "button"; cleanupButton.hidden = true;
     headingActions.append(cleanupButton);
     headingActions.append(liveButton);
@@ -1062,7 +1056,7 @@
     headingActions.append(favoriteButton);
     headingActions.append(photoCollectionButton);
     headingActions.append(fullDetails);
-    var close = node("button", "×", "photo-viewer-close"); close.type = "button"; close.title = "关闭";
+    var close = node("button", null, "photo-viewer-close"); close.type = "button"; close.appendChild(svgIcon("close", "photo-viewer-control-icon")); close.title = "关闭";
     close.setAttribute("aria-label", "关闭照片预览"); headingActions.append(close); heading.append(headingActions);
     var layout = node("div", undefined, "photo-viewer-layout");
     var figure = node("figure", undefined, "photo-viewer-figure");
@@ -1072,16 +1066,16 @@
     var imageNote = node("figcaption", "", "photo-viewer-image-note"); imageNote.setAttribute("role", "status");
     stage.append(image, video); figure.append(stage, imageNote);
     var controls = node("div", undefined, "photo-viewer-controls");
-    var zoomOut = node("button", "−"); zoomOut.type = "button"; zoomOut.setAttribute("aria-label", "缩小预览"); zoomOut.disabled = true;
+    var zoomOut = node("button", null); zoomOut.appendChild(svgIcon("minus", "photo-viewer-control-icon")); zoomOut.type = "button"; zoomOut.setAttribute("aria-label", "缩小预览"); zoomOut.disabled = true;
     var fit = node("button", "适合窗口"); fit.type = "button"; fit.disabled = true;
     var actual = node("button", "预览 100%"); actual.type = "button"; actual.disabled = true;
-    var zoomIn = node("button", "+"); zoomIn.type = "button"; zoomIn.setAttribute("aria-label", "放大预览"); zoomIn.disabled = true;
+    var zoomIn = node("button", null); zoomIn.appendChild(svgIcon("plus", "photo-viewer-control-icon")); zoomIn.type = "button"; zoomIn.setAttribute("aria-label", "放大预览"); zoomIn.disabled = true;
     var zoomLabel = node("span", "读取尺寸中…", "photo-viewer-zoom-label"); zoomLabel.setAttribute("role", "status");
     controls.append(zoomOut, fit, actual, zoomIn, zoomLabel);
     if (options.navigation) {
-      var previous = node("button", "← 上一张"); previous.type = "button";
+      var previous = node("button", "上一张"); previous.insertBefore(svgIcon("arrow-left", "photo-viewer-control-icon"), previous.firstChild); previous.type = "button";
       var position = node("span", "", "photo-viewer-position"); position.setAttribute("role", "status");
-      var next = node("button", "下一张 →"); next.type = "button";
+      var next = node("button", "下一张"); next.append(svgIcon("arrow-right", "photo-viewer-control-icon")); next.type = "button";
       controls.append(previous, position, next);
     }
     figure.append(controls);
@@ -1280,7 +1274,7 @@
       favoriteButton.disabled = true; favoriteButton.textContent = "读取收藏…";
       photoCollectionButton.disabled = false;
       photoCollectionButton.classList.add("is-ready");
-      photoCollectionButton.textContent = "加入合集";
+      photoCollectionButton.replaceChildren(svgIcon("collection-add", "photo-viewer-control-icon"));
       similarSearch.disabled = false;
       favoriteButton.setAttribute("aria-pressed", "false");
       favoriteButton.setAttribute("aria-label", "正在读取收藏状态");
@@ -1429,7 +1423,7 @@
         if (thisGeneration !== generation || currentAssetId !== String(nextId)) return;
         isFavorite = value;
         favoriteButton.disabled = false;
-        favoriteButton.textContent = isFavorite ? "★ 已收藏" : "☆ 收藏";
+        favoriteButton.setAttribute("aria-label", isFavorite ? "取消收藏" : "收藏这张照片"); favoriteButton.title = isFavorite ? "取消收藏" : "收藏这张照片"; favoriteButton.replaceChildren(svgIcon(isFavorite ? "heart-filled" : "heart", "photo-viewer-control-icon")); favoriteButton.style.color = isFavorite ? "var(--favorite)" : "";
         favoriteButton.setAttribute("aria-pressed", isFavorite ? "true" : "false");
         favoriteButton.setAttribute("aria-label", isFavorite ? "取消收藏" : "收藏这张照片");
         favoriteButton.title = isFavorite ? "取消收藏" : "收藏这张照片";
@@ -1638,7 +1632,7 @@
       img.src = item.thumbnail_url || API + "/assets/" + encodeURIComponent(id) + "/thumbnail";
       thumb.append(img);
       if (item.media_type === "video") {
-        var mark = node("span", "▶", "photo-viewer-thumb-media"); mark.setAttribute("aria-label", "视频"); thumb.append(mark);
+        var mark = node("span", null, "photo-viewer-thumb-media"); mark.appendChild(svgIcon("play", "media-mark-icon")); mark.setAttribute("aria-label", "视频"); thumb.append(mark);
       } else liveBadge(id, thumb, "photo-viewer-thumb-media");
       thumb.addEventListener("click", function () { if (id !== String(currentAssetId)) runNavigation(options.navigation.select, id); });
       return thumb;

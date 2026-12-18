@@ -7,10 +7,10 @@
 .photo-info-facts { display: grid; grid-template-columns: minmax(5rem, auto) minmax(0, 1fr); gap: .25rem .75rem; margin: 0; }
 .photo-info-facts dt { color: var(--fg-muted); }
 .photo-info-facts dd { margin: 0; }
-.photo-info-paths, .photo-info-people, .photo-info-map { margin-top: .8rem; padding-top: .7rem; border-top: 1px solid var(--line, #d5d9df); }
+.photo-info-paths, .photo-info-people, .photo-info-map { margin-top: .8rem; padding-top: .7rem; border-top: 1px solid var(--line, var(--line)); }
 .photo-info-map:not(.photo-info-map-attribution-open) .maplibregl-ctrl-attrib-inner { display: none !important; }
 .photo-info-map.photo-info-map-attribution-open .maplibregl-ctrl-attrib-inner { display: block !important; }
-.photo-info-location { margin: .5rem 0; padding: .5rem; border-radius: .4rem; background: var(--bg, #f6f7f9); }
+.photo-info-location { margin: .5rem 0; padding: .5rem; border-radius: .4rem; background: var(--bg, var(--bg)); }
 .photo-info-location p { margin: .35rem 0; }
 .photo-info-local-action { margin: .15rem .35rem .15rem 0; }
 .photo-info-local-action:disabled { cursor: wait; opacity: .65; }
@@ -33,7 +33,7 @@
 .photo-face-card > button, .photo-face-card > a, .photo-face-card > input { justify-self: start; }
 .photo-face-choices { display: flex; flex-wrap: wrap; gap: .25rem; }
 .photo-face-manager input[type="search"] { min-width: 8rem; max-width: 100%; }
-.photo-info-map-canvas { min-height: 12rem; height: 12rem; background: var(--bg, #f3f4f5); }
+.photo-info-map-canvas { min-height: 12rem; height: 12rem; background: var(--bg, var(--bg)); }
 .detail-viewer-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(18rem, 22rem); align-items: start; gap: 1rem; }
 .detail-viewer-layout .detail-figure { min-width: 0; margin: 0; }
 .detail-viewer-layout .photo-info-panel { max-height: 75vh; overflow: auto; }
@@ -47,7 +47,7 @@
 .photo-viewer-similar { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; white-space: nowrap; }
 .photo-viewer-similar-icon { display: block; flex: 0 0 auto; width: 1rem; height: 1rem; }
 .photo-viewer-similar-label { display: inline; }
-.photo-viewer-favorite[aria-pressed="true"] { color: var(--accent-strong, #8a5b00); }
+.photo-viewer-favorite[aria-pressed="true"] { color: var(--favorite); }
 .photo-viewer-details { min-height: 2.5rem; color: var(--fg); border-color: var(--line); border-radius: var(--radius); background: var(--tint); }
 .photo-viewer-close { flex: 0 0 auto; min-width: 2.75rem; min-height: 2.5rem; margin-left: auto; color: var(--fg); border-color: var(--line); border-radius: var(--radius); background: var(--tint); }
 .photo-viewer-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(17.5rem, 22rem); grid-template-rows: minmax(0, 1fr); align-items: stretch; gap: 1rem; min-width: 0; min-height: 0; padding-top: .8rem; }
@@ -136,8 +136,9 @@
 .photo-viewer-full-details .detail-advanced { margin: 0; }
 .photo-viewer-full-details table { max-width: 100%; display: block; overflow-x: auto; }
 
-.photo-viewer-favorite:not(:disabled), .photo-viewer-collection.is-ready { font-size: 0; min-width: 2.5rem; }
-.photo-viewer-favorite:not(:disabled)::before { content: "♡"; font-size: 1.4rem; }
-.photo-viewer-favorite[aria-pressed="true"]:not(:disabled)::before { content: "♥"; color: #ff5263; }
-.photo-viewer-collection.is-ready::before { content: "▣+"; font-size: 1.15rem; }
+.photo-viewer-favorite:not(:disabled), .photo-viewer-collection.is-ready { font-size: 0; min-width: 2.5rem; } .photo-viewer-favorite .photo-viewer-control-icon, .photo-viewer-collection .photo-viewer-control-icon { width:1.25rem; height:1.25rem; }
+.photo-viewer-favorite:not(:disabled)::before { content: none; }
+.photo-viewer-favorite[aria-pressed="true"]:not(:disabled)::before { content: none; }
+.photo-viewer-collection.is-ready::before { content: none; }
 .photo-viewer-close { font-size: 1.4rem; }
+.photo-viewer-control-icon { color:currentColor; } .video-play-icon { width:.85rem; height:.85rem; vertical-align:-.08rem; } .photo-viewer-thumb-media .media-mark-icon { width:.75rem; height:.75rem; vertical-align:middle; }

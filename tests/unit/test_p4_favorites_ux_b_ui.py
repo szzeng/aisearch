@@ -38,7 +38,7 @@ def test_favorite_controls_are_loaded_only_on_photo_pages_and_status_reads_are_b
     assert 'class="favorite-star__icon"' in helper
     assert '.favorite-star[aria-pressed="true"]' in styles
     assert '.favorite-star[aria-pressed="true"]::after' not in styles
-    assert 'color: #ff5263' in styles
+    assert 'color: var(--favorite-overlay)' in styles
     hover = re.search(r'\.favorite-star:hover:not\(:disabled\)\s*\{([^}]*)\}', styles)
     assert hover and 'background: transparent' in hover.group(1)
     assert 'border: 0' in hover.group(1) and 'box-shadow: none' in hover.group(1)

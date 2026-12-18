@@ -190,10 +190,10 @@ async function boundedStatusBatchProbe() {
   assert.deepEqual(requestedIds, [Array.from({ length: 100 }, (_, i) => i + 1), Array.from({ length: 100 }, (_, i) => i + 101), [201]]);
   root.children.forEach((button, index) => assert.equal(button.favoriteState, (index + 1) % 2 === 0));
   assert.match(root.children[0].innerHTML, /favorite-star__icon/);
-  assert.match(root.children[0].innerHTML, /M20\.84 4\.61/);
-  assert.match(root.children[0].innerHTML, /fill="none"/);
+  assert.ok(root.children[0].innerHTML.includes("sprite.svg#heart"));
+  assert.ok(root.children[1].innerHTML.includes("sprite.svg#heart-filled"));
   assert.equal(root.children[0].attributes["aria-pressed"], "false");
-  assert.match(root.children[1].innerHTML, /fill="currentColor"/);
+  assert.match(root.children[1].innerHTML, /favorite-star__icon/);
   assert.equal(root.children[1].attributes["aria-pressed"], "true");
 }
 

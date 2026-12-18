@@ -1,6 +1,6 @@
 # P4-UI-FLAT-ICON-THEME-A｜现有图标平替与全站双主题统一
 
-日期：2026-12-18。状态：**READY / 待实施**。用户已确认 A 方案、按现有资源原位平替、整站浅色/暗色两套配色，并授权本设计卡与资源提交。设计核对基线 f7c18b3，提交前基线 cf600db。开始时检查最新 HEAD、AGENTS.md，不覆盖其他任务。
+日期：2026-12-18。状态：**IMPLEMENTED / VALIDATION PENDING**（CLI 与 Sol 有界独立复核完成；用户浏览器验收待完成）。用户已确认 A 方案、按现有资源原位平替、整站浅色/暗色两套配色，并授权本设计卡与资源提交。设计核对基线 f7c18b3，提交前基线 cf600db。开始时检查最新 HEAD、AGENTS.md，不覆盖其他任务。
 
 ## 目标与输入
 
@@ -59,3 +59,14 @@ PERF-BOUNDED（公共展示路径）。
 ## E. 交付与停止
 
 唯一报告 docs/reports/P4-UI-FLAT-ICON-THEME-A.md；说明改动清单、最终映射、未替换项、两套色值/冲突修正、实际主题保存与加载、图标接入、实测截图和命令/结果、已知风险及 PENDING。原始截图/JUnit放忽略的 test-results/，不提交原始测试记录。更新 docs/development-status.md 与必要视觉规范，保持其他任务状态。完成核心替换、完整双主题、手动切换与验收后停止；本卡提交仅代表设计就绪，不代表实施完成；实施后的代码提交另按用户授权。
+
+
+## 实施记录（2026-12-18）
+
+- 已按 A 方案复制本地 sprite、25 个图标 SVG 及品牌/favicon SVG 至 `src/photo_search/web/assets/`；五页侧栏八入口、品牌、五页 favicon、图库管理图标、查看器/搜索预览、收藏、搜索历史、地图设置/定位、人物返回/确认及指南展开符已替换。地图瓦片、供应商控件及照片/视频舞台内容保持原样。
+- `theme.js` 同步首绘读取 `photosearch-appearance`；`data-appearance` 保存 system/light/dark，`data-theme` 始终为有效浅/暗色。图库管理页新增紧凑原生选择；系统变化只在跟随模式更新并同步浅/暗 favicon，存储读取/写入异常与非法值有安全回退。仅本地 localStorage，无业务 API/建库副作用。
+- 浅/暗语义色的唯一定义在 `styles.css` 根浅色与 `:root[data-theme="dark"]`；主要页面组件沿用语义变量。人物选中原蓝色 `#edf2ff` / `#4268c9` 改用统一 tint/accent；查看器收藏原金色改用 favorite 语义色；地图归属标注沿用白字/媒体底色，媒体舞台保留中性暗色。MapLibre/Tangram/原生媒体外观不重着色。
+- 不接入 Windows ICO/构建参数：设计资源无提交 ICO，卡面 Windows 图标为可选；当前未做 Windows 包验收。
+- CLI：`tests/unit/test_api_frontend.py::test_packaged_assets_are_readable` 与壳层、收藏、查看器、历史、地图、人物/照片 UI、主题新测共 50 项通过；`node --check` 覆盖改动 JS，`git diff --check` 通过。主题测试涵盖模式切换、系统变更、非法值、存储异常；增加人物返回/确认图标、搜索历史 SVG 严格模式、查看器合集图标、管理页 `<dd>` 语义及主题色回归检查。SVG 资源通过 XML 解析和静态资源读取验证。一次扩大 `tests/unit/test_api_frontend.py` 的探索运行有 16 项旧静态契约断言失败，未混入定向通过数，见报告。
+- 独立 Sol 有界展示层复核 PASS。复核发现并修复人物返回/确认的 SVG helper 缺失、搜索历史 SVG `className` 赋值、查看器合集就绪态空白、指南箭头主题继承、管理状态勾、窄屏导航图标尺寸、主题状态 `<dd>` 结构及指南边框色；报告记录测试覆盖和边界。用户浏览器验收仍待完成。
+- **PENDING**：用户执行的内置浏览器浅/暗页面与查看器/弹窗观察、1440×900 / 1024×768 / 窄视口、三态保存/重启/跨页/系统变化及关键交互验收；外部 sprite 在实际浏览器的渲染/CSP/网络记录；V3.1 §2.4 有界独立展示层复核。故当前不标 PASS。未运行 30 万专项测试。

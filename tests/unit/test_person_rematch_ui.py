@@ -20,10 +20,12 @@ const testClearTimeout = timer => { clearTimeout(timer); pendingTimers.delete(ti
 const disposeTimers = () => { for (const timer of pendingTimers) clearTimeout(timer); pendingTimers.clear(); };
 class Element {
   constructor(tag) { this.tag = tag; this.children = []; this.value = ""; this.hidden = false;
-    this.textContent = ""; this.dataset = {}; this.listeners = {}; this.classList = {add(){}}; }
-  append(...items) { this.children.push(...items); }
-  replaceChildren(...items) { this.children = items; }
-  setAttribute() {} addEventListener(name, callback) { this.listeners[name] = callback; }
+    this._textContent = ""; this.dataset = {}; this.listeners = {}; this.classList = {add(){}}; }
+  get textContent() { return this._textContent + this.children.map(item => item.textContent || "").join(""); }
+  set textContent(value) { this._textContent = String(value); this.children = []; }
+  append(...items) { this.children.push(...items); } appendChild(item) { this.children.push(item); return item; }
+  replaceChildren(...items) { this._textContent = ""; this.children = items; }
+  setAttribute(name, value) { (this.attributes ||= {})[name] = value; } addEventListener(name, callback) { this.listeners[name] = callback; }
   fire(name) { if (this.listeners[name]) return this.listeners[name](); }
   querySelector(selector) { return this.children.find(item => String(item.className || "").includes(selector.slice(1))); }
   focus() {}
@@ -41,7 +43,7 @@ const context = {
   URLSearchParams, crypto:{randomUUID:()=>"synthetic-request"}, setTimeout:testSetTimeout, clearTimeout:testClearTimeout,
   window:{scrollY:0,addEventListener(){},localStorage:{getItem:()=>null,setItem(){}}},
   document:{readyState:"loading",cookie:"ps_csrf=synthetic-csrf",addEventListener(){},
-    getElementById:get,createElement:tag=>new Element(tag)},
+    getElementById:get,createElement:tag=>new Element(tag),createElementNS:(_ns,tag)=>new Element(tag)},
   fetch:async (url, options) => {
     requests.push({url, options});
     let value;
@@ -89,7 +91,8 @@ const ui = context.ui, flush = () => new Promise(setImmediate);
     action:"assign",target_person_id:17,expected_revision:4,
   });
   assert.equal(confirm.options.headers["X-CSRF-Token"],"synthetic-csrf");
-  assert.equal(suggestedCard.confirmButton.textContent,"✓ 已确认是妈妈");
+  assert.equal(suggestedCard.confirmButton.textContent,"已确认是妈妈");
+  assert(suggestedCard.confirmButton.children.some(icon=>icon.tag==="svg"&&icon.children.some(use=>use.attributes.href==="/web/assets/icons/sprite.svg#check")));
   assert.equal(suggestedCard.confirmButton.disabled,true);
   assert.equal(get("pa-inbox-cards").children[0],groupCard,"confirmation keeps the expanded group in place");
   assert(!get("pa-inbox-note").textContent.includes("#panel-mappings"));

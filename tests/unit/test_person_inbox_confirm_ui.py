@@ -16,7 +16,7 @@ class Element {
  constructor(tag){this.tag=tag;this.children=[];this.value='';this.hidden=false;this.disabled=false;
   this.text='';this.events={};this.attributes={};this.dataset={};this.open=false;this.classList={add(){}};}
  set textContent(v){this.text=String(v);this.children=[];}get textContent(){return this.text+this.children.map(c=>c.textContent).join('');}
- append(...items){this.children.push(...items);}replaceChildren(...items){this.text='';this.children=items;}
+ append(...items){this.children.push(...items);}appendChild(item){this.children.push(item);return item;}replaceChildren(...items){this.text='';this.children=items;}
  setAttribute(k,v){this.attributes[k]=v;}addEventListener(n,fn){this.events[n]=fn;}fire(n){return this.events[n]?.();}
  querySelector(s){return this.children.find(c=>String(c.className||'').split(' ').includes(s.slice(1)));}
  querySelectorAll(){return [];}focus(){}showModal(){this.open=true;}close(){this.open=false;}
@@ -31,7 +31,7 @@ const group=(p,f)=>({type:'candidate_group',group_key:'candidate:'+p.person_id,c
 const ok=value=>({ok:true,json:async()=>value}),flush=()=>new Promise(setImmediate);
 const context={URLSearchParams,URL,crypto:{randomUUID:()=>String(++uuid)},setTimeout:()=>1,clearTimeout(){},
  window:{location:{href:'http://local/persons',search:''},addEventListener(){},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}},
- document:{readyState:'loading',cookie:'ps_csrf=test',addEventListener(){},getElementById:get,createElement:t=>new Element(t)},
+ document:{readyState:'loading',cookie:'ps_csrf=test',addEventListener(){},getElementById:get,createElement:t=>new Element(t),createElementNS:(_ns,t)=>new Element(t)},
  fetch:async(url,options={})=>{calls.push({url,options});
   if(url.endsWith('/assignment')){
    if(fail==='network')throw new Error('lost response');
@@ -57,6 +57,7 @@ code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={s
 vm.createContext(context);vm.runInContext(code,context);const ui=context.ui;
 const writes=()=>calls.filter(c=>c.url.endsWith('/assignment'));
 const descendants=e=>[e,...e.children.flatMap(descendants)];
+const hasCheckIcon=e=>descendants(e).some(n=>n.tag==='svg'&&n.children.some(use=>use.attributes.href==='/web/assets/icons/sprite.svg#check'));
 (async()=>{
  const opened=[];ui.setOpenAlbum((person,options)=>opened.push([person.person_id,options.pushHistory]));
  const event=(key)=>({key,preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;}});
@@ -124,7 +125,7 @@ const descendants=e=>[e,...e.children.flatMap(descendants)];
  assert.equal(first.confirmButton.disabled,true);assert(!first.confirmButton.textContent.includes('✓'));
  await first.confirmButton.fire('click');assert.equal(writes().length,1,'inflight clicks cannot submit twice');
  delay=false;release();await saving;
- assert.equal(first.confirmButton.textContent,'✓ 已确认是妈妈');assert.equal(first.confirmButton.attributes['aria-pressed'],'true');
+ assert.equal(first.confirmButton.textContent,'已确认是妈妈');assert(hasCheckIcon(first.confirmButton));assert.equal(first.confirmButton.attributes['aria-pressed'],'true');
  assert.equal(first.otherPersonButton.disabled,true);assert.equal(get('inbox-cards').children[0],groups[0]);
  assert.equal(groups[0].querySelector('.pa-inbox-group-faces').children[0],first);assert.equal(calls.length,baseline+1,'confirmation triggers no list GETs');
  assert.equal(storage.has('aisearch.persons.changed'),true);assert.equal('undoTimer' in ui.state,false);
@@ -145,7 +146,7 @@ const descendants=e=>[e,...e.children.flatMap(descendants)];
  fail='network';await second.confirmButton.fire('click');const retryId=JSON.parse(writes().at(-1).options.body).request_id;
  fail=null;await second.confirmButton.fire('click');
  assert.equal(JSON.parse(writes().at(-1).options.body).request_id,retryId,'unknown result reuses its write intent');
- assert(second.confirmButton.textContent.includes('✓'));assert.equal(groups[0].querySelector('.pa-inbox-group-faces').children.length,2);
+ assert.equal(second.confirmButton.textContent,'已确认是妈妈');assert(hasCheckIcon(second.confirmButton));assert.equal(groups[0].querySelector('.pa-inbox-group-faces').children.length,2);
  await groups[1].querySelector('.pa-inbox-group-faces').children[0].confirmButton.fire('click');
  const beforeClose=calls.length;groups[0].open=false;groups[0].fire('toggle');await flush();
  assert.equal(calls.length,beforeClose,'another open confirmed group is not interrupted');
@@ -164,7 +165,7 @@ const descendants=e=>[e,...e.children.flatMap(descendants)];
  // Flat reason filters retain the tick until an explicit refresh/view change.
  const flatHost=new Element('div');ui.renderInboxFace(flatHost,face('z','LOW_QUALITY'),false);
  const flat=flatHost.children[0],flatBefore=calls.length;await flat.confirmButton.fire('click');
- assert(flat.confirmButton.textContent.includes('✓'));assert.equal(calls.length,flatBefore+1);
+ assert.equal(flat.confirmButton.textContent,'已确认是妈妈');assert(hasCheckIcon(flat.confirmButton));assert.equal(calls.length,flatBefore+1);
  await ui.loadInbox(false);assert.equal(ui.state.inboxConfirmationsPending,false);
  // The ignored candidate list now has its own active directory.
  ui.state.libraryView='ignored';ui.state.ignoredObject='faces';
@@ -173,7 +174,7 @@ const descendants=e=>[e,...e.children.flatMap(descendants)];
  get('inbox-hidden-cards').replaceChildren(expanded);
  const hiddenHost=new Element('div');ui.renderInboxFace(hiddenHost,faces[1],true);
  const hidden=hiddenHost.children[0],hiddenBefore=calls.length;await hidden.confirmButton.fire('click');await flush();await flush();
- assert(hidden.confirmButton.textContent.includes('✓'));
+ assert.equal(hidden.confirmButton.textContent,'已确认是妈妈');assert(hasCheckIcon(hidden.confirmButton));
  assert(get('status').textContent.includes('归属已保存')&&get('status').textContent.includes('不要重复确认'),'refresh failure is distinct from the successful assignment');
  assert(calls.slice(hiddenBefore).some(c=>c.url.includes('/faces/inbox/hidden/groups?')),'ignored confirmation refreshes its candidate list');
  assert(calls.slice(hiddenBefore).some(c=>c.url.includes('/faces/inbox/hidden/groups/candidate%3A')),'refresh waits for expanded ignored group details');

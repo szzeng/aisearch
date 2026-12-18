@@ -14,7 +14,7 @@ def test_person_and_collection_albums_load_the_shared_timeline() -> None:
 
     assert 'id="pa-timeline"' in document
     assert 'src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6"' in document
-    assert 'href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1"' in document
+    assert 'href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1"' in document
     assert 'kind: "person", person_id:' in script
     assert 'kind: "collection", collection_id:' in script
     assert '"/api/v1/timeline/assets?"' in script

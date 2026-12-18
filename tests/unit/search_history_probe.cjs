@@ -10,7 +10,7 @@ class Element {
   getClientRects(){return this.isConnected ? [1] : [];} getBoundingClientRect(){return {left:10,top:50,bottom:90,width:240};}
   remove(){this.isConnected=false;}
 }
-const document = new Element(); document.body=new Element(); document.createElement=()=>new Element();
+const document = new Element(); document.body=new Element(); document.createElement=()=>new Element(); document.createElementNS=()=>{const svg=new Element();Object.defineProperty(svg,'className',{set(){throw Error('SVGAnimatedString.className is read-only');}});return svg;};
 let observer;
 class MutationObserver { constructor(fn){this.fn=fn;observer=this;} observe(){} disconnect(){this.disconnected=true;} }
 const data=new Map(), storage={getItem:k=>data.get(k)||null,setItem:(k,v)=>data.set(k,v)};

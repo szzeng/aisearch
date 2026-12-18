@@ -61,8 +61,8 @@ textarea {
 }
 
 #suggested-list > .place-row[data-selected="true"] {
-  border-color: var(--accent, #238477);
-  outline: 2px solid var(--accent, #238477);
+  border-color: var(--accent, var(--accent));
+  outline: 2px solid var(--accent, var(--accent));
   background: var(--tint, rgba(35, 132, 119, 0.08));
 }
 
