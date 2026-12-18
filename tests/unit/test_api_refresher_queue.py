@@ -61,7 +61,7 @@ ui.els.refreshLibrary = {};
 ui.els.buildAllLibrary = {};
 ui.els.refreshStatus = node("div");
 ui.renderRefresh({state:"SCANNING",running:true,mode:"build",source_ids:[1],pending_builds:[]});
-assert.equal(ui.els.buildAllLibrary.disabled, false);
+assert.equal(ui.els.buildAllLibrary.disabled, true);
 assert.equal(ui.els.refreshLibrary.disabled, true);
 assert.equal(a.disabled, true);
 assert.equal(b.disabled, false);
@@ -80,9 +80,9 @@ assert.equal(b.disabled, false);
 assert.equal(b.textContent, "开始建库");
 assert.equal(remove.disabled, false);
 assert.equal(ui.els.refreshLibrary.disabled, false);
-assert.equal(ui.els.buildAllLibrary.disabled, false);
+assert.equal(ui.els.buildAllLibrary.disabled, true);
 ui.renderRefresh({state:"SCANNING",running:true,mode:"refresh",source_ids:null,pending_builds:[]});
-assert.equal(ui.els.buildAllLibrary.disabled, false);
+assert.equal(ui.els.buildAllLibrary.disabled, true);
 assert.equal(ui.els.refreshLibrary.disabled, true);
 
 const progress = {built:true, stages:{semantic:{state:"SEARCHABLE"}, face:{state:"PENDING"}}};
@@ -203,6 +203,8 @@ function render(status, sources) {
   ui.renderRefresh(status);
   return flatten(ui.els.refreshStatus);
 }
+const stageFailure = render({state:"PARTIAL_FAILED",running:false,mode:"refresh",search_ready:true,failed_stages:["face","video"],stages:{face:{reason:"MODEL_UNAVAILABLE"}},counters:{}}, []);
+assert.match(stageFailure,/未完成或失败阶段：人物识别（MODEL_UNAVAILABLE）、视频处理/);
 const unchanged = render({state:"COMPLETE",running:false,mode:"refresh",search_ready:true,
   sources:[{source_id:1,state:"SCANNED",enumerated:4,unchanged_reused:4,hash_targets:0,
     new_assets:0,rebound_assets:0,locations_added:0,locations_missing:0,elapsed_ms:12}],

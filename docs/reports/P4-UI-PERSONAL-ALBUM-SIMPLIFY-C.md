@@ -159,3 +159,45 @@ CLI：受影响组合 `test-results/personal-album-c-review-7.xml` 29 passed、0
 ## 用户浏览器反馈（2026-12-18）
 
 用户反馈“浏览器测试OK”，未逐项说明覆盖范围；本次反馈不能推断 A/B/C 每个条目、窄窗口、异常状态及之前跳过的符号链接场景均已验证。用户授权提交推送。
+
+## 搜索模型卡片对齐跟进（2026-12-18）
+
+用户指出模型卡片排列不齐并询问“开始建库”和“检查索引”的关系。卡片改用网格：名称与状态对齐，进度、失败和校验详情单独成行，建库、暂停/继续、检查、切换等按钮依原 DOM 顺序靠左排列；窄屏名称和状态换行。新增提示：未建索引时先建库，已有索引可以直接检查，检查合格后才可安排切换并在重启后生效。保留现有确认、切换和任务逻辑；未增加模型加载、索引检查或任何请求。
+
+隔离 CLI：模型卡片、索引状态、切换及界面测试和模型接口 `test-results/personal-album-model-layout.xml`，52 passed、0 skipped；末次文案增量 `personal-album-model-layout-final.xml` 19 passed、0 skipped，均退出 0，两批有重叠。复现：设置项目本地 TEMP、TMP、UV_CACHE_DIR、PYTHONPATH 和 PHOTO_SEARCH_DATA_ROOT 后运行 `.venv\Scripts\python.exe -m pytest -q tests/unit/test_p4_embedding_check_ux.py tests/unit/test_embedding_management_status.py tests/unit/test_build_status_accuracy.py tests/unit/test_p4_ui_photos.py tests/integration/test_p4_embedding_provider_flow.py --basetemp=.pytest-tmp\model-layout-reproduce --junitxml=test-results\model-layout-reproduce.xml --tb=short`。本次仅调整静态 CSS 和说明，检查打包脚本未见针对该卡片内部布局或文案的专门冒烟契约，不触发完整打包。受影响文件 diff-check 通过；全工作区 diff-check 指出并行人物任务 `tests/integration/test_p3_person_operations.py:449` 的空行，本次未改动该文件。用户自行浏览器验收；实际宽窄窗口、按钮位置、焦点和流程尚未观察，PENDING。未触发全仓回归。
+
+### 搜索模型管理折叠（用户追加授权）
+
+用户表示搜索模型管理很少使用，明确要求默认折叠。模型管理改为原生 details：直接进入图库管理时默认收起，搜索页当前模型原有深链 `/?view=sources#search-model-panel` 会展开并定位到该区；手动展开继续显示同一组状态、任务、失败和控制。未修改模型请求、任务轮询、状态刷新及切换资格；不以折叠触发索引检查或建库。更新前端资源版本。
+
+受影响模型、深链、界面和 API 组合 `test-results/personal-album-model-fold.xml`：55 passed、0 skipped，退出 0；新增探针验证默认关闭、非目标地址不展开及指定深链展开。Node 语法、相关测试 Ruff 和本次相关文件 diff-check 通过。复现：设置项目本地 TEMP/TMP、UV_CACHE_DIR、PYTHONPATH 和 PHOTO_SEARCH_DATA_ROOT，运行 `.venv\Scripts\python.exe -m pytest -q tests/unit/test_personal_album_c_management.py tests/unit/test_p4_embedding_check_ux.py tests/unit/test_embedding_management_status.py tests/unit/test_p4_ui_photos.py tests/unit/test_build_status_accuracy.py tests/integration/test_p4_embedding_provider_flow.py --basetemp=.pytest-tmp\model-fold-reproduce --junitxml=test-results\model-fold-reproduce.xml --tb=short`。检查打包冒烟没有发现模型面板具体标签的专门契约，未执行完整打包。用户自行浏览器检查折叠、搜索页链接及宽窄布局，实际视觉和交互 PENDING。
+
+用户反馈搜索模型管理折叠栏底色与其他区域不一致；该区域现复用同页管理面板的底色、边框、圆角和标题样式，沿用明暗主题变量。末次受影响定向 `test-results/personal-album-model-colour.xml`：20 passed、0 skipped、退出 0；浏览器实际底色与对齐由用户复验。
+
+### 建库状态未知原因提示
+
+用户反馈点击刷新后“建库状态尚未确认”仍显示。代码核对表明原实现将来源/任务状态未读取、某图库画面索引不可用或无法建立、识别阶段未确认/受阻/不可用等归为同一提示；静态检查无法判断用户实际命中哪一项。现复用当前页面已取数据直接提示具体图库和阶段及读取失败，最多显示前 5 项与余数，不新增请求、访问照片目录或更改继续建库判断。前端资源版本更新；用户仍需加载本次修改后的页面查看原因。
+
+隔离定向 `test-results/personal-album-status-reasons.xml`：43 passed、0 skipped，退出 0；补充路径读取失败提示后增量 `personal-album-status-reasons-final.xml`：14 passed、0 skipped，退出 0，批次重叠。覆盖状态失败、图库名称、阶段不可用/受阻/未确认及原有恢复调用链；Node、Ruff 和受影响文件 diff-check 通过。未访问真实图库，不将合成测试当作用户实际状态；浏览器验证待用户完成。
+
+用户稍候后反馈：13 个“进度尚未读到”变为 3 个图库的“人物识别状态未确认”，说明这次后来已拿到部分进度，但无法仅凭反馈确认首次未读到的具体原因。前端现单独显示批量读取中、读取失败；人物等阶段分别展示尚未开始、尚未完成、不可用或受阻，不将其合并为同一句。状态判断与任务机制未改，无新增定时器、文件访问或全库查询。
+
+`test-results/personal-album-status-progress.xml`：43 passed、0 skipped、退出 0，覆盖读取中/失败和具体阶段及来源恢复链。测试命令同前述原因提示组合，更换 basetemp 与 JUnit 路径。用户三图库的实际原始阶段未读取，浏览器最终提示待用户复验。
+
+用户提供最近一次同步结果：13/13 图库扫描完成，6153 个文件位置按已有规则判断未变化并跳过内容校验；任务最终 PARTIAL_FAILED。扫描结果不包含失败增强阶段，不能据此确认是否由人物识别引起，也不能将“跳过校验”说成重新读取内容验证。已利用状态响应现成的 failed_stages 和阶段原因直接展示未完成或失败阶段，不新增读取和任务。
+
+发现前次前端资源版本修改未命中已有 `random-status-1` 后缀，浏览器可能继续使用旧脚本；现保留原版本后缀并追加 `model-status-1`，增加资源版本断言。隔离 `test-results/personal-album-status-failures.xml`：43 passed、0 skipped、退出 0；Node 和受影响文件 diff-check 待最终核验。用户实际失败阶段及浏览器效果待其刷新页面确认，不要求重复扫描。
+
+## 两步检查建库（用户确认）
+
+用户选择分两步：保留“检查建库状态”，用户点击后复用现有任务状态和图库进度读取；读取完成且当前进度确认有待处理工作时才显示“继续建库”，仍需用户点击才启动。无待处理项显示检查结果；读取中、失败、不可用或未能判断时保留提示和重试，不以旧快照或失败终态冒充当前待处理工作。新图库原“开始建库”入口及同步入口保留。没有新建后台任务、定时器、模型加载或新的全库查询；手动检查沿用原有单次批量进度读取。
+
+独立 GPT-6.2 Sol / low 轻量复核发现历史任务失败但当前已完成或索引不可用时仍可能误显示继续按钮；已改为依据当前进度，新增对应探针，同一审查者复看未发现该修复面的新确定阻塞。此为用户此前指定的轻量复核，不冒称 DS-H 全面工程审查。
+
+首轮 `test-results/personal-album-check-then-build.xml` 72 项中 3 失败，为两步交互和资源版本变更后的旧测试期望；保留失败记录，更新断言保留原队列操作及新默认行为后 `personal-album-check-then-build-2.xml` 72 passed。复核修复后 `personal-album-check-then-build-3.xml` 72 passed；最后新增“历史失败 + 索引不可用”断言后 `personal-album-check-then-build-4.xml` 28 passed，均 0 skipped、退出 0；批次重叠，为组合证据。Node 语法、受影响 Python 测试 Ruff、相关文件 diff-check 通过。测试在隔离数据运行，不证明真实图库或浏览器表现。
+
+复现：设置项目内 TEMP、TMP、UV_CACHE_DIR、PYTHONPATH、PHOTO_SEARCH_DATA_ROOT 后运行 `.venv\Scripts\python.exe -m pytest -q tests/unit/test_personal_album_c_management.py tests/unit/test_source_statistics_cache.py tests/unit/test_api_refresher_queue.py tests/unit/test_build_status_accuracy.py tests/integration/test_p4_source_detail_stability.py tests/integration/test_p4_02y_i_source_build.py --basetemp=.pytest-tmp\personal-album-check-then-build-reproduce --junitxml=test-results\personal-album-check-then-build-reproduce.xml --tb=short`。未改 API、包资源清单或烟测契约，检查打包脚本未发现对此按钮 ID 的专门断言，不执行全量打包。用户自行浏览器检查；检查时间、无法判断场景和三个人物阶段的实际状态仍待确认。
+
+## 更新远端后的验证
+
+按用户要求先将 `origin/master` 的 `0e85089` 快进合入（图标与主题文档及资源），再恢复本任务改动；状态文档自动合并，未产生冲突。更新后增量 `test-results/personal-album-after-update.xml`：28 passed、0 skipped、退出 0；与前述证据重叠。用户授权提交推送；本轮两步检查和模型卡布局的浏览器验证尚未逐项确认。

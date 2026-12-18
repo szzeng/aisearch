@@ -82,6 +82,7 @@
     sourcesLoadFailed: false,
     sourceDetails: {},
     sourceBuildProgress: {},
+    buildStatusCheckRequested: false,
     sourceStatisticsSnapshots: {},
     sourceStatisticsFingerprints: {},
     sourceStatisticsLastFingerprints: {},
@@ -90,6 +91,7 @@
     sourceStatisticsNeedsStale: false,
     sourceStatisticsRestored: false,
     sourceStatisticsBatch: null,
+    sourceStatisticsBatchError: null,
     sourceStatisticsRestoreReady: false,
     sourceStatisticsStartPending: 0,
     sourceStatisticsStatusKnown: false,
@@ -699,6 +701,7 @@
     if (!state.sourcesLoaded || state.sourcesLoading || !state.sourcePathsLoaded || !state.sourceStatisticsRestoreReady || !state.sourceStatisticsStatusKnown || state.sourceStatisticsStartPending || state.sourceStatisticsActive || state.refreshRunning || state.sourceStatisticsBatch || !state.sources.length) return;
     if (!state.sources.some(function (source) { var id = String(source.source_id), item = visibleSourceStatistics(id); return !item || item.stale || !Object.prototype.hasOwnProperty.call(state.sourceBuildProgress, id); })) return;
     var version = state.sourcesRequestVersion, epoch = state.sourceStatisticsStaleEpoch;
+    state.sourceStatisticsBatchError = null;
     var promise = request("/sources").then(function (result) {
       if (version !== state.sourcesRequestVersion || epoch !== state.sourceStatisticsStaleEpoch || state.refreshRunning) return;
       var rows = result.body && result.body.sources;
@@ -716,13 +719,18 @@
       if (!els.views.sources.hidden) renderSources();
       updateGlobalRefreshActions();
     }).catch(function (failure) {
-      if (version === state.sourcesRequestVersion && !els.views.sources.hidden) setStatus(els.sourcesStatus, "批量读取统计失败，保留历史状态：" + describe(failure), "error");
+      if (version === state.sourcesRequestVersion && epoch === state.sourceStatisticsStaleEpoch) {
+        state.sourceStatisticsBatchError = safeText(describe(failure));
+        if (!els.views.sources.hidden) setStatus(els.sourcesStatus, "批量读取统计失败，保留历史状态：" + describe(failure), "error");
+      }
     }).finally(function () {
       state.sourceStatisticsBatch = null;
+      updateGlobalRefreshActions();
       // A newer task or source list invalidated this response; retry only that newer state.
       if (version !== state.sourcesRequestVersion || epoch !== state.sourceStatisticsStaleEpoch) maybeRefreshSourceStatistics();
     });
     state.sourceStatisticsBatch = promise;
+    updateGlobalRefreshActions();
   }
 
   function statisticsRows(detail) {
@@ -1642,35 +1650,75 @@
     if (!els.buildAllLibrary || !els.refreshLibrary) return;
     var noSources = state.sourcesLoaded && !state.sourcesLoadFailed && !state.sources.length;
     var refresh = state.refreshStatus || {};
-    var known = state.sourcesLoaded && !state.sourcesLoading && !state.sourcesLoadFailed && state.sourceStatisticsStatusKnown && !state.refreshStatusReadFailed && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending;
+    var known = state.sourcesLoaded && !state.sourcesLoading && !state.sourcesLoadFailed && state.sourceStatisticsStatusKnown && !state.refreshStatusReadFailed && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending && !state.sourceStatisticsBatch && !state.refreshPollInFlight;
     var statusUsable = state.sourcesLoaded && !state.sourcesLoading && !state.sourcesLoadFailed && state.sourceStatisticsStatusKnown && !state.refreshStatusReadFailed;
-    var progressUsable = statusUsable && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending;
-    var unfinished = statusUsable && (refresh.mode === "build" && (refresh.running || refresh.state === "FAILED" || refresh.state === "PARTIAL_FAILED" || (refresh.failed_stages || []).length > 0) || Boolean(refresh.pending_all_build || (refresh.pending_builds || []).length));
+    var unknownReasons = [];
+    if (state.sourcesLoading || !state.sourcesLoaded) unknownReasons.push("正在读取图库列表");
+    else if (state.sourcesLoadFailed) unknownReasons.push("图库列表读取失败");
+    if (state.sourcePathsError) unknownReasons.push("图库路径信息读取失败");
+    if (state.sourceStatisticsBatch) unknownReasons.push("正在读取图库建库进度，请稍候");
+    else if (state.sourceStatisticsBatchError) unknownReasons.push("图库建库进度读取失败：" + state.sourceStatisticsBatchError);
+    if (state.refreshPollInFlight) unknownReasons.push("正在检查任务状态，请稍候");
+    if (state.refreshStatusReadFailed) unknownReasons.push("任务状态读取失败");
+    else if (!state.sourceStatisticsStatusKnown) unknownReasons.push("任务状态尚未读取");
+    if (state.refreshRunning || state.sourceStatisticsActive || state.sourceStatisticsStartPending) unknownReasons.push("建库或同步任务正在进行");
+    var progressUsable = statusUsable && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending && !state.sourceStatisticsBatch && !state.sourceStatisticsBatchError && !state.refreshPollInFlight;
+    // A previous failed run is history, not proof that the current durable backlog still exists.
+    var unfinished = false;
     state.sources.forEach(function (source) {
       var progress = progressUsable ? state.sourceBuildProgress[String(source.source_id)] : null;
       var semantic = progress && progress.stages && progress.stages.semantic;
-      if (!semantic || !semantic.state || semantic.state === "UNAVAILABLE") { known = false; return; }
-      if (semantic.state === "UNINDEXABLE") known = false;
+      var sourceName = source.display_name || "图库 #" + source.source_id;
+      if (!semantic || !semantic.state || semantic.state === "UNAVAILABLE") {
+        known = false;
+        if (progressUsable) unknownReasons.push("图库「" + sourceName + "」" + (semantic && semantic.state === "UNAVAILABLE" ? "画面搜索索引不可用" : "建库进度尚未读到"));
+        return;
+      }
+      if (semantic.state === "UNINDEXABLE") { known = false; unknownReasons.push("图库「" + sourceName + "」画面搜索索引无法建立"); }
       if (semantic.state === "BUILDING" || (progress.built && Object.keys(progress.stages).some(function (key) {
         var stage = progress.stages[key];
         return stage && (stage.state === "IN_PROGRESS" || (stage.state === "PENDING" && (Number(stage.pending) > 0 || Number(stage.unattempted) > 0)));
       }))) unfinished = true;
-      if (progress.built && Object.keys(progress.stages).some(function (key) {
-        var stage = progress.stages[key];
-        return key !== "semantic" && (!stage || !stage.state || ["BLOCKED", "UNAVAILABLE"].indexOf(stage.state) >= 0 || (stage.state === "NOT_STARTED" && (stage.total == null || Number(stage.total) > 0)) || (stage.state === "PENDING" && !Number(stage.pending) && !Number(stage.unattempted)));
-      })) known = false;
-      if (["UNBUILT", "NO_IMAGES", "UNINDEXABLE", "BUILDING", "SEARCHABLE"].indexOf(semantic.state) < 0) known = false;
+      if (progress.built) {
+        var stageNames = {taken_time:"拍摄时间", gps:"定位信息", place:"地点识别", face:"人物识别", ocr:"文字识别"};
+        Object.keys(progress.stages).forEach(function (key) {
+          if (key === "semantic") return;
+          var stage = progress.stages[key];
+          var uncertain = !stage || !stage.state || ["BLOCKED", "UNAVAILABLE"].indexOf(stage.state) >= 0 || (stage.state === "NOT_STARTED" && (stage.total == null || Number(stage.total) > 0)) || (stage.state === "PENDING" && !Number(stage.pending) && !Number(stage.unattempted));
+          if (!uncertain) return;
+          known = false;
+          var reason = stage && stage.state === "UNAVAILABLE" ? "不可用" : stage && stage.state === "BLOCKED" ? "受阻" : stage && stage.state === "NOT_STARTED" ? "尚未开始" : stage && stage.state === "PENDING" ? "尚未完成" : "状态未确认";
+          unknownReasons.push("图库「" + sourceName + "」" + (stageNames[key] || key) + reason);
+        });
+      }
+      if (["UNBUILT", "NO_IMAGES", "UNINDEXABLE", "BUILDING", "SEARCHABLE"].indexOf(semantic.state) < 0) { known = false; unknownReasons.push("图库「" + sourceName + "」索引状态未识别"); }
     });
-    els.buildAllLibrary.hidden = noSources || !unfinished;
-    els.buildAllLibrary.disabled = noSources;
+    var sourcesRead = state.sources.every(function (source) {
+      var progress = state.sourceBuildProgress[String(source.source_id)];
+      return Boolean(progress && progress.stages && progress.stages.semantic && progress.stages.semantic.state);
+    });
+    var checked = state.buildStatusCheckRequested && progressUsable && sourcePathsCoverSources() && sourcesRead;
+    els.buildAllLibrary.hidden = noSources || !checked || !unfinished;
+    els.buildAllLibrary.disabled = noSources || !checked;
     var retry = typeof document.getElementById === "function" ? document.getElementById("build-status-retry") : null;
     var unknown = typeof document.getElementById === "function" ? document.getElementById("build-status-unknown") : null;
-    if (retry) retry.hidden = noSources || known;
-    if (unknown) unknown.hidden = noSources || known;
+    if (retry) {
+      retry.hidden = false;
+      retry.disabled = noSources || Boolean(state.buildStatusCheckRequested && (state.sourcesLoading || state.sourceStatisticsBatch || state.refreshPollInFlight));
+    }
+    if (unknown) {
+      unknown.hidden = !state.buildStatusCheckRequested || noSources;
+      unknown.textContent = unknownReasons.length
+        ? "状态尚未确认：" + unknownReasons.slice(0, 5).join("；") + (unknownReasons.length > 5 ? "；另有 " + (unknownReasons.length - 5) + " 项" : "") + "。"
+        : (checked && unfinished ? "已检查，有可继续的建库任务。" :
+          (checked && known ? "已检查，未发现需要继续的建库任务。新图库可在对应卡片开始建库。" : "建库状态尚未确认，请检查后重试。"));
+    }
     els.refreshLibrary.disabled = !state.sources.length || state.refreshRunning;
   }
 
   function retryBuildStatus() {
+    state.buildStatusCheckRequested = true;
+    state.sourceStatisticsBatchError = null;
     markSourceStatisticsStale();
     if (state.sourcesLoadFailed || !state.sourcesLoaded) loadSources();
     else if (!sourcePathsCoverSources()) loadSourcePaths(true);
@@ -2302,6 +2350,14 @@
     state.refreshStatus = status;
     updateSourceActions(els.sourcesList);
     updateGlobalRefreshActions();
+    if (!status.running && failedStages.length) {
+      var failureLabels = {thumbnail:"缩略图", taken_time:"拍摄时间", gps:"定位信息", cn_admin:"地点数据", place_resolver:"地点识别", face:"人物识别", ocr:"文字识别", video:"视频处理", live_photo:"动态照片", semantic:"画面搜索索引", "semantic-content":"照片编码", "semantic-backlog":"画面搜索索引尚未完成", "semantic-confirmed-nothing":"照片编码未成功", cancelled:"任务已取消"};
+      parts.push("未完成或失败阶段：" + failedStages.map(function (key) {
+        var stage = (status.stages || {})[key] || {};
+        var reason = stage.reason ? "（" + safeText(stage.reason) + "）" : "";
+        return (failureLabels[key] || safeText(key)) + reason;
+      }).join("、"));
+    }
     if (status.queued) {
       parts.push("已加入建库队列，当前任务结束后自动开始");
     }
@@ -5907,6 +5963,14 @@
     }
   }
 
+  function openSearchModelFromHash(view, hash) {
+    if (view !== "sources" || hash !== "#search-model-panel") return;
+    var panel = document.getElementById("search-model-panel");
+    if (!panel) return;
+    panel.open = true;
+    if (typeof panel.scrollIntoView === "function") panel.scrollIntoView({block:"start"});
+  }
+
   function handleHash() {
     var detailsMatch = /^#\/asset\/(\d+)\/details$/.exec(String(location.hash || ""));
     if (detailsMatch) {
@@ -6039,6 +6103,7 @@
       if (params.get("memory_title")) text(els.browseTitle, params.get("memory_title") + " · 全部照片");
     } else {
       showView(view === "sources" ? "sources" : "browse");
+      openSearchModelFromHash(view, String(location.hash || ""));
     }
   }
 

@@ -10,7 +10,7 @@
     <script src="/web/search-history.js?v=2" defer></script>
     <script src="/web/search-history-entries.js?v=1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
-    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-personal-album-b-1-personal-album-c-2" />
+    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-personal-album-b-1-personal-album-c-5" />
     <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1" />
     <link rel="stylesheet" href="/web/memories.css?v=p4-photo-memories-ux-a-1-browse-consistency-1-browse-simplify-a-1-personal-album-b-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
@@ -23,7 +23,7 @@
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -94,7 +94,7 @@
         <ul id="sources-list" class="sources"></ul>
           <div class="library-actions">
             <button type="button" id="build-all-library" hidden disabled>继续建库</button>
-            <button type="button" id="build-status-retry" hidden>刷新建库状态</button>
+            <button type="button" id="build-status-retry">检查建库状态</button>
             <span id="build-status-unknown" class="hint" role="status" hidden>建库状态尚未确认，请刷新后重试。</span>
             <button type="button" id="refresh-library" disabled>同步全部图库</button>
           </div>
@@ -131,12 +131,12 @@
             </p>
           </details>
         </section>
-        <section id="search-model-panel" class="search-model-panel" aria-labelledby="search-model-title">
-          <h3 id="search-model-title">搜索模型管理</h3>
+        <details id="search-model-panel" class="management-panel search-model-panel" aria-labelledby="search-model-title">
+          <summary id="search-model-title">搜索模型管理</summary>
           <div id="embedding-provider-list" class="embedding-provider-list" aria-live="polite"></div>
           <details class="embedding-other-config"><summary>其他配置</summary><div id="embedding-provider-other-list" class="embedding-provider-list"></div></details>
-          <p class="hint">检查索引覆盖与切换资格后再选择模型；建库候选不会自动切换当前搜索模型。</p>
-        </section>
+          <p class="hint">使用其他模型：没有索引时先点“开始建库”，已有索引可直接点“检查索引”。检查通过后可安排切换，确认并重新打开应用后生效；建库和检查不会自动切换。</p>
+        </details>
         <details class="management-panel maintenance-management-panel">
           <summary>空间与维护</summary>
           <section id="storage-management-details" class="storage-management" aria-labelledby="storage-tools-title">

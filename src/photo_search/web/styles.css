@@ -864,14 +864,8 @@ main {
   margin: 0 0 1rem;
 }
 
-.search-model-panel {
-  margin: 0 0 1rem;
-  padding: 1rem;
-  border: 1px solid var(--line);
-  border-radius: 0.9rem;
-  background: var(--surface);
-}
-.search-model-panel h3 { margin: 0 0 0.55rem; }
+.search-model-panel { margin: 0 0 1rem; }
+.search-model-panel[open] > summary { margin-bottom: 0.75rem; }
 .search-model-panel .state-block { margin: 0 0 0.65rem; }
 .embedding-provider-list { display: grid; gap: 0.5rem; }
 .gallery-management-page .management-overview {
@@ -924,17 +918,29 @@ main {
 .gallery-management-page .maintenance-management-panel { margin: 0 0 1rem; }
 .gallery-management-page .search-model-panel { margin-top: 0; }
 .embedding-provider-card {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.35rem 1rem;
-  padding: 0.65rem 0.75rem;
+  display: grid;
+  grid-template-columns: repeat(3, max-content) minmax(0, 1fr);
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+  min-width: 0;
+  padding: 0.75rem;
   border: 1px solid var(--line);
   border-radius: 0.65rem;
 }
-.embedding-provider-card p { margin: 0; }
-.embedding-provider-card .hint { flex-basis: 100%; }
+.embedding-provider-card p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.embedding-provider-card > p:first-child { grid-column: 1 / 4; font-weight: 600; }
+.embedding-provider-card > p:nth-child(2) { grid-column: 4; justify-self: end; text-align: right; }
+.embedding-provider-card > .embedding-check-status,
+.embedding-provider-card > details { grid-column: 1 / -1; }
+.embedding-provider-card > [id^="candidate-task-"] { display: contents; }
+.embedding-provider-card > [id^="candidate-task-"] > p { grid-column: 1 / -1; }
+.embedding-provider-card > [id^="candidate-task-"] > p:empty { display: none; }
+.embedding-provider-card button { justify-self: start; }
+@media (max-width: 40rem) {
+  .embedding-provider-card { grid-template-columns: repeat(2, max-content) minmax(0, 1fr); }
+  .embedding-provider-card > p:first-child,
+  .embedding-provider-card > p:nth-child(2) { grid-column: 1 / -1; justify-self: start; text-align: left; }
+}
 
 @media (max-width: 40rem) {
   .gallery-management-page .management-overview { grid-template-columns: minmax(0, 1fr); }
