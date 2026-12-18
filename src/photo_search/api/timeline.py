@@ -19,6 +19,7 @@ from typing import Any
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.api.queries import location_summaries_by_asset
 from photo_search.catalog.errors import CATALOG_FILTER_REVISION_STALE
+from photo_search.catalog.image_policy import image_location_sql
 from photo_search.catalog.video import (
     is_supported_video_path,
     media_asset_sql,
@@ -210,7 +211,7 @@ def _encode_cursor(binding: str, revision_value: int, position: list[int]) -> st
 
 
 def _decode_cursor(value: str | None, binding: str, revision_value: int,
-                   *, allow_stale: bool = False) -> list[int] | None:
+                   *, allow_stale: bool = False, allow_zero_id: bool = False) -> list[int] | None:
     if not value:
         return None
     try:
@@ -232,7 +233,7 @@ def _decode_cursor(value: str | None, binding: str, revision_value: int,
         rank, sort_value, asset_id = position
         if (not isinstance(rank, int) or rank not in (0, 1, 2)
                 or not isinstance(sort_value, int) or sort_value < 0
-                or not isinstance(asset_id, int) or asset_id < 1):
+                or not isinstance(asset_id, int) or asset_id < (0 if allow_zero_id else 1)):
             raise ValueError
         return [rank, sort_value, asset_id]
     except (ValueError, TypeError, UnicodeError, binascii.Error) as error:
@@ -349,7 +350,8 @@ def _seek_position(time_basis: str, year: int | None, month: int | None) -> list
 def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis: str,
                    bucket: str, rules_match: bool, after: list[int] | None,
                    inclusive: bool, size: int, before: bool = False, photo_collection_id: int | None = None,
-                   photo_collection_member_count: int | None = None) -> list[dict[str, Any]]:
+                   photo_collection_member_count: int | None = None,
+                   memory_only: bool = False) -> list[dict[str, Any]]:
     """Seek each ordered bucket, then merge only the bounded capture-source candidates.
 
     The metadata index starts with time_source. Two equality seeks preserve the global
@@ -412,7 +414,7 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
                       f"{effective_confidence} AS time_confidence,{effective_offset} AS timezone_offset")
         remaining = size - len(result)
         candidates: list[dict[str, Any]] = []
-        for capture_source in CAPTURE_SOURCES if capture else (None,):
+        for capture_source in (time_contract.CAPTURE_SOURCES if memory_only else CAPTURE_SOURCES) if capture else (None,):
             source_for_query = source
             condition_where = where
             conditions, values = [condition_where], list(params)
@@ -422,11 +424,11 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
                                "WHERE probe_status IN ('READY','UNSUPPORTED')) AS m")
                 source_for_query = source.replace("asset_metadata AS m", video_table)
                 conditions.append("m.input_revision=a.sha256")
-            elif capture:
+            elif capture and not memory_only:
                 conditions.append("NOT EXISTS (SELECT 1 FROM asset_video_metadata v "
                                   "WHERE v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
                                   "AND v.probe_status IN ('READY','UNSUPPORTED'))")
-            elif time_basis == "capture":
+            elif time_basis == "capture" and not capture:
                 conditions[0] = re.sub(
                     r"(?<![A-Za-z0-9_])m\.(time_source|asset_id|taken_at_sort)\b",
                     lambda match: {"time_source": f"({effective_source})", "asset_id": effective_id,
@@ -492,6 +494,56 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
     return result
 
 
+def _memory_timeline_rows(connection: Any, where: str, params: list[Any], *, today: date,
+                          memory_type: str, after: list[int] | None, inclusive: bool,
+                          size: int, before: bool) -> tuple[list[dict[str, Any]], int | None]:
+    """Seek populated years with the capture index, then read only each matching range."""
+    from photo_search.api import memories
+
+    upper = time_contract.civil_key(today.year, 1, 1)
+    if after is None:
+        boundary = 0 if before else upper - 1
+    else:
+        boundary = min(int(after[1]), upper - 1)
+    rows: list[dict[str, Any]] = []
+    sources = time_contract.CAPTURE_SOURCES
+    years_visited = 0
+    while len(rows) < size and 0 <= boundary < upper and years_visited < 10:
+        op, direction = (">=", "ASC") if before else ("<=", "DESC")
+        candidates = []
+        for source in sources:
+            row = connection.execute(
+                "SELECT taken_at_sort FROM asset_metadata INDEXED BY idx_asset_metadata_capture "
+                f"WHERE time_source=? AND taken_at_sort {op} ? AND taken_at_sort < ? "
+                f"ORDER BY taken_at_sort {direction} LIMIT 1", (source, boundary, upper)).fetchone()
+            if row is not None:
+                candidates.append(int(row[0]))
+        if not candidates:
+            boundary = upper if before else -1
+            break
+        key = min(candidates) if before else max(candidates)
+        year = int(time_contract.normalize_bound(key)[:4])
+        years_visited += 1
+        span = memories._day_range(year, today.month, today.day) if memory_type == "day" else memories._month_range(year, today.month)
+        if span is not None:
+            low, high = span
+            rows.extend(_timeline_rows(connection, where + " AND m.taken_at_sort>=? AND m.taken_at_sort<?",
+                [*params, low, high], time_basis="capture", bucket="capture", rules_match=True,
+                after=after, inclusive=inclusive, size=size-len(rows), before=before, memory_only=True))
+        if before:
+            if year >= today.year - 1:
+                boundary = upper
+                break
+            boundary = time_contract.civil_key(year + 1, 1, 1)
+        else:
+            if year <= 1:
+                boundary = -1
+                break
+            boundary = time_contract.civil_key(year, 1, 1) - 1
+    continuation = boundary if len(rows) < size and years_visited >= 10 and 0 <= boundary < upper else None
+    return rows, continuation
+
+
 def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = None,
                   person_id: int | None = None, collection_id: int | None = None,
                   photo_collection_id: int | None = None, photo_collection_instance: str | None = None,
@@ -506,9 +558,20 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                   media_type: str = "all", capture_from: str | None = None,
                   capture_to_exclusive: str | None = None, video_codec: str = "all",
                   duration_min_ms: int | None = None, duration_max_ms: int | None = None,
-                  resolution: str = "all") -> dict[str, Any]:
+                  resolution: str = "all", memory_type: str | None = None) -> dict[str, Any]:
     """Return one read-snapshot page with date projections and a scope-bound continuation."""
     _validate(time_basis, group_by, bucket, year, month)
+    if memory_type is not None and (
+        memory_type not in ("day", "month") or kind != "all" or time_basis != "capture"
+        or group_by != "day" or year is not None or month is not None
+        or seek_year is not None or seek_month is not None
+        or capture_from is not None or capture_to_exclusive is not None
+        or media_type != "all" or video_codec != "all" or duration_min_ms is not None
+        or duration_max_ms is not None or resolution != "all"
+    ):
+        raise _fail("invalid memories timeline scope", field="memory_type")
+    if memory_type is not None:
+        bucket = "capture"
     capture = time_contract.parse_capture_range(capture_from, capture_to_exclusive)
     advanced = capture is not None or video_codec != "all" or duration_min_ms is not None or duration_max_ms is not None or resolution != "all"
     if advanced and kind not in ("all", "source"):
@@ -532,6 +595,14 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                            if kind == "place" else revision_value)
         rules = time_read.rules_version(connection)
         rules_match = rules == time_contract.RULES_VERSION
+        if memory_type is not None:
+            from photo_search.api import memories
+            memories._check_trusted(connection)
+            today = memories._service_day()
+            scope.update(memory_type=memory_type, memory_date=(today.isoformat() if memory_type == "day" else today.isoformat()[:7]))
+            where += (" AND EXISTS (SELECT 1 FROM file_locations AS p "
+                      "INDEXED BY idx_file_locations_present_asset WHERE p.asset_id=a.asset_id "
+                      "AND p.availability='PRESENT' AND " + image_location_sql("p") + ")")
         if capture is not None:
             scope.update(capture_from=capture.from_text, capture_to_exclusive=capture.to_text)
         binding_parameters = _params(kind=kind, scope=scope, time_basis=time_basis,
@@ -545,21 +616,28 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         if (cursor is not None or before_cursor is not None or anchor is not None or before_anchor is not None) and (seek_year is not None or seek_month is not None):
             raise _fail("seek parameters only apply when opening a timeline", field="seek_year")
         after = _decode_cursor(cursor or before_cursor or anchor or before_anchor, fingerprint, cursor_revision,
-                               allow_stale=anchor is not None)
+                               allow_stale=anchor is not None and memory_type is None, allow_zero_id=memory_type is not None)
         if after is None:
             after = _seek_position(time_basis, seek_year, seek_month)
         where, params = _where_for_bucket(where, params, bucket=bucket, time_basis=time_basis,
                                          rules_match=rules_match, year=year, month=month,
                                          capture_source_scoped=kind == "photo_collection")
         where, params = _capture_filter(where, params, capture, rules_match)
-        rows = _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
-                              rules_match=rules_match, after=after, inclusive=anchor is not None or before_anchor is not None,
-                              size=page_limit + 1, before=before_cursor is not None or before_anchor is not None,
-                              photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
-                              photo_collection_member_count=(int(scope["photo_collection_member_count"])
-                                  if kind == "photo_collection" else None))
+        reverse = before_cursor is not None or before_anchor is not None
+        continuation = None
+        if memory_type is not None:
+            rows, continuation = _memory_timeline_rows(connection, where, params, today=today, memory_type=memory_type,
+                after=after, inclusive=anchor is not None or before_anchor is not None,
+                size=page_limit + 1, before=reverse)
+        else:
+            rows = _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
+                                  rules_match=rules_match, after=after, inclusive=anchor is not None or before_anchor is not None,
+                                  size=page_limit + 1, before=reverse,
+                                  photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
+                                  photo_collection_member_count=(int(scope["photo_collection_member_count"])
+                                      if kind == "photo_collection" else None))
         page = list(rows[:page_limit])
-        has_more = len(rows) > page_limit
+        has_more = len(rows) > page_limit or continuation is not None
         if before_cursor is not None or before_anchor is not None:
             page.reverse()
         assets: list[dict[str, Any]] = []
@@ -597,8 +675,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             assets.append({
                 "asset_id": asset_id,
                 **location_summaries[asset_id],
-                "media_type": row["media_type"],
-                "duration_ms": row["duration_ms"],
+                "media_type": "photo" if memory_type is not None else row["media_type"],
+                "duration_ms": None if memory_type is not None else row["duration_ms"],
                 "thumbnail_url": f"/api/v1/assets/{asset_id}/thumbnail",
                 "filename": filename,
                 "directory_path": directory_path,
@@ -613,9 +691,12 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 "anchor": _encode_cursor(fingerprint, cursor_revision, item_position),
             })
         next_cursor = None
-        if has_more and page:
+        if len(rows) > page_limit and page:
             last = page[0] if before_cursor is not None or before_anchor is not None else page[-1]
             next_cursor = _encode_cursor(fingerprint, cursor_revision, [int(last["timeline_rank"]), int(last["timeline_sort"]), int(last["asset_id"])])
+        elif continuation is not None:
+            next_cursor = _encode_cursor(fingerprint, cursor_revision,
+                [0, continuation, 0 if reverse else 9_223_372_036_854_775_807])
         return {
             "assets": assets, "limit": page_limit, "next_cursor": next_cursor if before_cursor is None and before_anchor is None else None,
             "previous_cursor": next_cursor if before_cursor is not None or before_anchor is not None else None,

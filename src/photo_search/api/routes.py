@@ -2111,6 +2111,7 @@ async def read_random_photo_summaries(
 async def list_timeline_assets(
     request: Request,
     kind: str = "all",
+    memory_type: Literal["day", "month"] | None = None,
     source_id: int | None = Query(default=None, ge=1),
     person_id: int | None = Query(default=None, ge=1),
     collection_id: int | None = Query(default=None, ge=1),
@@ -2142,7 +2143,7 @@ async def list_timeline_assets(
     service = service_of(request)
     return await run_catalog_read(
         service.catalog, timeline_queries.timeline_page,
-        kind=kind,
+        kind=kind, memory_type=memory_type,
         source_id=source_id,
         person_id=person_id,
         collection_id=collection_id,

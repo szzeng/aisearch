@@ -1,3 +1,6 @@
+## 当前任务：P4-PHOTO-MEMORIES-TIMELINE-A（2026-12-18）
+
+**IMPLEMENTED / USER CHECKED**：回忆分类新增共享时间轴和有界跨年双向查询；定向 JUnit 105/105，时间轴窗口 7/7、退出相关 unit 12/12，增量 5/5（有重叠）；扩大组合 6 项未改搜索桩失败。独立子代理轻度复核发现重复模式操作问题已修并复看，增量 6/6；用户反馈测试可以，未逐项说明覆盖；真实应用退出待确认，授权提交推送。[任务卡](tasks/P4-PHOTO-MEMORIES-TIMELINE-A.md) · [报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。未提交、推送。
 ## 当前任务：P4-UI-FLAT-ICON-THEME-A（2026-12-18）
 
 **READY / 待实施**：用户确认 A 方案，现有图标与 Logo 原位平替、全站浅暗两套配色及三态手动主题选择为必做；已提交 SVG 源资源、主题色和映射、离线预览及任务卡，未修改运行时前端或业务代码，真实页面与 Windows 图标接入尚未验收。[任务卡](tasks/P4-UI-FLAT-ICON-THEME-A.md) · [设计资源](mockups/aisearch-flat-a/README.md)。

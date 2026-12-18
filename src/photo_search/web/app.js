@@ -4185,6 +4185,8 @@
       state.memories.requestVersion += 1;
       state.memories.previewRequestVersion += 1;
       state.memories.loading = false;
+      if (state.memories.timelineMount) state.memories.timelineMount.dispose();
+      state.memories.timelineMount = null;
       stopMemoriesPolling();
       state.memories.cancelPromise = request("/memories/jobs", {method:"DELETE", body:{}}).catch(function () {});
     }
@@ -4818,6 +4820,8 @@
     state.memories.preview = body;
     state.memories.previewTarget = {memory_type:body.memory_type, year:body.year};
     els.memoriesCards.hidden = true;
+    document.getElementById("memories-mode-controls").hidden = true;
+    document.getElementById("memories-timeline").hidden = true;
     els.memoriesSwitcher.hidden = true;
     els.memoriesSectionDescription.hidden = true;
     els.memoriesPreview.hidden = false;
@@ -4945,6 +4949,8 @@
     memory.preview = null;
     memory.previewTarget = {memory_type:memoryType, year:year};
     els.memoriesCards.hidden = true;
+    document.getElementById("memories-mode-controls").hidden = true;
+    document.getElementById("memories-timeline").hidden = true;
     els.memoriesSwitcher.hidden = true;
     els.memoriesSectionDescription.hidden = true;
     els.memoriesPreview.hidden = false;
@@ -4983,6 +4989,79 @@
       });
   }
 
+  function memoryModePreference() {
+    try { return localStorage.getItem("memories.mode.v1") === "timeline" ? "timeline" : "cards"; }
+    catch (_) { return "cards"; }
+  }
+
+  function setMemoryMode(mode) {
+    mode = mode === "timeline" ? "timeline" : "cards";
+    if (state.memories.activeMode === mode) return;
+    try { localStorage.setItem("memories.mode.v1", mode); } catch (_) {}
+    var url = new URL(window.location.href);
+    if (!url.searchParams.has("mode")) {
+      var previous = new URL(window.location.href); previous.searchParams.set("mode", state.memories.activeMode || "cards");
+      window.history.replaceState(window.history.state, "", previous.pathname + previous.search);
+    }
+    url.searchParams.set("mode", mode);
+    window.history.pushState({memoryMode: mode}, "", url.pathname + url.search);
+    loadMemoriesRoute();
+  }
+
+  function mountMemoryTimeline(section) {
+    var memory = state.memories, host = document.getElementById("memories-timeline");
+    if (memory.timelineMount) memory.timelineMount.dispose();
+    memory.timelineMount = null;
+    if (!window.PhotoTimeline) { els.memoriesStatus.textContent = "时间轴暂不可用，请刷新重试。"; return; }
+    var owner = window.PhotoTimeline.mount({host:host, simple:true, timeBasis:"capture", groupBy:"day",
+      scope:{kind:"all"}, adapter:{
+        fetchPage:function (params, signal) {
+          var query = new URLSearchParams(params); query.set("memory_type", section);
+          var reverse = query.has("before_cursor") || query.has("before_anchor");
+          function read() {
+            return request("/timeline/assets?" + query.toString(), {signal:signal}).then(function (result) {
+              var body = result.body, next = reverse ? body.previous_cursor : body.next_cursor;
+              if (!(body.assets || []).length && next) {
+                query.delete("anchor"); query.delete("before_anchor");
+                query.set(reverse ? "before_cursor" : "cursor", next);
+                return read();
+              }
+              return body;
+            });
+          }
+          return read().catch(function (error) {
+            if (error && error.status === 409) error.code = "CATALOG_FILTER_REVISION_STALE";
+            throw error;
+          });
+        },
+        renderAsset:timelineRenderAsset,
+        onPage:function (body) { els.memoriesStatus.textContent = (body.assets || []).length && !body.next_cursor ? "已浏览全部回忆。" : ""; },
+        onOpen:function (item) {
+          if (!window.AIPhotoInfo) return;
+          var navigation = owner.viewerNavigation(item);
+          var viewer = window.AIPhotoInfo.open(String(item.asset_id), {
+            mediaType:item.media_type, title:"查看回忆照片", alt:"照片 #" + item.asset_id, navigation:navigation,
+            returnFocus:function (id) { return owner.viewerFocusTarget(id); },
+            onFavoriteChanged:function (_id, result) { if (window.PhotoFavorites) window.PhotoFavorites.applyChange(host, result); },
+            onClose:function () {
+              var last = navigation && navigation.current(), valid = navigation && navigation.valid();
+              var moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(item.asset_id));
+              if (navigation) navigation.dispose();
+              if (valid && last && moved && memory.timelineMount === owner) {
+                var restored = owner.restoreViewerAsset(last.asset_id, last.anchor);
+                if (window.PhotoTimeline.recheckReturn) window.PhotoTimeline.recheckReturn(owner, last.asset_id, restored, function () {
+                  return memory.timelineMount === owner && state.currentView === "memories" &&
+                    !(document.querySelector && document.querySelector("dialog.photo-viewer-dialog[open]"));
+                });
+              }
+            }
+          });
+          if (navigation) navigation.bind(viewer);
+        }
+      }});
+    memory.timelineMount = owner;
+  }
+
   function loadMemoriesRoute() {
     stopMemoriesPolling();
     var params = new URLSearchParams(String(location.search || ""));
@@ -4996,6 +5075,31 @@
     els.memoriesCards.hidden = Boolean(validPreview);
     els.memoriesPreview.hidden = !validPreview;
     els.memoriesBack.hidden = !validPreview;
+    var mode = params.get("mode");
+    if (mode !== "cards" && mode !== "timeline") mode = memoryModePreference();
+    state.memories.activeMode = mode;
+    var modeControls = document.getElementById("memories-mode-controls");
+    var timelineHost = document.getElementById("memories-timeline");
+    modeControls.hidden = Boolean(validPreview);
+    timelineHost.hidden = Boolean(validPreview) || mode !== "timeline";
+    document.getElementById("memories-mode-cards").setAttribute("aria-pressed", String(mode === "cards"));
+    document.getElementById("memories-mode-timeline").setAttribute("aria-pressed", String(mode === "timeline"));
+    if (validPreview || mode !== "timeline") {
+      if (state.memories.timelineMount) state.memories.timelineMount.dispose();
+      state.memories.timelineMount = null;
+    }
+    if (!validPreview && mode === "timeline") {
+      state.memories.requestVersion += 1;
+      state.memories.previewRequestVersion += 1;
+      state.memories.loading = false; state.memories.preview = null; state.memories.previewTarget = null;
+      els.memoriesCards.hidden = true; els.memoriesPreview.hidden = true; els.memoriesRetry.hidden = true;
+      els.memoriesStatus.textContent = "";
+      els.memoriesSectionDay.setAttribute("aria-pressed", String(state.memories.section === "day"));
+      els.memoriesSectionMonth.setAttribute("aria-pressed", String(state.memories.section === "month"));
+      state.memories.cancelPromise = request("/memories/jobs", {method:"DELETE", body:{}}).catch(function () {});
+      mountMemoryTimeline(state.memories.section);
+      return;
+    }
     if (validPreview) {
       state.memories.requestVersion += 1;
       state.memories.loading = false;
@@ -6430,6 +6534,8 @@
         loadMemoryCards(true);
       }
     });
+    document.getElementById("memories-mode-cards").addEventListener("click", function () { setMemoryMode("cards"); });
+    document.getElementById("memories-mode-timeline").addEventListener("click", function () { setMemoryMode("timeline"); });
     els.memoriesSectionDay.addEventListener("click", function () { setMemorySection("day"); });
     els.memoriesSectionMonth.addEventListener("click", function () { setMemorySection("month"); });
     els.memoriesRetry.addEventListener("click", function () {

@@ -142,6 +142,7 @@
     if (options.timeHelp) controls.append(options.timeHelp);
     controls.append(grouping, year, month, filter, jump, summaryRetry);
     host.replaceChildren(controls, bucketGroup, summaryStatus, status, groups, sentinel, retry, next);
+    if (options.simple) { controls.hidden = true; bucketGroup.hidden = true; summaryStatus.hidden = true; controls.style.display = "none"; bucketGroup.style.display = "none"; }
 
     function scopeParams() {
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis,
@@ -268,6 +269,7 @@
     }
 
     function loadPeriods(selectedYear) {
+      if (options.simple) { state.periodsPending = false; return Promise.resolve(); }
       if (state.disposed || state.suspended) { state.periodsPending = true; return Promise.resolve(); }
       state.periodsPending = true;
       if (state.periodsController) state.periodsController.abort();
@@ -547,7 +549,7 @@
         if (error && error.code === "CATALOG_FILTER_REVISION_STALE") {
           state.cursor = null; state.hasMore = false; state.stalePaused = true;
           var lastPage = state.active.slice().sort(function (a, b) { return a.number - b.number; }).pop();
-          state.staleAnchor = lastPage ? lastPage.lastAnchor : null;
+          state.staleAnchor = !options.simple && lastPage ? lastPage.lastAnchor : null;
           state.failed = false; next.hidden = true; retry.hidden = false;
           retry.textContent = "重新定位时间轴";
           setMessage("照片日期或成员已更新。已暂停续页；点击“重新定位时间轴”重新打开当前范围。", true);
@@ -582,7 +584,7 @@
       state.lastGroupToken = null; state.assetsRevision = null;
       groups.replaceChildren(); next.hidden = true; retry.hidden = true;
       retry.textContent = "重试加载";
-      setMessage("", false);
+      setMessage(options.simple ? "正在加载回忆…" : "", false);
       state.request = { controller: null, replacingPage: null };
       var params = openingParams ? new URLSearchParams(openingParams) : scopeParams();
       if (oldAnchor) params.set("anchor", oldAnchor);
@@ -628,14 +630,14 @@
           state.restoredAssetId = null; state.viewerRestore = false;
         }
         updateRevisionStatus();
-        if (!status.classList.contains("is-error")) setMessage(state.restoreMessage, false);
+        if (!status.classList.contains("is-error")) setMessage(options.simple && !(body.assets || []).length ? "没有符合条件的回忆照片。" : state.restoreMessage, false);
         if (page && typeof adapter.onPage === "function") adapter.onPage(body, page, Object.fromEntries(params.entries()));
         return page;
       }).catch(function (error) {
         if (!state.disposed && generation === state.generation) { state.viewerRestore = false; state.failed = true; retry.hidden = false; setMessage("无法打开时间轴：" + error.message, true); }
         return null;
       }).finally(function () {
-        if (generation === state.generation) { state.busy = false; state.request = null; next.disabled = false; }
+        if (generation === state.generation) { state.busy = false; state.request = null; next.disabled = false; if (options.simple) maybeFetchVisibleSentinel(); }
       });
     }
 

@@ -9,6 +9,7 @@ import pytest
 
 from photo_search.api import memories as memories_module
 from photo_search.api.catalog_reads import _workers
+from photo_search.api.errors import ApiError
 from photo_search.api.memories import (
     ALGORITHM_VERSION,
     MAX_CACHE_ENTRIES,
@@ -999,3 +1000,105 @@ def test_memories_replaced_database_at_same_path_rejects_cache(tmp_path, monkeyp
         assert calls == [2025, 2025]
     finally:
         reopened.close()
+
+
+def test_memory_timeline_pages_both_directions_and_preserves_eligibility(catalog, monkeypatch):
+    from photo_search.api.timeline import timeline_page
+    monkeypatch.setattr(memories_module, "_service_day", lambda: dt.date(2026, 2, 28))
+    expected = []
+    for year in (2025, 2024, 2010):
+        for i in range(4):
+            expected.append(_asset(catalog, f"timeline-{year}-{i}", dt.datetime(year, 2, 28, 12)))
+    _asset(catalog, "timeline-offline", dt.datetime(2025, 2, 28), present=False)
+    _asset(catalog, "timeline-mtime", dt.datetime(2025, 2, 28), source="FILE_MTIME")
+    _asset(catalog, "timeline-video", dt.datetime(2025, 2, 28), extension="mp4")
+    _asset(catalog, "timeline-other-day", dt.datetime(2025, 2, 27))
+    expected = [item for year in range(3) for item in reversed(expected[year*4:year*4+4])]
+    cursor = None
+    actual = []
+    anchors = []
+    while True:
+        page = timeline_page(catalog, memory_type="day", limit=3, cursor=cursor)
+        actual.extend(item["asset_id"] for item in page["assets"])
+        anchors.extend(item["anchor"] for item in page["assets"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert actual == expected
+    back = timeline_page(catalog, memory_type="day", limit=3, before_cursor=anchors[-1])
+    assert [item["asset_id"] for item in back["assets"]] == expected[-4:-1]
+    reopened = timeline_page(catalog, memory_type="day", limit=3, anchor=anchors[4])
+    assert [item["asset_id"] for item in reopened["assets"]] == expected[4:7]
+    with pytest.raises(ApiError) as mismatch:
+        timeline_page(catalog, memory_type="month", cursor=anchors[4])
+    assert mismatch.value.code == "INVALID_CURSOR"
+    monkeypatch.setattr(memories_module, "_service_day", lambda: dt.date(2026, 3, 1))
+    with pytest.raises(ApiError) as stale_day:
+        timeline_page(catalog, memory_type="day", cursor=anchors[4])
+    assert stale_day.value.code == "INVALID_CURSOR"
+
+
+def test_memory_timeline_leap_day_and_month(catalog, monkeypatch):
+    from photo_search.api.timeline import timeline_page
+    monkeypatch.setattr(memories_module, "_service_day", lambda: dt.date(2028, 2, 29))
+    leap = _asset(catalog, "timeline-leap", dt.datetime(2020, 2, 29, 10))
+    other = _asset(catalog, "timeline-feb", dt.datetime(2025, 2, 28, 10))
+    assert [x["asset_id"] for x in timeline_page(catalog, memory_type="day")["assets"]] == [leap]
+    assert [x["asset_id"] for x in timeline_page(catalog, memory_type="month")["assets"]] == [other, leap]
+
+
+def test_memory_timeline_dense_pagination_revision_and_index(catalog, monkeypatch):
+    from photo_search.api.timeline import timeline_page
+    monkeypatch.setattr(memories_module, "_service_day", lambda: dt.date(2026, 10, 23))
+    ids = [_asset(catalog, f"timeline-dense-{i}", dt.datetime(2025, 10, 23, 12)) for i in range(65)]
+    statements = []
+    catalog.connection.set_trace_callback(statements.append)
+    try:
+        first = timeline_page(catalog, memory_type="day", limit=50)
+    finally:
+        catalog.connection.set_trace_callback(None)
+    second = timeline_page(catalog, memory_type="day", limit=50, cursor=first["next_cursor"])
+    assert [x["asset_id"] for x in first["assets"] + second["assets"]] == list(reversed(ids))
+    assert second["next_cursor"] is None
+    indexed = [sql for sql in statements if "FROM asset_metadata AS m JOIN assets" in sql and "taken_at_sort" in sql]
+    assert indexed
+    for sql in indexed:
+        plan = " ".join(str(row["detail"]) for row in catalog.connection.execute("EXPLAIN QUERY PLAN " + sql))
+        assert "idx_asset_metadata_capture" in plan
+    with catalog.write() as conn:
+        conn.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
+    with pytest.raises(ApiError) as stale:
+        timeline_page(catalog, memory_type="day", cursor=first["next_cursor"])
+    assert stale.value.code == "CATALOG_FILTER_REVISION_STALE"
+
+
+def test_memory_timeline_skips_empty_years_in_bounded_batches(catalog, monkeypatch):
+    from photo_search.api.timeline import timeline_page
+    monkeypatch.setattr(memories_module, "_service_day", lambda: dt.date(2026, 10, 23))
+    newest = _asset(catalog, "batch-new", dt.datetime(2025, 10, 23))
+    oldest = _asset(catalog, "batch-old", dt.datetime(1990, 10, 23))
+    for year in range(1991, 2025):
+        _asset(catalog, f"batch-nonmatching-{year}", dt.datetime(year, 1, 1))
+    page = timeline_page(catalog, memory_type="day", limit=1)
+    assert [x["asset_id"] for x in page["assets"]] == [newest]
+    cursor = page["next_cursor"]
+    assert cursor
+    empty = 0
+    while cursor:
+        page = timeline_page(catalog, memory_type="day", limit=1, cursor=cursor)
+        cursor = page["next_cursor"]
+        if page["assets"]:
+            assert page["assets"][0]["asset_id"] == oldest
+            old_anchor = page["assets"][0]["anchor"]
+            break
+        empty += 1
+    assert empty >= 1
+    cursor = old_anchor
+    while cursor:
+        page = timeline_page(catalog, memory_type="day", limit=1, before_cursor=cursor)
+        cursor = page["previous_cursor"]
+        if page["assets"]:
+            assert page["assets"][0]["asset_id"] == newest
+            break
+    else:
+        pytest.fail("reverse continuation lost the newer year")

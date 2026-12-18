@@ -18,12 +18,12 @@
     <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1" defer></script>
     <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1" defer></script>
     <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-1-personal-album-b-1" defer></script>
-    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6" defer></script>
+    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-memories-timeline-a-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
     <script src="/web/source-statistics-cache.js?v=1" defer></script>
-    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-scoped-build-1-stale-reason-1" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -351,6 +351,11 @@
           <button id="memories-section-day" type="button" aria-pressed="true">往年今日</button>
           <button id="memories-section-month" type="button" aria-pressed="false">那年这个月</button>
         </div>
+        <div id="memories-mode-controls" class="browse-mode-controls" role="group" aria-label="回忆浏览方式">
+          <button id="memories-mode-cards" type="button" aria-pressed="true">聚合</button>
+          <button id="memories-mode-timeline" type="button" aria-pressed="false">时间轴</button>
+        </div>
+        <div id="memories-timeline" hidden aria-label="回忆时间轴"></div>
         <p id="memories-section-description" class="hint" hidden>回看过去同一天拍摄的照片。</p>
         <p id="memories-status" class="state-block" role="status" aria-live="polite">正在寻找过去的照片…</p>
         <button id="memories-retry" type="button" hidden>重试回忆生成</button>
