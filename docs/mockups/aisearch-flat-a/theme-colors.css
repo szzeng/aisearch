@@ -1,0 +1,54 @@
+/* A 方案设计输入；集成时合并原 styles.css 的颜色定义，不重复叠加。 */
+:root, :root[data-theme="light"] {
+  color-scheme: light;
+  --fg: #253a38;
+  --fg-muted: #5f7068;
+  --bg: #f6f8f7;
+  --panel: #ffffff;
+  --line: #e3eae5;
+  --accent: #247967;
+  --tint: #eaf3ed;
+  --danger: #a63232;
+  --warn-bg: #fff4d6;
+  --warn-fg: #6b4a00;
+  --error-bg: #ffe6e6;
+  --error-fg: #8a1c1c;
+  --favorite: #b83248;
+  --favorite-overlay: #ff5263;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+  color-scheme: dark;
+  --fg: #e3ece4;
+  --fg-muted: #a3b3a7;
+  --bg: #182320;
+  --panel: #22312b;
+  --line: #36483b;
+  --accent: #9ac8ac;
+  --tint: #2d4436;
+  --danger: #ff9c91;
+  --warn-bg: #3a2f10;
+  --warn-fg: #ffdf8a;
+  --error-bg: #3d1c1c;
+  --error-fg: #ffb3b3;
+  --favorite: #ff8290;
+  --favorite-overlay: #ff5263;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --fg: #e3ece4;
+  --fg-muted: #a3b3a7;
+  --bg: #182320;
+  --panel: #22312b;
+  --line: #36483b;
+  --accent: #9ac8ac;
+  --tint: #2d4436;
+  --danger: #ff9c91;
+  --warn-bg: #3a2f10;
+  --warn-fg: #ffdf8a;
+  --error-bg: #3d1c1c;
+  --error-fg: #ffb3b3;
+  --favorite: #ff8290;
+  --favorite-overlay: #ff5263;
+}

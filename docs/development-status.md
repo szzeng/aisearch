@@ -1,3 +1,7 @@
+## 当前任务：P4-UI-FLAT-ICON-THEME-A（2026-12-18）
+
+**READY / 待实施**：用户确认 A 方案，现有图标与 Logo 原位平替、全站浅暗两套配色及三态手动主题选择为必做；已提交 SVG 源资源、主题色和映射、离线预览及任务卡，未修改运行时前端或业务代码，真实页面与 Windows 图标接入尚未验收。[任务卡](tasks/P4-UI-FLAT-ICON-THEME-A.md) · [设计资源](mockups/aisearch-flat-a/README.md)。
+
 ## 当前任务：P4-PERSON-RENAME-LATENCY-A（2026-12-18）
 
 **IMPLEMENTED / USER CHECKED**：人物改名性能及索引状态诊断完成；用户指定独立 Sol 轻度复核发现的迟到响应和旧回执问题已修复复看，头像丢失已修，增量 JUnit 43/43。用户反馈浏览器测试可以（未逐项说明覆盖）；真实图库并发未验，Sol 轻度复核不等同 DS-H 完整审查；旧前端静态断言 14 项未逐项基线复验。[任务卡](tasks/P4-PERSON-RENAME-LATENCY-A.md) · [报告](reports/P4-PERSON-RENAME-LATENCY-A.md)。
