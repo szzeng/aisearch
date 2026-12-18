@@ -19,7 +19,7 @@ def test_search_layout_keeps_one_search_form_and_groups_common_filters() -> None
     app_meta = html.index('id="app-meta"')
     assert app_meta < header_tools < more_menu < model_link
     common = html.index('class="search-common-controls"')
-    advanced = html.index('class="advanced-search-filter wide"')
+    advanced = html.index('id="library-picker"')
     results = html.index('id="panel-results"')
     assert common < advanced < results
     for removed_id in ("query-place-name", "query-place-find", "query-place-state", "query-place-ids", "query-descendants"):
@@ -32,7 +32,8 @@ def test_search_layout_keeps_one_search_form_and_groups_common_filters() -> None
     assert 'id="mode-combined"' in html and 'id="mode-text"' in html
     assert '<option value="present" selected>在库</option>' in html
     assert 'id="open-coverage"' in html and 'class="search-more-options"' in html
-    assert ".advanced-filter-grid" in styles and "@media (max-width: 40rem)" in styles
+    assert 'id="advanced-filter"' not in html
+    assert ".filter-picker-panel" in styles and "@media (max-width: 40rem)" in styles
     assert ".search-header-toolbar" in styles and ".search-more-options-menu" in styles
     assert "position: absolute" in styles and "@media (max-width: 760px)" in styles
     assert "app-header.has-global-search > #search-form { grid-column: 1; grid-row: 1;" in styles

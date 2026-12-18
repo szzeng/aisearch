@@ -145,6 +145,7 @@
   var personQueryTimer = null;
   var personRequestSeq = 0;
   var dateInputPending = false;
+  var dateDraftInvalidated = false;
   var manualTimeTouched = false;
   var placePickerSeq = 0, placePickerTimer = null, placePickerCursor = null, placePickerLoading = false;
 
@@ -881,8 +882,9 @@
 
   function successNotices(body) {
     var lines = [];
-    if (body.candidates_truncated) {
-      lines.push({ kind: "informational", text: "本次候选达到检索上限，可能还有更多匹配。可增加文字或筛选条件缩小范围。" });
+    var channels = body.channels || {};
+    if (body.candidates_truncated || (channels.authoritative || {}).truncated) {
+      lines.push({ kind: "informational", text: "搜索结果可能不完整，候选数量已达到上限。可以增加文字或筛选条件缩小范围。" });
     }
     var projection = body.search_projection || {};
     var capture = captureCondition(body);
@@ -917,7 +919,6 @@
           "。这些照片可能相关但语义通道现在还看不到。",
       });
     }
-    var channels = body.channels || {};
     var vector = channels.vector || {};
     if (vector.scan_truncated) {
       lines.push({ kind: "", text: "向量扫描未完整完成，本次结果可能不完整。" });
@@ -928,20 +929,6 @@
         text:
           "查询执行期间地点/可见性发生了变化（state=FILTER_REVISION_CHANGED）：" +
           "本次已按最新权威条件逐行复核，但可能有更新的结果；需要时可重新搜索。",
-      });
-    }
-    var authoritative = channels.authoritative || {};
-    if (authoritative.truncated) {
-      lines.push({
-        kind: "informational",
-        text:
-          "权威候选列表只发布了前 " +
-          number(authoritative.listed) +
-          " 项（共 " +
-          number(authoritative.total) +
-          " 项，order=" +
-          safeText(authoritative.order || "") +
-          "）：分页只在这份有界列表内进行。",
       });
     }
     if (!body.asset_query && !body.query && !body.image_query) {
@@ -1422,8 +1409,28 @@
     return JSON.stringify(identity);
   }
 
-  //: P4-00B: the condition is echoed exactly as the server normalized it (fixed-width
-  //: wall-clock spelling), never as a local guess and never as a UTC instant.
+  // Display calendar boundaries without changing the server's wall-clock range.
+  function captureDateDisplay(value, exclusiveEnd) {
+    var raw = String(value || "");
+    var match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]00:00(?::00(?:\.0+)?)?)?$/.exec(raw);
+    if (!match) return {text: raw.replace("T", " ").replace(/\.000$/, ""), exact: true};
+    var year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+    var date = new Date(0);
+    date.setFullYear(year, month - 1, day); date.setHours(12, 0, 0, 0);
+    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return {text: raw, exact: true};
+    if (exclusiveEnd) date.setDate(date.getDate() - 1);
+    if (date.getFullYear() < 1) return {text: raw.replace("T", " ").replace(/\.000$/, ""), exact: true};
+    return {text: date.getFullYear() + "年" + (date.getMonth() + 1) + "月" + date.getDate() + "日", exact: false};
+  }
+
+  function captureRangeText(from, to) {
+    var start = from ? captureDateDisplay(from, false) : null;
+    var end = to ? captureDateDisplay(to, true) : null;
+    var range = start && end && !start.exact && !end.exact && start.text === end.text
+      ? start.text : (start ? start.text : "不限开始") + " 至 " + (end ? end.text : "不限结束");
+    return range + (end && end.exact ? "（不含结束时刻）" : "");
+  }
+
   function renderCaptureEcho(filters, mode) {
     var body = filters || {};
     var from = body.capture_from === undefined ? null : body.capture_from;
@@ -1439,14 +1446,7 @@
       text(els.captureEcho, "本次搜索未限制拍摄时间。");
       return;
     }
-    text(
-      els.captureEcho,
-      "实际生效的拍摄时间范围：" +
-        (from === null ? "开始不限" : safeText(from)) +
-        " 至 " +
-        (to === null ? "结束不限" : safeText(to)) +
-        "（含开始，不含结束）。"
-    );
+    text(els.captureEcho, "拍摄时间：" + captureRangeText(from, to));
   }
 
   // ---------------------------------------------------------------------- search
@@ -2615,12 +2615,12 @@
         scheduleAutomaticFilters();
       }, function () { editFilter("query-media-type"); });
       if ((manual.capture_from || manual.capture_to_exclusive) && !(plan && (plan.capture_from || plan.capture_to_exclusive))) {
-        add("拍摄时间：" + (manual.capture_from || "不限") + " 至 " + (manual.capture_to_exclusive || "不限") + "（不含）", function () {
+        add("拍摄时间：" + captureRangeText(manual.capture_from, manual.capture_to_exclusive), function () {
           clearCaptureRange(); scheduleAutomaticFilters();
         }, function () { editFilter("query-time-preset", "time-picker"); });
       }
       if ((manual.manual_library_from || manual.manual_library_to_exclusive) && !(plan && (plan.library_from || plan.library_to_exclusive))) {
-        add("入库时间：" + (manual.manual_library_from || "不限") + " 至 " + (manual.manual_library_to_exclusive || "不限") + "（不含）", function () {
+        add("入库时间：" + captureRangeText(manual.manual_library_from, manual.manual_library_to_exclusive), function () {
           var basis = document.getElementById("query-time-basis"); if (basis) basis.value = "capture";
           clearCaptureRange(); scheduleAutomaticFilters();
         }, function () { editFilter("query-time-preset", "time-picker"); });
@@ -2628,27 +2628,27 @@
       if (manual.manual_capture_status && !(plan && plan.capture_status)) add(manual.manual_capture_status === "unknown" ? "拍摄日期：未知" : "拍摄日期：待处理", function () {
         var status = document.getElementById("query-capture-status"); if (status) status.value = "";
         manualTimeTouched = true; scheduleAutomaticFilters();
-      }, function () { editFilter("query-capture-status", "advanced-filter"); });
+      }, function () { editFilter("time-kind", "time-picker"); });
       if (manual.source_id && !(plan && plan.source_id) && !(state.search.selectedScope && state.search.selectedScope.kind === "source")) {
         add("图库来源：" + (els.querySource.selectedOptions && els.querySource.selectedOptions[0] ? els.querySource.selectedOptions[0].textContent : "#" + manual.source_id), function () {
           els.querySource.value = ""; scheduleAutomaticFilters();
-        }, function () { editFilter("query-source", "advanced-filter"); });
+        }, function () { editFilter("query-source", "library-picker"); });
       }
       if (manual.availability && manual.availability !== "present") add(manual.availability === "missing" ? "原文件不可用" : "全部文件状态", function () {
         els.queryAvailability.value = "present"; scheduleAutomaticFilters();
-      }, function () { editFilter("query-availability", "advanced-filter"); });
+      }, function () { editFilter("query-availability", "library-picker"); });
       if (manual.video_codec && manual.video_codec !== "all") add("视频编码：" + (manual.video_codec === "hevc" ? "H.265" : "H.264"), function () {
         document.getElementById("query-video-codec").value = "all"; scheduleAutomaticFilters();
-      }, function () { editFilter("query-video-codec", "advanced-filter"); });
+      }, function () { editFilter("query-video-codec", "video-picker"); });
       if (manual.duration_min_ms != null || manual.duration_max_ms != null) add("视频时长：" +
         (manual.duration_min_ms == null ? "不限" : manual.duration_min_ms / 1000 + "秒") + " 至 " +
         (manual.duration_max_ms == null ? "不限" : manual.duration_max_ms / 1000 + "秒"), function () {
         ["query-duration-min", "query-duration-max", "query-duration-preset"].forEach(function (id) { var control = document.getElementById(id); if (control) control.value = ""; });
         scheduleAutomaticFilters();
-      }, function () { editFilter("query-duration-preset", "advanced-filter"); });
+      }, function () { editFilter("query-duration-preset", "video-picker"); });
       if (manual.resolution && manual.resolution !== "all") add("视频分辨率：" + manual.resolution.toUpperCase(), function () {
         document.getElementById("query-resolution").value = "all"; scheduleAutomaticFilters();
-      }, function () { editFilter("query-resolution", "advanced-filter"); });
+      }, function () { editFilter("query-resolution", "video-picker"); });
       if (!(plan && (plan.person_ids || []).length)) (manual.person_ids || []).forEach(function (id) {
         var person = state.person.selected[personKey(id)] || state.person.rows[personKey(id)];
         add("人物：" + personDisplayName(person) + " #" + id, function () {
@@ -2748,7 +2748,7 @@
       });
     }
     if (plan.capture_from || plan.capture_to_exclusive) {
-      add("拍摄时间：" + (plan.capture_from || "不限") + " 至 " + (plan.capture_to_exclusive || "不限") + "（不含）", function () {
+      add("拍摄时间：" + captureRangeText(plan.capture_from, plan.capture_to_exclusive), function () {
         clearCaptureRange();
         state.search.intentPlan = plan;
         setCommittedContent(plan.content_query || "");
@@ -2756,8 +2756,7 @@
       }, function () { editFilter("query-time-preset", "time-picker"); });
     }
     if (plan.time_basis === "library" && (plan.library_from || plan.library_to_exclusive)) {
-      add("入库时间：" + String(plan.library_from || "起始") + " 至 " +
-        String(plan.library_to_exclusive || "当前") + "（不含）", function () {
+      add("入库时间：" + captureRangeText(plan.library_from, plan.library_to_exclusive), function () {
         var basis = document.getElementById("query-time-basis"); if (basis) basis.value = "capture";
         clearCaptureRange();
         state.search.intentPlan = plan; state.search.sessionId = null; state.search.cursor = null;
@@ -2770,8 +2769,9 @@
         var status = document.getElementById("query-capture-status"); if (status) status.value = "";
         manualTimeTouched = true;
         state.search.sessionId = null; state.search.cursor = null; state.search.binding = null;
+        setCommittedContent(plan.content_query || "");
         scheduleIntentFilter();
-      }, function () { editFilter("query-capture-status", "advanced-filter"); });
+      }, function () { editFilter("time-kind", "time-picker"); });
     }
     var visiblePersonIds = (plan.person_ids || []).filter(function (id) {
       return !(state.search.selectedScope && state.search.selectedScope.kind === "person" &&
@@ -2807,7 +2807,7 @@
         state.search.sessionId = null;
         state.search.cursor = null;
         scheduleIntentFilter();
-      }, function () { editFilter("query-source", "advanced-filter"); });
+      }, function () { editFilter("query-source", "library-picker"); });
     }
   }
 
@@ -4779,7 +4779,6 @@
   }
 
   function updateFilterDisplay() {
-    var summary = document.getElementById("advanced-filter-summary");
     var reset = document.getElementById("query-reset");
     var draft = document.getElementById("search-draft-note");
     var get = function (id) { return (document.getElementById(id) || {}).value || ""; };
@@ -4798,13 +4797,24 @@
     }
     var basisControl = document.getElementById("query-time-basis"), statusControl = document.getElementById("query-capture-status");
     if (!manualTimeTouched && state.search.lastBody) {
-      if (basisControl) basisControl.value = plan.time_basis === "library" ? "library" : "capture";
+      if (basisControl && (plan.capture_from || plan.capture_to_exclusive || plan.capture_status || plan.library_from || plan.library_to_exclusive)) basisControl.value = plan.time_basis === "library" ? "library" : "capture";
       if (statusControl) statusControl.value = plan.capture_status || "";
     }
     if (statusControl) statusControl.disabled = Boolean(basisControl && basisControl.value === "library");
     var timeLabel = document.getElementById("query-time-label");
-    if (timeLabel) text(timeLabel, basisControl && basisControl.value === "library" ? "入库时间" : "拍摄时间");
-    var videoGroup = document.getElementById("video-filter-group");
+    if (timeLabel) {
+      var title = statusControl && statusControl.value ? (statusControl.value === "unknown" ? "拍摄日期未知" : "拍摄日期待处理") : (basisControl && basisControl.value === "library" ? "入库时间" : "拍摄时间");
+      var effectiveFrom = els.queryCaptureFrom.value || (!manualTimeTouched ? (plan.time_basis === "library" ? plan.library_from : plan.capture_from) : "") || "";
+      var effectiveTo = els.queryCaptureTo.value || (!manualTimeTouched ? (plan.time_basis === "library" ? plan.library_to_exclusive : plan.capture_to_exclusive) : "") || "";
+      var choice = get("query-time-preset"), choices = {today:"今天", "7":"最近7天", "30":"最近30天", month:"本月", "last-month":"上个月", year:"今年", "last-year":"去年"};
+      if (!statusControl || !statusControl.value) {
+        if (manualTimeTouched && choices[choice] && (effectiveFrom || effectiveTo)) title += "：" + choices[choice];
+        else if (manualTimeTouched && choice === "by-year" && get("query-time-year")) title += "：" + get("query-time-year") + "年";
+        else if (effectiveFrom || effectiveTo) title += "：" + captureRangeText(effectiveFrom, effectiveTo);
+      }
+      text(timeLabel, title); timeLabel.title = title;
+    }
+    var videoGroup = document.getElementById("video-picker");
     if (videoGroup) videoGroup.hidden = get("query-media-type") !== "video" &&
       !(get("query-video-codec") && get("query-video-codec") !== "all") &&
       !get("query-duration-min") && !get("query-duration-max") &&
@@ -4813,14 +4823,9 @@
       (plan.person_ids && plan.person_ids.length) || plan.source_id != null || plan.collection_scope ||
       plan.place_kind || (state.search.placeAware && state.search.placeAware.place_kind));
     var active = advanced || inferred || Boolean(state.search.favoritesOnly || els.querySource.value ||
-      els.queryAvailability.value !== "present" || (get("query-media-type") && get("query-media-type") !== "all"));
-    var advancedCount = Number(Boolean(els.querySource.value)) + Number(els.queryAvailability.value !== "present") +
-      Number(Boolean(get("query-video-codec") && get("query-video-codec") !== "all")) +
-      Number(Boolean(get("query-duration-min") || get("query-duration-max"))) +
-      Number(Boolean(get("query-resolution") && get("query-resolution") !== "all")) +
-      Number(get("query-time-basis") === "library" && Boolean(els.queryCaptureFrom.value || els.queryCaptureTo.value || plan.library_from || plan.library_to_exclusive)) +
-      Number(Boolean(get("query-capture-status")));
-    if (summary) summary.textContent = advancedCount ? (state.search.lastBody ? "高级筛选（" + advancedCount + "）" : "高级筛选（待生效）") : "高级筛选";
+      get("query-capture-status") || els.queryAvailability.value !== "present" || (get("query-media-type") && get("query-media-type") !== "all"));
+    var librarySummary = document.getElementById("library-picker-summary");
+    if (librarySummary) text(librarySummary, "图库范围" + (els.querySource.value || plan.source_id != null || els.queryAvailability.value !== "present" ? " · 已筛选" : ""));
     if (reset) reset.hidden = !active;
     if (draft) {
       draft.hidden = els.queryText.value.trim() === committedQuery.trim();
@@ -4829,6 +4834,7 @@
   }
 
   function scheduleAutomaticFilters() {
+    if (!dateInputPending) dateDraftInvalidated = false;
     updateFilterDisplay();
     if (state.search.mode === "asset_image") return;
     var filters = collectFilters();
@@ -4843,7 +4849,7 @@
     if (photoSelection) photoSelection.reset();
     renderResultOperations();
     var problem = validAutomaticFilters(filters);
-    if (problem) { setStatus(els.queryStatus, problem, "error"); return; }
+    if (problem) { if (dateInputPending) { dateDraftInvalidated = true; filterFingerprint = null; } setStatus(els.queryStatus, problem, "error"); return; }
     filterTimer = setTimeout(function () {
       filterTimer = null;
       if (state.search.mode === "image") state.search.pendingImageFile = state.search.pendingImageFile || state.search.imageFile;
@@ -4851,10 +4857,45 @@
     }, 400);
   }
 
+  function updateTimePickerVisibility() {
+    var kind = document.getElementById("time-kind").value;
+    var preset = document.getElementById("query-time-preset").value;
+    var status = kind === "unknown" || kind === "pending";
+    document.getElementById("time-preset-wrap").hidden = status;
+    document.getElementById("time-year-wrap").hidden = status || preset !== "by-year";
+    document.getElementById("time-custom-wrap").hidden = status || preset !== "custom";
+  }
+
+  function syncTimePicker() {
+    var plan = state.search.intentPlan || {};
+    var basis = document.getElementById("query-time-basis").value;
+    var status = document.getElementById("query-capture-status").value;
+    if (!manualTimeTouched && (plan.capture_from || plan.capture_to_exclusive || plan.capture_status || plan.library_from || plan.library_to_exclusive)) { basis = plan.time_basis === "library" ? "library" : "capture"; status = plan.capture_status || ""; }
+    document.getElementById("time-kind").value = status || basis;
+    var from = els.queryCaptureFrom.value || (!manualTimeTouched ? (basis === "library" ? plan.library_from : plan.capture_from) : "") || "";
+    var to = els.queryCaptureTo.value || (!manualTimeTouched ? (basis === "library" ? plan.library_to_exclusive : plan.capture_to_exclusive) : "") || "";
+    var precise = /[T ]\d{2}:\d{2}/.test(from) || /[T ]\d{2}:\d{2}/.test(to);
+    var preset = document.getElementById("query-time-preset");
+    if (!from && !to) preset.value = "none";
+    else if (!manualTimeTouched || !preset.value || preset.value === "none") preset.value = "custom";
+    document.getElementById("time-notice").textContent = precise ? "当前旧条件包含具体时刻：" + (from || "不限") + " 至 " + (to || "不限") + "（不含）。修改日期将替换此范围。" : "";
+    document.getElementById("query-date-from").value = from.slice(0, 10);
+    var dateTo = to.slice(0, 10);
+    if (dateTo && !precise) {
+      var parts = dateTo.split("-").map(Number), day = new Date(0);
+      day.setFullYear(parts[0], parts[1] - 1, parts[2]); day.setHours(12, 0, 0, 0); day.setDate(day.getDate() - 1);
+      dateTo = String(day.getFullYear()).padStart(4, "0") + "-" + String(day.getMonth() + 1).padStart(2, "0") + "-" + String(day.getDate()).padStart(2, "0");
+    }
+    document.getElementById("query-date-to").value = dateTo;
+    updateTimePickerVisibility();
+  }
+
   function clearCaptureRange() {
     dateInputPending = false;
+    dateDraftInvalidated = false;
     manualTimeTouched = true;
     var plan = state.search.intentPlan;
+    var clearedPlanTime = Boolean(plan && (plan.capture_from || plan.capture_to_exclusive || plan.capture_status || plan.library_from || plan.library_to_exclusive));
     if (plan && (plan.capture_from || plan.capture_to_exclusive || plan.capture_status || plan.library_from || plan.library_to_exclusive)) {
       plan.capture_from = null; plan.capture_to_exclusive = null; plan.capture_status = null;
       plan.library_from = null; plan.library_to_exclusive = null; plan.time_basis = "capture";
@@ -4862,11 +4903,19 @@
     }
     els.queryCaptureFrom.value = "";
     els.queryCaptureTo.value = "";
+    var kind = document.getElementById("time-kind"), basis = document.getElementById("query-time-basis"), status = document.getElementById("query-capture-status");
+    var notice = document.getElementById("time-notice");
+    if (notice) notice.textContent = "";
+    if (kind) kind.value = "capture";
+    if (basis) basis.value = "capture";
+    if (status) status.value = "";
     var preset = document.getElementById("query-time-preset");
     if (preset) preset.value = "";
     ["query-time-year", "query-date-from", "query-date-to"].forEach(function (id) { var control = document.getElementById(id); if (control) control.value = ""; });
     text(els.captureEcho, "");
     setStatus(els.captureState, "");
+    if (kind) updateTimePickerVisibility();
+    if (clearedPlanTime) setCommittedContent(plan.content_query || "");
   }
 
   function applyTimePreset(value, now) {
@@ -4973,12 +5022,12 @@
   }
 
   function bindSearchPickers() {
-    var pickers = ["time-picker", "person-picker", "place-picker", "advanced-filter"].map(function (id) {
+    var pickers = ["time-picker", "person-picker", "place-picker", "library-picker", "video-picker"].map(function (id) {
       return document.getElementById(id);
     }).filter(Boolean);
     function fitPanel(picker) {
-      if (!picker.open || picker.id === "advanced-filter") return;
-      var panel = picker.querySelector(".time-picker-panel, .person-filter, .place-picker-panel");
+      if (!picker.open) return;
+      var panel = picker.querySelector(".time-picker-panel, .person-filter, .place-picker-panel, .filter-picker-panel");
       if (!panel) return;
       panel.style.transform = "";
       var bounds = panel.getBoundingClientRect();
@@ -4987,8 +5036,9 @@
     }
     pickers.forEach(function (picker) {
       picker.addEventListener("toggle", function () {
-        if (!picker.open) return;
+        if (!picker.open) { if (picker.id === "time-picker" && dateInputPending) { dateInputPending = false; syncTimePicker(); if (dateDraftInvalidated) { dateDraftInvalidated = false; scheduleAutomaticFilters(); } } return; }
         pickers.forEach(function (other) { if (other !== picker) other.open = false; });
+        if (picker.id === "time-picker") syncTimePicker();
         fitPanel(picker);
       });
       picker.addEventListener("keydown", function (event) {
@@ -5342,11 +5392,6 @@
       });
     });
     document.getElementById("query-reset").addEventListener("click", resetFilters);
-    var advancedDetails = document.getElementById("advanced-filter");
-    var advancedClose = document.getElementById("advanced-close");
-    if (advancedDetails && advancedClose) {
-      advancedClose.addEventListener("click", function () { advancedDetails.open = false; document.getElementById("advanced-filter-summary").focus(); });
-    }
     bindSearchPickers();
     document.getElementById("capture-clear").addEventListener("click", function () { clearCaptureRange(); scheduleAutomaticFilters(); });
     document.getElementById("query-retry").addEventListener("click", function () {
@@ -5438,12 +5483,9 @@
       var target = event.target;
       if (target && ["query-time-year", "query-date-from", "query-date-to"].includes(target.id)) {
         dateInputPending = true;
-        if (filterTimer !== null) clearTimeout(filterTimer);
+        if (filterTimer !== null) { clearTimeout(filterTimer); dateDraftInvalidated = true; }
         filterTimer = null;
         filterFingerprint = null;
-        invalidateSearchForScopeChange("日期尚未确认。");
-        if (photoSelection) photoSelection.reset();
-        renderResultOperations();
         return;
       }
       if (target && (target.id === "query-capture-from" || target.id === "query-capture-to")) {
@@ -5472,35 +5514,52 @@
         state.search.intentPlan.source_name = null;
         filterFingerprint = null;
       }
-      if (target && (target.id === "query-time-basis" || target.id === "query-capture-status")) {
-        manualTimeTouched = true;
-        var basis = document.getElementById("query-time-basis"), captureState = document.getElementById("query-capture-status");
-        if (target.id === "query-time-basis" && basis.value === "library") captureState.value = "";
-        if (target.id === "query-capture-status" && captureState.value) {
-          clearCaptureRange(); basis.value = "capture";
-        }
-        var changedTimePlan = state.search.intentPlan;
-        if (changedTimePlan) {
-          changedTimePlan.capture_from = null; changedTimePlan.capture_to_exclusive = null; changedTimePlan.capture_status = null;
-          changedTimePlan.library_from = null; changedTimePlan.library_to_exclusive = null; changedTimePlan.time_basis = "capture";
-        }
-        filterFingerprint = null;
-      }
       if (target && target.id === "query-duration-preset") {
         var durations = {short:["0", "29.999"], half:["30", "59.999"], medium:["60", "299.999"], long:["300", ""]};
         var range = durations[target.value] || ["", ""];
         document.getElementById("query-duration-min").value = range[0];
         document.getElementById("query-duration-max").value = range[1];
       }
+      if (target && target.id === "time-kind") {
+        var newKind = target.value, currentPlan = state.search.intentPlan || {};
+        var oldBasis = document.getElementById("query-time-basis").value;
+        var priorFrom = els.queryCaptureFrom.value || (!manualTimeTouched ? (oldBasis === "library" ? currentPlan.library_from : currentPlan.capture_from) : "") || "";
+        var priorTo = els.queryCaptureTo.value || (!manualTimeTouched ? (oldBasis === "library" ? currentPlan.library_to_exclusive : currentPlan.capture_to_exclusive) : "") || "";
+        var priorStatus = document.getElementById("query-capture-status").value || currentPlan.capture_status;
+        var hadCondition = Boolean(priorFrom || priorTo || priorStatus);
+        var incompatible = newKind === "library" && (/[T ]\d{2}:\d{2}/.test(priorFrom) || /[T ]\d{2}:\d{2}/.test(priorTo));
+        if (hadCondition) {
+          applyTimePreset("none", new Date());
+          if (!incompatible && (newKind === "capture" || newKind === "library")) { els.queryCaptureFrom.value = priorFrom; els.queryCaptureTo.value = priorTo; }
+        }
+        document.getElementById("query-time-basis").value = newKind === "library" ? "library" : "capture";
+        document.getElementById("query-capture-status").value = newKind === "unknown" || newKind === "pending" ? newKind : "";
+        if (priorStatus || newKind === "unknown" || newKind === "pending") document.getElementById("query-time-preset").value = "none";
+        if (incompatible) { document.getElementById("query-time-preset").value = "none"; document.getElementById("time-notice").textContent = "入库时间不支持精确时刻，已清除原精确范围。"; }
+        else document.getElementById("time-notice").textContent = "";
+        if (newKind === "unknown" || newKind === "pending") { els.queryCaptureFrom.value = ""; els.queryCaptureTo.value = ""; }
+        manualTimeTouched = hadCondition || newKind === "unknown" || newKind === "pending";
+        dateInputPending = false;
+        updateTimePickerVisibility();
+        if (manualTimeTouched || dateDraftInvalidated) scheduleAutomaticFilters();
+        return;
+      }
       if (target && target.id === "query-time-preset") {
         dateInputPending = false;
+        updateTimePickerVisibility();
+        if (target.value === "by-year" || target.value === "custom") {
+          if (target.value === "custom") { syncTimePicker(); target.value = "custom"; updateTimePickerVisibility(); }
+          if (dateDraftInvalidated) scheduleAutomaticFilters();
+          return;
+        }
         ["query-time-year", "query-date-from", "query-date-to"].forEach(function (id) { var control = document.getElementById(id); if (control) control.value = ""; });
         applyTimePreset(target.value, new Date());
+        document.getElementById("time-notice").textContent = "";
       }
       if (target && ["query-time-year", "query-date-from", "query-date-to"].includes(target.id)) {
         var fromInput = document.getElementById("query-date-from"), toInput = document.getElementById("query-date-to");
         var timePreset = document.getElementById("query-time-preset");
-        if (timePreset) timePreset.value = "";
+        if (timePreset) timePreset.value = target.id === "query-time-year" ? "by-year" : "custom";
         if (target.id !== "query-time-year") document.getElementById("query-time-year").value = "";
         if ((fromInput.validity && fromInput.validity.badInput) || (toInput.validity && toInput.validity.badInput)) {
           dateInputPending = true;
@@ -5509,6 +5568,7 @@
           filterTimer = null;
           if (searchAbortController) searchAbortController.abort();
           invalidateSearchForScopeChange("请输入有效的日期范围。");
+          dateDraftInvalidated = true;
           return;
         }
         var from = fromInput.value, to = toInput.value;
@@ -5526,6 +5586,7 @@
             filterTimer = null;
             if (searchAbortController) searchAbortController.abort();
             invalidateSearchForScopeChange("请输入有效年份。");
+            dateDraftInvalidated = true;
             return;
           }
           from = String(year).padStart(4, "0") + "-01-01";
@@ -5539,9 +5600,12 @@
           filterTimer = null;
           if (searchAbortController) searchAbortController.abort();
           invalidateSearchForScopeChange("请输入有效的日期范围。");
+          dateDraftInvalidated = true;
           return;
         }
         dateInputPending = false;
+        document.getElementById("time-notice").textContent = "";
+        if (timePreset) timePreset.value = target.id === "query-time-year" ? "by-year" : "custom";
       }
       if (target && target.id === "query-media-type" && target.value !== "video") {
         var durationChoice = document.getElementById("query-duration-preset");

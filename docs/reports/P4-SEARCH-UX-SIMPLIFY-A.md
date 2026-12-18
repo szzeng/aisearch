@@ -45,3 +45,17 @@
 用户进一步标出人物筛选标题压在边框上；已将标题排入面板内部，保留字段组语义。CLI 搜索相关 111 项通过（`test-results/search-ux-legend.xml`），diff 检查通过；修复后的视觉效果仍待用户浏览器确认。
 
 根据用户对浏览页重复日期筛选的反馈，将高级筛选分组改名为“精确时间与日期状态”，说明常用按天筛选入口及高级条件用途，空状态不再显示空框；精确时间、入库时间和日期状态功能保留。CLI 搜索相关 111 项通过（`test-results/search-ux-time-copy.xml`），diff 检查通过，视觉效果待用户确认。
+
+## F1 收尾：统一筛选入口
+
+移除独立高级筛选，将来源和文件状态归入图库范围，视频参数归入按媒体模式或已恢复参数显示的独立面板；统一时间入口包含拍摄、入库、未知和待处理，以及快捷范围、年份和自定义日期，复用原查询字段、计划覆盖及防抖。用户后续明确取消具体时刻输入；旧规则的具体时刻仍保留并显示，修改日期会替换为自然日范围，切到入库时间时清除并提示。普通结束日转换为不含次日；清除自然语言时间时保留内容词。
+
+CLI：设置 `UV_CACHE_DIR=.uv-cache`、`PYTHONPATH=.`，运行搜索前端、历史、地点、打包资源及视频日期和搜索意图定向组合，124 项通过，JUnit `test-results/search-f1-video-final.xml`；`node --check src/photo_search/web/search.js`、受影响测试 Ruff 和 `git diff --check` 通过。首次扩大组合未设置 `PYTHONPATH=.` 导致两项 `tools` 导入失败，记录于 `test-results/search-f1-final.xml`；移除时刻输入后测试桩缺提示元素导致一项失败，记录于 `test-results/search-f1-no-clock.xml`；后续补测的桩缺变量导致一项失败，记录于 `test-results/search-f1-video.xml`，补齐后整组通过。测试覆盖视频入口在视频模式或恢复旧视频规则时的显示、旧精确值恢复、时间类型切换、自然日结束边界、清除推导时间和面板互斥。用户自行浏览器验证；深浅主题、窄窗口、实际布局与全部交互尚未由执行者观察，任务不标 PASS。未运行全仓或真实图库测试；未提交推送。
+
+用户反馈时间回显使用机器格式且入口文字不对齐：普通日期范围、条件标签及入口摘要现以包含结束日的中文日期显示，历史非整日结束边界保留具体时刻并注明不含；时间入口恢复与其他按钮一致的垂直居中。搜索与时间组合 125 项通过（`test-results/search-f1-date-display-final.xml`），后续 CSS 定向 28 项通过（`test-results/search-f1-alignment.xml`），文案契约更新后 1 项通过（`test-results/search-f1-copy-final.xml`）；为组合与增量证据，非单次全量结果。首次文案断言及测试桩定位在 `test-results/search-f1-copy.xml`、`test-results/search-f1-date-display.xml` 中失败，已更新并重跑；显示效果待用户浏览器确认。
+
+按用户要求合并候选截断提示：无论结果候选或上游候选达到上限，均只展示一条结果可能不完整的提示，避免内部排序术语；其他独立状态提示保留。定向 CLI 28 项通过（`test-results/search-f1-truncation.xml`），覆盖两种截断单独出现及同时出现；JS 语法、Ruff 和 diff 检查通过，浏览器待用户确认。
+
+### F1 独立 Sol low 受影响面复核
+
+按用户要求，独立 Sol low 复核搜索筛选、时间状态及恢复、请求与分页、提示文案等受影响代码。发现日期草稿取消已排定搜索后丢失重试、无时间条件的新搜索仍显示旧推断日期状态，以及日期草稿阻断其他筛选后未重试三处问题；均先建立失败复现，再修复。独立复审确认三条触发链已闭合，未发现新的可复现问题；独立复核未运行浏览器或自动化测试。修复后搜索前端、历史、相似搜索、地点、资源和时间相关组合 **131 项通过**（`test-results/f1-review-final2.xml`）；JS 语法、Ruff、`git diff --check` 通过。复现失败保存在 `test-results/f1-review-before.xml`、`test-results/f1-review-status-before.xml` 和 `test-results/f1-review-third-before.xml`。视觉与实际操作仍由用户验收，不以 CLI 或复核替代。

@@ -11,7 +11,7 @@
     <script src="/web/search-history-entries.js?v=1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
     <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1" />
-    <link rel="stylesheet" href="/web/search.css?v=p4-search-card-time-path-a-1-responsive-layout-a-1-personal-album-b-3-p4-ui-flat-icon-theme-a-1-search-ux-a-7" />
+    <link rel="stylesheet" href="/web/search.css?v=p4-search-card-time-path-a-1-responsive-layout-a-1-personal-album-b-3-p4-ui-flat-icon-theme-a-1-search-ux-f1-2" />
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b" defer></script>
     <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-personal-album-b-1-p4-ui-flat-icon-theme-a-1" defer></script>
@@ -20,7 +20,7 @@
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
-    <script src="/web/search.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-b-4-search-ux-a-4" defer></script>
+    <script src="/web/search.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-b-4-search-ux-f1-4" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
   <body class="app-shell search-page">
@@ -91,10 +91,19 @@
               <details id="time-picker" class="time-picker">
                 <summary id="query-time-label">拍摄时间</summary>
                 <div class="time-picker-panel">
-                  <p><label for="query-time-preset">快捷时间</label><select id="query-time-preset"><option value="">快捷时间</option><option value="none">不限</option><option value="today">今天</option><option value="7">最近7天</option><option value="30">最近30天</option><option value="month">本月</option><option value="last-month">上个月</option><option value="year">今年</option><option value="last-year">去年</option></select></p>
-                  <p><label for="query-time-year">按年份</label><input id="query-time-year" type="number" min="1" max="9998" step="1" placeholder="年份" /></p>
-                  <p><label for="query-date-from">开始日期</label><input id="query-date-from" type="date" /></p>
-                  <p><label for="query-date-to">结束日期（含）</label><input id="query-date-to" type="date" /></p>
+                  <p><label for="time-kind">时间类型</label><select id="time-kind"><option value="capture">拍摄时间</option><option value="library">入库时间</option><option value="unknown">拍摄日期未知</option><option value="pending">拍摄日期待处理</option></select></p>
+                  <p id="time-preset-wrap"><label for="query-time-preset">时间范围</label><select id="query-time-preset"><option value="none">不限</option><option value="today">今天</option><option value="7">最近7天</option><option value="30">最近30天</option><option value="month">本月</option><option value="last-month">上个月</option><option value="year">今年</option><option value="last-year">去年</option><option value="by-year">按年份</option><option value="custom">自定义范围</option></select></p>
+                  <p id="time-year-wrap" hidden><label for="query-time-year">年份</label><input id="query-time-year" type="number" min="1" max="9998" step="1" /></p>
+                  <div id="time-custom-wrap" hidden>
+                    <p><label for="query-date-from">开始日期</label><input id="query-date-from" type="date" /></p>
+                    <p><label for="query-date-to">结束日期（含）</label><input id="query-date-to" type="date" /></p>
+                  </div>
+                  <p id="time-notice" role="status" class="hint"></p>
+                  <p><button id="capture-clear" type="button">清除时间条件</button></p>
+                  <p class="hint" id="capture-echo"></p><p class="state-block" id="capture-state" role="status" aria-live="polite"></p>
+                  <input id="query-capture-from" type="hidden" /><input id="query-capture-to" type="hidden" />
+                  <select id="query-time-basis" hidden><option value="capture">拍摄时间</option><option value="library">入库时间</option></select>
+                  <select id="query-capture-status" hidden><option value=""></option><option value="unknown">未知</option><option value="pending">待处理</option></select>
                 </div>
               </details>
           </div>
@@ -142,11 +151,7 @@
               <ul id="place-picker-options"></ul><button id="place-picker-more" type="button" hidden>加载更多地点</button>
             </div>
           </details>
-          <details id="advanced-filter" class="advanced-search-filter wide">
-            <summary id="advanced-filter-summary">高级筛选</summary>
-            <div class="advanced-filter-grid">
-            <div class="advanced-panel-heading"><strong>高级筛选</strong><button id="advanced-close" type="button">关闭</button></div>
-            <fieldset class="advanced-group"><legend>图库范围</legend>
+          <details id="library-picker"><summary id="library-picker-summary">图库范围</summary><div class="filter-picker-panel">
             <p>
               <label for="query-availability">文件状态</label>
               <select id="query-availability">
@@ -161,59 +166,15 @@
                   <option value="">全部来源</option>
                 </select>
               </p>
-            </fieldset>
-            <fieldset id="video-filter-group" class="advanced-group"><legend>视频技术参数</legend>
+          </div></details>
+          <details id="video-picker" hidden><summary id="video-picker-summary">视频参数</summary><div class="filter-picker-panel">
               <p><label for="query-video-codec">视频编码</label><select id="query-video-codec"><option value="all">不限</option><option value="h264">H.264</option><option value="hevc">H.265</option></select></p>
               <p><label for="query-duration-preset">视频时长</label><select id="query-duration-preset"><option value="">自定义 / 不限</option><option value="short">少于30秒</option><option value="half">30秒至不足1分钟</option><option value="medium">1分钟至不足5分钟</option><option value="long">5分钟及以上</option></select></p>
               <p><label for="query-duration-min">最短时长（秒，含）</label><input id="query-duration-min" type="number" min="0" step="0.001" /></p>
               <p><label for="query-duration-max">最长时长（秒，含）</label><input id="query-duration-max" type="number" min="0" step="0.001" /></p>
               <p><label for="query-resolution">分辨率</label><select id="query-resolution"><option value="all">不限</option><option value="sd">低于高清</option><option value="hd">高清</option><option value="fhd">全高清</option><option value="4k">4K 及以上</option></select></p>
-            </fieldset>
-          <fieldset id="capture-filter" class="capture-filter wide">
-            <legend>精确时间与日期状态</legend>
-            <p><label for="query-time-basis">时间依据</label><select id="query-time-basis"><option value="capture">拍摄时间</option><option value="library">入库时间</option></select></p>
-            <p><label for="query-capture-status">拍摄日期状态</label><select id="query-capture-status"><option value="">不限</option><option value="unknown">未知</option><option value="pending">待处理</option></select></p>
-            <p class="hint" id="capture-hint">
-              按天筛选可使用上方的“拍摄时间”。这里还可筛选入库时间、日期状态或精确时刻；范围包含开始、不包含结束。入库时间使用日期；拍摄时间可输入不带时区的具体时刻。
-            </p>
-            <div class="capture-controls">
-              <p>
-                <label for="query-capture-from">从（含）</label>
-                <input
-                  id="query-capture-from"
-                  type="text"
-                  inputmode="numeric"
-                  maxlength="32"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="YYYY-MM-DD"
-                />
-              </p>
-              <p>
-                <label for="query-capture-to">到（不含）</label>
-                <input
-                  id="query-capture-to"
-                  type="text"
-                  inputmode="numeric"
-                  maxlength="32"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="YYYY-MM-DD"
-                />
-              </p>
-              <p class="filter-actions">
-                <button type="button" id="capture-clear">清空时间范围</button>
-              </p>
-            </div>
-            <p class="hint" id="capture-echo"></p>
-            <p class="state-block" id="capture-state" role="status" aria-live="polite"></p>
-          </fieldset>
-              <p hidden>
-                <label for="query-page-size">每页数量</label>
-                <input id="query-page-size" type="number" min="1" max="100" step="1" value="20" />
-              </p>
-            </div>
-          </details>
+          </div></details>
+          <input id="query-page-size" type="hidden" value="20" />
           <div id="result-place-scope" class="wide" hidden aria-live="polite"></div>
           <div id="result-intent-scope" class="wide" hidden aria-live="polite"></div>
           <button type="button" id="query-reset">清除筛选</button>

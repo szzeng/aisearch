@@ -28,13 +28,13 @@ def test_search_copy_preserves_person_and_capture_filter_meaning() -> None:
     assert "未选择人物，当前普通搜索不限制人物。" in search
     assert "以图搜图暂不支持人物筛选。" in search
     assert "以图搜图暂不支持拍摄时间筛选。" in search
-    assert "实际生效的拍摄时间范围：" in search
-    assert "（含开始，不含结束）。" in search
+    assert '"拍摄时间：" + captureRangeText(from, to)' in search
+    assert "（不含结束时刻）" in search
     assert "本次没有填写搜索词，结果按筛选条件列出，未按内容相关性排序。" in search
     assert "文字搜索索引仍在更新：还有 " in search
     assert "候选照片 " in search
-    assert "包含开始日期，不包含结束日期。" in html
-    assert "search.js?v=p4-live-photo-a-1" in (WEB / "search.html").read_text(encoding="utf-8")
+    assert "结束日期（含）" in html
+    assert "search-ux-f1-2" in html
     assert "person_ids=[]" not in search
     assert "capture_to_exclusive=" not in search
 

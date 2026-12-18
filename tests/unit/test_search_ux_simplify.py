@@ -3,6 +3,24 @@ import subprocess
 from pathlib import Path
 
 
+def test_truncated_candidates_show_one_clear_notice_for_either_source():
+    root = Path(__file__).resolve().parents[2]
+    script = r'''
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
+const a=src.indexOf('  function successNotices(body)'),b=src.indexOf('\n  //: P4-00B:',a);
+assert(a>=0&&b>a);const ctx={captureCondition(){return {present:false};},number:Number,safeText:String};
+vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.successNotices=successNotices;',ctx);
+for(const [candidate,authoritative] of [[false,false],[true,false],[false,true],[true,true]]){
+ const notices=ctx.successNotices({query:'日落',candidates_truncated:candidate,channels:{authoritative:{truncated:authoritative}}});
+ assert.equal(notices.length, candidate||authoritative?1:0);
+ if(notices.length){assert.match(notices[0].text,/结果可能不完整/);assert.doesNotMatch(notices[0].text,/order=|权威候选/);}
+}
+'''
+    result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
+    assert result.returncode == 0, result.stderr
+
+
 def test_media_change_clears_video_parameters_before_scheduling():
     root = Path(__file__).resolve().parents[2]
     script = r'''
@@ -18,6 +36,29 @@ const context = {els:{searchFilterControls:{addEventListener(_, f){callback=f;}}
 vm.runInNewContext(source.slice(start, end), context);
 callback({target:{id:'query-media-type',value:'photo',matches(){return true;}}});
 assert.equal(calls, 1);
+'''
+    result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
+    assert result.returncode == 0, result.stderr
+
+
+def test_video_picker_visibility_includes_restored_video_rules():
+    root = Path(__file__).resolve().parents[2]
+    script = r'''
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
+const a=src.indexOf('  function updateFilterDisplay()'),b=src.indexOf('\n  function scheduleAutomaticFilters()',a);
+assert(a>=0&&b>a);const controls={};function node(id){return controls[id]||(controls[id]={value:'',hidden:false});}
+node('query-media-type').value='all';node('query-video-codec').value='all';node('query-resolution').value='all';node('query-time-basis').value='capture';
+const ctx={document:{getElementById:node},els:{queryCaptureFrom:{value:''},queryCaptureTo:{value:''},querySource:{value:''},queryAvailability:{value:'present'},queryText:{value:''}},
+state:{search:{intentPlan:null,lastBody:null,placeAware:null,favoritesOnly:false}},manualTimeTouched:false,committedQuery:'',DEFAULT_PAGE_SIZE:20,
+syncRetrievalButtons(){},selectedPersonIds(){return [];},text(el,value){el.textContent=value;}};
+vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.updateFilterDisplay=updateFilterDisplay;',ctx);
+ctx.updateFilterDisplay();assert.equal(node('video-picker').hidden,true);
+node('query-media-type').value='video';ctx.updateFilterDisplay();assert.equal(node('video-picker').hidden,false);
+node('query-media-type').value='all';node('query-video-codec').value='hevc';ctx.updateFilterDisplay();assert.equal(node('video-picker').hidden,false);
+node('query-video-codec').value='all';node('query-duration-min').value='30';ctx.updateFilterDisplay();assert.equal(node('video-picker').hidden,false);
+node('query-capture-status').value='unknown';ctx.state.search.lastBody={};ctx.updateFilterDisplay();
+assert.equal(node('query-capture-status').value,'');
 '''
     result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
     assert result.returncode == 0, result.stderr
@@ -84,6 +125,102 @@ assert.equal(context.applyDateInputs('','2023-12-31'),true);assert.equal(context
 '''
     result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
     assert result.returncode == 0, result.stderr
+
+
+def test_capture_echo_displays_calendar_dates_and_preserves_exact_boundaries():
+    root = Path(__file__).resolve().parents[2]
+    script = r'''
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
+const a=src.indexOf('  function captureDateDisplay('),b=src.indexOf('\n  // ---------------------------------------------------------------------- search',a);
+assert(a>=0&&b>a);const echo={};const ctx={Date,els:{captureEcho:echo},text(el,value){el.value=value;}};
+vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.renderCaptureEcho=renderCaptureEcho;',ctx);
+ctx.renderCaptureEcho({capture_from:'2026-11-01T00:00:00.000',capture_to_exclusive:'2026-12-01T00:00:00.000'},'text');
+assert.equal(echo.value,'拍摄时间：2026年11月1日 至 2026年11月30日');
+ctx.renderCaptureEcho({capture_from:'2024-02-29',capture_to_exclusive:'2024-03-01'},'text');assert.equal(echo.value,'拍摄时间：2024年2月29日');
+ctx.renderCaptureEcho({capture_from:null,capture_to_exclusive:'2024-03-01T12:30:22.123'},'text');
+assert.equal(echo.value,'拍摄时间：不限开始 至 2024-03-01 12:30:22.123（不含结束时刻）');
+ctx.renderCaptureEcho({},'text');assert.equal(echo.value,'本次搜索未限制拍摄时间。');
+'''
+    result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
+    assert result.returncode == 0, result.stderr
+
+
+def test_time_picker_restores_exact_precision_and_calendar_bounds():
+    root = Path(__file__).resolve().parents[2]
+    script = r'''
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
+const a=src.indexOf('  function updateTimePickerVisibility()'), b=src.indexOf('  function clearCaptureRange()',a);
+assert(a>=0&&b>a);
+const nodes={};function node(id){return nodes[id]||(nodes[id]={value:'',hidden:false,checked:false});}
+node('query-time-basis').value='capture';node('query-time-preset').value='';
+const ctx={document:{getElementById:node},els:{queryCaptureFrom:{value:'2024-03-01T12:34:56.123'},queryCaptureTo:{value:'2024-03-02T12:34:56.456'}},state:{search:{intentPlan:null}},manualTimeTouched:true,Date};
+vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.syncTimePicker=syncTimePicker;',ctx);
+ctx.syncTimePicker();assert.match(node('time-notice').textContent,/12:34:56\.123/);
+assert.match(node('time-notice').textContent,/12:34:56\.456/);
+assert.equal(ctx.els.queryCaptureFrom.value,'2024-03-01T12:34:56.123');
+ctx.els.queryCaptureFrom.value='2024-02-29';ctx.els.queryCaptureTo.value='2024-03-01';node('query-time-preset').value='';ctx.syncTimePicker();
+assert.equal(node('query-date-from').value,'2024-02-29');assert.equal(node('query-date-to').value,'2024-02-29');
+assert.equal(node('time-notice').textContent,'');
+ctx.state.search.intentPlan={capture_status:'unknown'};ctx.manualTimeTouched=false;ctx.els.queryCaptureFrom.value='';ctx.els.queryCaptureTo.value='';ctx.syncTimePicker();
+assert.equal(node('time-kind').value,'unknown');assert.equal(node('time-custom-wrap').hidden,true);assert.equal(node('time-preset-wrap').hidden,true);
+'''
+    result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
+    assert result.returncode == 0, result.stderr
+
+
+def test_time_kind_switch_preserves_dates_and_clears_incompatible_precision():
+    root = Path(__file__).resolve().parents[2]
+    script = r'''
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
+const a=src.indexOf('    els.searchFilterControls.addEventListener("change", function (event) {'),b=src.indexOf('\n    els.uploadForm.addEventListener',a);
+const p=src.indexOf('  function applyTimePreset('),q=src.indexOf('\n  function applyDateInputs(',p);
+assert(a>=0&&b>a&&p>=0&&q>p);
+const nodes={};function node(id){return nodes[id]||(nodes[id]={value:'',hidden:false,checked:false,textContent:''});}
+node('query-time-basis').value='capture';node('query-time-preset').value='none';
+let callback,calls=0;const ctx={document:{getElementById:node},els:{queryCaptureFrom:{value:''},queryCaptureTo:{value:''},searchFilterControls:{addEventListener(_,f){callback=f;}}},
+state:{search:{intentPlan:null}},manualTimeTouched:false,dateInputPending:false,dateDraftInvalidated:false,filterFingerprint:null,Date,
+updateTimePickerVisibility(){},scheduleAutomaticFilters(){calls++;}};
+vm.createContext(ctx);vm.runInContext(src.slice(p,q)+src.slice(a,b),ctx);
+function change(value){callback({target:{id:'time-kind',value,matches(){return true;}}});}
+change('library');assert.equal(calls,0);assert.equal(node('query-time-basis').value,'library');
+ctx.els.queryCaptureFrom.value='2024-01-01';ctx.els.queryCaptureTo.value='2024-02-01';change('capture');
+assert.equal(ctx.els.queryCaptureFrom.value,'2024-01-01');assert.equal(ctx.els.queryCaptureTo.value,'2024-02-01');assert.equal(calls,1);
+ctx.els.queryCaptureFrom.value='2024-01-01T12:30:01.123';ctx.els.queryCaptureTo.value='2024-01-02T12:30:01.456';change('library');
+assert.equal(ctx.els.queryCaptureFrom.value,'');assert.equal(ctx.els.queryCaptureTo.value,'');assert.match(node('time-notice').textContent,/清除原精确范围/);assert.equal(calls,2);
+change('unknown');assert.equal(node('query-capture-status').value,'unknown');assert.equal(node('query-time-basis').value,'capture');assert.equal(calls,3);
+change('capture');assert.equal(node('query-capture-status').value,'');assert.equal(calls,4);
+'''
+    result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
+    assert result.returncode == 0, result.stderr
+
+
+def test_clear_time_discards_inferred_range_without_restoring_original_words():
+    root = Path(__file__).resolve().parents[2]
+    script = r'''
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
+const a=src.indexOf('  function clearCaptureRange()'),b=src.indexOf('\n  function applyTimePreset(',a);
+const nodes={};function node(id){return nodes[id]||(nodes[id]={value:'x'});}
+const plan={capture_from:'2023-01-01',capture_to_exclusive:'2024-01-01',content_query:'日落',original_query:'2023年日落'};
+let content=null;const ctx={state:{search:{intentPlan:plan}},document:{getElementById:node},els:{queryCaptureFrom:{value:'2023-01-01'},queryCaptureTo:{value:'2024-01-01'},captureEcho:{},captureState:{}},
+ dateInputPending:true,dateDraftInvalidated:true,manualTimeTouched:false,filterFingerprint:'old',text(){},setStatus(){},updateTimePickerVisibility(){},setCommittedContent(value){content=value;}};
+vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.clearCaptureRange=clearCaptureRange;',ctx);ctx.clearCaptureRange();
+assert.equal(plan.capture_from,null);assert.equal(plan.capture_to_exclusive,null);assert.equal(content,'日落');
+assert.equal(ctx.dateInputPending,false);assert.equal(ctx.els.queryCaptureFrom.value,'');assert.equal(node('query-time-basis').value,'capture');
+'''
+    result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
+    assert result.returncode == 0, result.stderr
+
+
+def test_time_picker_has_no_time_of_day_input():
+    root = Path(__file__).resolve().parents[2]
+    html = (root / 'src/photo_search/web/search.html').read_text(encoding='utf-8')
+    assert 'id="time-precise"' not in html
+    assert 'id="time-exact-from"' not in html
+    assert 'id="time-exact-to"' not in html
 
 
 def test_manual_people_replace_inferred_and_default_to_all():
@@ -222,7 +359,7 @@ def test_default_fingerprint_preserves_legacy_snapshot_identity():
     root = Path(__file__).resolve().parents[2]
     script = r'''
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
-const a=src.indexOf('  function conditionFingerprint('),b=src.indexOf('\n  //: P4-00B',a);assert(a>=0 && b>a);
+const a=src.indexOf('  function conditionFingerprint('),b=src.indexOf('\n  // Display calendar boundaries',a);assert(a>=0 && b>a);
 const state={search:{mode:'text',selectedScope:null,placeAware:null,favoritesOnly:false}};
 const ctx={state,committedQuery:'日落',textRetrievalMode(){return 'combined';}};vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.conditionFingerprint=conditionFingerprint;',ctx);
 const f={sourceId:null,availability:'present',placeIds:[],includeDescendants:true,placeState:'any',personIds:[],personMatch:'any',captureFrom:'',captureTo:'',mediaType:'all',videoCodec:'all',durationMin:'',durationMax:'',resolution:'all',pageSize:20,manualTimeTouched:false};
@@ -258,7 +395,7 @@ def test_invalid_date_change_cancels_pending_and_can_restore_previous_value():
     script = r'''
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
 const a=src.indexOf('    els.searchFilterControls.addEventListener("change", function (event) {'),b=src.indexOf('\n    els.uploadForm.addEventListener',a);assert(a>=0&&b>a);
-let callback, runs=0, aborted=0, cleared=0;const controls={'query-date-from':{value:'',validity:{}},'query-date-to':{value:'',validity:{}},'query-time-preset':{value:''},'query-time-year':{value:''}};
+let callback, runs=0, aborted=0, cleared=0;const controls={'query-date-from':{value:'',validity:{}},'query-date-to':{value:'',validity:{}},'query-time-preset':{value:''},'query-time-year':{value:''},'time-notice':{textContent:''}};
 const ctx={els:{searchFilterControls:{addEventListener(_,f){callback=f;}}},state:{search:{intentPlan:null}},document:{getElementById(id){return controls[id]||null;}},
  filterFingerprint:'old',filterTimer:42,searchAbortController:{abort(){aborted++;}},dateInputPending:false,clearTimeout(){cleared++;},
  invalidateSearchForScopeChange(){},applyDateInputs(){return true;},scheduleAutomaticFilters(){if(ctx.filterFingerprint!=='old'){runs++;ctx.filterFingerprint='old';}}};
@@ -266,6 +403,46 @@ vm.createContext(ctx);vm.runInContext(src.slice(a,b),ctx);
 const target={id:'query-time-year',value:'2020',matches(){return true;}};
 target.value='10000';callback({target});assert.equal(ctx.filterFingerprint,null);assert.equal(ctx.dateInputPending,true);assert.equal(cleared,1);assert.equal(aborted,1);
 target.value='2020';callback({target});assert.equal(ctx.dateInputPending,false);assert.equal(runs,1);
+'''
+    result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
+    assert result.returncode == 0, result.stderr
+
+
+def test_abandoning_date_draft_restores_a_cancelled_filter_search():
+    root = Path(__file__).resolve().parents[2]
+    script = r'''
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
+const a=src.indexOf('    els.searchFilterControls.addEventListener("input", function (event) {'),b=src.indexOf('    els.searchFilterControls.addEventListener("change",',a);
+const p=src.indexOf('  function bindSearchPickers()'),q=src.indexOf('\n  function boot()',p);assert(a>=0&&b>a&&p>=0&&q>p);
+let input,scheduled=0,cleared=0;const nodes={};for(const id of ['time-picker','person-picker','place-picker','library-picker','video-picker']){
+ const listeners={};nodes[id]={id,open:false,listeners,addEventListener(n,f){listeners[n]=f;},querySelector(){return null;},contains(){return false;}};
+}
+const ctx={els:{searchFilterControls:{addEventListener(_,f){input=f;}}},document:{getElementById(id){return nodes[id];},addEventListener(){},documentElement:{clientWidth:1000}},
+ window:{addEventListener(){}},filterTimer:42,filterFingerprint:'new-filter',dateInputPending:false,dateDraftInvalidated:false,
+ clearTimeout(){cleared++;},syncTimePicker(){},scheduleAutomaticFilters(){scheduled++;}};
+vm.createContext(ctx);vm.runInContext(src.slice(a,b)+src.slice(p,q)+'\nthis.bindSearchPickers=bindSearchPickers;',ctx);ctx.bindSearchPickers();
+input({target:{id:'query-date-from'}});assert.equal(cleared,1);assert.equal(ctx.dateDraftInvalidated,true);
+nodes['time-picker'].listeners.toggle();assert.equal(ctx.dateInputPending,false);assert.equal(scheduled,1);
+'''
+    result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
+    assert result.returncode == 0, result.stderr
+
+
+def test_other_filter_blocked_by_date_draft_is_retried_after_close():
+    root = Path(__file__).resolve().parents[2]
+    script = r'''
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
+const a=src.indexOf('  function scheduleAutomaticFilters()'),b=src.indexOf('\n  function updateTimePickerVisibility()',a);
+const p=src.indexOf('  function bindSearchPickers()'),q=src.indexOf('\n  function boot()',p);assert(a>=0&&b>a&&p>=0&&q>p);
+const nodes={};for(const id of ['time-picker','person-picker','place-picker','library-picker','video-picker']){const listeners={};nodes[id]={id,open:false,listeners,addEventListener(n,f){listeners[n]=f;},querySelector(){return null;},contains(){return false;}};}
+let invalidated=0;const ctx={document:{getElementById(id){return nodes[id];},addEventListener(){},documentElement:{clientWidth:1000}},window:{addEventListener(){}},
+ dateInputPending:true,dateDraftInvalidated:false,filterFingerprint:null,filterTimer:null,searchAbortController:null,photoSelection:null,
+ state:{search:{mode:'text'}},els:{queryStatus:{}},updateFilterDisplay(){},collectFilters(){return {};},conditionFingerprint(){return 'changed';},
+ invalidateSearchForScopeChange(){invalidated++;},renderResultOperations(){},validAutomaticFilters(){return ctx.dateInputPending?'日期未完成':'';},setStatus(){},
+ syncTimePicker(){},setTimeout(){return 1;},clearTimeout(){}};
+vm.createContext(ctx);vm.runInContext(src.slice(a,b)+src.slice(p,q)+'\nthis.scheduleAutomaticFilters=scheduleAutomaticFilters;this.bindSearchPickers=bindSearchPickers;',ctx);
+ctx.bindSearchPickers();ctx.scheduleAutomaticFilters();assert.equal(invalidated,1);assert.equal(ctx.dateDraftInvalidated,true);
+nodes['time-picker'].listeners.toggle();assert.equal(ctx.dateInputPending,false);assert.equal(invalidated,2);assert.equal(ctx.filterTimer,1);
 '''
     result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
     assert result.returncode == 0, result.stderr
@@ -319,7 +496,7 @@ const source=fs.readFileSync('src/photo_search/web/search.js','utf8');
 const start=source.indexOf('  function bindSearchPickers()'),end=source.indexOf('\n  function boot()',start);
 assert(start>=0&&end>start);
 const pickers={},docEvents={},inside={},panels={},winEvents={};let searches=0;
-for (const id of ['time-picker','person-picker','place-picker','advanced-filter']) {
+for (const id of ['time-picker','person-picker','place-picker','library-picker','video-picker']) {
   const panel={style:{},bounds:{left:800,right:1200},getBoundingClientRect(){return this.bounds;}};panels[id]=panel;
   const listeners={}; const node={id,open:false,listeners,focused:false,
     addEventListener(name,fn){listeners[name]=fn;},contains(target){return target===this||target===inside[id];},
@@ -328,10 +505,10 @@ for (const id of ['time-picker','person-picker','place-picker','advanced-filter'
 }
 const context={document:{documentElement:{clientWidth:1000},getElementById(id){return pickers[id];},addEventListener(name,fn){docEvents[name]=fn;}},
  window:{addEventListener(name,fn){winEvents[name]=fn;}},
- scheduleAutomaticFilters(){searches++;}};
+ syncTimePicker(){},dateInputPending:false,dateDraftInvalidated:false,scheduleAutomaticFilters(){searches++;}};
 vm.createContext(context);vm.runInContext(source.slice(start,end)+'\nthis.bindSearchPickers=bindSearchPickers;',context);
 context.bindSearchPickers();
-const time=pickers['time-picker'],person=pickers['person-picker'],place=pickers['place-picker'],advanced=pickers['advanced-filter'];
+const time=pickers['time-picker'],person=pickers['person-picker'],place=pickers['place-picker'],advanced=pickers['library-picker'];
 time.open=true;time.listeners.toggle();person.open=true;person.listeners.toggle();
 assert.equal(time.open,false);assert.equal(person.open,true);
 assert.equal(panels['person-picker'].style.transform,'translateX(-208px)');
@@ -343,6 +520,8 @@ docEvents.pointerdown({target:{}});assert.equal(advanced.open,false);
 time.open=true;let prevented=false,stopped=false;
 time.listeners.keydown({key:'Escape',preventDefault(){prevented=true;},stopPropagation(){stopped=true;}});
 assert.equal(time.open,false);assert.equal(time.focused,true);assert.ok(prevented&&stopped);assert.equal(searches,0);
+context.dateInputPending=true;context.dateDraftInvalidated=true;time.listeners.toggle();
+assert.equal(context.dateInputPending,false);assert.equal(context.dateDraftInvalidated,false);assert.equal(searches,1);
 '''
     result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
     assert result.returncode == 0, result.stderr
