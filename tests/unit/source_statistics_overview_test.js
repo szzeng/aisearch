@@ -63,6 +63,18 @@ function allText(n){return [n.textContent,...(n.children||[]).map(allText)].join
  let before=calls.length;ui.maybeRefreshSourceStatistics();assert.equal(calls.length,before);
  find(list.children[0],x=>x.attrs && x.attrs['data-statistics-refresh']==='1').click();detail=calls.length-1;calls[detail].resolve({body:full(1,90)});await flush();assert.equal(ui.state.sourceStatisticsSnapshots['1'].stale,true);assert.equal(stored.find(x=>x.source_id==='1').stale,true);
  ui.pollRefresh();poll=calls.length-1;calls[poll].resolve({body:{state:'COMPLETE',running:false,refresh_id:'recovered'}});await flush();batch=calls.length-1;assert.equal(calls[batch].path,'/sources');calls[batch].resolve({body:{sources:[full(1,21),full(2,22)]}});await flush();assert.equal(ui.state.sourceStatisticsSnapshots['2'].counts.assets,22);
+ // A status failure while a batch is in flight invalidates its late result.
+ ui.state.sourceStatisticsActive=false;ui.state.refreshRunning=false;ui.state.sourceStatisticsStatusKnown=true;
+ ui.markSourceStatisticsStale();ui.maybeRefreshSourceStatistics();let lateBatch=calls.length-1;assert.equal(calls[lateBatch].path,'/sources');
+ ui.pollRefresh();poll=calls.length-1;calls[poll].reject({code:'NETWORK_ERROR',message:'offline'});await flush();assert.equal(ui.state.refreshStatusReadFailed,true);
+ calls[lateBatch].resolve({body:{sources:[full(1,999),full(2,999)]}});await flush();assert.notEqual(ui.state.sourceStatisticsSnapshots['1'].counts.assets,999);assert.equal(ui.state.sourceStatisticsSnapshots['1'].stale,true);
+ let countBefore=calls.length;ui.maybeRefreshSourceStatistics();assert.equal(calls.length,countBefore);
+ // A failed status read cannot make a freshly read snapshot look confirmed.
+ ui.renderSources();
+ find(list.children[0],x=>x.attrs && x.attrs['data-statistics-refresh']==='1').click();detail=calls.length-1;calls[detail].resolve({body:full(1,101)});await flush();
+ assert.equal(ui.state.sourceStatisticsSnapshots['1'].stale,true);assert.match(allText(list.children[0]),/任务状态读取失败/);
+ ui.pollRefresh();poll=calls.length-1;calls[poll].resolve({body:{state:'IDLE',running:false}});await flush();
+ batch=calls.length-1;assert.equal(calls[batch].path,'/sources');calls[batch].resolve({body:{sources:[full(1,102),full(2,22)]}});await flush();assert.equal(ui.state.sourceStatisticsSnapshots['1'].stale,false);
  // Concurrent starts keep the remaining request pending when the first response arrives.
  ui.refreshLibrary([1],'build');let firstPost=calls.length-1;ui.refreshLibrary([2],'build');let secondPost=calls.length-1;assert.equal(ui.state.sourceStatisticsStartPending,2);
  calls[firstPost].resolve({body:{accepted:false,running:false}});await flush();assert.equal(ui.state.sourceStatisticsStartPending,1);assert.equal(ui.state.sourceStatisticsActive,false);assert.equal(ui.state.refreshRunning,false);

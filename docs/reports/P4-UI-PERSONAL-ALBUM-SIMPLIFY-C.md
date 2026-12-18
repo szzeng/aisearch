@@ -213,3 +213,11 @@ CLI：受影响组合 `test-results/personal-album-c-review-7.xml` 29 passed、0
 复现：项目内设置 TEMP、TMP、UV_CACHE_DIR、PYTHONPATH 和 PHOTO_SEARCH_DATA_ROOT，运行 `.venv\Scripts\python.exe -m pytest -q tests/unit/test_personal_album_c_management.py tests/unit/test_source_statistics_cache.py tests/unit/test_api_refresher_queue.py tests/unit/test_build_status_accuracy.py tests/integration/test_p4_02y_i_source_build.py tests/integration/test_p4_source_detail_stability.py --basetemp=.pytest-tmp\scoped-build-reproduce --junitxml=test-results\scoped-build-reproduce.xml --tb=short`。前端资源缓存版本保留了并行回忆时间轴改动并追加 scoped-build 标识；当前工作区包括另一未提交任务，不能将其测试证据归给本任务。
 
 用户反馈本次限定图库继续建库“测试可以了”，未逐项说明覆盖；并发期间检查结果可能过期的限制仍未关闭。用户授权提交推送。
+
+## 刷新统计仍提示可能过期（用户反馈）
+
+单图库统计读取成功时，若建库/同步进行中、任务请求结果尚未确认或任务状态尚未读到，现有代码有意保留 stale；原文案不展示是哪种情况。本次不访问真实图库，无法断言用户实际卡在哪一项。显示上追加当前等待原因（任务进行/确认、状态失败/未读取、统计更新/失败或尚未重新更新），保留原统计值和过期标记；并补充任务状态读取失败时也不能把单图库新响应标为可信的保护。未增加请求、定时器、扫描或模型工作。
+
+首轮 `test-results/source-stale-diagnosis-1.xml` 有 1 个新增测试失败：探针放在另一次尚未完成的人工模拟轮询之后，无法发出预期的恢复请求；将场景移到没有悬挂请求的位置后 `source-stale-diagnosis-2.xml` 44 passed、0 skipped、退出 0，覆盖失败、恢复与原有并发失效链，原 XML 保留。复现：设置项目本地 TEMP/TMP、UV_CACHE_DIR、PYTHONPATH 和 PHOTO_SEARCH_DATA_ROOT，运行 `.venv\Scripts\python.exe -m pytest -q tests/unit/test_source_statistics_cache.py tests/unit/test_personal_album_c_management.py tests/unit/test_api_refresher_queue.py tests/unit/test_build_status_accuracy.py tests/integration/test_p4_source_detail_stability.py --basetemp=.pytest-tmp\source-stale-diagnosis-reproduce --junitxml=test-results\source-stale-diagnosis-reproduce.xml --tb=short`。用户浏览器与实际触发原因待验；并行回忆时间轴未提交改动保留。
+
+用户此前指定的独立 Sol 轻量复核发现批量统计请求在任务状态读取失败后迟到时可能误标最新；现状态失败会使已有与在途统计失效，失败期间不启动新批量，状态恢复后沿用现有批量读取恢复。`test-results/source-stale-diagnosis-3.xml`：44 passed、0 skipped、退出 0，覆盖真实模拟 poll 失败、批量迟到、单图库读取及恢复；同一审查者复看直接修复链未发现确定阻塞。此为轻量复核，未访问真实图库、不替代浏览器或 DS-H 全面审查。

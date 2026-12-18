@@ -700,7 +700,7 @@
   }
 
   function maybeRefreshSourceStatistics() {
-    if (!state.sourcesLoaded || state.sourcesLoading || !state.sourcePathsLoaded || !state.sourceStatisticsRestoreReady || !state.sourceStatisticsStatusKnown || state.sourceStatisticsStartPending || state.sourceStatisticsActive || state.refreshRunning || state.sourceStatisticsBatch || !state.sources.length) return;
+    if (!state.sourcesLoaded || state.sourcesLoading || !state.sourcePathsLoaded || !state.sourceStatisticsRestoreReady || !state.sourceStatisticsStatusKnown || state.refreshStatusReadFailed || state.sourceStatisticsStartPending || state.sourceStatisticsActive || state.refreshRunning || state.sourceStatisticsBatch || !state.sources.length) return;
     if (!state.sources.some(function (source) { var id = String(source.source_id), item = visibleSourceStatistics(id); return !item || item.stale || !Object.prototype.hasOwnProperty.call(state.sourceBuildProgress, id); })) return;
     var version = state.sourcesRequestVersion, epoch = state.sourceStatisticsStaleEpoch;
     state.sourceStatisticsBatchError = null;
@@ -1128,6 +1128,17 @@
     }).catch(function (failure) { setStatus(els.storageMaintenancePreview, "取消维护失败：" + describe(failure), "error"); });
   }
 
+  function sourceStatisticsStaleNote() {
+    if (state.sourceStatisticsStartPending) return "任务请求正在确认";
+    if (state.refreshRunning) return "建库或同步正在进行";
+    if (state.sourceStatisticsActive) return "任务结果尚待确认";
+    if (state.refreshStatusReadFailed) return "任务状态读取失败";
+    if (!state.sourceStatisticsStatusKnown) return "任务状态尚未读取";
+    if (state.sourceStatisticsBatch) return "正在更新图库统计";
+    if (state.sourceStatisticsBatchError) return "批量统计读取失败";
+    return "上次检查或任务后尚未更新";
+  }
+
   function renderSources() {
     // Native details toggle events can arrive after a refresh has replaced the card.
     // Capture the actual open state before removing the current nodes.
@@ -1176,7 +1187,7 @@
       if (snapshot) {
         var c = snapshot.counts || {};
         var count = function (value) { return value == null ? "未知" : String(value); };
-        statistics.textContent = count(c.assets) + " 张资产 · 在库位置：" + count(c.locations_present) + " · 缺失位置：" + count(c.locations_missing) + " · 上次读取：" + formatMoment(Date.parse(snapshot.fetched_at)) + (snapshot.stale ? " · 可能已过期" : " · 历史统计");
+        statistics.textContent = count(c.assets) + " 张资产 · 在库位置：" + count(c.locations_present) + " · 缺失位置：" + count(c.locations_missing) + " · 上次读取：" + formatMoment(Date.parse(snapshot.fetched_at)) + (snapshot.stale ? " · 可能已过期（" + sourceStatisticsStaleNote() + "）" : " · 历史统计");
       } else statistics.textContent = "尚无历史统计，状态未知。";
       if (state.sourceDetailRequests[key]) statistics.textContent += state.sourceDetailActive === state.sourceDetailRequests[key] ? " · 正在读取统计…" : " · 统计读取正在排队…";
       if (state.sourceDetailFailures[key]) statistics.textContent += " · 读取失败：" + safeText(describe(state.sourceDetailFailures[key])) + "；请重试";
@@ -1482,7 +1493,7 @@
         state.sourceDetails[entry.key] = full;
         state.sourceBuildProgress[entry.key] = full.progress || null;
         var fingerprint = state.sourceStatisticsFingerprints[entry.key];
-        var snapshot = {source_id: entry.key, root_fingerprint: fingerprint || "", sessionPath: state.sourcePathsLoaded ? state.sourcePathsById[entry.key] : null, sourceVersion: state.sourcesRequestVersion, fetched_at: window.SourceStatisticsCache ? window.SourceStatisticsCache.now() : String(Date.now()), counts: full.counts || {}, detail_rows: statisticsRows(full), stale: Boolean(state.refreshRunning || state.sourceStatisticsStartPending || state.sourceStatisticsActive || !state.sourceStatisticsStatusKnown)};
+        var snapshot = {source_id: entry.key, root_fingerprint: fingerprint || "", sessionPath: state.sourcePathsLoaded ? state.sourcePathsById[entry.key] : null, sourceVersion: state.sourcesRequestVersion, fetched_at: window.SourceStatisticsCache ? window.SourceStatisticsCache.now() : String(Date.now()), counts: full.counts || {}, detail_rows: statisticsRows(full), stale: Boolean(state.refreshRunning || state.sourceStatisticsStartPending || state.sourceStatisticsActive || !state.sourceStatisticsStatusKnown || state.refreshStatusReadFailed)};
         // Keep a session snapshot even if persistence or path fingerprinting is unavailable.
         state.sourceStatisticsSnapshots[entry.key] = snapshot;
         if (fingerprint && window.SourceStatisticsCache) {
@@ -2350,6 +2361,7 @@
         state.refreshPollInFlight = false;
         if (revision === state.refreshStatusRevision && !state.refreshPausePending) {
           state.refreshStatusReadFailed = true;
+          markSourceStatisticsStale();
           updateGlobalRefreshActions();
           setStatus(els.refreshStatus, "读取刷新进度失败：" + describe(failure), "error");
         }
