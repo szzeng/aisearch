@@ -237,6 +237,7 @@
     } catch (error) { /* Refresh when returning to a window without browser storage. */ }
     if (!changed && peopleListIsFresh()) return;
     state.peopleRefreshPending = true;
+    if (changed && state.person) refreshAlbumPerson();
     refreshPeopleViews();
   }
   function peopleDirectoryActive() {
@@ -2028,6 +2029,25 @@
   function setView(organize) {
     return setLibraryView(organize ? state.lastOrganizeView : "people");
   }
+  function applyAlbumPerson(person) {
+    const current = state.person;
+    if (!current || !person || Number(current.person_id) !== Number(person.person_id)) return false;
+    const currentRevision = Number(current.revision), incomingRevision = Number(person.revision);
+    if (Number.isFinite(currentRevision) && (!Number.isFinite(incomingRevision) || incomingRevision < currentRevision)) return false;
+    state.person = { ...current, ...person }; albumHeading(); return true;
+  }
+  function refreshAlbumPerson(onError) {
+    if (!state.person) return;
+    const id = Number(state.person.person_id), albumSeq = state.albumViewSeq;
+    api("/persons/" + id).then((person) => {
+      // PersonRecord contains the stored cover, not the effective album avatar.
+      if (state.albumViewSeq === albumSeq) applyAlbumPerson({
+        person_id: person.person_id, name: person.name, revision: person.revision
+      });
+    }).catch(() => {
+      if (onError && state.albumViewSeq === albumSeq && state.person && Number(state.person.person_id) === id) onError();
+    });
+  }
   function albumHeading() {
     updateDirectoryBackLabel();
     $("collection-view-controls").hidden = true; $("search-photos").hidden = false;
@@ -2321,7 +2341,7 @@
       renderAsset:item => buildPersonPhotoCard(item, true),
       onChanged:() => { if (state.photoWindow === owner) state.photoIds = owner.tiles().map(item => Number(item.dataset.assetId)); },
       onUpdate:page => { if (state.photoWindow !== owner) return;
-        if (page.person) { state.person = page.person; albumHeading(); }
+        if (page.person) applyAlbumPerson(page.person);
         state.photoCursor = page.next_cursor || null; state.photoHasMore = Boolean(page.has_more);
         if (faceRefresh && faceRefresh.albumViewSeq === state.albumViewSeq && faceRefresh.previewSeq === state.previewSeq &&
             faceRefresh.handle === state.previewHandle && state.previewTimelineNavigation && state.previewTimelineNavigation.rebind) {
@@ -2432,7 +2452,7 @@
         state.busy.delete("photos"); $("photos-more").disabled = false;
         return await loadPersonSearchWindow(page, seq, personId, "rank", null);
       }
-      if (page.person) { state.person = page.person; albumHeading(); }
+      if (page.person) applyAlbumPerson(page.person);
       if (page.collection) { state.collection = { ...state.collection, ...page.collection }; collectionHeading(); }
       renderPhotos(page.assets || page.hits || []); state.photoCursor = page.next_cursor || null;
       if (!more) restorePreviewAfterFaceRefresh();
@@ -2889,6 +2909,32 @@
       catch (error) { message(label + "。" + errorText(error)); }
     }
   }
+  function refreshAfterRename(result, intent) {
+    if ($("edit").open) $("edit").close(); state.editSeq++; state.choiceSeq++;
+    message(intent.label, true);
+    notifyPeopleChanged();
+    // Reject a pre-write directory request even while the album is open; otherwise
+    // returning to the list can reuse that request and clear its dirty marker.
+    if (state.peopleLoadPromise) {
+      state.listSeq++; state.peopleLoadPromise = null; state.peopleLoadBinding = null; state.busy.delete("people");
+    }
+    const id = Number(intent.path.match(/\/persons\/(\d+)\/label$/)[1]);
+    const item = (result.items || []).find((entry) => Number(entry.entity_id) === id);
+    if (state.person && Number(state.person.person_id) === id) {
+      if (item && Number.isSafeInteger(Number(item.revision)) && Number(item.revision) > 0) {
+        applyAlbumPerson({ person_id: id, name: intent.body.name, revision: Number(item.revision) });
+      }
+      // The server is authoritative for normalization; the album and revision
+      // guards reject late responses without discarding concurrent photo pages.
+      refreshAlbumPerson(() => message(intent.label + "；人物详情刷新失败，请返回列表后刷新。"));
+    }
+    if (!$("library").hidden) {
+      if (peopleDirectoryActive()) loadPeople(false);
+      else if (state.libraryView === "faces") loadInbox(false);
+      else if (state.libraryView === "ignored" && state.ignoredObject === "faces") loadHiddenFaces(false);
+    }
+    if (typeof window !== "undefined" && window.AIPersonTools) window.AIPersonTools.refreshVisible();
+  }
   async function mutate(path, body, method, label) {
     if (state.writing) throw { code: "WRITE_BUSY" };
     const payload = { ...body }; delete payload.request_id;
@@ -2904,7 +2950,8 @@
       state.pendingWrite = null; $("write-retry").hidden = true;
       if (path === "/face-assignments/batch") { state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); inboxSelectedFaceGroups.clear(); state.selectedHiddenFaces.clear(); }
       if (/\/persons\/merge$/.test(path)) { state.selectedPeople.clear(); state.selectedPeopleSnapshots.clear(); renderPeopleManagement(); }
-      await refreshAfterWrite(result, label);
+      if (method === "PUT" && /\/persons\/\d+\/label$/.test(intent.path)) refreshAfterRename(result, intent);
+      else await refreshAfterWrite(result, label);
       return result;
     } catch (error) {
       if (error.status && error.status < 500) state.pendingWrite = null;

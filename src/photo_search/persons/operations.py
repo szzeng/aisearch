@@ -460,7 +460,9 @@ def _apply_rename(
         "WHERE person_id = ?",
         (str(display_name), str(name_key), int(now_ms), int(person_id)),
     )
-    after = {int(person_id): bundle_module.read_bundle(connection, int(person_id))}
+    previous = before[int(person_id)]
+    after = {int(person_id): {**previous, "name": str(display_name), "name_key": str(name_key),
+                              "revision": int(previous["revision"]) + 1}}
     return before, after
 
 
@@ -551,28 +553,61 @@ def _queue_assets(
 def _repair_candidates(
     connection: sqlite3.Connection, face_ids: Sequence[str], *, now_ms: int
 ) -> None:
-    """Degrade the affected faces to ``PENDING_REPAIR`` and republish in the background."""
-    for face_id in sorted({str(value) for value in face_ids}):
-        face = connection.execute(
-            "SELECT artifact_id, spec_revision FROM faces WHERE face_id = ?", (str(face_id),)
-        ).fetchone()
-        if face is None:
-            continue
-        generation_id = generation_id_for(
-            str(FACE_SPACE_ID), str(FACE_PROCESSOR_ID), spec_revision=str(face["spec_revision"])
+    """Republish only existing entries, preserving each face's outbox revision."""
+    # Resolve faces and current-generation entries in bounded batches. The outbox has
+    # no face/revision index: allocate all revisions before adding any new events,
+    # avoiding one growing outbox scan for each affected face.
+    candidates: dict[str, tuple[str, str]] = {}
+    for chunk in _chunks(sorted({str(value) for value in face_ids})):
+        rows = connection.execute(
+            "SELECT face_id, artifact_id, spec_revision FROM faces "
+            f"WHERE face_id IN ({_placeholders(len(chunk))})",
+            tuple(chunk),
+        ).fetchall()
+        by_generation: dict[str, list[tuple[str, str]]] = {}
+        for row in rows:
+            generation = generation_id_for(
+                str(FACE_SPACE_ID), str(FACE_PROCESSOR_ID), spec_revision=str(row["spec_revision"])
+            )
+            by_generation.setdefault(generation, []).append(
+                (str(row["face_id"]), str(row["artifact_id"]))
+            )
+        for generation, faces in by_generation.items():
+            face_keys = [face_id for face_id, _ in faces]
+            existing = {
+                str(row["face_id"])
+                for row in connection.execute(
+                    "SELECT face_id FROM face_index_entries WHERE generation_id = ? "
+                    f"AND face_id IN ({_placeholders(len(face_keys))})",
+                    (generation, *face_keys),
+                ).fetchall()
+            }
+            candidates.update(
+                (face_id, (generation, artifact))
+                for face_id, artifact in faces
+                if face_id in existing
+            )
+
+    revisions: dict[tuple[str, str], int] = {}
+    for chunk in _chunks(sorted(candidates)):
+        rows = connection.execute(
+            "SELECT face_id, generation_id, MAX(projection_revision) AS revision "
+            "FROM face_index_outbox WHERE space_id = ? "
+            f"AND face_id IN ({_placeholders(len(chunk))}) GROUP BY face_id, generation_id",
+            (str(FACE_SPACE_ID), *chunk),
+        ).fetchall()
+        revisions.update(
+            ((str(row["face_id"]), str(row["generation_id"])), int(row["revision"]))
+            for row in rows
         )
-        entry = connection.execute(
-            "SELECT 1 FROM face_index_entries WHERE generation_id = ? AND face_id = ?",
-            (str(generation_id), str(face_id)),
-        ).fetchone()
-        if entry is None:
-            continue
+    for face_id, (generation, artifact) in sorted(candidates.items()):
         queue_candidate(
             connection,
-            face_id=str(face_id),
-            generation_id=str(generation_id),
-            artifact_id=str(face["artifact_id"]),
+            face_id=face_id,
+            generation_id=generation,
+            artifact_id=artifact,
             now_ms=int(now_ms),
+            projection_revision=revisions.get((face_id, generation), 0) + 1,
         )
 
 

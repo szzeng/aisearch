@@ -1,3 +1,7 @@
+## 当前任务：P4-PERSON-RENAME-LATENCY-A（2026-12-18）
+
+**IMPLEMENTED / USER CHECKED**：人物改名性能及索引状态诊断完成；用户指定独立 Sol 轻度复核发现的迟到响应和旧回执问题已修复复看，头像丢失已修，增量 JUnit 43/43。用户反馈浏览器测试可以（未逐项说明覆盖）；真实图库并发未验，Sol 轻度复核不等同 DS-H 完整审查；旧前端静态断言 14 项未逐项基线复验。[任务卡](tasks/P4-PERSON-RENAME-LATENCY-A.md) · [报告](reports/P4-PERSON-RENAME-LATENCY-A.md)。
+
 ## 当前任务：P4-VIDEO-ARTIFACT-STATE-A（2026-12-18）
 
 **IMPLEMENTED / VALIDATION PENDING**：修正视频详情、照片产物目标与统计适用范围，保留历史缓存；受影响组合 185/185，查看器及状态增量 37/37、33/33（重叠）；用户反馈浏览器视频详情和播放正常（其余场景未逐项说明）；扩大组合中 14 项旧前端静态断言待核对。详见[任务卡](tasks/P4-VIDEO-ARTIFACT-STATE-A.md)及[报告](reports/P4-VIDEO-ARTIFACT-STATE-A.md)。

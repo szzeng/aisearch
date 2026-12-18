@@ -349,3 +349,104 @@ def test_old_compacted_receipt_replays_original_result_after_new_edit(persons_en
     assert replay["replayed"] is True
     assert replay["items"] == first["items"]
     assert h.catalog.read_one("SELECT name FROM persons WHERE person_id = ?", (person,))["name"] == "second"
+
+def test_rename_snapshot_matches_database_and_reads_bundle_once(
+    persons_env: PersonHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from photo_search.persons import bundle, operations
+
+    h = persons_env
+    person, _ = group_with_faces(h, "Original", 3)
+    with h.catalog.write() as connection:
+        connection.execute(
+            "INSERT INTO person_aliases(person_id, alias, normalized_alias, created_at) "
+            "VALUES (?, 'Alias', 'Alias', 1)",
+            (person,),
+        )
+    real_read = bundle.read_bundle
+    reads = []
+
+    def counted(connection, person_id):
+        reads.append(person_id)
+        return real_read(connection, person_id)
+
+    monkeypatch.setattr(bundle, "read_bundle", counted)
+    with h.catalog.write() as connection:
+        before, after = operations._apply_rename(
+            connection, person_id=person, display_name="Renamed", name_key="renamed", now_ms=42
+        )
+        assert reads == [person]
+        assert after[person] == real_read(connection, person)
+        assert before[person]["name"] == "Original"
+        assert before[person]["links"] == after[person]["links"]
+        assert before[person]["aliases"] == after[person]["aliases"]
+
+
+def test_candidate_batch_retains_individual_revisions_and_unpublished_faces(
+    persons_env: PersonHarness,
+) -> None:
+    from photo_search.face.contract import FACE_DETAIL_SPEC_REVISION
+    from photo_search.face.processor import event_id_for, queue_candidate
+
+    h = persons_env
+    person, faces = group_with_faces(h, "Batch old", 4)
+    generation = h.seed_candidate_index([*faces[:2], faces[3]])
+    with h.catalog.write() as connection:
+        connection.execute("UPDATE faces SET spec_revision=? WHERE face_id=?",
+                           (FACE_DETAIL_SPEC_REVISION, faces[3]))
+        queue_candidate(
+            connection, face_id=faces[0], generation_id=generation, artifact_id="artifact", now_ms=1
+        )
+        queue_candidate(
+            connection, face_id=faces[0], generation_id=generation, artifact_id="artifact", now_ms=1
+        )
+        queue_candidate(
+            connection,
+            face_id=faces[1],
+            generation_id=generation,
+            artifact_id="artifact",
+            now_ms=1,
+            projection_revision=5,
+        )
+    h.rename(person, "Batch new", "batch-revisions", h.revision_of(person))
+    rows = h.catalog.read_all(
+        "SELECT face_id, projection_revision, event_id FROM face_index_outbox "
+        "ORDER BY face_id, projection_revision"
+    )
+    actual = {(str(r["face_id"]), int(r["projection_revision"])) for r in rows}
+    assert actual == {(faces[0], 1), (faces[0], 2), (faces[0], 3), (faces[1], 5), (faces[1], 6)}
+    for row in rows:
+        assert row["event_id"] == event_id_for(
+            face_id=row["face_id"], generation_id=generation, revision=row["projection_revision"]
+        )
+    assert faces[2] not in h.candidate_entries()
+    assert h.candidate_entries() == {faces[0]: "PENDING_REPAIR", faces[1]: "PENDING_REPAIR",
+                                     faces[3]: "CONFIRMED"}
+
+
+def test_candidate_batch_error_rolls_back_the_whole_rename(
+    persons_env: PersonHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from photo_search.persons import operations
+
+    h = persons_env
+    person, faces = group_with_faces(h, "Rollback old", 3)
+    h.seed_candidate_index(faces)
+    before = h.bundle(person)
+    original = operations.queue_candidate
+    calls = 0
+
+    def failing(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("injected candidate failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(operations, "queue_candidate", failing)
+    with pytest.raises(RuntimeError, match="injected candidate failure"):
+        h.rename(person, "Rollback new", "batch-failure", h.revision_of(person))
+    assert h.bundle(person) == before
+    assert not h.operations()
+    assert h.catalog.read_one("SELECT COUNT(*) FROM face_index_outbox")[0] == 0
+    assert set(h.candidate_entries().values()) == {"CONFIRMED"}

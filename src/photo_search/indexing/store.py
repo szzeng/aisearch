@@ -1470,20 +1470,24 @@ class IndexCoordinator:
         event: their first index submission will read the then-current SQLite facts.
         """
         created = 0
-        for asset_id in sorted(set(int(value) for value in asset_ids)):
-            from photo_search.retention import asset_retention_barrier
-
-            if asset_retention_barrier(connection, asset_id=asset_id) is not None:
-                continue
+        unique_assets = sorted(set(int(value) for value in asset_ids))
+        for offset in range(0, len(unique_assets), 400):
+            chunk = unique_assets[offset : offset + 400]
+            placeholders = ", ".join("?" for _ in chunk)
+            # The asset index bounds each probe to the requested IDs. Letting SQLite
+            # choose the state index here may scan every confirmed entry per chunk.
             rows = connection.execute(
-                "SELECT a.*, g.generation_id, g.dimension AS generation_dimension, "
+                "SELECT a.*, e.asset_id AS projection_asset_id, "
+                "g.generation_id, g.dimension AS generation_dimension, "
                 "g.space_id AS generation_space_id, g.processor_id AS generation_processor_id, "
                 "g.state AS generation_state, g.is_active AS generation_is_active, "
                 "g.created_at AS generation_created_at, g.updated_at AS generation_updated_at "
-                "FROM index_entries e JOIN artifacts a ON a.artifact_id = e.artifact_id "
+                "FROM index_entries e INDEXED BY idx_retention_entries_asset "
+                "JOIN artifacts a ON a.artifact_id = e.artifact_id "
                 "JOIN index_generations g ON g.generation_id = e.generation_id "
-                "WHERE e.asset_id = ? AND e.state = 'CONFIRMED'",
-                (asset_id,),
+                f"WHERE e.asset_id IN ({placeholders}) AND e.state = 'CONFIRMED' "
+                "ORDER BY e.asset_id",
+                tuple(chunk),
             ).fetchall()
             for row in rows:
                 generation = {
@@ -1496,12 +1500,14 @@ class IndexCoordinator:
                     "created_at": row["generation_created_at"],
                     "updated_at": row["generation_updated_at"],
                 }
+                # _schedule_existing performs the authoritative retention-barrier
+                # check in this same transaction, immediately before scheduling.
                 created += int(
                     self._schedule_existing(
                         connection,
                         artifact=row,
                         generation=generation,
-                        asset_id=asset_id,
+                        asset_id=int(row["projection_asset_id"]),
                         now_ms=now_ms,
                         projection_revision=int(projection_revision),
                     )

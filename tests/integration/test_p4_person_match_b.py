@@ -1031,3 +1031,40 @@ def test_detail_authorization_changed_after_check_refuses_association(tmp_path, 
         if other is not None:
             other.close()
         harness.close()
+
+
+def test_rename_repair_event_replays_into_candidate_index(tmp_path):
+    from photo_search.persons.service import PersonService
+
+    harness = RedetectionHarness(tmp_path)
+    try:
+        asset = harness.add_asset("rename-replay.jpg")
+        harness.write_face_document(asset, [record()])
+        coordinator = FaceIndexCoordinator(harness.catalog)
+        assert coordinator.process_next(now_ms=2)
+        face = harness.catalog.read_one("SELECT face_id FROM faces WHERE asset_id=?", (asset,))[0]
+        with harness.catalog.write() as db:
+            person = db.execute(
+                "INSERT INTO persons(name,name_key,revision,created_at,updated_at) "
+                "VALUES ('Before','before',1,1,1)"
+            ).lastrowid
+            db.execute(
+                "INSERT INTO face_person_links(face_id,person_id,assignment_kind,decision,"
+                "confidence,reason,revision,last_operation_id,created_at,updated_at) "
+                "VALUES (?,?,'AUTO','CONFIRMED',0.9,NULL,1,NULL,1,1)", (face, person)
+            )
+        PersonService(harness.catalog).rename(
+            person_id=person, name="After", request_id="rename-face-replay", expected_revision=1
+        )
+        assert harness.catalog.read_one(
+            "SELECT state FROM face_index_entries WHERE face_id=?", (face,)
+        )[0] == "PENDING_REPAIR"
+        assert coordinator.process_next(now_ms=4)
+        assert harness.catalog.read_one(
+            "SELECT state,confirmation_revision FROM face_index_entries WHERE face_id=?", (face,)
+        )[:] == ("CONFIRMED", 2)
+        assert harness.catalog.read_one(
+            "SELECT COUNT(*) FROM face_index_outbox WHERE face_id=? AND state='PENDING'", (face,)
+        )[0] == 0
+    finally:
+        harness.close()

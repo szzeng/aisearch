@@ -817,3 +817,87 @@ def test_read_only_api_diagnostics_expose_counts_without_paths(api_env) -> None:
     serialised = json.dumps(body, ensure_ascii=False)
     assert str(api_env.data_root) not in serialised
     assert str(api_env.library) not in serialised
+
+
+def test_projection_refresh_batches_duplicate_and_missing_assets_across_chunks(catalog: Catalog) -> None:
+    _, asset_id = submit_embedding(catalog, artifact_id="projection-batch-boundary")
+    coordinator = IndexCoordinator(catalog)
+    assert coordinator.process_next(now_ms=1_250) is True
+    # The real vector lies beyond the first chunk; the other IDs have no entries.
+    # Duplicates must not duplicate its durable event or change its revision.
+    requested = [asset_id, asset_id, *range(-405, 0), *range(1_000_000, 1_000_405)]
+    with catalog.write() as connection:
+        assert coordinator.schedule_projection_refresh(
+            connection, asset_ids=requested, projection_revision=9, now_ms=1_300
+        ) == 1
+    rows = catalog.read_all(
+        "SELECT asset_id, projection_revision FROM index_outbox WHERE projection_revision = 9"
+    )
+    assert [(row["asset_id"], row["projection_revision"]) for row in rows] == [(asset_id, 9)]
+    assert coordinator.process_next(now_ms=1_500) is True
+    generation = catalog.read_one("SELECT * FROM index_generations")
+    assert coordinator.semantic_ready(
+        space_id=SPACE, asset_id=asset_id, generation_id=str(generation["generation_id"])
+    )
+
+
+def test_projection_batch_failure_rolls_back_all_events(catalog: Catalog, monkeypatch) -> None:
+    scheduler, first = submit_embedding(catalog, artifact_id="batch-fault-first")
+    second = seed_asset(catalog, suffix="2")
+    request = enqueue_and_claim(catalog, scheduler, embedding_spec(), asset_id=second, revision="rev-2")
+    finished = scheduler.submit(
+        result(request, [embedding_artifact("batch-fault-second")]), now_ms=1_200
+    )
+    assert finished.state == "SUCCEEDED"
+    coordinator = IndexCoordinator(catalog)
+    assert coordinator.process_next(now_ms=1_250)
+    assert coordinator.process_next(now_ms=1_251)
+    original = IndexCoordinator._schedule_existing
+    calls = 0
+
+    def fail_second(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("injected projection failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(IndexCoordinator, "_schedule_existing", staticmethod(fail_second))
+    with pytest.raises(RuntimeError, match="injected projection failure"), catalog.write() as db:
+        coordinator.schedule_projection_refresh(
+            db, asset_ids=[first, second], projection_revision=19, now_ms=1_300
+        )
+    assert catalog.read_one("SELECT COUNT(*) FROM index_outbox WHERE projection_revision=19")[0] == 0
+    assert catalog.read_one("SELECT COUNT(*) FROM index_entries WHERE state='CONFIRMED'")[0] == 2
+
+
+def test_projection_batch_schedules_every_confirmed_generation(catalog: Catalog) -> None:
+    _, asset_id = submit_embedding(catalog, artifact_id="batch-multiple-generations")
+    coordinator = IndexCoordinator(catalog)
+    assert coordinator.process_next(now_ms=1_250)
+    with catalog.write() as db:
+        entry = db.execute("SELECT * FROM index_entries WHERE asset_id=?", (asset_id,)).fetchone()
+        generation = db.execute(
+            "SELECT * FROM index_generations WHERE generation_id=?", (entry["generation_id"],)
+        ).fetchone()
+        db.execute(
+            "INSERT INTO index_generations(generation_id,space_id,processor_id,dimension,"
+            "state,is_active,created_at,updated_at) VALUES(?,?,?,?,'READY',0,1,1)",
+            ("batch-secondary", generation["space_id"], generation["processor_id"],
+             generation["dimension"]),
+        )
+        db.execute(
+            "INSERT INTO index_entries(space_id,asset_id,generation_id,artifact_id,"
+            "confirmation_revision,confirmed_at,state) VALUES(?,?,?, ?,0,1,'CONFIRMED')",
+            (entry["space_id"], asset_id, "batch-secondary", entry["artifact_id"]),
+        )
+        assert coordinator.schedule_projection_refresh(
+            db, asset_ids=[asset_id, asset_id], projection_revision=23, now_ms=1_300
+        ) == 2
+    rows = catalog.read_all(
+        "SELECT generation_id FROM index_outbox WHERE asset_id=? AND projection_revision=23",
+        (asset_id,),
+    )
+    assert {row["generation_id"] for row in rows} == {
+        generation["generation_id"], "batch-secondary"
+    }

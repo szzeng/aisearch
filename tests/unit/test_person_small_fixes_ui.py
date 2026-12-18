@@ -28,9 +28,11 @@ class Element {
 if (!Element.prototype.replaceChild) Element.prototype.replaceChild=function(next,old){const i=this.children.indexOf(old);assert(i>=0);this.children[i]=next;next.parentNode=this;return old;};
 if (!Element.prototype.remove) Element.prototype.remove=function(){if(this.parentNode){this.parentNode.children=this.parentNode.children.filter(x=>x!==this);this.parentNode=null;}};
 const elements=new Map(),get=id=>{if(!id.startsWith('pa-'))id='pa-'+id;if(!elements.has(id))elements.set(id,new Element('div'));return elements.get(id);};
- const calls=[],events={},storage=new Map();let display=null,revision=1,uuid=0,assetCount=5,collectionPeople=null,merged=false,delayedPeople=null;
+ const calls=[],events={},storage=new Map();let display=null,revision=1,uuid=0,assetCount=5,collectionPeople=null,merged=false,delayedPeople=null,delayedBrowse=null,delayedPhoto=null,delayedDetail=null;
 const target={person_id:8,name:'合并目标',revision:1,asset_count:6,thumbnail_url:null};
-const person=()=>({person_id:7,name:display,revision,asset_count:assetCount,thumbnail_url:null});
+const avatar='/api/v1/faces/'+('a'.repeat(64))+'/thumbnail';
+const person=()=>({person_id:7,name:display,revision,asset_count:assetCount,avatar_face_id:'a'.repeat(64),thumbnail_url:avatar});
+const personRecord=()=>({person_id:7,name:display,revision,asset_count:assetCount,avatar_face_id:null});
 const collection={collection_id:2,instance_token:'a'.repeat(32),name:'合集',revision:1};
 const ok=body=>({ok:true,json:async()=>body});
 const context={URLSearchParams,URL,setTimeout:()=>1,clearTimeout(){},crypto:{randomUUID:()=>String(++uuid)},
@@ -38,14 +40,14 @@ const context={URLSearchParams,URL,setTimeout:()=>1,clearTimeout(){},crypto:{ran
  addEventListener(n,fn){const prior=events[n];events[n]=prior?(...args)=>{prior(...args);fn(...args);}:fn;},localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)}},
  document:{readyState:'loading',cookie:'ps_csrf=csrf',getElementById:get,createElement:t=>new Element(t),addEventListener(){}},
  fetch:async(url,opts={})=>{calls.push({url,opts});
-  if(url.endsWith('/label')){display=JSON.parse(opts.body).name;revision++;return ok({changed:true,operation_id:'rename',operation_revision:1});}
+  if(url.endsWith('/label')){display=JSON.parse(opts.body).name;revision++;return ok({changed:true,operation_id:'rename',operation_revision:1,items:[{entity_id:7,revision}]});}
   if(url.endsWith('/assignment')){assetCount=4;collectionPeople=[person(),target];return ok({changed:true,operation_id:'correct',operation_revision:2});}
   if(url==='/api/v1/persons/merge'){merged=true;collectionPeople=[target];return ok({changed:true,operation_id:'merge',operation_revision:3});}
    if(url.endsWith('/undo')){merged=false;collectionPeople=[person(),target];return ok({changed:true});}
-  if(url.includes('/persons/browse?'))return ok({persons:collectionPeople||[person()],total:1,has_more:false,next_cursor:null});
-  if(url==='/api/v1/persons/7')return ok(merged?target:person());
+  if(url.includes('/persons/browse?')){if(delayedBrowse)return delayedBrowse;return ok({persons:collectionPeople||[person()],total:1,has_more:false,next_cursor:null});}
+  if(url==='/api/v1/persons/7'){if(delayedDetail)return delayedDetail;return ok(merged?target:personRecord());}
    if(url==='/api/v1/persons/8')return ok(target);
-  if(url.includes('/persons/7/photos?')||url.includes('/persons/8/photos?'))return ok({person:merged?target:person(),assets:[],has_more:false});
+  if(url.includes('/persons/7/photos?')||url.includes('/persons/8/photos?')){if(delayedPhoto)return delayedPhoto;return ok({person:merged?target:person(),assets:[],has_more:false});}
   if(url.includes('/persons/collections?'))return ok({collections:[collection],has_more:false});
   if(url.endsWith('/members'))return ok({changed:1});
    if(url.includes('/people?')){if(delayedPeople)return delayedPeople;return ok({collection,people:collectionPeople||[person()],has_more:false});}
@@ -56,15 +58,38 @@ const context={URLSearchParams,URL,setTimeout:()=>1,clearTimeout(){},crypto:{ran
   return ok({faces:[],sources:[],has_more:false});
  }};
 let code=fs.readFileSync('src/photo_search/web/persons-albums.js','utf8');
- code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,boot,setLibraryView,editBase,editFace,editMerge,writeFace,refreshAfterWrite,backToLibrary,loadCollectionPeople,removeCollectionSelection};\n  if (document.readyState === "loading")');
+ code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,boot,setLibraryView,editBase,editFace,editMerge,writeFace,refreshAfterWrite,backToLibrary,loadCollectionPeople,removeCollectionSelection,loadPeople,loadPhotos,refreshAfterRename};\n  if (document.readyState === "loading")');
 if (!context.window) context.window={location:{search:"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(){}}};
 context.window.AIPhotoTime={showCachedVersion(){return true;}};
 vm.createContext(context);vm.runInContext(code,context);const ui=context.ui,flush=()=>new Promise(setImmediate);
 (async()=>{
  // Candidate and ignored-face directories are mutually exclusive in the real UI.
  ui.boot();await flush();ui.setLibraryView('faces',{history:false});await flush();
- ui.state.person=person();ui.editBase({mode:'name',person:person()},'改名','');get('edit-query').value='Alice';
+ ui.state.person=person();
+ const stalePerson=person();let resolvePhoto,resolveDetail;
+ delayedPhoto=new Promise(resolve=>{resolvePhoto=resolve;});
+ const photoRequest=ui.loadPhotos(false);await flush();
+ delayedDetail=new Promise(resolve=>{resolveDetail=resolve;});
+ ui.editBase({mode:'name',person:person()},'改名','');get('edit-query').value='Alice';
+ const beforeRename=calls.length;
  await get('edit-form').fire('submit');await flush();await flush();
+ assert(!calls.slice(beforeRename).some(c=>c.url.includes('/persons/7/photos?')),'rename preserves the photo list');
+ assert.equal(ui.state.person.name,'Alice');assert.equal(ui.state.person.revision,revision,'receipt updates revision before detail returns');
+ delayedPhoto=null;resolvePhoto(ok({person:stalePerson,assets:[],has_more:false}));await photoRequest;
+ assert.equal(ui.state.person.name,'Alice','late pre-rename photo page cannot replace name');
+ assert.equal(ui.state.person.revision,revision,'late photo page cannot roll back revision');
+ delayedDetail=null;resolveDetail(ok(personRecord()));await flush();
+ assert.equal(ui.state.person.thumbnail_url,avatar,'lightweight detail keeps the effective album thumbnail');
+ assert.equal(ui.state.person.avatar_face_id,'a'.repeat(64),'lightweight detail keeps the effective album cover');
+ assert.equal(get('album-avatar').children[0].children[1].src,avatar+'?v=person-media2','avatar remains rendered after rename');
+ // An idempotent replay can return an older receipt after another window changed it.
+ let rejectDetail;delayedDetail=new Promise((resolve,reject)=>{rejectDetail=reject;});
+ ui.state.person={...person(),name:'Newer name',revision:revision+5};
+ ui.refreshAfterRename({items:[{entity_id:7,revision}]},{path:'/persons/7/label',body:{name:'Old retry'},label:'已保存'});
+ assert.equal(ui.state.person.name,'Newer name','old replay receipt cannot roll back current name');
+ delayedDetail=null;rejectDetail(new Error('offline'));await flush();
+ assert.equal(ui.state.person.name,'Newer name','failed detail read cannot expose an old replay name');
+ ui.state.person=person();
  assert(get('inbox-cards').textContent.includes('Alice'),'visible groups show saved name');
  ui.setLibraryView('ignored',{history:false});await flush();await flush();
  assert(get('inbox-hidden-cards').textContent.includes('Alice'),'hidden groups show saved name when opened');
@@ -77,12 +102,31 @@ vm.createContext(context);vm.runInContext(code,context);const ui=context.ui,flus
  events.storage({key:'aisearch.persons.changed'});await flush();await flush();
  assert(get('inbox-hidden-cards').textContent.includes('Bob'),'active ignored groups refresh across windows');
  assert(get('choices').textContent.includes('Bob'));assert(!get('choices').textContent.includes('Alice'));
+ assert.equal(ui.state.person.name,'Bob','another window updates the open album title');
  assert.equal(get('edit-submit').disabled,true,'stale chosen person requires a fresh selection');
  get('edit').close();ui.setLibraryView('faces',{history:false});await flush();await flush();
  assert(get('inbox-cards').textContent.includes('Bob'),'visible groups refresh when revisited');
  // The freshness assertion belongs to the person directory, whose cache is being checked.
  ui.setLibraryView('people',{history:false});await flush();await flush();
  const unchanged=calls.length;events.focus();await flush();assert.equal(calls.length,unchanged,'unchanged focus keeps loaded pages');
+ let resolveBrowse;delayedBrowse=new Promise(resolve=>{resolveBrowse=resolve;});
+ const staleBrowse=ui.loadPeople(false);await flush();const beforeBrowsePerson=person();delayedBrowse=null;
+ display='Fresh';revision++;
+ ui.refreshAfterRename({items:[{entity_id:7,revision}]},{path:'/persons/7/label',body:{name:display},label:'已保存'});
+ await flush();await flush();
+ resolveBrowse(ok({persons:[beforeBrowsePerson],total:1,has_more:false,next_cursor:null}));await staleBrowse;await flush();
+ assert(get('cards').textContent.includes('Fresh'),'stale in-flight directory response cannot overwrite renamed card');
+ // Also invalidate the old directory request when the person album hides the list.
+ get('library').hidden=true;
+ delayedBrowse=new Promise(resolve=>{resolveBrowse=resolve;});
+ const hiddenStale=ui.loadPeople(false);await flush();const beforeHidden=person();delayedBrowse=null;
+ display='Hidden fresh';revision++;
+ ui.refreshAfterRename({items:[{entity_id:7,revision}]},{path:'/persons/7/label',body:{name:display},label:'已保存'});
+ resolveBrowse(ok({persons:[beforeHidden],total:1,has_more:false,next_cursor:null}));await hiddenStale;await flush();
+ assert.equal(ui.state.peopleRefreshPending,true,'hidden directory stays dirty after an old response');
+ get('library').hidden=false;await ui.loadPeople(false);
+ assert(get('cards').textContent.includes('Hidden fresh'),'returning can reload the renamed directory');
+
  ui.setLibraryView('faces',{history:false});await flush();await flush();
  ui.editBase({mode:'name',person:person()},'改名','');get('edit-query').value='尚未提交';
  display='Carol';storage.set('aisearch.persons.changed','third-window');events.focus();await flush();
