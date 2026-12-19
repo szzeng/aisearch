@@ -86,7 +86,7 @@ assert.equal(replacements.length,1);assert.equal(replacements[0][2],"/search?kee
 
 location.search="?q=";sent.length=0;ui.restoreOrStartSearch();
 assert.deepEqual(sent,[]);assert.equal(query.focused,1,"empty global search only focuses the existing input");
-location.search="";ui.restoreOrStartSearch();assert.deepEqual(sent,["restored"]);
+location.search="";ui.restoreOrStartSearch();assert.deepEqual(sent,[],"an unassociated default must not restore");
 
 let submits=0;ui.setSubmit(()=>submits++);ui.bindQuerySubmission();
 query.fire("compositionstart");let prevented=false;query.fire("keydown",{key:"Enter",preventDefault(){prevented=true;}});

@@ -110,6 +110,7 @@ function page(body,assetId,cursor="text-next"){
     search_projection:{state:"SYNCED"},state:"OK"};
 }
 function harness(storage=new Map(),harnessOptions={}){
+  if(storage.has("aisearch.search-return.v1") && !storage.has("aisearch.search-return.v1.latest")) storage.set("aisearch.search-return-source.v1","search");
   const elements=new Map(),get=id=>{if(!elements.has(id))elements.set(id,new Element("div"));return elements.get(id);};
   const calls=[],viewers=[],scrolls=[],historyWrites=[],dialogs=[],timers=new Map();let nextTimer=0;
   let answer=harnessOptions.answer||(body=>ok(page(body,body.cursor?202:201)));
@@ -132,7 +133,7 @@ function harness(storage=new Map(),harnessOptions={}){
       sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)}},
     fetch:async(url,options)=>{
       calls.push({url,options,body:options&&options.body?JSON.parse(options.body):null});
-      if(url.endsWith("/capabilities/page"))return ok({schema_version:27,schema_status:"ok",search:{query_encoder_available:false}});
+      if(url.endsWith("/capabilities/page")){if(harnessOptions.pauseBoot) await harnessOptions.pauseBoot;return ok({schema_version:27,schema_status:"ok",search:{query_encoder_available:false}});}
       if(url.endsWith("/sources/summary"))return ok({sources:[{source_id:3,display_name:"合成票据"}]});
       if(url.includes("/persons?"))return ok({persons:[],has_more:false});
       if(url.includes("/places?name="))return ok({places:[{place_id:8,canonical_name:"同名",kind:"city",parent_place_id:null},{place_id:9,canonical_name:"同名",kind:"city",parent_place_id:null}],has_more:false});
@@ -168,7 +169,7 @@ function harness(storage=new Map(),harnessOptions={}){
   context.window.AIPhotoInfo.actionDialog=options=>{dialogs.push(options);return dialogAnswer(options);};
   vm.runInContext(code,context);
   context.ui.boot();
-  return {get,calls,storage,viewers,scrolls,historyWrites,dialogs,ui:context.ui,setAnswer:fn=>{answer=fn;},
+  return {setHistory(value){context.window.history.state=value;},get,calls,storage,viewers,scrolls,historyWrites,dialogs,ui:context.ui,setAnswer:fn=>{answer=fn;},
     setTimeAnswer:fn=>{timeAnswer=fn;},setCollectionSaveAnswer:fn=>{collectionSaveAnswer=fn;},
     setDialogAnswer:fn=>{dialogAnswer=fn;},
     runFilterTimer:()=>{for(const [id,t] of [...timers])if(t.delay===400){timers.delete(id);t.fn();}},
@@ -882,6 +883,58 @@ function assertLiteral(request){
   rejectOldSave({ok:false,status:409,headers:{get:()=>"application/json"},json:async()=>({code:"SEARCH_SESSION_EXPIRED",message:"old"})});await flush();
   assert.equal(staleSave.ui.state.search.confirmedSearch.sourceToken,"new-save","old save errors cannot revoke a newer search credential");
   assert.equal(staleSave.get("search-save-smart-collection").disabled,false);
+
+  const failedHistory=harness();await flush();
+  failedHistory.get("query-text").value="无关结果";failedHistory.get("search-form").fire("submit");await flush();
+  assert(failedHistory.storage.has("aisearch.search-return.v1"),"reproduce an unrelated legacy default snapshot");
+  for (const id of ["failed-back", "failed-forward"]) {
+    const target={searchHistoryEntry:true,searchHistoryEntryId:id,searchSnapshotSaveFailed:true,
+      searchForm:{queryText:"原搜索",availability:"present",pageSize:"1",personIds:[]}};
+    failedHistory.setHistory(target);const before=failedHistory.calls.length;
+    failedHistory.ui.handleSearchHistoryPopState({state:target});await flush();
+    assert.equal(failedHistory.get("query-text").value,"原搜索");
+    assert.equal(failedHistory.ui.state.search.hits.length,0);
+    assert.match(failedHistory.get("query-status").textContent,/重新搜索/);
+    assert.equal(failedHistory.calls.length,before,"failed snapshot must not validate unrelated results");
+  }
+  const startupOld=harness();await flush();startupOld.get("query-text").value="old";startupOld.get("search-form").fire("submit");await flush();
+  let releaseBoot;const bootGate=new Promise(resolve=>releaseBoot=resolve);
+  const startupNew=harness(new Map(startupOld.storage),{pauseBoot:bootGate});
+  startupNew.get("query-text").value="new";startupNew.get("search-form").fire("submit");await flush();
+  releaseBoot();await flush();assert.equal(startupNew.get("query-text").value,"new");
+  assert.equal(startupNew.ui.state.search.lastBody.query.text,"new","startup restore cannot overwrite an early search");
+  const emptySource=harness();await flush();emptySource.get("query-text").value="零结果";
+  emptySource.setAnswer(body=>ok({...page(body,201,null),hits:[],total_candidates:0}));
+  emptySource.get("search-form").fire("submit");await flush();
+  const emptyReturn=harness(new Map(emptySource.storage));await flush();
+  assert.equal(emptyReturn.get("query-text").value,"零结果");
+  assert.equal(emptyReturn.ui.state.search.hits.length,0);
+  assert.equal(emptyReturn.searchCalls().length,0,"zero results resume without repeating the search");
+  const resumeSource=harness();await flush();
+  resumeSource.get("query-text").value="已经提交";
+  resumeSource.get("search-form").fire("submit");await flush();
+  const latestKey="aisearch.search-return.v1.latest";
+  const oldLatest=resumeSource.storage.get(latestKey);assert(oldLatest);
+  resumeSource.get("query-text").value="还没提交";
+  const resumed=harness(new Map(resumeSource.storage));await flush();
+  assert.equal(resumed.get("query-text").value,"已经提交");
+  assert.equal(resumed.ui.state.search.hits[0].asset_id,201);
+  assert.equal(resumed.searchCalls().length,0,"validated session return does not repeat the search");
+  const expiredResumeReturn=harness(new Map(resumeSource.storage),{historyState:null});
+  expiredResumeReturn.setTimeAnswer(()=>({ok:false,status:409,headers:{get:()=>"application/json"},
+    json:async()=>({code:"SEARCH_SESSION_EXPIRED",message:"expired"})}));
+  await flush();
+  assert.equal(expiredResumeReturn.ui.state.search.hits.length,0,"expired results cannot be shown");
+  assert.equal(expiredResumeReturn.storage.has(latestKey),false,"expired recovery target is cleared");
+  assert.match(expiredResumeReturn.get("query-status").textContent,/重新搜索/);
+  let finishLate;
+  resumeSource.setAnswer(body=>new Promise(resolve=>{finishLate=()=>resolve(ok(page(body,999,null)))}));
+  resumeSource.get("query-text").value="未完成";resumeSource.get("search-form").fire("submit");await flush();
+  assert.equal(resumeSource.storage.get(latestKey),oldLatest,"in-flight search must preserve the prior target");
+  resumeSource.get("new-search").fire("click");
+  assert.equal(resumeSource.storage.has(latestKey),false);
+  finishLate();await flush();
+  assert.equal(resumeSource.storage.has(latestKey),false,"late result cannot undo an explicit reset");
 
 
 

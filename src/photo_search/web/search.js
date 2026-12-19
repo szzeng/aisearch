@@ -26,6 +26,8 @@
   var DEFAULT_SIMILAR_TOP_K = 5000;
   var performanceMode = new URLSearchParams((window.location && window.location.search) || "").get("performance_test") === "1";
   var SEARCH_SNAPSHOT_KEY = performanceMode ? "aisearch.search-perf-return.v1" : "aisearch.search-return.v1";
+  var SEARCH_LATEST_KEY = SEARCH_SNAPSHOT_KEY + ".latest";
+  var freshSearchHistoryEntry = false;
   var SEARCH_RETURN_SOURCE_KEY = performanceMode ? "aisearch.search-perf-return-source.v1" : "aisearch.search-return-source.v1";
   var activeSearchHistoryEntryId = null;
   var activeSearchHistoryForm = null;
@@ -1578,6 +1580,7 @@
     var current = window.history.state && typeof window.history.state === "object"
       ? Object.assign({}, window.history.state) : {};
     if (!current.searchHistoryEntryId) {
+      freshSearchHistoryEntry = true;
       current.searchHistoryEntryId = newRequestId("search-entry");
       current.searchHistoryEntry = true;
       window.history.replaceState(current, "", window.location.href);
@@ -1614,6 +1617,13 @@
     if (!isFinite(scrollY)) return;
     current.searchScrollY = Math.max(0, scrollY);
     window.history.replaceState(current, "", window.location.href);
+    try {
+      var latest = JSON.parse(window.sessionStorage.getItem(SEARCH_LATEST_KEY) || "null");
+      if (latest && latest.token === current.searchSnapshotToken && state.search.lastBody) {
+        latest.scrollY = current.searchScrollY;
+        window.sessionStorage.setItem(SEARCH_LATEST_KEY, JSON.stringify(latest));
+      }
+    } catch (_error) { /* Storage is optional. */ }
   }
 
   function saveCurrentSearchHistoryEntry(formOverride, selectedScopeOverride) {
@@ -1633,6 +1643,11 @@
     if (saved) {
       current.searchSnapshotToken = token;
       delete current.searchSnapshotSaveFailed;
+      try {
+        window.sessionStorage.setItem(SEARCH_LATEST_KEY, JSON.stringify({token:token,
+          similarAssetId:state.search.mode === "asset_image" ? state.search.assetQueryId : null,
+          scrollY:Math.max(0, Number(window.scrollY) || 0)}));
+      } catch (_error) { /* A failed association must not break search. */ }
     } else {
       delete current.searchSnapshotToken;
       current.searchSnapshotSaveFailed = true;
@@ -1647,10 +1662,6 @@
     var current = window.history.state && typeof window.history.state === "object"
       ? Object.assign({}, window.history.state) : {};
     if (current.searchHistoryEntryId !== activeSearchHistoryEntryId) return;
-    if (current.searchSnapshotToken) {
-      try { window.sessionStorage.removeItem(SEARCH_SNAPSHOT_KEY + ":" + current.searchSnapshotToken); }
-      catch (_error) { /* The entry is still updated if session storage is unavailable. */ }
-    }
     var nextScope = state.search.selectedScope || null;
     current.searchHistoryEntry = true;
     current.searchForm = currentForm;
@@ -1752,7 +1763,7 @@
     if (hasLegacyPlaceFilter(target.searchForm)) {
       renderResultOperations();
       setStatus(els.queryStatus, "旧搜索包含已移除的地点筛选，请重新搜索。", "error");
-    } else if (target.searchSnapshotToken || target.searchSnapshotSaveFailed) {
+    } else if (target.searchSnapshotToken) {
       restoreSearchSnapshot();
     } else {
       renderResultOperations();
@@ -3239,14 +3250,22 @@
     renderResultOperations();
   }
 
-  function clearSearchSnapshot(preserveCurrentHistoryEntry) {
+  function clearSearchSnapshot(preserveCurrentHistoryEntry, invalidateLatest) {
     try {
       var current = window.history && window.history.state;
+      var latest = null;
+      try { latest = JSON.parse(window.sessionStorage.getItem(SEARCH_LATEST_KEY) || "null"); } catch (_error) {}
+      var latestKey = latest && latest.token ? SEARCH_SNAPSHOT_KEY + ":" + latest.token : null;
+      if (invalidateLatest && current && latest && current.searchSnapshotToken === latest.token) {
+        window.sessionStorage.removeItem(SEARCH_LATEST_KEY);
+        latestKey = null;
+      }
       if (!preserveCurrentHistoryEntry || !current || !current.searchSnapshotToken) {
-        window.sessionStorage.removeItem(snapshotStorageKey());
+        if (snapshotStorageKey() !== latestKey) window.sessionStorage.removeItem(snapshotStorageKey());
       }
       if (!preserveCurrentHistoryEntry && current && current.searchSnapshotToken) {
-        window.sessionStorage.removeItem(SEARCH_SNAPSHOT_KEY + ":" + current.searchSnapshotToken);
+        if (SEARCH_SNAPSHOT_KEY + ":" + current.searchSnapshotToken !== latestKey)
+          window.sessionStorage.removeItem(SEARCH_SNAPSHOT_KEY + ":" + current.searchSnapshotToken);
         var next = Object.assign({}, current);
         delete next.searchSnapshotToken;
         delete next.searchSnapshotSaveFailed;
@@ -3311,6 +3330,13 @@
   }
 
   function restoreOrStartSearch() {
+    var initialParams = new URLSearchParams(window.location.search || "");
+    if (initialParams.has("new_search")) {
+      initialParams.delete("new_search");
+      window.history.replaceState(window.history.state, "", (window.location.pathname || "/search") +
+        (initialParams.toString() ? "?" + initialParams.toString() : ""));
+      return;
+    }
     var similar = similarAssetFromUrl();
     if (similar.present) {
       if (!similar.valid || similar.conflicts) {
@@ -3362,7 +3388,47 @@
       return;
     }
     if (query === null) {
-      restoreSearchSnapshot();
+      var resumedLatest = false, latestMissing = false;
+      if (freshSearchHistoryEntry) {
+        try {
+          var rawLatest = window.sessionStorage.getItem(SEARCH_LATEST_KEY);
+          var latest = null;
+          try { latest = JSON.parse(rawLatest || "null"); }
+          catch (_error) {
+            latestMissing = true;
+            window.sessionStorage.removeItem(SEARCH_LATEST_KEY);
+            window.sessionStorage.removeItem(SEARCH_RETURN_SOURCE_KEY);
+          }
+          if (latest && typeof latest.token === "string" && latest.token &&
+              window.sessionStorage.getItem(SEARCH_SNAPSHOT_KEY + ":" + latest.token)) {
+            var current = Object.assign({}, window.history.state || {});
+            current.searchSnapshotToken = latest.token;
+            var snapshot = null;
+            try { snapshot = JSON.parse(window.sessionStorage.getItem(SEARCH_SNAPSHOT_KEY + ":" + latest.token)); } catch (_error) {}
+            if (snapshot && snapshot.form) { current.searchForm = snapshot.form; current.selectedScope = snapshot.selectedScope || null; }
+            resumedLatest = true;
+            current.searchScrollY = Math.max(0, Number(latest.scrollY) || 0);
+            var route = window.location.pathname || "/search";
+            if (Number.isSafeInteger(latest.similarAssetId) && latest.similarAssetId > 0)
+              route += "?similar_asset=" + latest.similarAssetId;
+            window.history.replaceState(current, "", route);
+          } else if (rawLatest && !latestMissing) {
+            latestMissing = true;
+            window.sessionStorage.removeItem(SEARCH_LATEST_KEY);
+            window.sessionStorage.removeItem(SEARCH_RETURN_SOURCE_KEY);
+          }
+        } catch (_error) { /* Continue with normal initial state. */ }
+      }
+      var currentEntry = window.history && window.history.state;
+      var legacyReturn = false;
+      try { legacyReturn = window.sessionStorage.getItem(SEARCH_RETURN_SOURCE_KEY) === "search"; } catch (_error) {}
+      if (resumedLatest || (currentEntry && currentEntry.searchSnapshotToken) ||
+          (freshSearchHistoryEntry && !latestMissing && legacyReturn && !(currentEntry && currentEntry.searchSnapshotSaveFailed))) {
+        restoreSearchSnapshot(undefined, resumedLatest);
+      } else if ((currentEntry && (currentEntry.searchForm || currentEntry.searchSnapshotSaveFailed)) || latestMissing) {
+        if (currentEntry && currentEntry.searchForm) applySearchHistoryForm(currentEntry.searchForm, currentEntry.selectedScope);
+        setStatus(els.queryStatus, "搜索结果快照不可用，请重新搜索。", "error");
+      }
       return;
     }
     clearSearchSnapshot();
@@ -3448,10 +3514,16 @@
     var storage = window.sessionStorage;
     var prefix = SEARCH_SNAPSHOT_KEY + ":";
     var keys = [];
+    var latestKey = null;
+    try {
+      var latest = JSON.parse(storage.getItem(SEARCH_LATEST_KEY) || "null");
+      if (latest && latest.token) latestKey = prefix + latest.token;
+    } catch (_error) { /* Storage is optional. */ }
     for (var index = 0; index < storage.length; index += 1) {
       var key = storage.key(index);
-      if (key && key.indexOf(prefix) === 0 && key !== keepKey) keys.push(key);
+      if (key && key.indexOf(prefix) === 0 && key !== keepKey && key !== latestKey) keys.push(key);
     }
+    if (latestKey && latestKey !== keepKey && storage.getItem(latestKey)) keepCount = Math.max(0, keepCount - 1);
     if (keys.length <= keepCount) return;
     keys = keys.map(function (key) {
       var timestamp = 0;
@@ -3478,7 +3550,7 @@
       mode: state.search.mode,
       assetQueryId: state.search.assetQueryId,
       assetQuery: state.search.assetQuery,
-      form: formOverride || searchFormSnapshot(),
+      form: formOverride || (typeof activeSearchHistoryForm !== "undefined" && activeSearchHistoryForm) || searchFormSnapshot(),
       hits: state.search.hits,
       windowOffset: state.search.windowOffset,
       recycledCount: state.search.recycledCount,
@@ -3576,30 +3648,35 @@
       (state && state !== "any") || descendants === "false" || descendants === false);
   }
 
-  function restoreSearchSnapshot(expectedSimilarAssetId) {
+  function restoreSearchSnapshot(expectedSimilarAssetId, suppressPreview) {
     var saved;
     var restoreKey = snapshotStorageKey();
     try {
       saved = JSON.parse(window.sessionStorage.getItem(restoreKey) || "null");
       window.sessionStorage.removeItem(SEARCH_RETURN_SOURCE_KEY);
     } catch (_error) {
-      clearSearchSnapshot();
+      var damagedEntry = window.history && window.history.state;
+      if (damagedEntry && damagedEntry.searchForm) applySearchHistoryForm(damagedEntry.searchForm, damagedEntry.selectedScope);
+      clearSearchSnapshot(false, true);
       setStatus(els.queryStatus, "历史搜索快照不可用；已保留搜索条件，请重新搜索恢复结果。", "error");
       return;
     }
     if (!saved || !saved.form || !Array.isArray(saved.hits) || !saved.lastBody) {
+      var missingEntry = window.history && window.history.state;
+      if (missingEntry && missingEntry.searchForm) applySearchHistoryForm(missingEntry.searchForm, missingEntry.selectedScope);
       if (window.history && window.history.state && window.history.state.searchSnapshotSaveFailed) {
         setStatus(els.queryStatus, "上次搜索结果快照未能保存；可从当前条件重新搜索恢复结果。", "error");
       } else if (window.history && window.history.state && window.history.state.searchSnapshotToken) {
         setStatus(els.queryStatus, "搜索结果快照已不可用；可从当前条件重新搜索恢复结果。", "error");
       }
+      if (missingEntry && missingEntry.searchSnapshotToken) clearSearchSnapshot(false, true);
       return;
     }
     if (hasLegacyPlaceFilter(saved.form) || hasLegacyPlaceFilter(saved.lastRequestBody) ||
         hasLegacyPlaceFilter(saved.lastBody.filters)) {
       applySearchHistoryForm(saved.form, saved.selectedScope);
       clear(els.resultGrid);
-      clearSearchSnapshot();
+      clearSearchSnapshot(false, true);
       state.search.sessionId = null; state.search.cursor = null;
       state.search.confirmedSearch = null;
       if (photoSelection) photoSelection.reset();
@@ -3613,7 +3690,7 @@
     if (expectedSimilarAssetId !== undefined &&
         (saved.mode !== "asset_image" || Number(saved.assetQueryId) !== Number(expectedSimilarAssetId))) {
       clear(els.resultGrid);
-      clearSearchSnapshot();
+      clearSearchSnapshot(false, true);
       setStatus(els.queryStatus, "历史相似搜索快照与当前参考照片不匹配，请重新搜索。", "error");
       return;
     }
@@ -3621,10 +3698,12 @@
     if (saved.mode === "asset_image" &&
         (!routeSimilarAsset.valid || Number(routeSimilarAsset.assetId) !== Number(saved.assetQueryId))) {
       clear(els.resultGrid);
-      clearSearchSnapshot();
+      clearSearchSnapshot(false, true);
       setStatus(els.queryStatus, "历史相似搜索地址与快照不匹配，请重新搜索。", "error");
       return;
     }
+    if (suppressPreview) saved.previewAssetId = null;
+    activeSearchHistoryForm = saved.form;
     var restoreGeneration = state.search.requestGeneration;
     function restoreIsCurrent() { return restoreGeneration === state.search.requestGeneration; }
     if (saved.mode === "asset_image" && Number(saved.assetQueryId) > 0) {
@@ -3644,7 +3723,7 @@
       if (!saved.search_session_id || !saved.lastRequestBody ||
           !Number.isInteger(savedTopK) || savedTopK < 1 ||
           !Number.isInteger(savedPageSize) || savedPageSize < 1) {
-        clearSearchSnapshot();
+        clearSearchSnapshot(false, true);
         setStatus(els.queryStatus, "相似搜索会话无法验证，请重新从照片启动搜索。", "error");
         return;
       }
@@ -3667,7 +3746,7 @@
         });
       }).catch(function (failure) {
         if (restoreGeneration !== state.search.requestGeneration) return;
-        clearSearchSnapshot();
+        clearSearchSnapshot(false, true);
         clear(els.resultGrid);
         state.search.sessionId = null; state.search.cursor = null;
         setStatus(els.queryStatus, "返回时相似搜索会话已过期或参考向量已变化" +
@@ -3797,7 +3876,7 @@
         state.search.timeBrowse.rulesVersion = null;
         renderPage(result.body, false);
         seedSearchHistoryEntryFromSnapshot(saved, restoreKey);
-        window.requestAnimationFrame(function () { window.scrollTo(0, 0); });
+        window.requestAnimationFrame(function () { if (restoreIsCurrent()) window.scrollTo(0, 0); });
       } else {
         return (result.rankValidated ? Promise.resolve() : validateSavedRankWindow(saved, restoreIsCurrent)).then(function () {
           if (restoreGeneration !== state.search.requestGeneration) return;
@@ -3807,7 +3886,7 @@
       }
     }).catch(function (failure) {
       if (restoreGeneration !== state.search.requestGeneration) return;
-      clearSearchSnapshot();
+      clearSearchSnapshot(false, true);
       state.search.sessionId = null;
       state.search.cursor = null;
       state.search.lastBody = null;
@@ -3829,6 +3908,7 @@
   }
 
   function restoreValidatedSearchSnapshot(saved) {
+    var restoredGeneration = state.search.requestGeneration;
     var currentHistoryState = window.history && window.history.state && typeof window.history.state === "object"
       ? window.history.state : null;
     if (currentHistoryState && currentHistoryState.searchHistoryEntryId === activeSearchHistoryEntryId &&
@@ -3860,6 +3940,7 @@
       state.search.count = priorCount; state.search.cursor = priorCursor;
     }
     window.requestAnimationFrame(function () {
+      if (restoredGeneration !== state.search.requestGeneration) return;
       window.scrollTo(0, Number(saved.scrollY) || 0);
       var activeWindow = browseWindow();
       if (activeWindow) { activeWindow.schedule(); saveSearchSnapshot(); }
@@ -5363,7 +5444,21 @@
       appendSearchSnapshot("all_filter_matches", els.appendAllFilterCollection);
     });
 
+    ensureSearchHistoryEntry();
+    var startupGeneration = state.search.requestGeneration;
+    if (window.addEventListener) window.addEventListener("popstate", handleSearchHistoryPopState);
+    if (window.addEventListener) window.addEventListener("pagehide", saveSearchHistoryScrollPosition);
     bindQuerySubmission();
+    var newSearchButton = document.getElementById("new-search");
+    if (newSearchButton) newSearchButton.addEventListener("click", function () {
+      state.search.requestGeneration += 1;
+      if (searchAbortController) searchAbortController.abort();
+      if (filterTimer !== null) clearTimeout(filterTimer);
+      filterTimer = null;
+      try { window.sessionStorage.removeItem(SEARCH_LATEST_KEY); } catch (_error) {}
+      clearSearchSnapshot();
+      window.location.assign((window.location.pathname || "/search") + "?new_search=1");
+    });
     els.searchForm.addEventListener("input", function () { updateFilterDisplay(); renderResultOperations(); });
     els.searchForm.addEventListener("change", function () { renderResultOperations(); });
     if (els.queryFavoritesOnly) {
@@ -5657,10 +5752,7 @@
         var perfToggle = document.getElementById("search-perf-toggle");
         if (perfToggle && !perfToggle.checked) perfToggle.click();
       }
-      ensureSearchHistoryEntry();
-      if (window.addEventListener) window.addEventListener("popstate", handleSearchHistoryPopState);
-      if (window.addEventListener) window.addEventListener("pagehide", saveSearchHistoryScrollPosition);
-      if (!performanceMode) restoreOrStartSearch();
+      if (!performanceMode && startupGeneration === state.search.requestGeneration) restoreOrStartSearch();
     });
   }
 

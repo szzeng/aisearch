@@ -12,6 +12,11 @@
     history.mount(input, { category: category, enabled: enabled, select: function (value) { input.value = value; form.requestSubmit(); } });
     form.addEventListener("submit", function (e) {
       if (composing) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+      if (formId === "global-search-form" && !input.value.trim()) {
+        e.preventDefault();
+        window.location.assign("/search");
+        return;
+      }
       if (!enabled || enabled()) history.remember(typeof category === "function" ? category() : category, input.value);
     }, true);
   }

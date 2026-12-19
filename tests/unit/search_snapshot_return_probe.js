@@ -14,7 +14,7 @@ async function run(mode, options = {}) {
   const ctx = {window:{sessionStorage:{getItem:()=>JSON.stringify(saved),removeItem(){}},history:{},
     requestAnimationFrame:fn=>fn(),scrollTo:(...args)=>events.push(['scroll',...args])},
     document:{getElementById:()=>null},els,state,SEARCH_RETURN_SOURCE_KEY:'x',DEFAULT_PAGE_SIZE:20,
-    DEFAULT_SIMILAR_TOP_K:100,CONTRACT_VERSION:'x',snapshotStorageKey:()=>'',similarAssetFromUrl:()=>({valid:false}),
+    activeSearchHistoryForm:null,DEFAULT_SIMILAR_TOP_K:100,CONTRACT_VERSION:'x',snapshotStorageKey:()=>'',similarAssetFromUrl:()=>({valid:false}),
     clearSearchSnapshot:()=>events.push(['clearSnapshot']),setStatus:(_node,text)=>events.push(['status',text]),
     clear:()=>events.push(['clear']),updatePersonSelection(){},syncRetrievalButtons(){},setSimilarQueryControls(){},newRequestId:()=> 'id',
     request:url=>{events.push(['request',url]);return Promise.resolve({body:{taken_time_rules_version:options.staleRules ? 2 : 1}})},

@@ -50,13 +50,14 @@ def test_search_submissions_replace_the_current_history_entry_and_restore_withou
     assert "current.selectedScope = nextScope" in history
     assert "window.history.replaceState(current" in history
     assert "window.history.pushState" not in history
-    assert 'window.sessionStorage.removeItem(SEARCH_SNAPSHOT_KEY + ":" + current.searchSnapshotToken)' in history
+    assert 'window.sessionStorage.removeItem(SEARCH_SNAPSHOT_KEY + ":" + current.searchSnapshotToken)' not in history
+    # The last successful snapshot survives until its replacement is saved.
     assert "setSearchHistoryEntryId(current.searchHistoryEntryId)" in history
     assert "activeSearchHistoryForm = target.searchForm || null" in popstate
     assert "restoreSearchSnapshot();" in popstate
     assert "sendSearch(" not in popstate
     assert "历史搜索快照不可用；已保留搜索条件，请重新搜索恢复结果。" in source
-    assert "function clearSearchSnapshot(preserveCurrentHistoryEntry)" in source
+    assert "function clearSearchSnapshot(preserveCurrentHistoryEntry, invalidateLatest)" in source
     assert "if (!continuation) beginSearchHistoryEntry();" in source
 
 
