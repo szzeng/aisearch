@@ -54,6 +54,9 @@ const context={URLSearchParams,URL,Date,crypto:{randomUUID:()=>"synthetic"},setT
 let code=fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");
 code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,setLibraryView};\n  if (document.readyState === "loading")');
 if (!context.window) context.window={location:{search:"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(){}}};
+context.window.AIPhotoTime={format:value=>String(value),showCachedVersion:()=>false,versionLabel:()=>"test"};
+context.document.createElementNS=(_ns,tag)=>new Element(tag);
+Element.prototype.appendChild=function(child){this.append(child);return child;};
 vm.createContext(context);vm.runInContext(code,context);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const browseCount=()=>requests.filter(request=>request.url.includes("/persons/browse")).length;

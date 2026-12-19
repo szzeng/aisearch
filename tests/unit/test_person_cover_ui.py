@@ -66,6 +66,10 @@ code = code.replace('  if (document.readyState === "loading")',
 if (!context.window) context.window={location:{search:"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(){}}};
 const viewerDom=require("./tests/unit/fixtures/shared_photo_viewer_dom.js");
 viewerDom.install(context,Element);
+context.AbortController=AbortController;
+context.window.AIPhotoTime={format:value=>String(value),showCachedVersion:()=>false,versionLabel:()=>"test"};
+Element.prototype.appendChild=function(child){this.append(child);return child;};
+Element.prototype.insertBefore=function(child,reference){const i=this.children.indexOf(reference);this.children.splice(i<0?this.children.length:i,0,child);child.parentNode=this;return child;};
 vm.createContext(context); vm.runInContext(fs.readFileSync("src/photo_search/web/photo-info.js","utf8"),context); vm.runInContext(code,context);
 const ui = context.ui, flush = () => new Promise(setImmediate);
 const coverButtons = card => card.children.filter(child => child.textContent === "设为封面");

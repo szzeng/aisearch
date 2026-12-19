@@ -2,19 +2,22 @@
 
 ## 1. 当前项目基线
 
-- 源码配置版本：`pyproject.toml` 为 **0.8.0**；Catalog 当前支持 Schema **51**（`src/photo_search/catalog/schema.py`）；API **v1**。HEAD 为 0.8.0 标签后 59 个提交，工作区含未提交改动；提交号不代表发布版本。
+- 源码发布准备：工作区应用和包版本已改为 **0.8.5**，尚未提交或发布；Catalog Schema **51**，API **v1**。全量基线为 `c05228b`；当前 HEAD `cf021f2` 与本地 `origin/master` 一致，之后增加的地图修复使用独立定向证据。
 - 发布状态：CHANGELOG 中最近版本为 0.8.0 个人源码测试版；没有证据表明当前源码已通过新的 Windows 正式包验收。0.8.0 发布报告记载 GitHub Release 页面待确认，详见[报告](reports/P4-RELEASE-080.md)。
-- 完整回归：**最新全仓零失败基线待确认**；不据局部测试推断全仓通过。历史完整回归失败和组合证据保留在相应报告中，包括[视频媒体回归记录](reports/P4-VIDEO-MEDIA-A.md)。
+- 完整回归：2026-12-18 首轮 **4443 passed、102 failed、52 skipped**；后续按基线加增量处理，仍有两项冻结契约失败，详见[发布报告](reports/P4-RELEASE-085.md)。
 - 最近交接证据：时间轴定向组合 105/105，后续增量 5/5 和 6/6；更宽组合仍有 6 项未修改搜索测试桩失败，详见[时间轴报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 - 主要验收边界：未验证真实图库、30 万容量、真实 GPU/最低配置或干净 Windows 主机；按任务范围验收，不视为发布资格。
 
 ## 2. 当前任务
 
+
+- **P4-RELEASE-085 — RELEASE BLOCKED**：首轮 102 个失败中 98 个同节点已通过、2 个改名后的测试通过；剩余两项均为 1000/5000 搜索上限的冻结契约矛盾。核心验收 149/149，所改测试组合 636 passed、1 failed、11 skipped；高风险独立 DS-H 审查及契约裁决待完成。Windows 实包由用户负责。[任务卡](tasks/P4-RELEASE-085.md) · [报告](reports/P4-RELEASE-085.md)。
+
 - **P4-SEARCH-UX-SIMPLIFY-A-F1 — IMPLEMENTED / VALIDATION PENDING**：取消独立高级筛选并合并时间、图库和视频选择器；独立 Sol low 受影响面复核发现的三处状态问题已复现、修复并复审，最终 CLI 131 项通过；浏览器验收由用户负责，尚未确认。[任务卡](tasks/P4-SEARCH-UX-SIMPLIFY-A-F1.md) · [原任务报告](reports/P4-SEARCH-UX-SIMPLIFY-A.md)。
 
 - **P4-SEARCH-UX-SIMPLIFY-A — IN PROGRESS**：主要搜索交互及地点路径优化已实施；后续根据截图修复面板间距及越界、统一控件高度与媒体标签；CLI 定向 111 项通过，修复后浏览器验收待用户完成。先前独立 Sol low 已复核原改动，后续 UI 修复未独立复审；不新增自定义地点搜索。[任务卡](tasks/P4-SEARCH-UX-SIMPLIFY-A.md) · [报告](reports/P4-SEARCH-UX-SIMPLIFY-A.md)。
 
-- **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。未提交。
+- **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。
 
 ## 3. 已确认待办
 
@@ -24,12 +27,12 @@
 
 | 事项 | 当前证据与后续 |
 |---|---|
-| 发布冒烟安全回归 | 两项旧数据安全测试失败未闭合；完整发布故障注入和独立复核待完成。[任务卡](tasks/P4-RELEASE-SMOKE-SYNC-A.md) · [报告](reports/P4-RELEASE-SMOKE-SYNC-A.md) |
+| 发布冒烟安全回归 | 两项旧数据安全测试已按现行规则修正并复测通过；完整发布故障注入、独立审查及真实历史边界待完成。[任务卡](tasks/P4-RELEASE-SMOKE-SYNC-A.md) · [报告](reports/P4-RELEASE-SMOKE-SYNC-A.md) |
 | 视频产物状态验收 | 更宽组合中 14 项旧前端静态断言待按基线核对；用户确认视频详情与播放正常，不等于全项验收。[报告](reports/P4-VIDEO-ARTIFACT-STATE-A.md) |
 | 搜索与自适应页面 | 搜索意图浏览器验收仍待完成；响应式页面极端深滚动及修复后浏览器观察仍待完成。[搜索](reports/P4-SEARCH-INTENT-ROBUSTNESS-A.md) · [布局](reports/P4-UI-RESPONSIVE-LAYOUT-A.md) |
 | 图库维护与清理 | 个人相册管理 C 仍有浏览器/触发原因及符号链接权限边界待核实；清理兼容任务中的地点与人物关联范围未完成，人工保护仍优先。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md) · [清理任务卡](tasks/P4-LIBRARY-RETENTION-UX-COMPAT-A.md) |
 | 人脸索引与旧历史数据 | 旧人工保留细节脸可能持续待处理；撤销精简后的真实旧撤销数据兼容及历史引用保护仍未证实，浏览器验收待完成。[人脸索引报告](reports/P4-FACE-INDEX-STATUS-RECOVERY-A.md) · [撤销历史报告](reports/P4-UNDO-SIMPLIFY-A.md) |
-| 历史回归失败 | 旧全量/扩大组合失败是否仍存在须按报告和当前基线逐项判断；本次未重跑。时间轴扩大组合的 6 项搜索桩失败见上方报告。 |
+| 历史回归失败 | 本次完整基线与增量结果见发布报告；剩余两项冻结契约失败待裁决。 |
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务

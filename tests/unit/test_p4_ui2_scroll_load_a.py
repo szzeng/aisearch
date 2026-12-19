@@ -113,9 +113,9 @@ def test_scroll_load_is_wired_to_search_and_plain_browse_with_bounded_grids() ->
     assert 'requestSeq !== browse.requestSeq' in search
     assert 'windowOffset: state.search.windowOffset' in search
     assert 'spacerHeight: window.PhotoScrollPager ? window.PhotoScrollPager.getSpacerHeight(els.resultGrid) : 0' in search
-    browse_catch = app.index('.catch(function (failure)', app.index('function loadBrowse'))
-    stale_check = app.index('if (requestVersion !== state.browse.requestVersion)', browse_catch)
-    assert 'return true;' in app[stale_check:stale_check + 350]
+    timeline = (WEB / 'photo-timeline.js').read_text(encoding='utf-8')
+    assert 'generation !== state.generation' in timeline
+    assert 'state.request.controller.abort()' in timeline
     assert 'windowRestore.spacerHeight !== undefined' in search
     assert 'id="grid-sentinel"' in home_html
     assert 'id="search-grid-sentinel"' in search_html
@@ -205,7 +205,7 @@ const context = {
 };
 let code = fs.readFileSync("src/photo_search/web/search.js", "utf8").replace(
   '  if (document.readyState === "loading")',
-  '  globalThis.ui={toggleCandidateTimeBrowse,loadCandidateTimeBrowse,setEls(value){els=value;},getState(){return state;}};\n  if (document.readyState === "loading")');
+  '  globalThis.ui={toggleCandidateTimeBrowse,loadCandidateTimeBrowse,setEls(value){els=value;},getState(){return state;}}; renderSearchStatus=()=>{};\n  if (document.readyState === "loading")');
 vm.createContext(context); vm.runInContext(code, context);
 const ui = context.ui, pagerCalls = [];
 const state = ui.getState().search;
@@ -214,7 +214,7 @@ state.cursor = "rank-cursor"; state.hits = []; state.count = 20; state.total = 9
 state.lastBody = { query: "forest" }; state.timeBrowse.active = true; state.timeBrowse.cursor = "time-cursor";
 state.timeBrowse.previous = { hits: [], cursor: "rank-cursor", count: 20, total: 90,
   windowOffset: 0, recycledCount: 0, spacerHeight: 0 };
-state.pager = { reset() { pagerCalls.push("reset"); }, update() { pagerCalls.push("update"); } };
+state.pager = { setEnabled() {}, reset() { pagerCalls.push("reset"); }, update() { pagerCalls.push("update"); } };
 ui.setEls({ loadMore: get("loadMore"), gridSentinel: get("gridSentinel"), queryPageSize: get("queryPageSize"), resultGrid: get("resultGrid"),
   candidateTimeToggle: get("candidateTimeToggle"), queryStatus: get("queryStatus") });
 const page = ui.loadCandidateTimeBrowse(true);

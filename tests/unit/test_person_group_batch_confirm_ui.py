@@ -1,5 +1,4 @@
 """Exercise candidate group selection and batch confirmation with the real UI script."""
-import re
 import shutil
 import subprocess
 from pathlib import Path

@@ -767,6 +767,8 @@ def test_ocr_source_progress_uses_current_results_and_active_asset_jobs_once(
         "blocked": 1,
         "unattempted": 1,
         "attempted": 4,
+        "fallback_ordered": 0,
+        "fallback_uncertain": 0,
         "runtime_available": True,
     }
     with harness.catalog.write() as connection:

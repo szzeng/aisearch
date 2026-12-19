@@ -28,11 +28,14 @@ const context={URL,URLSearchParams,Date,crypto:{randomUUID:()=>"synthetic"},setT
 let code=fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");
 const navigate=(_state,_title,path)=>{const url=new URL(path,context.window.location.href);Object.assign(context.window.location,{href:url.href,search:url.search,hash:url.hash});};
 context.window.history={pushState:navigate,replaceState:navigate};
+context.window.AIPhotoTime ||= {format:value=>String(value),showCachedVersion:()=>false,versionLabel:()=>"test"};
+context.document.createElementNS ||= (_ns,tag)=>new Element(tag);
+Element.prototype.appendChild ||= function(child){this.append(child);return child;};
 vm.createContext(context);vm.runInContext(code,context);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{
  context.document.ready();await flush();
- assert.match(requests[0],/sort=photos_recent_desc/);
+ assert.match(requests.find(url=>url.includes("/persons/browse?")),/sort=photos_recent_desc/);
  get("pa-organize").fire("click");await flush();
  const browse=()=>requests.filter(url=>url.includes('/persons/browse?'));
  assert.match(browse()[1],/sort=photos_recent_desc/);assert.match(browse()[1],/kind=unnamed/);assert.doesNotMatch(browse()[1],/cursor=/);

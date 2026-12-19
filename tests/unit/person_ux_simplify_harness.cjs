@@ -64,6 +64,9 @@ context.window.history={
  pushState(_state,_title,path){const url=new URL(path,context.window.location.href);context.window.location={href:url.href,search:url.search,hash:url.hash};},
  replaceState(_state,_title,path){this.pushState(_state,_title,path);}
 };
+context.window.AIPhotoTime ||= {format:value=>String(value),showCachedVersion:()=>false,versionLabel:()=>"test"};
+context.document.createElementNS ||= (_ns,tag)=>new Element(tag);
+Element.prototype.appendChild ||= function(child){this.append(child);return child;};
 vm.createContext(context);
 let personCode=fs.readFileSync('src/photo_search/web/persons.js','utf8').replace('window.AIPersonTools = { install,','window.AIPersonTools = { _state: state, install,');
 vm.runInContext(personCode,context);

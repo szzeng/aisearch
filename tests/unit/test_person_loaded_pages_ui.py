@@ -80,6 +80,8 @@ const context={URLSearchParams,URL,crypto:{randomUUID:()=>String(++uuid)},setTim
   return ok({faces:[],cards:[],has_more:false});
  }};
 let code=fs.readFileSync('src/photo_search/web/persons-albums.js','utf8');
+context.document.createElementNS ||= (_ns,tag)=>new Element(tag);
+Element.prototype.appendChild ||= function(child){this.append(child);return child;};
 vm.createContext(context);vm.runInContext(fs.readFileSync('src/photo_search/web/scroll-pager.js','utf8'),context);
 code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,loadPeople,loadInbox,loadInboxSummary,loadCollections,loadCollectionPeople,ensureAllCollectionsLoaded,refreshPeopleViews,refreshChangedPeople,refreshAfterWrite,backToLibrary,setView,renderPeopleManagement,addSelectionToCollection,openCollection,loadPhotos,loadDetailBatch,boot,reconcilePeopleCards,collectionFaceCard};\n  if (document.readyState === "loading")');
 if (!context.window) context.window={location:{search:"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(){}}};

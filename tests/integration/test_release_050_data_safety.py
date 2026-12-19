@@ -108,11 +108,11 @@ def test_schema43_backup_restore_preserves_human_facts_vectors_and_originals(
     monkeypatch.undo()
     migration = migrate_database(data_root=data_root)
     assert migration.previous_version == 41
-    assert migration.schema_version == 48
-    assert migration.applied == (42, 43, 44, 45, 46, 47, 48)
+    assert migration.schema_version == schema.SUPPORTED_SCHEMA_VERSION
+    assert migration.applied == tuple(range(42, schema.SUPPORTED_SCHEMA_VERSION + 1))
 
     with Catalog.open(data_root=data_root) as catalog:
-        assert catalog.schema_version == 48
+        assert catalog.schema_version == schema.SUPPORTED_SCHEMA_VERSION
         spec = embedding_spec()
         scheduler = configured_scheduler(catalog, [spec])
         index_vector(
@@ -199,14 +199,14 @@ def test_schema43_backup_restore_preserves_human_facts_vectors_and_originals(
     assert rejected.value.code == "BACKUP_SCHEMA_MISMATCH"
     assert list(mismatch_target.iterdir()) == []
     assert not list(tmp_path.glob(".mismatch-restore-root.restore-staging-*"))
-    assert int(json.loads((bundle / MANIFEST_NAME).read_text(encoding="utf-8"))["schema_version"]) == 48
+    assert int(json.loads((bundle / MANIFEST_NAME).read_text(encoding="utf-8"))["schema_version"]) == schema.SUPPORTED_SCHEMA_VERSION
 
     restored_root = tmp_path / "empty-restore-root"
     restored_root.mkdir()
     restored = restore_backup(bundle=bundle, data_root=restored_root)
-    assert restored["status"] == "ok" and restored["schema_version"] == 48
+    assert restored["status"] == "ok" and restored["schema_version"] == schema.SUPPORTED_SCHEMA_VERSION
     with Catalog.open(data_root=restored_root) as catalog:
-        assert catalog.schema_version == 48
+        assert catalog.schema_version == schema.SUPPORTED_SCHEMA_VERSION
         assert _human_facts(catalog, asset_id) == facts_before
         assert _vector_facts(catalog, asset_id) == vector_before
         query_after = search_assets(
@@ -221,7 +221,7 @@ def test_schema43_backup_restore_preserves_human_facts_vectors_and_originals(
     assert {int(row[-3]) for row in facts_before["ordinary_collections"]} == {asset_id, second_asset_id}
 
 
-def test_retention_does_not_delete_a_smart_collection_exclusion(api_env) -> None:
+def test_legacy_retention_does_not_delete_a_smart_collection_exclusion(api_env) -> None:
     from photo_search.library_retention import begin_asset_retention_cleanup
 
     from .test_p4_library_retention import _seed_retention_eligible
@@ -248,7 +248,7 @@ def test_retention_does_not_delete_a_smart_collection_exclusion(api_env) -> None
     )
     before = _rows(catalog, "SELECT * FROM photo_smart_exclusions")
     with pytest.raises(CatalogError) as blocked:
-        begin_asset_retention_cleanup(catalog, asset_id=1, now_ms=now, manual_early=True)
+        begin_asset_retention_cleanup(catalog, asset_id=1, now_ms=now, manual_early=True, legacy_policy=True)
     assert blocked.value.code == "ASSET_RETENTION_BLOCKED"
     assert _rows(catalog, "SELECT * FROM photo_smart_exclusions") == before
     assert catalog.read_one("SELECT asset_id FROM assets WHERE asset_id=1") is not None

@@ -27,7 +27,7 @@ const f=(id,count=1)=>({type:'Feature',geometry:{type:'Point',coordinates:[id,0]
  assert.equal(layer.data.features.length,0);
  const old=images[60]; await e.setData({member_version:3,features:[f(100)]});
  old.onload(); while(frames.length) frames.shift()(); assert.equal(layer.data.features.length,0);
- let current=images.find(i=>i.url.endsWith('/100/thumbnail')); current.onerror();
+ let current=images.find(i=>i.url.includes('/100/thumbnail')); current.onerror();
  assert.equal(layer.opts.icon(f(100).properties).id,'map-count-1');
  const afterFailure=images.length; while(frames.length) frames.shift()();
  assert.equal(images.length,afterFailure, 'failure must not retry within the same view');

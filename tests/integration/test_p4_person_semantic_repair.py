@@ -236,7 +236,7 @@ def test_person_rename_reprojects_existing_vectors_without_reencoding(search_env
     hits = [int(row["asset_id"]) for row in restored.json()["hits"]]
     assert sunset in hits
     assert other not in hits
-    assert len(env.encoder.calls) == 3
+    assert env.encoder.calls == ["mountain"]  # Repeated query uses the query-embedding cache.
 
 
 def test_album_empty_search_distinguishes_missing_semantic_index() -> None:

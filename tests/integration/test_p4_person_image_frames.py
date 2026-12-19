@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 from conftest import stamp
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from photo_search.artifacts.store import ArtifactStore
 from photo_search.face import contract
@@ -20,7 +20,6 @@ from photo_search.face.processor import (
     persist_face_document,
     validate_payload,
 )
-from photo_search.media.contract import PREVIEW_SPEC
 from photo_search.media.face_crop import crop_key, parse_bbox, probe_original_frame, render_crop
 from photo_search.scheduler.contracts import ArtifactRef
 
@@ -136,9 +135,16 @@ def test_draft_frame_crop_is_centred_without_rewriting_faces(api_env, rotated):
     assert response.status_code == 200, response.text
     assert response.headers["ETag"].startswith('"face-crop@2:')
     assert response.headers["Cache-Control"] == "no-store"
-    # Reproduce the old denominator on the exact same published preview.
+    # Reproduce the old denominator on a bounded, orientation-normalized synthetic preview.
+    # Face thumbnails can now crop directly from the original without publishing PREVIEW_SPEC.
+    with Image.open(api_env.library / "draft.jpg") as original:
+        preview = ImageOps.exif_transpose(original)
+        preview.thumbnail((1600, 1600))
+        preview_bytes = io.BytesIO()
+        preview.save(preview_bytes, format="JPEG")
+    preview_bytes.seek(0)
     wrong = render_crop(
-        cache.artifact_path(spec=PREVIEW_SPEC, sha256=sha),
+        preview_bytes,
         box=parse_bbox(face["bbox_json"]),
         source_size=probe_original_frame(api_env.library / "draft.jpg"),
     )

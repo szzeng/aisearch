@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from pathlib import Path
-
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 from photo_search.api.web import media_type_for_name, read_static
 

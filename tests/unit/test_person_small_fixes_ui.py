@@ -61,6 +61,8 @@ let code=fs.readFileSync('src/photo_search/web/persons-albums.js','utf8');
  code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,boot,setLibraryView,editBase,editFace,editMerge,writeFace,refreshAfterWrite,backToLibrary,loadCollectionPeople,removeCollectionSelection,loadPeople,loadPhotos,refreshAfterRename};\n  if (document.readyState === "loading")');
 if (!context.window) context.window={location:{search:"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(){}}};
 context.window.AIPhotoTime={showCachedVersion(){return true;}};
+context.document.createElementNS ||= (_ns,tag)=>new Element(tag);
+Element.prototype.appendChild ||= function(child){this.append(child);return child;};
 vm.createContext(context);vm.runInContext(code,context);const ui=context.ui,flush=()=>new Promise(setImmediate);
 (async()=>{
  // Candidate and ignored-face directories are mutually exclusive in the real UI.

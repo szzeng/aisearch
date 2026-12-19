@@ -111,6 +111,8 @@ let deepTimelineOptions;
 if(deepLink) context.window.PhotoTimeline={locationLabel(){return "位置不可用";},mount(options){deepTimelineOptions=options;return {reset(){},refresh(){},setScope(){},append:async()=>null};}};
 const viewerDom=require("./tests/unit/fixtures/shared_photo_viewer_dom.js");
 viewerDom.install(context,Element);
+Element.prototype.appendChild=function(child){this.append(child);return child;};
+Element.prototype.insertBefore=function(child, reference){const i=this.children.indexOf(reference);this.children.splice(i<0?this.children.length:i,0,child);child.parentNode=this;return child;};
 context.AbortController = AbortController;
 vm.createContext(context);
 if(!process.argv[1].startsWith("shared_write")) vm.runInContext(fs.readFileSync("src/photo_search/web/photo-info.js","utf8"),context);

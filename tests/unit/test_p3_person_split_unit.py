@@ -174,27 +174,27 @@ def group_bundle(
 
 def test_the_group_conflict_reason_follows_the_frozen_order() -> None:
     recorded = group_bundle(members=[("a", 7, "AUTO", 1)])
-    assert split_module.group_conflict_reason(recorded, recorded) is None
+    assert split_module.group_bundle_differences(recorded, recorded) == []
 
     redirected = group_bundle(merged_into=9, revision=3, members=[("a", 7, "AUTO", 1)])
-    assert split_module.group_conflict_reason(redirected, recorded) == "group_redirected"
+    assert split_module.group_bundle_differences(redirected, recorded) == ["merged_into", "revision"]
 
     renamed = group_bundle(revision=3, members=[("a", 7, "AUTO", 1)])
     renamed["name"] = "爸爸"
-    assert split_module.group_conflict_reason(renamed, recorded) == "group_changed"
+    assert split_module.group_bundle_differences(renamed, recorded) == ["name", "revision"]
 
     moved_member = group_bundle(members=[("a", 7, "AUTO", 2)])
     assert (
-        split_module.group_conflict_reason(moved_member, recorded)
-        == "effective_members_changed"
+        split_module.group_bundle_differences(moved_member, recorded)
+        == ["members"]
     )
     added_member = group_bundle(members=[("a", 7, "AUTO", 1), ("b", 7, "AUTO", 1)])
     assert (
-        split_module.group_conflict_reason(added_member, recorded)
-        == "effective_members_changed"
+        split_module.group_bundle_differences(added_member, recorded)
+        == ["members"]
     )
     # A suggestion-only movement is not a member movement at all.
-    assert split_module.group_conflict_reason(recorded, recorded) is None
+    assert split_module.group_bundle_differences(recorded, recorded) == []
 
 
 def test_a_created_group_is_recorded_as_not_existing_before_the_transaction() -> None:

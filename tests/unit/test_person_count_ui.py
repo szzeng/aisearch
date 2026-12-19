@@ -33,6 +33,9 @@ const context={URL,URLSearchParams,Date,crypto:{randomUUID:()=>"synthetic"},setT
    else if(url.includes("/faces/source-detail-batches/active"))body={state:"IDLE",batch_id:null};
    else if(url.includes("/faces/source-detail-preview"))body={total:0};
    return {ok:true,json:async()=>body};}};
+context.window.AIPhotoTime={format:value=>String(value),showCachedVersion:()=>false,versionLabel:()=>"test"};
+context.document.createElementNS=(_ns,tag)=>new Element(tag);
+Element.prototype.appendChild=function(child){this.append(child);return child;};
 const navigate=(_state,_title,path)=>{const url=new URL(path,context.window.location.href);Object.assign(context.window.location,{href:url.href,search:url.search,hash:url.hash});};
 context.window.history={pushState:navigate,replaceState:navigate};
 vm.createContext(context);vm.runInContext(fs.readFileSync("src/photo_search/web/persons-albums.js","utf8"),context);

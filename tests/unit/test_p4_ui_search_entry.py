@@ -49,8 +49,8 @@ def test_all_pages_have_one_header_search_and_no_duplicate_sidebar_entry() -> No
     assert search_html.count('id="search-form"') == 1
     assert search_html.count('id="query-text"') == 1
     assert 'name="q"' in search_html
-    assert 'id="query-apply-filters"' in search_html
-    assert "应用高级筛选" in search_html
+    assert 'id="query-apply-filters"' not in search_html
+    assert "scheduleAutomaticFilters" in (WEB / "search.js").read_text(encoding="utf-8")
     assert '<form id="upload-form"' in search_html
     assert 'id="pa-search-photos"' in (WEB / "persons.html").read_text(encoding="utf-8")
 
@@ -70,12 +70,12 @@ class Element { constructor(){this.value="";this.handlers={};this.focused=0;this
 const store=new Map([["aisearch.search-return.v1","old"]]);
 const location={search:"?keep=1&q=%E5%BC%A0%E4%B8%89%E5%B9%B4%E7%85%A7%E7%89%87",pathname:"/search",hash:"#results"};
 const replacements=[];
-const context={URLSearchParams,encodeURIComponent,isFinite,console,URL:{revokeObjectURL(){}},
+let scheduled=null; const context={URLSearchParams,encodeURIComponent,isFinite,console,setTimeout(fn){scheduled=fn;return 1;},clearTimeout(){scheduled=null;},URL:{revokeObjectURL(){}},
  document:{readyState:"loading",cookie:"",addEventListener(){},getElementById(){return new Element();},createElement(){return new Element();}},
  window:{addEventListener(){},location,history:{state:{k:1},replaceState(...args){replacements.push(args);}},sessionStorage:{getItem(k){return store.get(k)||null;},removeItem(k){store.delete(k);},setItem(k,v){store.set(k,String(v));}}}};
 let code=fs.readFileSync("src/photo_search/web/search.js","utf8");
 code=code.replace('  if (document.readyState === "loading")',
-  '  globalThis.ui={consumeEntryQuery,restoreOrStartSearch,bindQuerySubmission,resetFilters,setEls(value){els=value;},getState(){return state;},setState(value){state=value;},setSubmit(fn){submitSearch=fn;},setRestore(fn){restoreSearchSnapshot=fn;}};\n  if (document.readyState === "loading")');
+  '  globalThis.ui={consumeEntryQuery,restoreOrStartSearch,bindQuerySubmission,resetFilters,setEls(value){els=value;},getState(){return state;},setState(value){state=value;},setSubmit(fn){submitSearch=fn;},setRestore(fn){restoreSearchSnapshot=fn;},setSend(fn){sendSearch=fn;}};\n  if (document.readyState === "loading")');
 vm.createContext(context);vm.runInContext(code,context);
 const ui=context.ui,query=new Element(),form=new Element(),sent=[];ui.setEls({queryText:query,searchForm:form});
 ui.setSubmit(()=>sent.push(query.value));ui.setRestore(()=>sent.push("restored"));
@@ -100,13 +100,13 @@ const filters={queryText:query,querySource:new Element(),queryAvailability:new E
  queryPlaceIds:new Element(),queryDescendants:new Element(),queryCaptureFrom:new Element(),queryCaptureTo:new Element(),
  queryPageSize:new Element(),queryPersonMatch:new Element(),personOptions:new Element(),personEcho:new Element(),
  personSelection:new Element(),personClear:new Element(),personReload:new Element(),personMore:new Element(),personStatus:new Element(),
- captureState:new Element(),captureEcho:new Element(),queryStatus:new Element(),resultGrid:new Element(),resultPlaceScope:new Element(),resultIntentScope:new Element(),loadMore:new Element(),queryActions:new Element(),resultNotices:new Element()};
+ candidateTimeToggle:new Element(),captureState:new Element(),captureEcho:new Element(),queryStatus:new Element(),resultGrid:new Element(),resultPlaceScope:new Element(),resultIntentScope:new Element(),loadMore:new Element(),queryActions:new Element(),resultNotices:new Element()};
 ui.setEls(filters);query.value="保留我的搜索词";filters.querySource.value="4";filters.queryAvailability.value="missing";
-let advancedClearSubmits=0;ui.setSubmit(()=>advancedClearSubmits++);ui.resetFilters();
+let advancedClearSubmits=0;ui.setSend(()=>advancedClearSubmits++);ui.resetFilters(); if(scheduled){const run=scheduled;scheduled=null;run();}
 assert.equal(query.value,"保留我的搜索词","clearing advanced filters preserves the global query");
 assert.equal(filters.querySource.value,"");assert.equal(filters.queryAvailability.value,"present");
 assert.equal(advancedClearSubmits,1,"the existing query is rebuilt once after clearing manual filters");
-query.value="";ui.setState({person:{selected:{},enabled:false},search:{mode:"text",intentPlan:null,placeAware:null,requestGeneration:7,loading:true,hits:[{}],lastBody:{},sessionId:"old",cursor:"old",binding:"old"}});ui.resetFilters();
+query.value="";Object.assign(ui.getState().search,{mode:"text",intentPlan:null,placeAware:null,requestGeneration:7,loading:true,hits:[{}],lastBody:{},sessionId:"old",cursor:"old",binding:"old"});ui.resetFilters();
 assert.equal(ui.getState().search.requestGeneration,8,"clearing an empty query invalidates in-flight results");
 assert.equal(ui.getState().search.loading,false);
 """
@@ -122,13 +122,13 @@ def test_scope_entry_carries_query_and_executes_once_without_fallback() -> None:
     script = r"""
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
 class Element { constructor(){this.value="";this.textContent="";this.hidden=false;this.children=[];this.handlers={};this.disabled=false;}
-  addEventListener(name,fn){this.handlers[name]=fn;} appendChild(child){this.children.push(child);return child;}
+  setAttribute(){} addEventListener(name,fn){this.handlers[name]=fn;} appendChild(child){this.children.push(child);return child;}
   removeChild(child){this.children.splice(this.children.indexOf(child),1);return child;} get firstChild(){return this.children[0]||null;}
   focus(){this.focused=true;} fire(name){if(this.handlers[name])this.handlers[name]({preventDefault(){}});}
 }
 const stored=new Map(),els=new Map(),get=id=>{if(!els.has(id))els.set(id,new Element());return els.get(id);};
 const location={href:"",search:"",pathname:"/search",hash:""};
-const context={URLSearchParams,encodeURIComponent,isFinite,console,URL:{revokeObjectURL(){}},
+const context={URLSearchParams,encodeURIComponent,isFinite,console,setTimeout(){return 1;},clearTimeout(){},URL:{revokeObjectURL(){}},
  document:{readyState:"loading",cookie:"",addEventListener(){},getElementById:get,createElement:()=>new Element()},
  window:{addEventListener(){},crypto:{randomUUID:()=>"12345678-1234-1234-1234-123456789012"},location,
   history:{state:null,replaceState(_state,_title,url){location.search=url.includes("?")?url.slice(url.indexOf("?"),url.indexOf("#")<0?undefined:url.indexOf("#")):"";}},
@@ -171,7 +171,7 @@ assert.equal(ui.getState().search.favoritesOnly,true);assert.equal(ui.getState()
 assert.equal(searchEls.queryFavoritesOnly.checked,true);
 
 const cancelEls={queryText:new Element(),querySource:new Element(),searchSubmit:new Element(),queryStatus:new Element(),
- resultIntentScope:new Element(),resultPlaceScope:new Element(),resultGrid:new Element(),loadMore:new Element(),
+ queryCaptureFrom:new Element(),queryCaptureTo:new Element(),queryAvailability:new Element(),queryPageSize:new Element(),queryPersonMatch:new Element(),resultIntentScope:new Element(),resultPlaceScope:new Element(),resultGrid:new Element(),loadMore:new Element(),
  queryActions:new Element(),candidateTimeToggle:new Element(),resultNotices:new Element()};
 ui.setEls(cancelEls);let cancelSearches=0;ui.setSubmit(()=>cancelSearches++);
 const search=ui.getState().search;search.favoritesOnly=false;search.selectedScope={kind:"place",place_kind:"city",place_key:"geo:tokyo",name:"东京"};
@@ -186,7 +186,7 @@ assert.equal(search.intentPlan.place_kind,null,"cancel removes the same place ec
 assert.equal(cancelEls.resultIntentScope.hidden,true,"no place chip remains after cancelling its matching fixed scope");
 assert.equal(cancelEls.searchSubmit.textContent,"全库搜索");assert.equal(search.hits.length,0);assert.equal(search.sessionId,null);
 assert.equal(search.requestGeneration,11);assert.equal(cancelSearches,0,"cancelling scope does not trigger an unscoped search");
-assert.match(cancelEls.queryStatus.textContent,/点击全库搜索重新查询/);
+assert.match(cancelEls.queryStatus.textContent,/正在更新筛选/);
 
 search.selectedScope={kind:"person",person_id:8,name:"阿姨"};
 search.intentPlan={person_ids:[4,8,9],person_names:["叔叔","阿姨","表姐"],person_match:"all",

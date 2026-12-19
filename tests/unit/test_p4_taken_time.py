@@ -419,7 +419,7 @@ def test_the_capture_condition_joins_the_same_and_set_as_every_other_condition()
         assert MEMBER_PREDICATE in sql
         # Source is bound independently for photo eligibility and availability;
         # both must stay in the same AND scope as person, capture and place.
-        assert "photo_location.source_id = ?" in sql
+        assert "media_location.source_id = ?" in sql
         assert parameters == [4, 4, 7, *contract.CAPTURE_SOURCES, "VIDEO_CONTAINER",
                               contract.parse_bound("2022-01-01"),
                               contract.parse_bound("2023-01-01")]

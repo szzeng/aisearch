@@ -14,7 +14,7 @@ class Element {
 }
 async function main() {
   const events={}, timers=[], liveRequests=[]; let resolveLive;
-  const document={cookie:'',createElement:t=>new Element(t),addEventListener:(n,f)=>events[n]=f};
+  const document={cookie:'',createElement:t=>new Element(t),createElementNS:(_ns,t)=>new Element(t),addEventListener:(n,f)=>events[n]=f};
   const window={};
   const fetch=url=>{ liveRequests.push(url); return new Promise(resolve=>{resolveLive=resolve;}); };
   const ctx={window,document,fetch,Promise,Set,Map,Number,String,Object,Array,Math,Date,URL,AbortController,setTimeout:f=>timers.push(f)};
@@ -36,7 +36,7 @@ async function main() {
   text.textContent='复用后的文字'; events.mouseover({target:text}); assert.equal(text.getAttribute('title'),'复用后的文字','reused text replaces the previous tooltip');
   events.mouseout({target:text,relatedTarget:null}); text.textContent=''; events.mouseover({target:text}); assert.equal(text.getAttribute('title'),null);
   const img=new Element('img'); const frame=window.AIPhotoInfo.thumbnailFrame(img,{asset_id:1,media_type:'video',duration_ms:12500,current_location:{availability:'MISSING'}});
-  assert.equal(frame.children[1].textContent,'▶ 12.5 秒'); const status=frame.children[2]; assert.equal(status.hidden,true);
+  assert.equal(frame.children[1].getAttribute('aria-label'),'视频，时长 12.5 秒'); assert.equal(frame.children[1].children[1].textContent,' 12.5 秒'); const status=frame.children[2]; assert.equal(status.hidden,true);
   img.fire('load'); assert.equal(status.hidden,false); img.fire('error'); assert.equal(status.hidden,true);
   assert.equal(frame.children.at(-1).textContent,'缩略图不可用');
   img.fire('load'); assert.equal(status.hidden,false); assert.equal(img.hidden,false); assert.equal(frame.children.length,3,'successful retry removes the failure placeholder');
@@ -45,7 +45,7 @@ async function main() {
   const reused=new Element('span'); window.AIPhotoInfo.liveBadge(9,reused); timers.shift()();
   window.AIPhotoInfo.mediaBadge({asset_id:10,media_type:'video'},reused);
   resolveLive({ok:true,json:async()=>({asset_ids:[9]})}); await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(reused.children.length,1); assert.equal(reused.children[0].textContent,'▶','late Live response must not contaminate reused media');
+  assert.equal(reused.children.length,1); assert.equal(reused.children[0].getAttribute('aria-label'),'视频','late Live response must not contaminate reused media');
   for(let id=100;id<201;id++) window.AIPhotoInfo.liveBadge(id,new Element('span'));
   timers.shift()(); assert.equal(liveRequests.length,2,'one batch begins');
   const obsolete=new Element('span'), active=new Element('span');
@@ -58,14 +58,14 @@ async function main() {
 
   const viewerSource=fs.readFileSync('src/photo_search/web/photo-info.js','utf8');
   const stripCtx={node:(tag,text,cls)=>{const n=new Element(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;},
-    liveBadge:window.AIPhotoInfo.liveBadge, API:'/api/v1', options:{navigation:{select(){}}},currentAssetId:'400',runNavigation(){},String,encodeURIComponent};
+    svgIcon:(name)=>{const icon=new Element('svg');icon.setAttribute('data-icon',name);return icon;}, liveBadge:window.AIPhotoInfo.liveBadge, API:'/api/v1', options:{navigation:{select(){}}},currentAssetId:'400',runNavigation(){},String,encodeURIComponent};
   vm.createContext(stripCtx);vm.runInContext(viewerSource.slice(viewerSource.indexOf('    function stripThumb(item) {'),viewerSource.indexOf('    function applyStripWindow(items, center) {')),stripCtx);
   const liveThumb=stripCtx.stripThumb({asset_id:400}), ordinaryThumb=stripCtx.stripThumb({asset_id:401}), videoThumb=stripCtx.stripThumb({asset_id:402,media_type:'video'});
   timers.shift()();const stripQuery=liveRequests.at(-1);
   assert(stripQuery.includes('400') && stripQuery.includes('401') && !stripQuery.includes('402'),'viewer uses one batch for non-video thumbnails');
   resolveLive({ok:true,json:async()=>({asset_ids:[400]})});await new Promise(resolve=>setImmediate(resolve));
   assert.equal(liveThumb.children[1].textContent,'Live');assert.equal(liveThumb.children[1].className,'photo-viewer-thumb-media');
-  assert.equal(ordinaryThumb.children.length,1);assert.equal(videoThumb.children[1].textContent,'▶');
+  assert.equal(ordinaryThumb.children.length,1);assert.equal(videoThumb.children[1].getAttribute('aria-label'),'视频'); assert.equal(videoThumb.children[1].children[0].getAttribute('data-icon'),'play');
   const closedThumb=stripCtx.stripThumb({asset_id:403});timers.shift()();closedThumb.isConnected=false;
   resolveLive({ok:true,json:async()=>({asset_ids:[403]})});await new Promise(resolve=>setImmediate(resolve));
   assert.equal(closedThumb.children.length,1,'a late response cannot mark a closed or recycled thumbnail');
@@ -107,7 +107,7 @@ async function main() {
     memoriesAssets:{children:[],replaceChildren(){this.children=[];},appendChild(card){this.children.push(card);}}};
   let restored=0; const renderState={currentView:'memories',memories:{returnAnchor:{assetId:'2',memoryType:'month',year:2020}}};
   const renderWindow={requestAnimationFrame:f=>f(),PhotoMemoriesUI:{tile:item=>({dataset:{assetId:String(item.asset_id)},scrollIntoView(){restored++;}})}};
-  const renderCtx={state:renderState,els:memoryEls,window:renderWindow,Array,String,Number,openMemoryAsset(){}};vm.createContext(renderCtx);
+  const renderCtx={state:renderState,els:memoryEls,window:renderWindow,document:{getElementById:()=>empty()},Array,String,Number,openMemoryAsset(){}};vm.createContext(renderCtx);
   vm.runInContext(app.slice(app.indexOf('  function renderMemoryPreview(body) {'),app.indexOf('  function openMemoryPreview(card)')),renderCtx);
   renderCtx.renderMemoryPreview({...body,status:'READY',title:'回忆',selected_count:2});
   assert.equal(restored,0,'a detail return anchor cannot cross into another memory scope');

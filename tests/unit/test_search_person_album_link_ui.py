@@ -63,6 +63,8 @@ const context = {
 let code = fs.readFileSync("src/photo_search/web/search.js", "utf8");
 code = code.replace('  if (document.readyState === "loading")',
   '  globalThis.ui = {state, openSearchPreview, closeOnBackdrop, setElements(value) { els = value; }};\n  if (document.readyState === "loading")');
+context.document.createElementNS ||= (_ns,tag)=>new Element(tag);
+Element.prototype.appendChild ||= function(child){this.append(child);return child;};
 vm.createContext(context); vm.runInContext(code, context);
 const ui = context.ui, flush = () => new Promise(setImmediate);
 (async () => {
@@ -116,7 +118,7 @@ class Element {
   set textContent(value) { this.text=String(value); this.children=[]; }
   get textContent() { return this.text || this.children.map(c => c.textContent).join(""); }
   append(...items) { this.children.push(...items); }
-  replaceChildren(...items) { this.children=items; }
+  replaceChildren(...items) { this.text=""; this.children=items; }
   setAttribute() {} removeAttribute(key) { delete this[key]; } focus() {}
   addEventListener(event, callback) { this.events[event]=callback; }
   showModal() { this.open=true; } close() { this.open=false; }
@@ -142,6 +144,8 @@ const context={
 let code=fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");
 code=code.replace('  if (document.readyState === "loading")',
   '  globalThis.ui = {state, boot, requestedPersonId, photoReturnRequested, closeOnBackdrop};\n  if (document.readyState === "loading")');
+context.document.createElementNS ||= (_ns,tag)=>new Element(tag);
+Element.prototype.appendChild ||= function(child){this.append(child);return child;};
 vm.createContext(context); vm.runInContext(code,context);
 const ui=context.ui, flush=()=>new Promise(setImmediate);
 (async()=>{
@@ -153,7 +157,7 @@ const ui=context.ui, flush=()=>new Promise(setImmediate);
   assert.equal(get("pa-library").hidden,true); assert.equal(get("pa-album").hidden,false);
   assert.equal(get("pa-title").textContent,"\u7238\u7238");
   assert.equal(get("pa-photos").children.length,1);
-  assert.equal(get("pa-back").textContent,fromPhoto?"\u2190 \u8fd4\u56de\u67e5\u770b\u7167\u7247":"\u2190 \u6240\u6709\u4eba\u7269");
+  assert.equal(get("pa-back").textContent,fromPhoto?"\u8fd4\u56de\u67e5\u770b\u7167\u7247":"\u6240\u6709\u4eba\u7269");
   const preview=get("pa-preview"); preview.open=true;
   preview.fire("click",{target:get("pa-preview-image")}); assert.equal(preview.open,true,"clicks inside the person viewer do not dismiss it");
   preview.fire("click",{target:preview}); assert.equal(preview.open,false,"clicking the person viewer backdrop dismisses it");

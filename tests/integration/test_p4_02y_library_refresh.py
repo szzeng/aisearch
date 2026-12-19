@@ -947,7 +947,7 @@ def test_the_sources_page_wires_the_refresh_entry(env: RefreshEnv) -> None:
     served = env.scenario(scenario)
     assert 'id="refresh-library"' in served["shell"]
     assert 'id="refresh-status"' in served["shell"]
-    assert "同步全部变化" in served["shell"]
+    assert "同步变化" in served["shell"]
     assert '"/library/refresh"' in served["script"]
     assert "SEARCH_READY" in served["script"]
     assert "ENRICHING" in served["script"]

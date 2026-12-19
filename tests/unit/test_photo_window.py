@@ -340,7 +340,7 @@ const state={search:{timeBrowse:{active:true,window:{dispose(){disposed=true}},p
 const grid={children:[],classList:{add(){},remove(){}},appendChild(x){this.children.push(x)}};
 const els={resultGrid:grid,loadMore:{},gridSentinel:{},candidateTimeToggle:{}};
 const window={PhotoScrollPager:{setSpacerHeight(){} }};
-const ctx={state,els,window,invalidateSearchPreview(){invalidated=true},updateSearchPreviewNavigation(){},renderSearchStatus(){},candidateTimeLabel(){return "date"},clear(node){node.children=[]},buildHit(hit){return hit}};
+const ctx={photoSelection:null,renderResultOperations(){},state,els,window,invalidateSearchPreview(){invalidated=true},updateSearchPreviewNavigation(){},renderSearchStatus(){},candidateTimeLabel(){return "date"},clear(node){node.children=[]},buildHit(hit){return hit}};
 const source=fs.readFileSync("src/photo_search/web/search.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("  function disposeCandidateTimeWindow()"),source.indexOf("  function mountCandidateTimeWindow(")),ctx);
 ctx.toggleCandidateTimeBrowse();assert(disposed&&enabled&&invalidated);assert.equal(state.search.timeBrowse.active,false);assert.equal(state.search.cursor,"rank-next");assert.equal(grid.children[0].asset_id,1);
@@ -389,7 +389,7 @@ const state={search:{rankWindow:owner,timeBrowse:{active:false},pager:{setEnable
 const els={resultGrid:grid,loadMore:{},gridSentinel:{},candidateTimeToggle:{},queryStatus:{}};
 const document={createDocumentFragment(){let node=new Node();node.isFragment=true;return node}};
 const window={PhotoScrollPager:{getSpacerHeight(){return 0},setSpacerHeight(){}}};
-const ctx={state,els,window,document,invalidateSearchPreview(){},updateSearchPreviewNavigation(){},renderSearchStatus(){},candidateTimeLabel(){return "date"},
+const ctx={photoSelection:null,renderResultOperations(){},state,els,window,document,invalidateSearchPreview(){},updateSearchPreviewNavigation(){},renderSearchStatus(){},candidateTimeLabel(){return "date"},
  clear(node){for(const c of node.children)c.parentNode=null;node.children=[]},buildHit(hit){let n=new Node();n.searchHit=hit;return n},loadCandidateTimeBrowse(){}};
 const source=fs.readFileSync("src/photo_search/web/search.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("  function disposeCandidateTimeWindow()"),source.indexOf("  function mountRankWindow(")),ctx);
@@ -626,7 +626,7 @@ const previous={hits:[{asset_id:1}],cursor:"rank-next",count:2,total:3,windowOff
 const state={search:{timeBrowse:{active:true,window:{dispose(){}},previous},pager:{setEnabled(x){enabled=x},reset(){},update(){}},hits:[],cursor:null}};
 const grid={children:[],classList:{add(){},remove(){}},appendChild(x){this.children.push(x)}};
 const els={resultGrid:grid,loadMore:{},gridSentinel:{},candidateTimeToggle:{}},window={PhotoWindow:{},PhotoScrollPager:{setSpacerHeight(){}}};
-const ctx={state,els,window,validateSavedRankWindow:()=>Promise.resolve(),setStatus(){},invalidateSearchPreview(){},updateSearchPreviewNavigation(){},renderSearchStatus(){},candidateTimeLabel(){return "date"},clear(node){node.children=[]},
+const ctx={photoSelection:null,renderResultOperations(){},state,els,window,validateSavedRankWindow:()=>Promise.resolve(),setStatus(){},invalidateSearchPreview(){},updateSearchPreviewNavigation(){},renderSearchStatus(){},candidateTimeLabel(){return "date"},clear(node){node.children=[]},
  buildHit(hit){return hit},mountRankWindow(filter,snapshot){assert.equal(filter,false);assert.equal(snapshot.version,1);mounted=true;state.search.rankWindow={schedule(){}};state.search.count=0;return true}};
 const source=fs.readFileSync("src/photo_search/web/search.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("  function disposeCandidateTimeWindow()"),source.indexOf("  function mountRankWindow(")),ctx);
@@ -688,7 +688,7 @@ const owner={serialize(encode,opts){assert.equal(opts.maxLive,2);return saved},d
 const state={search:{rankWindow:owner,timeBrowse:{active:false},pager:{setEnabled(){},reset(){},update(){}},sessionId:"s",confirmedSearch:{query:{}},hits:[{asset_id:1},{asset_id:2}],lastBody:{hits:[{asset_id:0}]},cursor:"next",count:2,total:3,windowOffset:0,recycledCount:0}};
 const grid={children:[{}],classList:{add(){},remove(){}},querySelectorAll:()=>[{removeAttribute(name){assert.equal(name,"src");removed++}}]};
 const els={resultGrid:grid,loadMore:{},gridSentinel:{},candidateTimeToggle:{},queryStatus:{}},window={PhotoWindow:{},PhotoScrollPager:{getSpacerHeight:()=>0}};
-const ctx={state,els,window,validateSavedRankWindow:()=>Promise.resolve(),setStatus(){},invalidateSearchPreview(){},updateSearchPreviewNavigation(){},renderSearchStatus(){},candidateTimeLabel(){return "date"},
+const ctx={photoSelection:null,renderResultOperations(){},state,els,window,validateSavedRankWindow:()=>Promise.resolve(),setStatus(){},invalidateSearchPreview(){},updateSearchPreviewNavigation(){},renderSearchStatus(){},candidateTimeLabel(){return "date"},
  clear(node){node.children=[]},buildHit(hit){return hit},loadCandidateTimeBrowse(){},mountRankWindow(filter,snapshot){assert.equal(snapshot,saved);restored++;state.search.rankWindow={schedule(){}};return true}};
 const source=fs.readFileSync("src/photo_search/web/search.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("  function disposeCandidateTimeWindow()"),source.indexOf("  function mountRankWindow(")),ctx);
@@ -709,7 +709,7 @@ const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");let rele
 function previous(){return {hits:[{asset_id:1}],cursor:"next",count:1,total:3,rankWindowState:{version:1}}}
 const state={search:{requestGeneration:1,sessionId:"s",timeBrowse:{active:true,previous:previous()},pager:{setEnabled(){}},hits:[]}};
 const els={resultGrid:{},loadMore:{},gridSentinel:{},candidateTimeToggle:{},queryStatus:{}},window={PhotoWindow:{}};
-const ctx={state,els,window,clear(){},candidateTimeLabel:()=>"date",setStatus(){},describe:()=>"stale",
+const ctx={photoSelection:null,renderResultOperations(){},state,els,window,clear(){},candidateTimeLabel:()=>"date",setStatus(){},describe:()=>"stale",
  validateSavedRankWindow:()=>new Promise((resolve,fail)=>{release=resolve;reject=fail}),mountRankWindow(){mounted++;return true},
  invalidateSearchForScopeChange(){invalidated++;state.search.requestGeneration++}};
 const source=fs.readFileSync("src/photo_search/web/search.js","utf8");vm.createContext(ctx);

@@ -188,7 +188,7 @@ def test_search_response_keeps_the_form_captured_when_the_request_was_submitted(
     save = source.split("function saveCurrentSearchHistoryEntry(", 1)[1].split(
         "function beginSearchHistoryEntry(", 1
     )[0]
-    send = source.split("function sendSearch(continuation)", 1)[1].split(
+    send = source.split("function sendSearch(continuation, automaticFilter)", 1)[1].split(
         "function sendTextSearch(", 1
     )[0]
 

@@ -41,6 +41,8 @@ const context={URLSearchParams,URL,Date,crypto:{randomUUID:()=>"synthetic"},setT
  }};
 let code=fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");
 code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,renameCollection,deleteCollection};\n  if (document.readyState === "loading")');
+context.document.createElementNS ||= (_ns,tag)=>new Element(tag);
+Element.prototype.appendChild ||= function(child){this.append(child);return child;};
 vm.createContext(context);vm.runInContext(code,context);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{

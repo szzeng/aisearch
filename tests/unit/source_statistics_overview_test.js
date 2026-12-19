@@ -8,8 +8,8 @@ code = code.replace('  if (document.readyState === "loading")', `  globalThis.ui
  }};
   if (document.readyState === "loading")`);
 const context = {document, window, setTimeout, clearTimeout}; vm.createContext(context); vm.runInContext(code, context);
-function el(tag){return {tag,children:[],attrs:{},textContent:'',appendChild(x){this.children.push(x);return x;},setAttribute(k,v){this.attrs[k]=String(v)},addEventListener(k,f){this[k]=f},querySelectorAll(){return []}}}
-document.createElement=el;
+function el(tag){return {tag,children:[],attrs:{},textContent:'',appendChild(x){this.children.push(x);return x;},append(...xs){this.children.push(...xs);},setAttribute(k,v){this.attrs[k]=String(v)},addEventListener(k,f){this[k]=f},querySelectorAll(){return []}}}
+document.createElement=el; document.createElementNS=(_ns,tag)=>el(tag);
 const list=el('ul');Object.defineProperty(list,'textContent',{set(){this.children=[]},get(){return ''}});
 const ui=context.ui, calls=[]; let stored=[]; const fp='a'.repeat(64);
 window.SourceStatisticsCache={fingerprint:()=>Promise.resolve(fp),read:()=>stored.map(x=>({...x})),clean:x=>({...x}),write:x=>{stored=x.map(y=>({...y}));return true},now:()=> '2026-01-01'};

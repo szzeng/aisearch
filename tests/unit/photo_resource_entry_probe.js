@@ -12,7 +12,7 @@ const released=[],unobserved=[],created=[],window={innerHeight:500,scrollY:0,add
 const document={activeElement:null,createElement:()=>new Node()}, state={observer:{unobserve:f=>unobserved.push(f)},thumbnailUrls:{release:f=>released.push(f)},search:{timeBrowse:{active:false},preview:{},requestGeneration:1,sessionId:'s',lastBody:{catalog_filter_revision:1},statusFilterOnly:false,count:0},browse:{requestVersion:1,scope:'favorites',favoritesOrder:'recent'}};
 const grid=new Node(),els={resultGrid:grid,assetGrid:grid,loadMore:{},gridSentinel:{},favoritesReload:{},browseStatus:{}};
 const context={window,document,state,els,AbortController,Promise,Array,Number,String,Math,Error,URLSearchParams,Set,
- clear:n=>{while(n.firstChild)n.removeChild(n.firstChild)},buildHit:x=>makeTile(x),buildTile:x=>makeTile(x),
+ applyAlbumPerson:()=>{}, clear:n=>{while(n.firstChild)n.removeChild(n.firstChild)},buildHit:x=>makeTile(x),buildTile:x=>makeTile(x),
  renderSearchStatus(){},updateSearchPreviewNavigation(){},saveSearchSnapshot(){},setStatus(){},restoreBrowsePosition(){},browseFingerprint:()=>'',describe:()=>'',
  request:async path=>{let q=new URL('http://example'+path).searchParams,id=Number(q.get('cursor')||0)+1;return {body:{assets:[{asset_id:id,rank:id}],start_cursor:String(id),end_cursor:String(id),next_cursor:String(id),has_more:true,search_session_id:'s',catalog_filter_revision:1,taken_time_rules_version:1,order:'recent',favorites_revision:1}}},URL};
 function makeTile(x){let n=new Node(),f=new Node(),img=new Node();n.dataset.assetId=String(x.asset_id);f.frame=true;img.image=true;img.src='blob:x';f.appendChild(img);n.appendChild(f);created.push(f);return n}

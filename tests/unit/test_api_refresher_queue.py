@@ -27,6 +27,7 @@ function node(tag) {
     get textContent() { return this._text + this.children.map(child => child.textContent || "").join(""); },
     set textContent(value) { this._text = String(value); this.children = []; },
     appendChild(child) { this.children.push(child); return child; },
+    append(...children) { this.children.push(...children); },
     addEventListener(name, fn) { this.listeners[name] = fn; },
     setAttribute(name, value) { this.attrs[name] = String(value); },
     getAttribute(name) { return this.attrs[name] ?? null; },
@@ -43,7 +44,7 @@ function node(tag) {
     }};
 }
 const context = {
-  document: {readyState: "loading", addEventListener() {}, createElement: node},
+  document: {readyState: "loading", addEventListener() {}, createElement: node, createElementNS: (_ns, tag) => node(tag)},
   Date: {now: () => 100000}, setTimeout() { return 1; }, clearTimeout() {}
 };
 vm.createContext(context);
@@ -179,13 +180,14 @@ function node(tag) {
     get textContent() { return this._text + this.children.map(child => child.textContent || "").join(""); },
     set textContent(value) { this._text = String(value); this.children = []; },
     appendChild(child) { this.children.push(child); return child; },
+    append(...children) { this.children.push(...children); },
     addEventListener(name, fn) { this.listeners[name] = fn; },
     setAttribute(name, value) { this.attrs[name] = String(value); },
     getAttribute(name) { return this.attrs[name] ?? null; },
     hasAttribute(name) { return name in this.attrs; }};
 }
 const context = {
-  document: {readyState: "loading", addEventListener() {}, createElement: node},
+  document: {readyState: "loading", addEventListener() {}, createElement: node, createElementNS: (_ns, tag) => node(tag)},
   Date: {now: () => 100000}
 };
 vm.createContext(context);

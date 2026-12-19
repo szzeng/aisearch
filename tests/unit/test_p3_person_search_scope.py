@@ -152,7 +152,8 @@ def test_the_person_predicate_reuses_the_single_member_definition() -> None:
     all_scope = SearchScope.build(person_ids=[9, 3], person_match="all")
     sql, parameters = person_condition(all_scope)
     assert sql.count("FROM face_person_links AS l") == 2
-    assert " AND " in sql and " OR " not in sql
+    single, _ = person_condition(SearchScope.build(person_ids=[3], person_match="all"))
+    assert sql == single + " AND " + single  # OR branches remain confined within each person predicate.
     # ``all`` is one sub-query per person, each carrying its own equality on
     # ``l.person_id``; the shared IN-list is what distinguishes ``any`` above. (P4-01C
     # rewrote both forms from a correlated EXISTS to ``asset_id IN (SELECT ...)`` for the
@@ -266,7 +267,10 @@ def _member_fixture() -> sqlite3.Connection:
         "CREATE TABLE assets (asset_id INTEGER PRIMARY KEY);"
         "CREATE TABLE file_locations (asset_id INTEGER, source_id INTEGER, availability TEXT, relative_path TEXT);"
         "CREATE INDEX idx_file_locations_asset ON file_locations(asset_id);"
-        "CREATE TABLE faces (face_id TEXT PRIMARY KEY, asset_id INTEGER NOT NULL, "
+        "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT);"
+        "CREATE TABLE asset_video_metadata(asset_id INTEGER, input_revision TEXT, poster_time_ms INTEGER, probe_status TEXT, processor_id TEXT);"
+        "CREATE TABLE face_association_queue(asset_id INTEGER, spec_revision TEXT);"
+        "CREATE TABLE faces (face_id TEXT PRIMARY KEY, asset_id INTEGER NOT NULL, artifact_id TEXT DEFAULT 'fixture', "
         "spec_revision TEXT DEFAULT 'ordinary', input_revision TEXT DEFAULT 'fixture');"
         "CREATE TABLE face_person_links (face_id TEXT, person_id INTEGER, decision TEXT, "
         "assignment_kind TEXT DEFAULT 'AUTO');"

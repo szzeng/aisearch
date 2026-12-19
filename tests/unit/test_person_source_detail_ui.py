@@ -40,6 +40,11 @@ code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={b
 context.window={location:{search:"",hash:""},addEventListener(){}};
 const viewerDom=require("./tests/unit/fixtures/shared_photo_viewer_dom.js");
 viewerDom.install(context,Element);
+context.window.AIPhotoTime ||= {format:value=>String(value),showCachedVersion:()=>false,versionLabel:()=>"test"};
+context.document.createElementNS ||= (_ns,tag)=>new Element(tag);
+Element.prototype.appendChild ||= function(child){this.append(child);return child;};
+Element.prototype.insertBefore ||= function(child,reference){const i=this.children.indexOf(reference);this.children.splice(i<0?this.children.length:i,0,child);child.parentNode=this;return child;};
+context.AbortController=AbortController;
 vm.createContext(context); vm.runInContext(fs.readFileSync("src/photo_search/web/photo-info.js","utf8"),context); vm.runInContext(code,context);
 const flush=()=>new Promise(setImmediate);
 (async()=>{

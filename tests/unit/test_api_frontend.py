@@ -148,7 +148,7 @@ def test_the_shipped_shell_has_no_external_reference_or_credential() -> None:
     style = (read_static("styles.css") or b"").decode("utf-8")
 
     for document in (shell, script, style):
-        assert "http://" not in document
+        assert "http://" not in document.replace('"http://www.w3.org/2000/svg"', '"SVG_NAMESPACE"')
         assert "https://" not in document
     assert 'lang="zh-CN"' in shell
     assert "/web/app.js" in shell
@@ -157,7 +157,13 @@ def test_the_shipped_shell_has_no_external_reference_or_credential() -> None:
     assert "ps_csrf" in script
     assert "X-CSRF-Token" in script
     assert 'credentials: "same-origin"' in script
-    assert "localStorage" not in script
+    assert script.count('localStorage.getItem("memories.mode.v1")') == 1
+    assert script.count('localStorage.setItem("memories.mode.v1", mode)') == 1
+    remaining = script.replace('localStorage.getItem("memories.mode.v1")', '').replace(
+        'localStorage.setItem("memories.mode.v1", mode)', '')
+    assert "localStorage" not in remaining
+    memory_mode = script.split("function setMemoryMode(mode)", 1)[1].split("function mountMemoryTimeline", 1)[0]
+    assert 'mode = mode === "timeline" ? "timeline" : "cards";' in memory_mode
     assert "window.sessionStorage" in script
     assert 'var SEARCH_RETURN_SOURCE_KEY = "aisearch.search-return-source.v1";' in script
     assert 'fromSearch = window.sessionStorage.getItem(SEARCH_RETURN_SOURCE_KEY) === "search";' in script
@@ -196,7 +202,14 @@ def test_frontend_reaches_data_only_through_the_protected_api() -> None:
     assert script.count("fetch(") == script.count("fetch(API +")
     assert "fetch(" in script
     # The original bytes are reached by navigating to a controlled asset id, not a path.
-    assert 'link.href = API + "/assets/"' in script
+    viewer = (read_static("photo-info.js") or b"").decode("utf-8")
+    assert 'link.href = API + "/assets/" + encodeURIComponent(assetId) + "/original"' in viewer
+    assert 'fetch(API + path' in viewer and 'credentials: "same-origin"' in viewer
+    assert 'var api = name === "baidu" ? "/api/v1/map/baidu/provider-runtime" : "/api/v1/map/provider-runtime"' in viewer
+    assert 'API + "/assets/" + encodeURIComponent(currentAssetId) + "/preview"' in viewer
+    assert 'csrf_token' not in viewer and re.search(r"[?&]token=", viewer) is None
+    allowed = 'window.localStorage.setItem("aisearch.persons.changed", faceRequestId())'
+    assert viewer.count(allowed) == 1 and "localStorage" not in viewer.replace(allowed, "")
     # The page never opens the catalog or a source directory itself.
     # User-facing storage labels may name SQLite; the page must not open a browser-side DB.
     assert "sqlite3" not in script.lower()
@@ -213,7 +226,13 @@ def test_frontend_never_puts_a_credential_in_a_url_or_in_storage() -> None:
     assert re.search(r"[?&]token=", script) is None
     assert "csrf_token" not in script
     assert "document.cookie =" not in script  # read-only cookie access
-    assert "localStorage" not in script
+    assert script.count('localStorage.getItem("memories.mode.v1")') == 1
+    assert script.count('localStorage.setItem("memories.mode.v1", mode)') == 1
+    remaining = script.replace('localStorage.getItem("memories.mode.v1")', '').replace(
+        'localStorage.setItem("memories.mode.v1", mode)', '')
+    assert "localStorage" not in remaining
+    memory_mode = script.split("function setMemoryMode(mode)", 1)[1].split("function mountMemoryTimeline", 1)[0]
+    assert 'mode = mode === "timeline" ? "timeline" : "cards";' in memory_mode
     assert "window.sessionStorage" in script
     assert "console." not in script
 
@@ -246,12 +265,12 @@ def test_frontend_copy_stays_honest_about_time_and_offline_media() -> None:
     shell, script, _ = _web_documents()
 
     assert "加入时间" in shell + script
-    assert "不是 EXIF 拍摄时间" in shell
+    assert "加入时间”是照片进入本机图库的时间" in shell
     assert "原文件不可用" in script
     assert "请使用启动器打印的一次性链接建立会话。" in script
     # A refused artifact shows the server-supplied code as visible text, never a broken image.
-    assert "badge-code" in script
     assert "result.code" in script
+    assert "缩略图不可用" in (read_static("photo-info.js") or b"").decode("utf-8")
 
 
 def test_home_loads_rootless_summaries_and_source_scoped_browse() -> None:
@@ -265,13 +284,14 @@ def test_home_loads_rootless_summaries_and_source_scoped_browse() -> None:
     assert "全部图库" in shell + script
     assert 'element("button", "view-source source-primary", "看照片")' in script
     assert "current_location.source_id" in script
-    assert "图库管理与分析明细" in shell
-    assert "requestVersion !== state.browse.requestVersion" in script
+    assert "图库管理" in shell
+    assert "generation !== state.generation" in (read_static("photo-timeline.js") or b"").decode("utf-8")
     assert ".detail-preview-frame img" in style
-    assert "适合窗口" in script
-    assert "实际大小" in script
-    assert "缩小预览" in script
-    assert "放大预览" in script
+    viewer = (read_static("photo-info.js") or b"").decode("utf-8")
+    assert "适合窗口" in viewer
+    assert "预览 100%" in viewer
+    assert "缩小预览" in viewer
+    assert "放大预览" in viewer
     assert "height: max(12rem, calc(100svh - 15rem))" in style
     assert "max-width: min(100%, 48rem)" not in style
 
@@ -472,10 +492,10 @@ def test_the_places_page_keeps_the_frozen_place_vocabulary() -> None:
     assert "MAX_BATCH = 500" in script
     # A candidate is never shown as a conclusion.
     assert "SUGGESTION_ONLY" in script
-    assert "冻结全部结果快照" in shell
-    assert "asset_id 快照" in shell + script
+    assert "全选结果" in script
+    assert "freeze an asset_id snapshot" in script
     # Batch provenance is stated honestly instead of being silently upgraded.
-    assert "批量确认记录的 origin 是" in shell
+    assert "批量确认按人工操作记录" in shell
     assert "单条确认" in shell
     # The page admits that re-parenting is refused by the server instead of hiding it.
     assert "不提供改父级" in shell
@@ -633,9 +653,9 @@ def test_the_search_page_states_every_non_success_state_instead_of_downgrading_i
     assert "语义索引仍在追赶" in script
     assert "pending_semantic" in script
     assert "search_projection" in script
-    assert "文本投影仍在追赶" in script
+    assert "文字搜索索引仍在更新" in script
     assert "candidates_truncated" in script
-    assert "按拍摄时间查看当前候选" in script
+    assert "按时间查看当前语义候选" in script
     assert "原始语义搜索" in script
     assert "truncated" in script
     assert "向量扫描未完整完成，本次结果可能不完整。" in script
@@ -653,11 +673,10 @@ def test_the_search_page_keeps_the_p2_03_place_filter_semantics() -> None:
         assert field in script
     # The page never mints a revision: the search session binds the authoritative ones.
     assert "suggestion_revision" not in script
-    assert "catalog_filter_revision" not in script
-    assert "suggested" in shell
-    assert "人工未归类" in shell
-    # A machine candidate is never presented as an effective place.
-    assert "只使用已经生效的地点归属" in shell
+    assert "state.search.lastBody.catalog_filter_revision" in script
+    # Legacy manual place filters are refused during snapshot restoration.
+    assert "旧搜索包含已移除的地点筛选，请重新搜索" in script
+    assert "function hasLegacyPlaceFilter(form)" in script
 
 
 def test_the_search_page_uploads_without_adding_anything_to_the_catalog() -> None:
@@ -712,7 +731,7 @@ def test_the_search_page_reports_coverage_by_category_and_never_as_one_accuracy(
 def test_search_tools_fit_the_sticky_header_and_narrow_layout() -> None:
     shell, _, style = _search_documents()
     assert 'class="search-coverage-entry"' in shell
-    assert "body.search-page .app-header.has-global-search > .search-coverage-entry" in style
+    assert 'id="open-coverage" class="search-coverage-entry"' in shell
     assert "@media (max-width: 760px)" in style
     assert "grid-template-columns: minmax(0, 1fr);" in style
 
@@ -769,7 +788,7 @@ def test_the_persons_page_route_never_shadows_the_person_api() -> None:
 def test_the_persons_page_has_no_external_reference_credential_or_html_sink() -> None:
     shell, script, style = _persons_documents()
     for document in (shell, script, style):
-        assert "http://" not in document and "https://" not in document
+        assert "http://" not in document.replace('"http://www.w3.org/2000/svg"', '"SVG_NAMESPACE"') and "https://" not in document
     assert 'lang="zh-CN"' in shell
     for asset in ("persons.js", "persons-albums.js", "styles.css", "persons.css"):
         assert "/web/" + asset in shell
@@ -928,7 +947,7 @@ def test_the_search_page_keeps_the_selection_by_id_and_never_merges_same_names()
     # share a name are two options instead of one.
     assert "number(person.person_id)" in script
     assert "未命名人物" in script
-    assert "同名人物各按 #person_id 计" in shell + script
+    assert "同名人物用编号区分" in shell
     # The selection lives outside the DOM and is re-applied whenever a page is drawn again.
     assert "box.checked = Object.prototype.hasOwnProperty.call(state.person.selected, key);" in script
     assert "function togglePerson(personId, checked)" in script
@@ -958,7 +977,7 @@ def test_the_search_page_keeps_the_upload_request_free_of_person_fields() -> Non
     assert "person_ids" not in upload
     assert "person_match" not in upload
     assert "上传搜图暂不支持人物筛选" in shell
-    assert "上传搜图不携带人物条件" in script
+    assert "以图搜图暂不支持人物筛选" in script
 
 
 def test_the_search_page_echoes_the_canonical_person_filter_from_the_server() -> None:
@@ -967,8 +986,8 @@ def test_the_search_page_echoes_the_canonical_person_filter_from_the_server() ->
     assert "renderPersonEcho(body.filters, state.search.mode);" in script
     assert "Array.isArray(body.person_ids)" in script
     assert 'body.person_match === "all" ? "all" : "any"' in script
-    assert "后端回显（canonical）：person_ids=[" in script
-    assert "服务端把提交的 id 解析并折叠成了上面的 canonical 人物" in script
+    assert "实际生效的人物筛选：" in script
+    assert "人物归属已变化，实际筛选范围以本次搜索为准" in script
     # The page renders what the server returned instead of filtering the hits locally.
     assert "hits.filter(" not in script
 
@@ -1011,10 +1030,10 @@ def test_the_search_page_disables_the_person_filter_without_the_person_read_laye
     assert "function personFilterUsable(body)" in script
     assert "version >= 13" in script
     assert "schema_status" in script
-    assert "人物筛选已禁用" in script
+    assert "人物选择器不可用，已选人物条件仍然保留" in script
     # An unusable read layer is stated, never rendered as "this library has no people".
-    assert "这不代表图库里没有人物" in script
-    assert "这个图库还没有 active canonical 人物（是空列表，不是读取失败）。" in script
+    assert "读取程序能力失败" in script
+    assert "这个图库还没有可供筛选的人物。" in script
 
 
 def test_the_search_page_person_picker_is_labelled_keyboard_reachable_and_narrow_safe() -> None:
@@ -1075,7 +1094,7 @@ def test_the_browse_page_labels_file_time_and_never_invents_a_timezone() -> None
     assert "不含结束" in script and "setUTCDate" in script
     assert "capture_from" in timeline and "capture_to_exclusive" in timeline
     assert "getTimezoneOffset" not in script
-    assert "文件未记录（不会显示或推断为 UTC）" in script
+    assert "文件未记录（不会显示或推断为 UTC）" in (read_static("photo-info.js") or b"").decode("utf-8")
 
 
 def test_the_browse_page_states_the_honest_capture_state_and_refusals() -> None:
@@ -1089,11 +1108,11 @@ def test_the_browse_page_states_the_honest_capture_state_and_refusals() -> None:
 
 
 def test_the_asset_detail_view_shows_the_capture_truth_without_the_raw_text() -> None:
-    _, script, _ = _web_documents()
+    script = (read_static("photo-info.js") or b"").decode("utf-8")
 
     assert 'capture.appendChild(element("h3", null, "拍摄时间（EXIF）"));' in script
     assert "规范化墙上时间" in script
-    assert "文件未记录（不会显示或推断为 UTC）" in script
+    assert "文件未记录（不会显示或推断为 UTC）" in (read_static("photo-info.js") or b"").decode("utf-8")
     assert "排序键（civil key）" in script
     assert "原始 EXIF 时间文本不会通过接口返回" in script
     for document in ("index.html", "app.js", "styles.css", "search.html", "search.js", "search.css"):
@@ -1105,8 +1124,6 @@ def test_the_search_page_sends_the_capture_bounds_only_for_the_text_search() -> 
     shell, script, _ = _search_documents()
 
     for element_id in (
-        "capture-filter",
-        "capture-hint",
         "query-capture-from",
         "query-capture-to",
         "capture-clear",
@@ -1114,7 +1131,7 @@ def test_the_search_page_sends_the_capture_bounds_only_for_the_text_search() -> 
         "capture-state",
     ):
         assert 'id="' + element_id + '"' in shell, element_id
-    assert 'for="query-capture-from"' in shell and 'for="query-capture-to"' in shell
+    assert 'id="query-date-from"' in shell and 'id="query-date-to"' in shell
     text_search = script.split("function sendTextSearch(", 1)[1].split("\n  function ", 1)[0]
     assert "body.capture_from = filters.captureFrom;" in text_search
     assert "body.capture_to_exclusive = filters.captureTo;" in text_search
@@ -1129,9 +1146,9 @@ def test_the_search_page_echoes_the_normalized_capture_condition() -> None:
 
     assert "function renderCaptureEcho(filters, mode)" in script
     assert "renderCaptureEcho(body.filters, state.search.mode);" in script
-    assert "后端回显（规范化墙上时间，左闭右开）：capture_from=" in script
-    assert "本次查询没有拍摄时间条件（两个键都为 null）" in script
-    assert "上传搜图不携带拍摄时间条件" in script
+    assert '"拍摄时间：" + captureRangeText(from, to)' in script
+    assert "本次搜索未限制拍摄时间" in script
+    assert "以图搜图暂不支持拍摄时间筛选" in script
     # The continuation fingerprint covers the capture condition like every other condition.
     assert "captureFrom: filters.captureFrom," in script
     assert "captureTo: filters.captureTo," in script

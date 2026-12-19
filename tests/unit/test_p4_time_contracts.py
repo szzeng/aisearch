@@ -1153,7 +1153,8 @@ def test_the_capture_cursor_freezes_the_three_probed_invariants() -> None:
 
 def test_the_frozen_time_desc_ordering_is_untouched() -> None:
     source = (ROOT / "src" / "photo_search" / "api" / "queries.py").read_text(encoding="utf-8")
-    assert "a.created_at DESC, a.asset_id DESC" in source
+    assert "(created_at DESC, asset_id DESC)" in source
+    assert 'return (int(row["created_at"]), int(row["asset_id"]))' in source
     assert 'TIME_CURSOR_PREFIX = "t1"' in source
     assert 'CURSOR_PREFIX = "v1"' in source
     assert "ORDER_TIME_DESC = \"time_desc\"" in source

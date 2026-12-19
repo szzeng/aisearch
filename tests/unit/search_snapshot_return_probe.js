@@ -1,6 +1,6 @@
 const fs = require('fs'), vm = require('vm'), assert = require('assert/strict');
 const source = fs.readFileSync('src/photo_search/web/search.js', 'utf8');
-const fn = source.slice(source.indexOf('  function restoreSearchSnapshot('), source.indexOf('  function restoreValidatedSearchSnapshot('));
+const fn = source.slice(source.indexOf('  function hasLegacyPlaceFilter('), source.indexOf('  function restoreValidatedSearchSnapshot('));
 
 async function run(mode, options = {}) {
   const events = [];
@@ -16,7 +16,7 @@ async function run(mode, options = {}) {
     document:{getElementById:()=>null},els,state,SEARCH_RETURN_SOURCE_KEY:'x',DEFAULT_PAGE_SIZE:20,
     DEFAULT_SIMILAR_TOP_K:100,CONTRACT_VERSION:'x',snapshotStorageKey:()=>'',similarAssetFromUrl:()=>({valid:false}),
     clearSearchSnapshot:()=>events.push(['clearSnapshot']),setStatus:(_node,text)=>events.push(['status',text]),
-    clear:()=>events.push(['clear']),updatePersonSelection(){},setSimilarQueryControls(){},newRequestId:()=> 'id',
+    clear:()=>events.push(['clear']),updatePersonSelection(){},syncRetrievalButtons(){},setSimilarQueryControls(){},newRequestId:()=> 'id',
     request:url=>{events.push(['request',url]);return Promise.resolve({body:{taken_time_rules_version:options.staleRules ? 2 : 1}})},
     disposeCandidateTimeWindow:()=>events.push(['disposeTime']),disposeSearchRankWindow(){},
     renderPage:()=>events.push(['renderPage']),seedSearchHistoryEntryFromSnapshot(){},renderResultOperations(){},

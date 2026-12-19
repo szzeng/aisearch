@@ -104,7 +104,7 @@ def test_face_stage_exits_slot_and_releases_sessions_before_pause(monkeypatch):
                 'association': {'reconciled': 0}}
 
     monkeypatch.setattr(face_service, 'detect', detect)
-    result = pipeline._face_stage(SimpleNamespace(), None, {1, 2}, engine_cache=cache,
+    result = pipeline._face_stage(SimpleNamespace(read_all=lambda *args: []), None, {1, 2}, engine_cache=cache,
                                   pause_control=pause)
     assert len(calls) == 2 and pause.waits == 1
     assert result['steps'] == 2
@@ -307,7 +307,7 @@ def test_face_queue_stops_claiming_after_current_image(monkeypatch):
     monkeypatch.setattr(service, 'record_runtime_evidence', lambda *args, **kwargs: {'capability_revision': '1'})
     monkeypatch.setattr(service, 'face_executor', lambda *args, **kwargs: lambda job: {})
     monkeypatch.setattr(service, 'job_counts', lambda *args, **kwargs: {})
-    monkeypatch.setattr(service, 'pending_job_count', lambda *args: 1)
+    monkeypatch.setattr(service, 'pending_job_count', lambda *args, **kwargs: 1)
     catalog = SimpleNamespace(now_ms=lambda: 1, data_root=None)
     result = service.run_queue(catalog, engine_cache=object(), claim_check=lambda: not pause.requested())
     assert result['steps'] == 1 and len(calls) == 1
@@ -354,7 +354,7 @@ def test_ocr_gpu_queue_stops_after_current_image_and_exits_slot(monkeypatch):
         'capability_revision': '1', 'qualified_devices': ['gpu']})
     monkeypatch.setattr(service, '_coordinate_gpu_fallbacks', lambda *args, **kwargs: [])
     monkeypatch.setattr(service, 'job_counts', lambda *args, **kwargs: {})
-    monkeypatch.setattr(service, 'pending_job_count', lambda *args: 1)
+    monkeypatch.setattr(service, 'pending_job_count', lambda *args, **kwargs: 1)
     catalog = SimpleNamespace(lease_seconds=2, lease_now_ms=lambda: 1, now_ms=lambda: 1,
                               data_root=None, read_all=lambda *args: [])
     result = service.run_queue(catalog, engine_cache=object(), stop_check=pause.requested)
@@ -396,7 +396,7 @@ def test_ocr_cpu_queue_stops_after_current_image(monkeypatch):
     monkeypatch.setattr(service, 'record_runtime_evidence', lambda *args, **kwargs: {
         'capability_revision': '1', 'qualified_devices': ['cpu']})
     monkeypatch.setattr(service, 'job_counts', lambda *args, **kwargs: {})
-    monkeypatch.setattr(service, 'pending_job_count', lambda *args: 1)
+    monkeypatch.setattr(service, 'pending_job_count', lambda *args, **kwargs: 1)
     catalog = SimpleNamespace(lease_seconds=2, lease_now_ms=lambda: 1, now_ms=lambda: 1,
                               data_root=None, read_all=lambda *args: [])
     result = service.run_queue(catalog, engine_cache=object(), stop_check=pause.requested)
@@ -427,7 +427,7 @@ def test_face_fast_resume_after_claim_stop_continues_remaining_page(monkeypatch)
         return {'enqueue': {'targets': 2, 'queued': 1}, 'run': {'steps': 1},
                 'association': {'reconciled': 0}}
     monkeypatch.setattr(service, 'detect', detect)
-    result = pipeline._face_stage(SimpleNamespace(), None, {1, 2}, engine_cache=Cache(),
+    result = pipeline._face_stage(SimpleNamespace(read_all=lambda *args: []), None, {1, 2}, engine_cache=Cache(),
                                   pause_control=pause)
     assert result['state'] == 'OK' and result['steps'] == 2 and len(calls) == 2
     assert result['queued'] == 1
@@ -689,7 +689,7 @@ def test_face_close_before_pause_observed_stops_claims(monkeypatch):
         return {'queued': 1}
     monkeypatch.setattr(pipeline, '_persist_deferred_face_jobs', persist)
     monkeypatch.setattr(service, 'detect', detect)
-    result = pipeline._face_stage(SimpleNamespace(), None, {1, 2}, engine_cache=Cache(),
+    result = pipeline._face_stage(SimpleNamespace(read_all=lambda *args: []), None, {1, 2}, engine_cache=Cache(),
                                   pause_control=pause, cancel_check=cancelled.is_set)
     assert result['reason'] == 'CANCELLED' and result['steps'] == 1 and len(calls) == 1
     assert deferred == [{1, 2}]

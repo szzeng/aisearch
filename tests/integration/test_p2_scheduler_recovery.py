@@ -158,6 +158,9 @@ V6_TABLES = (
     "library_retention_runs",
     "library_retention_run_items",
     "library_retention_run_candidates",
+    "file_location_creation_times",
+    "retention_place_cleanup_guard",
+    "place_retention_receipts",
 )
 
 SUPPORTED = int(schema.SUPPORTED_SCHEMA_VERSION)

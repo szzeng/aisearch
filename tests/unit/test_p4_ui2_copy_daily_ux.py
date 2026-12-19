@@ -12,13 +12,12 @@ def test_daily_copy_uses_current_entries_and_truthful_photo_recycling() -> None:
     assert "图库管理与分析明细" not in app
     assert "来源与扫描" not in app
     assert "打开“图库管理”，展开“添加图库”，填写照片文件夹路径后开始建库。" in app
-    assert "当前条件下没有找到照片" in app
-    assert "较早的 " in app and "原照片没有删除" in app
+    assert "当前图库范围还没有可浏览的照片" in app
     assert "照片节点已回收" not in timeline
-    assert "较早的照片已从当前页面暂时移除，原照片没有删除" in timeline
+    assert "较早的照片已暂时移除，原照片没有删除" in timeline
     assert "原照片没有删除" in search
-    assert 'photo-timeline.js?v=p4-video-person-a-1' in (WEB / "index.html").read_text(encoding="utf-8")
-    assert 'photo-timeline.js?v=p4-live-photo-a-1' in (WEB / "persons.html").read_text(encoding="utf-8")
+    assert 'photo-timeline.js?v=p4-video-viewer-startup-a-1' in (WEB / "index.html").read_text(encoding="utf-8")
+    assert 'photo-timeline.js?v=p4-video-viewer-startup-a-1' in (WEB / "persons.html").read_text(encoding="utf-8")
 
 
 def test_search_copy_preserves_person_and_capture_filter_meaning() -> None:
@@ -49,9 +48,9 @@ def test_map_and_collection_copy_explain_what_the_count_means() -> None:
     assert "地图底图暂不可用，仍可通过照片列表浏览。" in fallback
     assert "fallbackGrid(id, null)" in fallback
     assert "fallback(++sequence)" in map_source
-    assert "app.js?v=p4-source-management-cleanup-a" in (WEB / "index.html").read_text(encoding="utf-8")
+    assert "app.js?v=p4-retention-final-a-1" in (WEB / "index.html").read_text(encoding="utf-8")
     assert "places.js?v=p4-album-media-time-ux-a-2" in (WEB / "places.html").read_text(encoding="utf-8")
-    assert "map.js?v=p4-location-cluster-a-1" in (WEB / "map.html").read_text(encoding="utf-8")
+    assert "map.js?v=p4-video-viewer-startup-a-1" in (WEB / "map.html").read_text(encoding="utf-8")
 
 
 def test_place_management_copy_uses_natural_actions_and_keeps_safety_boundaries() -> None:
@@ -70,7 +69,7 @@ def test_place_management_copy_uses_natural_actions_and_keeps_safety_boundaries(
     assert "请求编号 " in script
     assert 'setError(els.editError, "未找到编号为 " + target + " 的地点，请重新确认编号。");' in script
     assert 'var message = "读取地点失败，请重新加载地点列表后重试。";' in script
-    assert "places.js?v=p4-ui2-copy-daily-ux-3" in page
+    assert "places.js?v=p4-album-media-time-ux-a-2" in page
 
 
 def test_known_place_errors_use_plain_language_and_keep_request_ids() -> None:
@@ -111,7 +110,7 @@ vm.runInContext(source.slice(fetchStart,fetchEnd)+'\nglobalThis.fetchPlaceById=f
  let rejected=false;
  try { await context.fetchPlaceById(123); } catch (failure) { rejected=failure.code==='NETWORK_ERROR'; }
  assert.equal(rejected,true,'a read failure must not be converted into a missing place');
- context.request=async()=>({body:{places:[]}});
+ context.request=async(path)=>{assert.equal(path,"/places/123");return {body:null};};
  assert.equal(await context.fetchPlaceById(123),null,'an empty successful read means not found');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """

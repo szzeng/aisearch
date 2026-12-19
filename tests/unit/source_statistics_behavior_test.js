@@ -13,9 +13,9 @@ code = code.replace('  if (document.readyState === "loading")', `  globalThis.ui
 const context = {document, window, setTimeout, clearTimeout}; vm.createContext(context); vm.runInContext(code, context);
 const ui = context.ui;
 function el(tag) {return {tag, children:[], attrs:{}, hidden:false, open:false, textContent:'',
- appendChild(x){this.children.push(x); return x;}, setAttribute(k,v){this.attrs[k]=String(v);},
+ appendChild(x){this.children.push(x); return x;}, append(...xs){this.children.push(...xs);}, setAttribute(k,v){this.attrs[k]=String(v);},
  getAttribute(k){return this.attrs[k];}, addEventListener(k,f){this[k]=f;}, querySelectorAll(selector){let found=[]; function visit(n){if(selector==='[data-source-advanced]' && n.attrs && n.attrs['data-source-advanced']) found.push(n); for(const child of n.children||[]) visit(child);} for(const child of this.children) visit(child); return found;}};}
-document.createElement = el;
+document.createElement = el; document.createElementNS = (_ns,tag) => el(tag);
 const list = el('ul'); Object.defineProperty(list,'textContent',{set(){this.children=[]},get(){return ''}});
 const calls=[]; let terminal=null;
 ui.setup((path, opts) => {if(path==='/library/refresh') return Promise.resolve({body:terminal});

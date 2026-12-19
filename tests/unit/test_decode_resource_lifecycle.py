@@ -126,7 +126,7 @@ def test_pair_cancellation_while_waiting_does_not_spend_retry(tmp_path, monkeypa
         raise RuntimeError("cancelled before retry")
 
     with pytest.raises(RuntimeError, match="cancelled before retry"):
-        generator.build_cr2_pair(MediaTarget(asset_id=1, sha256="a" * 64, byte_size=info.st_size),
+        generator.build_cr2_pair(MediaTarget(asset_id=1, sha256="a" * 64, byte_size=info.st_size, photo_checked=True),
                                  retry_failed_kinds=["thumbnail"], wait_check=cancel)
     assert not claims
 
@@ -144,7 +144,7 @@ def test_media_batch_cancellation_interrupts_wait_for_raw_slot(tmp_path):
     catalog = SimpleNamespace(read_all=lambda *_: [row])
     cache = MediaCache.open(tmp_path / "data")
     generator = MediaGenerator(catalog, cache=cache, data_root=tmp_path / "data", min_free_bytes=0)
-    target = MediaTarget(asset_id=1, sha256="a" * 64, byte_size=info.st_size)
+    target = MediaTarget(asset_id=1, sha256="a" * 64, byte_size=info.st_size, photo_checked=True)
     started, cancelled, finished = Event(), Event(), Event()
     errors = []
 
