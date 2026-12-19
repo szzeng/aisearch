@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-MAP-BAIDU-ONLY-A — IMPLEMENTED / VALIDATION PENDING**：统一百度地图并清理旧运行时；主组合 163 项及受影响增量通过（组合证据），独立复核问题已修并复看；底图正常时的超时误提示已修、19 项通过，用户反馈修复后浏览器测试可以（覆盖未逐项说明），境外真实 SDK 验收待确认，审查模型档位未核实。[任务卡](tasks/P4-MAP-BAIDU-ONLY-A.md) · [报告](reports/P4-MAP-BAIDU-ONLY-A.md)。
+
 - **P4-PHOTO-MEMORIES-QUERY-UNIFY-A — IMPLEMENTED / VALIDATION PENDING**：回忆按分类有界查询，保留缓存并移除独立后台等待；受影响组合 308 项及 3 项增量通过，独立 Sol low 简要复核发现的问题已修并复看，浏览器验收由用户进行。[任务卡](tasks/P4-PHOTO-MEMORIES-QUERY-UNIFY-A.md) · [报告](reports/P4-PHOTO-MEMORIES-QUERY-UNIFY-A.md)。
 
 - **P4-BUILD-PERFORMANCE-PROGRESS-A — IMPLEMENTED / VALIDATION PENDING**：独立 Sol low 复核发现的编码前复选响应及投影标签问题已修复并复审通过；定向增量通过，用户浏览器验收待完成。Windows 离线锁曾间歇失败后复跑通过。[任务卡](tasks/P4-BUILD-PERFORMANCE-PROGRESS-A.md) · [报告](reports/P4-BUILD-PERFORMANCE-PROGRESS-A.md)。

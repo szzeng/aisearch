@@ -7,6 +7,10 @@ def test_baidu_provider_settings_are_private_redacted_and_csrf_protected(api_env
         assert unauthenticated.status_code == 401
         csrf = await api_env.authenticate(client)
 
+        # The removed provider must not expose a legacy key or settings route.
+        assert (await client.get("/api/v1/map/provider-settings")).status_code == 404
+        assert (await client.get("/api/v1/map/provider-runtime")).status_code == 404
+
         missing = await client.get("/api/v1/map/baidu/provider-settings")
         assert missing.status_code == 200
         assert missing.headers["cache-control"] == "no-store, private"

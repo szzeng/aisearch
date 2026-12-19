@@ -53,7 +53,7 @@ GeoNames 片段来自 [GeoNames](https://www.geonames.org/)，按 [CC BY 4.0](ht
 
 ## 地图服务
 
-地图页可选择 MapLibre（天地图）或百度地图；底图服务及 Key 需要按页面提示自行配置，Key 不写入仓库。百度 AK 见[官方申请入口](https://lbsyun.baidu.com/apiconsole/key)，天地图 Key 见[天地图开放平台](https://console.tianditu.gov.cn/)。外部地图服务会收到地图请求；使用百度地图的自动坐标准备时，待处理照片的 GPS 坐标会发送给百度，具体行为和已知限制见[双地图报告](reports/P4-MAP-DUAL-ENGINE-COORDINATES-A.md)。无可用 Key 时地图底图不可用，页面可回退至照片列表。
+地图相册统一使用百度地图，需联网并按页面提示配置自己的百度 AK，Key 不写入仓库。申请入口见[百度地图开放平台](https://lbsyun.baidu.com/apiconsole/key)。地图请求及自动坐标准备会向百度发送地图信息和待处理照片的 GPS 坐标。AK 缺失或地图不可用时仍可浏览 GPS 照片列表；旧版本的 MapLibre 和天地图不再支持，旧用户无需重新建库。
 
 ## Semantic providers (P4-Embedding-Arch)
 

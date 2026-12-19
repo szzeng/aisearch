@@ -391,16 +391,12 @@
       mapUnavailable = true;
       disposeMap(state); reset.disabled = true; canvas.textContent = "地图暂不可用；已知坐标：" + asset.latitude + ", " + asset.longitude;
     }
-    window.AISEARCH_MAP_ENGINE.preferred().then(function (name) {
-      if (!state.active || !canvas.isConnected) return;
-      var api = name === "baidu" ? "/api/v1/map/baidu/provider-runtime" : "/api/v1/map/provider-runtime";
-      return fetch(api, {credentials:"same-origin", cache:"no-store"}).then(function (response) {
+    fetch("/api/v1/map/baidu/provider-runtime", {credentials:"same-origin", cache:"no-store"}).then(function (response) {
         if (!response.ok) throw new Error("地图配置不可用"); return response.json();
       }).then(function (runtime) {
         if (!state.active || !canvas.isConnected) return;
-        var key=name === "baidu" ? runtime.ak : runtime.key;
+        var key=runtime.ak;
         if (runtime.status !== "CONFIGURED" || !key) throw new Error("地图未配置");
-        if (name === "baidu") {
           state.mapAuthError=unavailable; window.addEventListener("aisearch-baidu-auth-error",unavailable);
           return window.AISEARCH_BAIDU.load(key).then(function () {
             if (!state.active || !canvas.isConnected || mapUnavailable) return;
@@ -428,20 +424,6 @@
             }
             reset.disabled = false; reset.onclick = function () { if (state.map) state.map.centerAndZoom(point,15); };
           });
-        }
-        return window.AISEARCH_MAP_ENGINE.loadLibre().then(function () {
-          if (!state.active || !canvas.isConnected) return;
-          var saved = state.mapView && state.mapView.engine === "maplibre" ? state.mapView : null;
-          state.map=new maplibregl.Map({container:canvas,center:saved ? [saved.lng,saved.lat] : [asset.longitude,asset.latitude],zoom:saved ? saved.zoom : 15,style:window.AISEARCH_MAP_CONFIG.buildStyle(key,runtime.default_layer)}); state.mapEngine="maplibre";
-          var currentMap=state.map;
-          currentMap.on("error",function () {
-            // Do not log SDK errors: a tile URL may contain the private Key.
-            if (state.map === currentMap) unavailable();
-          });
-          state.mapMarker=new maplibregl.Marker().setLngLat([asset.longitude,asset.latitude]).addTo(currentMap);
-          reset.disabled = false; reset.onclick = function () { if (state.map === currentMap) currentMap.jumpTo({center:[asset.longitude,asset.latitude],zoom:15}); };
-        });
-      });
     }).catch(unavailable);
   }
   function faceRequestId() { return "photo-face-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2); }

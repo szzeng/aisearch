@@ -36,8 +36,8 @@ def test_lifespan_freezes_default_before_first_catalog_open(tmp_path, monkeypatc
         assert not root.exists(), "create_app must remain free of disk I/O"
     async def run():
         async with app.router.lifespan_context(app):
-            assert read(root)["engine"] == ("baidu" if legacy else "maplibre")
-        assert read(root)["engine"] == ("baidu" if legacy else "maplibre")
+            assert read(root)["engine"] == "baidu"
+        assert read(root)["engine"] == "baidu"
     asyncio.run(run())
 
 
@@ -97,5 +97,5 @@ def test_first_start_preference_write_failure_then_restart_recovers_new_identity
     async def run_second():
         async with second.router.lifespan_context(second):
             assert not second.state.api.map_preferences_init_failed
-            assert read(root)["engine"] == "maplibre"
+            assert read(root)["engine"] == "baidu"
     asyncio.run(run_second())

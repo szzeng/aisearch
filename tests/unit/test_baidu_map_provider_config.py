@@ -3,12 +3,12 @@ from __future__ import annotations
 import pytest
 
 import photo_search.baidu_map_provider_config as baidu
-from photo_search import map_provider_config as tianditu
 
 
 def test_baidu_settings_are_separate_from_tianditu(tmp_path):
     root = tmp_path / "data"
-    tianditu.write(root, key="old-map-key", default_layer="imagery")
+    (root / "settings").mkdir(parents=True)
+    (root / "settings" / "map-provider.json").write_text("legacy-config", encoding="utf-8")
     old = (root / "settings" / "map-provider.json").read_bytes()
     assert baidu.read(root) == {"schema_version": 1, "provider": "baidu", "ak": "", "default_layer": "normal"}
     baidu.write(root, ak="fake-ak", default_layer="hybrid")

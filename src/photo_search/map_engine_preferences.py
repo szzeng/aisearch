@@ -10,7 +10,6 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from photo_search.config import catalog_db_path
 from photo_search.map_provider_config import MapProviderConfigError, _reject_reparse
 
 _LOCK = threading.RLock()
@@ -52,35 +51,7 @@ def _view(value: Any) -> dict[str, Any]:
 def read(root: str | Path) -> dict[str, Any]:
     path = _path(root)
     if not path.exists():
-        if _path(root, "map-provider-baidu.json").exists():
-            return {"engine": "baidu", "views": {}}
-        database = catalog_db_path(root)
-        _reject_reparse(database.parent)
-        _reject_reparse(database)
-        if not database.exists():
-            return {"engine": "maplibre", "views": {}}
-        # Never turn an unreadable or incompatible catalog into a guessed default.
-        from photo_search.catalog.migrate import inspect_database
-        from photo_search.catalog.sqlite_io import open_readonly
-
-        try:
-            version = inspect_database(database)
-            if version == 0:
-                return {"engine": "maplibre", "views": {}}
-            connection = open_readonly(database)
-            try:
-                row = connection.execute(
-                    "SELECT value FROM metadata WHERE key='catalog_bootstrap_generation'"
-                ).fetchone()
-            finally:
-                connection.close()
-            if row is not None and str(row[0]) != "1":
-                raise MapProviderConfigError("unrecognized catalog generation")
-            return {"engine": "maplibre" if row else "baidu", "views": {}}
-        except MapProviderConfigError:
-            raise
-        except Exception as exc:
-            raise MapProviderConfigError("map preferences could not be determined") from exc
+        return {"engine": "baidu", "views": {}}
     try:
         body = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(body, dict) or set(body) != {"engine", "views"} or body["engine"] not in _ENGINES:
@@ -88,7 +59,8 @@ def read(root: str | Path) -> dict[str, Any]:
         views = body["views"]
         if not isinstance(views, dict) or set(views) - _ENGINES:
             raise ValueError("invalid engine views")
-        return {"engine": body["engine"], "views": {key: _view(value) for key, value in views.items()}}
+        checked = {key: _view(value) for key, value in views.items()}
+        return {"engine": "baidu", "views": {key: value for key, value in checked.items() if key == "baidu"}}
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise MapProviderConfigError("map preferences could not be read") from exc
 
@@ -107,11 +79,11 @@ def write(root: str | Path, *, engine: str | None = None, view_engine: str | Non
     with _LOCK:
         current = read(root)
         if engine is not None:
-            if not isinstance(engine, str) or engine not in _ENGINES:
+            if engine != "baidu":
                 raise MapProviderConfigError("invalid map engine")
             current["engine"] = engine
         if view_engine is not None:
-            if not isinstance(view_engine, str) or view_engine not in _ENGINES:
+            if view_engine != "baidu":
                 raise MapProviderConfigError("invalid map engine")
             current["views"][view_engine] = _view(view)
         target = _path(root)

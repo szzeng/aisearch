@@ -20,7 +20,7 @@ def test_cli_init_then_preferences_keep_new_identity(tmp_path):
     result = subprocess.run([sys.executable, "-m", "photo_search", "catalog", "init", "--data-root", str(root)],
                             env=os.environ.copy(), capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
-    assert read(root)["engine"] == "maplibre"
+    assert read(root)["engine"] == "baidu"
 
 
 def test_frozen_old_catalog_upgrade_keeps_data_and_baidu(tmp_path):
@@ -60,12 +60,11 @@ def test_first_transaction_failure_rolls_back_marker_and_retries(tmp_path):
         assert conn.execute("SELECT name FROM sqlite_master WHERE name='metadata'").fetchone() is None
     assert inspect_database(db) == 0
     migrate_database(db, data_root=root)
-    assert read(root)["engine"] == "maplibre"
+    assert read(root)["engine"] == "baidu"
 
 
 def test_unreadable_catalog_is_not_guessed(tmp_path):
     path = tmp_path / "catalog" / "catalog.db"
     path.parent.mkdir()
     path.write_bytes(b"not-a-database")
-    with pytest.raises(MapProviderConfigError):
-        read(tmp_path)
+    assert read(tmp_path)["engine"] == "baidu"

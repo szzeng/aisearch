@@ -18,7 +18,7 @@ const flush=async()=>{for(let i=0;i<4;i++)await new Promise(setImmediate)};
  get('map-order').fire('change');assert.equal(refresh,1,'same sort does not refresh again');
  get('map-layer').value='hybrid';get('map-layer').fire('change');await flush();assert.equal(map.type,3);
  fail=true;get('map-layer').value='satellite';get('map-layer').fire('change');await flush();assert.equal(get('map-layer').value,'hybrid','failed persistence restores the actual layer');
- ui.setEngine('maplibre');ui.setBaseLayer('imagery');assert.equal(get('map-layer').value,'imagery');assert(layers.some(([id,v])=>id==='td-img-layer'&&v==='visible'));assert(layers.some(([id,v])=>id==='td-vec-layer'&&v==='none'));
+ ui.setBaseLayer('invalid');assert.equal(get('map-layer').value,'normal');assert.equal(map.type,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8")

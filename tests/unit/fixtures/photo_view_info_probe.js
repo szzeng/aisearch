@@ -552,12 +552,6 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal((fetches.filter(url=>url==="/api/v1/assets/101/faces")).length,1,"the face list is fetched once");
   assert.equal(fetches.filter(url=>/\/persons\/\d+$/.test(url)).length,0,"canonical person names and avatars do not trigger per-person requests");
   first.dispose(); assert.equal(maps[0].removed,true);
-  preferredMap="maplibre"; const libreHost=new Element("aside");document.body.append(libreHost);
-  const libre=context.window.AIPhotoInfo.render(libreHost,101);await flush();await flush();
-  const libreMap=maps.at(-1); assert.equal(typeof libreMap.events.error,"function","asynchronous tile errors have a handler");
-  libreMap.events.error({error:new Error("https://example.invalid/?tk=synthetic-secret")});
-  assert.equal(libreMap.removed,true);assert.equal(libreMarkerRemoved,1);assert.match(libreHost.textContent,/地图暂不可用/);
-  assert(!libreHost.textContent.includes("synthetic-secret"),"failure message does not reveal the key"); libre.dispose(); maps.pop(); preferredMap="baidu";
   const longOcrHost=new Element("aside"); document.body.append(longOcrHost);
   context.window.AIPhotoInfo.render(longOcrHost,903); await flush(); await flush();
   const fullCopy=all(longOcrHost,n=>n.tagName==="button"&&n.textContent==="复制完整文字")[0];

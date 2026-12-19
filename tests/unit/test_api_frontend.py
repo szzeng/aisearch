@@ -205,7 +205,7 @@ def test_frontend_reaches_data_only_through_the_protected_api() -> None:
     viewer = (read_static("photo-info.js") or b"").decode("utf-8")
     assert 'link.href = API + "/assets/" + encodeURIComponent(assetId) + "/original"' in viewer
     assert 'fetch(API + path' in viewer and 'credentials: "same-origin"' in viewer
-    assert 'var api = name === "baidu" ? "/api/v1/map/baidu/provider-runtime" : "/api/v1/map/provider-runtime"' in viewer
+    assert 'fetch("/api/v1/map/baidu/provider-runtime", {credentials:"same-origin", cache:"no-store"})' in viewer
     assert 'API + "/assets/" + encodeURIComponent(currentAssetId) + "/preview"' in viewer
     assert 'csrf_token' not in viewer and re.search(r"[?&]token=", viewer) is None
     allowed = 'window.localStorage.setItem("aisearch.persons.changed", faceRequestId())'

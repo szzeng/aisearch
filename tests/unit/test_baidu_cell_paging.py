@@ -36,23 +36,3 @@ const respond=(req,body)=>req.resolve({ok:true,json:async()=>body});
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
     subprocess.run([node, "-e", script], cwd=root, check=True, capture_output=True, text=True, timeout=20)
-
-
-def test_cluster_reverse_cursor_at_start_is_an_empty_page() -> None:
-    node = shutil.which("node")
-    assert node is not None
-    root = Path(__file__).resolve().parents[2]
-    script = r"""
-const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const c={setTimeout,clearTimeout,window:{addEventListener(){}},document:{readyState:'loading',addEventListener(){}},
- AbortController,URLSearchParams,Promise,Number,Math,location:{href:''},fetch(){throw Error('unexpected request');}};
-let source=fs.readFileSync('src/photo_search/web/map.js','utf8');
-source=source.replace('  if (document.readyState === "loading")',
- '  globalThis.probe={requestClusterWindow};\n  if (document.readyState === "loading")');
-vm.createContext(c);vm.runInContext(source,c);
-(async()=>{const page=await c.probe.requestClusterWindow({items:[{asset_id:1}],total:1,version:2},
- {before_cursor:'c0',limit:10},new AbortController().signal);
- assert.equal(page.assets.length,0);assert.equal(page.has_more,false);assert.equal(page.member_version,2);
-})().catch(error=>{console.error(error);process.exitCode=1;});
-"""
-    subprocess.run([node, "-e", script], cwd=root, check=True, capture_output=True, text=True, timeout=20)

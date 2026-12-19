@@ -64,7 +64,7 @@ const docListeners = {};
 function getElement(id) { if (!nodes.has(id)) nodes.set(id, new Node('div')); return nodes.get(id); }
 const grid = getElement('grid');
 const section = new Node('section'); section.appendChild(grid);
-const map = { center: [120, 30], zoom: 7, addOverlay(marker) { marker.map=this; }, getSource() { return memberSource; }, isStyleLoaded() { return false; }, getBounds() { return { getWest: () => 119, getEast: () => 122, getSouth: () => 29, getNorth: () => 32 }; } };
+const map = { center: [120, 30], zoom: 7, addOverlay(marker) { marker.map=this; }, isStyleLoaded() { return false; }, getBounds() { return { getWest: () => 119, getEast: () => 122, getSouth: () => 29, getNorth: () => 32 }; } };
 const context = {
   URLSearchParams, Promise, Math, JSON, Error, Array, String, Number,
   document: {
@@ -87,7 +87,7 @@ context.globalThis = context;
 context.AbortController = AbortController; vm.createContext(context);
 let source = fs.readFileSync('src/photo_search/web/map.js', 'utf8');
 source = source.slice(0, source.lastIndexOf('})();')) +
-  ';globalThis.hoverReview={bindPhotoHover,drawGrid,loadClusterLeaves,clearPhotoHover,openAsset,fallback,setMap(m){map=m;},state(){return {mouseHoverOwner,focusHoverOwner,hoverMarker,hoverMarkerElement,keyboardFocusMode};},setClusterPaging(value){clusterPaging=value;},setSequence(id,v){sequence=id;version=v;}};' + source.slice(source.lastIndexOf('})();'));
+  ';globalThis.hoverReview={bindPhotoHover,drawGrid,clearPhotoHover,openAsset,fallback,setMap(m){map=m;},state(){return {mouseHoverOwner,focusHoverOwner,hoverMarker,keyboardFocusMode};},setSequence(id,v){sequence=id;version=v;}};' + source.slice(source.lastIndexOf('})();'));
 vm.runInContext(source, context);
 const review = context.hoverReview;
 review.setMap(map);
@@ -165,12 +165,6 @@ review.openAsset(1);
 result.viewerCleared = marker.element.style.display;
 
 review.drawGrid({ assets: [{ asset_id: 4, longitude: 100, latitude: -20 }], next_cursor: null }, true);
-const memberSource = { getClusterLeaves() { return Promise.resolve([
-  { properties: { asset_id: 5 }, geometry: { coordinates: [121.5, 31.2] } },
-  { properties: { asset_id: 6 }, geometry: { coordinates: [121.5, 31.2] } }
-]); } };
-review.setClusterPaging({ id: 8, offset: 0, seq: 2, version: 3 });
-review.setSequence(2, 3);
 const opened = [];
 context.window.AIPhotoInfo = { open(id) { opened.push(id); } };
 review.drawGrid({ assets: [{asset_id:5,longitude:121.5,latitude:31.2},{asset_id:6,longitude:121.5,latitude:31.2}], next_cursor:null }, true);

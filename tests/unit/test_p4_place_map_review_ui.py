@@ -30,9 +30,7 @@ def test_runtime_unavailable_retries_saved_key_when_settings_open(observed):
     assert observed["runtimeRecovery"]["key"] == "saved-runtime-key", observed["runtimeRecovery"]
 
 
-def test_identical_cluster_opens_members_before_cluster_disappears(observed):
-    # The source's clusterMaxZoom=16; at expansion zoom 17 the two points overlap unclustered.
-    assert observed["identical"]["leaves_calls"] > 0, observed["identical"]
+def test_identical_cell_members_remain_individually_openable(observed):
     assert observed["identical"]["members"] == 2, observed["identical"]
     assert observed["identical"]["detailHrefs"] == ["/#/asset/18", "/#/asset/17"], observed["identical"]
 
