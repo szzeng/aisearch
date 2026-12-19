@@ -339,11 +339,14 @@
     block.append(node("p", "坐标：" + asset.latitude + ", " + asset.longitude, "hint"));
     var canvas = node("div", undefined, "photo-info-map-canvas");
     canvas.setAttribute("aria-label", "照片 GPS 位置地图"); block.append(canvas); host.append(block);
+    var reset = node("button", "回到拍摄位置"); reset.type = "button"; reset.disabled = true; block.append(reset);
     var url = document.createElement("a"); url.className = "nav-link"; url.textContent = "在地图相册中查看";
     url.href = "/map?asset_id=" + encodeURIComponent(assetId); block.append(url);
+    var mapUnavailable = false;
     function unavailable() {
       if (!state.active || !canvas.isConnected) return;
-      disposeMap(state); canvas.textContent = "地图暂不可用；已知坐标：" + asset.latitude + ", " + asset.longitude;
+      mapUnavailable = true;
+      disposeMap(state); reset.disabled = true; canvas.textContent = "地图暂不可用；已知坐标：" + asset.latitude + ", " + asset.longitude;
     }
     window.AISEARCH_MAP_ENGINE.preferred().then(function (name) {
       if (!state.active || !canvas.isConnected) return;
@@ -358,22 +361,30 @@
           state.mapAuthError=unavailable; window.addEventListener("aisearch-baidu-auth-error",unavailable);
           return window.AISEARCH_BAIDU.load(key).then(function () {
             if (!state.active || !canvas.isConnected) return;
-            var point=new BMap.Point(asset.longitude,asset.latitude);
-            state.map=new BMap.Map(canvas,{enableDragging:false,enableScrollWheelZoom:false});
-            state.map.centerAndZoom(point,12);
-            state.map.setMapType(runtime.default_layer === "satellite" ? BMAP_SATELLITE_MAP : runtime.default_layer === "hybrid" ? BMAP_HYBRID_MAP : BMAP_NORMAL_MAP);
-            state.map.addOverlay(new BMap.Marker(point));
+            return window.AISEARCH_BAIDU.convertPoints([[asset.longitude, asset.latitude]], function () { return state.active && canvas.isConnected && !mapUnavailable; }).then(function (points) {
+              if (!state.active || !canvas.isConnected || mapUnavailable) return;
+              var point=new BMap.Point(points[0][0],points[0][1]);
+              state.map=new BMap.Map(canvas); state.mapEngine="baidu";
+              var saved = state.mapView && state.mapView.engine === "baidu" ? state.mapView : null;
+              state.map.centerAndZoom(saved ? new BMap.Point(saved.lng, saved.lat) : point, saved ? saved.zoom : 12);
+              state.map.enableScrollWheelZoom();
+              state.map.setMapType(runtime.default_layer === "satellite" ? BMAP_SATELLITE_MAP : runtime.default_layer === "hybrid" ? BMAP_HYBRID_MAP : BMAP_NORMAL_MAP);
+              state.map.addOverlay(new BMap.Marker(point));
+              reset.disabled = false; reset.onclick = function () { if (state.map) state.map.panTo(point); };
+            });
           });
         }
         return window.AISEARCH_MAP_ENGINE.loadLibre().then(function () {
           if (!state.active || !canvas.isConnected) return;
-          state.map=new maplibregl.Map({container:canvas,center:[asset.longitude,asset.latitude],zoom:12,interactive:false,style:window.AISEARCH_MAP_CONFIG.buildStyle(key,runtime.default_layer)});
+          var saved = state.mapView && state.mapView.engine === "maplibre" ? state.mapView : null;
+          state.map=new maplibregl.Map({container:canvas,center:saved ? [saved.lng,saved.lat] : [asset.longitude,asset.latitude],zoom:saved ? saved.zoom : 12,style:window.AISEARCH_MAP_CONFIG.buildStyle(key,runtime.default_layer)}); state.mapEngine="maplibre";
           var currentMap=state.map;
           currentMap.on("error",function () {
             // Do not log SDK errors: a tile URL may contain the private Key.
             if (state.map === currentMap) unavailable();
           });
           state.mapMarker=new maplibregl.Marker().setLngLat([asset.longitude,asset.latitude]).addTo(currentMap);
+          reset.disabled = false; reset.onclick = function () { if (state.map === currentMap) currentMap.panTo([asset.longitude,asset.latitude]); };
         });
       });
     }).catch(unavailable);
@@ -630,7 +641,7 @@
   function render(host, assetId, options) {
     var prior = mounts.get(host);
     if (prior) prior.dispose();
-    var state = { active: true, map: null, seq: ++serial, onPerson: options && options.onPerson,
+    var state = { active: true, map: null, mapView: options && options.mapView, seq: ++serial, onPerson: options && options.onPerson,
       onFaces: options && options.onFaces, onFacesError: options && options.onFacesError,
       onFacesChanged: options && options.onFacesChanged, canFaceWrite: options && options.canFaceWrite,
       faceWrites: 0, faceWriteVersion: 0, faceReadVersion: 0, faceUncertain: false, scopeUncertain: false };
@@ -820,7 +831,11 @@
       }).catch(function () { if (current()) content.append(node("p", "GPS 信息暂时无法读取。", "hint")); });
       if (detail.media_type !== "video") loadOcrText();
     }).catch(function (error) { if (current()) { if (options && options.onDetailError) options.onDetailError(error); content.replaceChildren(node("p", "照片信息暂时无法读取。" + (error.status === 401 ? "请重新打开本机应用。" : ""), "error")); } });
-    var mount = { isNavigationBlocked: function () { return state.faceWrites > 0 || state.faceUncertain || state.scopeUncertain; }, dispose: function () {
+    var mount = { getMapView: function () {
+      if (!state.map || !state.map.getCenter || !state.map.getZoom) return null;
+      var center = state.map.getCenter(), zoom = Number(state.map.getZoom());
+      return center && [Number(center.lng), Number(center.lat), zoom].every(Number.isFinite) ? {engine:state.mapEngine,lng:Number(center.lng),lat:Number(center.lat),zoom:zoom} : null;
+    }, isNavigationBlocked: function () { return state.faceWrites > 0 || state.faceUncertain || state.scopeUncertain; }, dispose: function () {
       state.active = false; state.seq++; if (state.disposeOcr) state.disposeOcr(); disposeMap(state);
       if (mounts.get(host) === mount) mounts.delete(host);
     } };
@@ -1258,6 +1273,7 @@
       window.addEventListener("blur", onWindowBlur);
     }
     function setAsset(nextId, nextOptions) {
+      var priorMapView = mounted && currentAssetId === String(nextId) && mounted.getMapView ? mounted.getMapView() : null;
       if (stripRequest && !stripRequest.thumbnailAnchor && currentAssetId !== String(nextId)) {
         stripRequest.abort(); stripRequest = null; stripEpoch += 1;
       }
@@ -1283,6 +1299,7 @@
       if (mounted) mounted.dispose();
       panel.replaceChildren();
       var renderOptions = Object.assign({}, options, nextOptions || {}), callerOnDetail = renderOptions.onDetail;
+      if (priorMapView) renderOptions.mapView = priorMapView;
       var originalOffline = false, previewOriginalAvailable = null, photoLoaded = false;
       function isOriginalOffline() { return previewOriginalAvailable === null ? originalOffline : !previewOriginalAvailable; }
       function previewStatus() {
@@ -1762,9 +1779,9 @@
     close.addEventListener("click", dismiss);
     dialog.addEventListener("cancel", function (event) { if (!canClose()) event.preventDefault(); });
     dialog.addEventListener("keydown", function (event) {
-      if ((event.key !== "ArrowLeft" && event.key !== "ArrowRight") || !options.navigation) return;
+      if (event.defaultPrevented || (event.key !== "ArrowLeft" && event.key !== "ArrowRight") || !options.navigation) return;
       var target = event.target;
-      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName || ""))) return;
+      if (target && (target.isContentEditable || (target.closest && target.closest(".photo-info-map")) || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName || ""))) return;
       if (document.querySelector && document.querySelector("dialog[open]") !== dialog) return;
       event.preventDefault();
       var navButton = event.key === "ArrowLeft" ? previous : next;

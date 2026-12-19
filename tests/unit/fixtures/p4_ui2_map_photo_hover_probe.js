@@ -69,7 +69,7 @@ const context = {
     createElement(tag) { return new Node(tag); }, querySelectorAll() { return []; },
     addEventListener(name, fn) { (docListeners[name] ||= []).push(fn); }
   },
-  window: { addEventListener(){}, AIPhotoTime: {format: value => String(value || "")}, innerHeight: 600, getComputedStyle(node) { return node === grid ? {gridTemplateColumns: "200px 200px 200px", rowGap: "8px"} : {overflowY: "auto"}; } },
+  window: { addEventListener(){}, AISEARCH_BAIDU:{convertPoints:async points=>points}, AIPhotoTime: {format: value => String(value || "")}, innerHeight: 600, getComputedStyle(node) { return node === grid ? {gridTemplateColumns: "200px 200px 200px", rowGap: "8px"} : {overflowY: "auto"}; } },
   BMap: { Point: class { constructor(lng,lat){this.lng=lng;this.lat=lat;} }, Marker: class {
     constructor(point) { this.lngLat=[point.lng,point.lat]; this.element={style:{display:"none"}}; markers.push(this); }
     setPosition(point) { this.lngLat=[point.lng,point.lat]; }
@@ -153,7 +153,7 @@ Promise.resolve().then(() => Promise.resolve()).then(() => {
   result.cluster = { coords: marker.lngLat, firstCoordinates, visible: marker.element.style.display, memberCount: grid.children.filter(node => node.classList.contains("tile")).length };
   sameCoordinateMember.children[0].onclick();
   result.clusterOpened = opened;
-  result.singleMarker = markers.length;
+  result.singleMarker = state().hoverMarker === marker && markers.filter(value => value === marker).length;
   result.hoverRequests = requests.length;
   result.mapUnchanged = { center: map.center, zoom: map.zoom };
   grid.dispatch('pointerover', { target: member, pointerType: 'mouse' });

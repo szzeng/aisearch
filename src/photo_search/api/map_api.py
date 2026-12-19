@@ -641,6 +641,7 @@ async def map_assets(
     anchor: str | None = None,
     before_anchor: str | None = None,
     asset_id: int | None = None,
+    focus_asset_id: int | None = None,
     cell_id: str | None = None,
     grid_zoom: int | None = None,
     order: str = "asset_id_desc",
@@ -649,7 +650,7 @@ async def map_assets(
     return await _disconnectable_read(
         request, _map_assets, west=west, south=south, east=east, north=north,
         limit=limit, cursor=cursor, before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
-        asset_id=asset_id, cell_id=cell_id,
+        asset_id=asset_id, focus_asset_id=focus_asset_id, cell_id=cell_id,
         grid_zoom=grid_zoom, order=order, coordinate_mode=coordinate_mode,
     )
 
@@ -754,9 +755,12 @@ def _map_assets(
     cursor: str | None = None, asset_id: int | None = None, cell_id: str | None = None,
     before_cursor: str | None = None, anchor: str | None = None, before_anchor: str | None = None,
     grid_zoom: int | None = None, order: str = "asset_id_desc", coordinate_mode: str = "wgs84",
-    cell_ids: list[str] | None = None, expected_version: int | None = None,
+    cell_ids: list[str] | None = None, focus_asset_id: int | None = None, expected_version: int | None = None,
     expected_derived_revision: int | None = None,
 ) -> dict[str, Any]:
+    if focus_asset_id is not None and ((focus_asset_id < 1 or focus_asset_id > 9223372036854775807) or asset_id is not None or
+            any(value is not None for value in (cursor, before_cursor, anchor, before_anchor))):
+        raise HTTPException(status_code=422, detail="invalid focus asset")
     if order not in {"asset_id_desc", "capture_time_desc", "capture_time_asc"}:
         raise HTTPException(status_code=422, detail="unsupported map asset order")
     if order in {"capture_time_desc", "capture_time_asc"} and asset_id is not None:
@@ -866,6 +870,13 @@ def _map_assets(
                     status_code=422, detail="invalid or expired map cursor"
                 ) from exc
         total = _exact_total(db, conn, version=(version, derived_revision), source=source, where=where, args=args)
+        if focus_asset_id is not None and order == "asset_id_desc":
+            found = conn.execute(f"SELECT a.asset_id FROM {source} WHERE {where} AND a.asset_id=?",
+                                 [*args, focus_asset_id]).fetchone()
+            if found is None:
+                raise HTTPException(status_code=404, detail="focus asset outside map scope")
+            after = int(found[0])
+            inclusive = True
         if order in {"capture_time_desc", "capture_time_asc"}:
             trusted_time = time_read.rules_version_matches(conn)
             if trusted_time:
@@ -889,12 +900,20 @@ def _map_assets(
             else:
                 source_with_time = source
                 capture_sort_sql = "a.created_at"
+            if focus_asset_id is not None:
+                found = conn.execute(
+                    f"SELECT a.asset_id,{capture_sort_sql} FROM {source_with_time} WHERE {where} AND a.asset_id=?",
+                    [*args, focus_asset_id],
+                ).fetchone()
+                if found is None:
+                    raise HTTPException(status_code=404, detail="focus asset outside map scope")
+                after, after_time, inclusive = int(found[0]), int(found[1]), True
             time_where = where
             time_args = list(args)
             ascending = (order == "capture_time_asc") != reverse
             direction = "ASC" if ascending else "DESC"
             comparison = (">=" if inclusive else ">") if ascending else ("<=" if inclusive else "<")
-            if token_value and after_time is not None:
+            if (token_value or focus_asset_id is not None) and after_time is not None:
                 strict = ">" if ascending else "<"
                 time_where += f" AND ({capture_sort_sql}{strict}? OR ({capture_sort_sql}=? AND a.asset_id{comparison}?))"
                 time_args.extend([after_time, after_time, after])

@@ -51,10 +51,10 @@ def test_return_snapshots_validate_map_bbox_and_search_revisions() -> None:
     web = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web"
     map_source = (web / "map.js").read_text(encoding="utf-8")
     search_source = (web / "search.js").read_text(encoding="utf-8")
-    assert "restoreState.version === version &&" in map_source
-    assert '(restoreState.order || "asset_id_desc") === orderMode && sameBounds(restoreState.bbox, b)' in map_source
-    assert "sameCaptureAssets(restoreState.assets, assets.assets)" in map_source
-    assert '"&order=" + encodeURIComponent(orderMode) + "&cursor=" + encodeURIComponent(restoreState.cursor)' in map_source
+    assert "restoreState && restoreState.viewOnly && restoreState.version === version" in map_source
+    assert "saved.version === s.member_version && saved.viewOnly && initialOrder === orderGeneration" in map_source
+    assert "window.scrollTo(0, Number(restoreState.scroll) || 0)" in map_source
+    assert "Legacy saved cursor validation is optional" in map_source
     assert '"/search/sessions/" + encodeURIComponent(saved.search_session_id) + "/time?limit=1"' in search_source
     assert "currentRulesVersion !== saved.timeBrowseRulesVersion" in search_source
     assert "返回时未恢复旧结果" in search_source
@@ -225,7 +225,7 @@ function page(url,referrer=""){
     requestAnimationFrame:fn=>fn(),scrollTo(){},history:{replaceState(_s,_t,u){location.replace(u);},pushState(_s,_t,u){location.replace(u);}},
     PhotoTimeline:{mount:()=>({setReturnAnchor(){},setScope(){},suspend(){},resume(){}})}};
   const document={readyState:"loading",referrer,addEventListener(){},getElementById:id=>id==="browse-media-type"?{value:"all"}:id==="browse-timeline-retry"?new Element():null,createElement:tag=>new Element(tag),querySelectorAll:()=>[]};
-  const context={window,document,location,history:window.history,URL,URLSearchParams,console,
+  const context={window,document,location,history:window.history,URL,URLSearchParams,console,setTimeout:()=>1,clearTimeout(){},
     fetch:async url=>{assert.equal(url,"/api/v1/sources/summary");return{status:200,ok:true,headers:{get:()=>"application/json"},json:async()=>({sources:[{source_id:1,display_name:"synthetic"}]})};}};
   vm.createContext(context);
   vm.runInContext(fs.readFileSync("src/photo_search/web/photo-info.js","utf8"),context);

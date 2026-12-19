@@ -11,6 +11,7 @@
   var engineName = "baidu", enginePreferences = null, preferencesUnavailable = false, viewSaveTimer = null, tileStatusTimer = null, preferenceFlight = Promise.resolve();
   var runtimeConfig = null, basemapLayer = "normal", settingsDialog = null, clearArmed = false;
   var hoverMarker = null, hoverMarkerElement = null, mouseHoverOwner = null, focusHoverOwner = null;
+  var selectedAsset = null, selectedMarker = null, selectedMarkerElement = null, selectedSerial = 0, pendingFocusScroll = null, mapDragGeneration = 0;
   var regionAutocomplete = null, regionSearchMap = null, regionSearchLifecycle = null;
   var regionSearchHistory = null, regionHistoryUiBound = false, locateRequestGeneration = 0;
   var keyboardFocusMode = false, hoverEventsBound = false, highlightedOwner = null;
@@ -490,6 +491,41 @@
     var longitude = Number(coordinates[0]), latitude = Number(coordinates[1]);
     return Number.isFinite(longitude) && Number.isFinite(latitude) && longitude >= -180 && longitude <= 180 && latitude >= -90 && latitude <= 90;
   }
+  function updateSelectedTile() {
+    var box = $("grid");
+    if (!box || !box.querySelectorAll) return;
+    box.querySelectorAll(".tile").forEach(function (tile) {
+      tile.classList.toggle("map-photo-selected", Boolean(selectedAsset && String(tile.dataset.assetId) === String(selectedAsset.asset_id)));
+    });
+    if (pendingFocusScroll && selectedAsset && String(pendingFocusScroll) === String(selectedAsset.asset_id)) {
+      var target = mapWindow ? mapWindow.viewerFocusTarget(pendingFocusScroll) : null;
+      if (!target) gridNodes.forEach(function (tile) { if (String(tile.dataset.assetId) === String(pendingFocusScroll)) target = tile; });
+      if (target) { pendingFocusScroll = null; target.scrollIntoView({block:"nearest", inline:"nearest"}); }
+    }
+  }
+  function selectPhoto(asset, ensureVisible) {
+    if (!asset || !validPhotoCoordinates([asset.longitude, asset.latitude]) || !map) return;
+    selectedAsset = asset; updateSelectedTile();
+    if (selectedMarker) { if (engineName === "baidu") selectedMarker.hide(); else if (selectedMarkerElement) selectedMarkerElement.style.display = "none"; }
+    var serial = ++selectedSerial, targetMap = map, targetEngine = engineName, dragGeneration = mapDragGeneration;
+    var coords = [Number(asset.longitude), Number(asset.latitude)];
+    var conversion = targetEngine === "baidu" ? window.AISEARCH_BAIDU.convertPoints([coords], function () { return serial === selectedSerial && map === targetMap; }).then(function (items) { return items[0]; }) : Promise.resolve(coords);
+    conversion.then(function (point) {
+      if (serial !== selectedSerial || targetMap !== map || targetEngine !== engineName) return;
+      if (targetEngine === "baidu") {
+        var position = new BMap.Point(point[0], point[1]);
+        if (!selectedMarker) { selectedMarker = new BMap.Marker(position); targetMap.addOverlay(selectedMarker); }
+        else selectedMarker.setPosition(position);
+        selectedMarker.show();
+        if (ensureVisible && dragGeneration === mapDragGeneration && targetMap.getBounds && !targetMap.getBounds().containsPoint(position)) targetMap.panTo(position);
+      } else {
+        if (!selectedMarker) { selectedMarkerElement = document.createElement("div"); selectedMarkerElement.className = "map-photo-hover-marker"; selectedMarker = new maplibregl.Marker({element:selectedMarkerElement,anchor:"center"}).setLngLat(point).addTo(targetMap); }
+        else selectedMarker.setLngLat(point);
+        selectedMarkerElement.style.display = "block";
+        if (ensureVisible && dragGeneration === mapDragGeneration && targetMap.getBounds && !targetMap.getBounds().contains(point)) targetMap.panTo(point);
+      }
+    }).catch(function () { if (serial === selectedSerial && selectedMarker) { if (targetEngine === "baidu") selectedMarker.hide(); else if (selectedMarkerElement) selectedMarkerElement.style.display = "none"; } });
+  }
   function hoverOwner(node) {
     var box = $("grid");
     while (node && node !== box) {
@@ -593,7 +629,7 @@
   function makeGridTile(a) {
     var tile = document.createElement("article"), img = document.createElement("img"), imageButton = document.createElement("button");
     addPhotoHoverData(tile, a.asset_id, a.longitude, a.latitude);
-    tile.className = "tile"; tile.dataset.assetId = String(a.asset_id); tile.dataset.mediaType = a.media_type || ""; tile.mapAsset = a;
+    tile.className = "tile"; if (selectedAsset && String(selectedAsset.asset_id) === String(a.asset_id)) tile.classList.add("map-photo-selected"); tile.dataset.assetId = String(a.asset_id); tile.dataset.mediaType = a.media_type || ""; tile.mapAsset = a;
     if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(tile, imageButton);
     img.loading = "lazy"; img.decoding = "async"; img.src = (a.thumbnail || ("/api/v1/assets/" + encodeURIComponent(a.asset_id) + "/thumbnail")) + "?verify_original=0"; img.alt = "照片 " + a.asset_id;
     imageButton.type = "button"; imageButton.className = "map-photo-open"; imageButton.setAttribute("aria-label", "打开媒体 " + a.asset_id); imageButton.onclick = function () { openAsset(a.asset_id); };
@@ -721,7 +757,7 @@
     });
     cursor = data.next_cursor;
     gridEnd = -1;
-    renderGrid();
+    renderGrid(); updateSelectedTile();
     $("more").hidden = !cursor && !clusterPaging;
     $("more").disabled = false;
     if (cellPaging) $("grid-title").textContent = "聚合区域 · 共 " + cellPaging.total + " 张，已显示 " + gridAssets.length + " 张";
@@ -767,7 +803,7 @@
       renderAsset:function (asset) { return makeGridTile(asset); },
       onRelease:function (page) { if ((mouseHoverOwner && page.contains(mouseHoverOwner)) ||
         (focusHoverOwner && page.contains(focusHoverOwner)) || (highlightedOwner && page.contains(highlightedOwner))) clearPhotoHover(); },
-      onChanged:function () { if (mapWindow === owner) gridAssets = owner.tiles().map(function (tile) { return tile.mapAsset; }); },
+      onChanged:function () { if (mapWindow === owner) { gridAssets = owner.tiles().map(function (tile) { return tile.mapAsset; }); updateSelectedTile(); } },
       onUpdate:function () { if (mapWindow === owner) { $("more").hidden = true; $("more").disabled = false; } },
       onError:function (error) { if (mapWindow === owner) {
         $("notice").textContent = error && error.name === "TimeoutError" ? "照片读取超时，请重试。" : "照片加载失败，请重试。";
@@ -932,6 +968,8 @@
     cycle = cycle || {deadline:Date.now() + MAP_CYCLE_MS};
     var assetUrl = endpoint("/assets", b) + (b ? "&" : "?") + "limit=" + PAGE;
     assetUrl += "&order=" + encodeURIComponent(orderMode);
+    var focusing = focusIntent && focusIntent.centered ? focusIntent : null;
+    if (focusing) assetUrl += "&focus_asset_id=" + encodeURIComponent(focusing.assetId);
     // Queue the list first. A failed or slow map request must not hold it back.
     var pointController = new AbortController(), parentSignal = viewportController.signal;
     var cancelPoints = function () { pointController.abort(); };
@@ -941,11 +979,17 @@
       return {points:points};
     }, function (error) { return {error:error}; }).finally(function () { parentSignal.removeEventListener("abort", cancelPoints); });
     return assetsRequest.then(function (assets) {
-      if (id !== sequence) return;
+      if (id !== sequence || (focusing && focusIntent !== focusing)) return;
       clearTimeout(slowReadTimer); slowReadTimer = null;
       if (b && b.coordinate_mode === "baidu" && (assets.coordinate_mode !== "baidu" ||
           !Number.isSafeInteger(assets.baidu_coordinate_revision) || assets.baidu_coordinate_revision < 1)) {
         var coordinateError = new Error("百度坐标查询不可用"); coordinateError.coordinate = true; throw coordinateError;
+      }
+      if (focusing && focusIntent === focusing && focusing.version !== assets.member_version) {
+        focusing.centered = false; focusing.asset = null; version = assets.member_version;
+        if (focusing.attempts < 3) requestFocusAsset(focusing);
+        else { focusIntent = null; $("notice").textContent = "照片位置已变化，请重试。"; }
+        return;
       }
       version = assets.member_version;
       baiduRevision = b && b.coordinate_mode === "baidu" ? assets.baidu_coordinate_revision : null;
@@ -953,6 +997,11 @@
       cursor = assets.next_cursor;
       var restoreView = restoreState && restoreState.viewOnly && restoreState.version === version;
       var renderStarted = Date.now();
+      if (focusing && focusIntent === focusing) {
+        var focusedAsset = (assets.assets || []).find(function (asset) { return String(asset.asset_id) === String(focusing.assetId); });
+        if (focusedAsset) { pendingFocusScroll = focusing.assetId; selectPhoto(focusedAsset, false); }
+        else { focusIntent = null; $("notice").textContent = "目标照片不在当前地图范围。"; }
+      }
       drawGrid(assets, true);
       if (Date.now() - renderStarted >= 1000 && typeof console !== "undefined" && console.warn)
         console.warn("map_render", "elapsed_ms=" + (Date.now() - renderStarted));
@@ -969,6 +1018,7 @@
         if (!points) {
           if (result.error && result.error.name === "AbortError") return;
           if (b && b.coordinate_mode === "baidu" && result.error && result.error.status === 409 && result.error.message === "baidu coordinates incomplete") throw result.error;
+          if (focusIntent === focusing) focusIntent = null;
           showMapRetry("地图点读取失败，照片列表仍可用。"); return;
         }
         if (b && b.coordinate_mode === "baidu" && (points.coordinate_mode !== "baidu" ||
@@ -988,6 +1038,7 @@
           $("grid-title").textContent = "照片列表版本已变化";
           showMapRetry("地图点与照片版本不一致，请重新加载。"); return;
         }
+        if (focusIntent === focusing) focusIntent = null;
         assetMode = points.mode === "photos"; features = points.features || [];
         var successMessage = points.total ? (engineName === "baidu" && (!b || b.coordinate_mode !== "baidu") ?
           (baiduFallbackReason || "当前显示视野附近的候选照片，边缘范围可能存在偏差。") : "") :
@@ -1080,7 +1131,8 @@
       clearTimeout(slowReadTimer); slowReadTimer = null;
       $("grid-title").textContent = error && error.name === "TimeoutError" ? "照片读取超时" : "照片读取失败";
       $("more").disabled = false;
-      showMapRetry(error && error.name === "TimeoutError" ? "照片读取超时，请重试。" : "照片读取失败，请重试。");
+      if (focusIntent && focusIntent.centered && error && error.status === 404) { focusIntent = null; showMapRetry("目标照片不在当前地图范围，未选择其他照片。", refresh); }
+      else showMapRetry(error && error.name === "TimeoutError" ? "照片读取超时，请重试。" : "照片读取失败，请重试。");
     }
     fetchSnapshot(id, b, 0, cycle).catch(function (error) {
       if (id !== sequence || (error && error.name === "AbortError")) return;
@@ -1122,12 +1174,23 @@
   }
 
   function openAsset(id) {
+    focusIntent = null;
     clearPendingClusterNotice();
     pendingCluster = null;
     if (clusterSelectionController) { clusterSelectionController.abort(); clusterSelectionController = null; }
     selectionGeneration++;
     var previewGeneration = selectionGeneration;
     clearPhotoHover();
+    var initialAsset = gridAssets.find(function (asset) { return String(asset.asset_id) === String(id); });
+    if (initialAsset) selectPhoto(initialAsset, false);
+    else {
+      selectedAsset = null; var requestedSerial = ++selectedSerial; updateSelectedTile();
+      if (selectedMarker) { if (engineName === "baidu") selectedMarker.hide(); else if (selectedMarkerElement) selectedMarkerElement.style.display = "none"; }
+      req(API + "/assets?asset_id=" + encodeURIComponent(id) + "&limit=1", true).then(function (result) {
+        var asset = result.assets && result.assets[0];
+        if (selectionGeneration === previewGeneration && selectedSerial === requestedSerial && preview && ((preview.alive && preview.handle && preview.handle.dialog.open) || preview.closed) && preview.assetId === String(id) && asset && String(asset.asset_id) === String(id)) selectPhoto(asset, Boolean(preview.closed && preview.closedDrag === mapDragGeneration));
+      }).catch(function () {});
+    }
     if (window.AIPhotoInfo) {
       var originalFocus = document.activeElement;
       var scope = gridScope, preview = { handle: null, assetId: String(id), moving: false, alive: true, serial: 0, invalid: false, message: "", thumbnailOwner:null };
@@ -1189,7 +1252,7 @@
           if (serial === preview.serial) { preview.moving = false; updateNavigation(); }
         }
       }
-      var options = { mediaType:(gridAssets.find(function (asset) { return String(asset.asset_id) === String(id); }) || {}).media_type, title: "查看地图照片", alt: "地图照片", returnFocus: function () {
+      var options = { onClose: function () { preview.alive = false; preview.closed = true; preview.closedDrag = mapDragGeneration; }, mediaType:(gridAssets.find(function (asset) { return String(asset.asset_id) === String(id); }) || {}).media_type, title: "查看地图照片", alt: "地图照片", returnFocus: function () {
           return preview.assetId !== String(id) ? (mapGridReturnTarget(preview.assetId, scope, false) || originalFocus) : originalFocus;
         },
         onOpenFullDetails: function (assetId) {
@@ -1226,13 +1289,18 @@
             if (valid() && !preview.moving && mapWindow && mapWindow.viewerFocusTarget(id)) { preview.handle.setAsset(id, {mediaType: (mapWindow.viewerFocusTarget(id).mapAsset || {}).media_type}); return; }
             if (valid() && index >= 0 && target >= 0) return movePreview(target - index); } };
         options.onAssetChange = function (assetId, handle) {
-          preview.handle = handle; preview.assetId = String(assetId); mapPreviewId = preview.assetId; preview.alive = true; updateNavigation();
+          preview.handle = handle; preview.assetId = String(assetId); mapPreviewId = preview.assetId; preview.alive = true;
+          var currentTile = mapWindow && mapWindow.viewerFocusTarget(assetId);
+          var currentAsset = currentTile ? currentTile.mapAsset : gridAssets.find(function (asset) { return String(asset.asset_id) === String(assetId); });
+          if (currentAsset) selectPhoto(currentAsset, false);
+          updateNavigation();
         };
         options.onFavoriteChanged = function (_id, result) { if (window.PhotoFavorites) window.PhotoFavorites.applyChange($("grid"), result); };
         options.onClose = function () {
           var lastId = preview.assetId, canRestore = !preview.invalid && validGridScope(scope) &&
             selectionGeneration === previewGeneration && lastId !== String(id);
           preview.alive = false; preview.serial++; preview.moving = false; mapPreviewId = null;
+          if (selectedAsset && String(selectedAsset.asset_id) === lastId) selectPhoto(selectedAsset, true);
           if (!canRestore) return;
           var target = mapGridReturnTarget(lastId, scope, true);
           if (target && window.PhotoTimeline && window.PhotoTimeline.recheckReturn) {
@@ -1314,27 +1382,33 @@
   }
   function applyFocusIntent() {
     var intent = focusIntent;
-    if (!intent || !intent.asset || version === null || !map) return;
+    if (!intent || intent.centered || intent.converting || !intent.asset || version === null || !map) return;
     if (intent.version !== version) {
       intent.asset = null;
       if (intent.attempts < 3) requestFocusAsset(intent);
-      else focusIntent = null;
+      else { focusIntent = null; $("notice").textContent = "照片位置已变化，请重试。"; }
       return;
     }
-    focusIntent = null;
-    if (engineName === "baidu") map.centerAndZoom(new BMap.Point(intent.asset.longitude, intent.asset.latitude), 14);
-    else map.jumpTo({center:[intent.asset.longitude,intent.asset.latitude],zoom:14});
-    schedule();
+    var activeMap = map, activeEngine = engineName, coords = [intent.asset.longitude, intent.asset.latitude];
+    intent.converting = true;
+    var conversion = activeEngine === "baidu" ? window.AISEARCH_BAIDU.convertPoints([coords], function () { return focusIntent === intent && map === activeMap; }).then(function (items) { return items[0]; }) : Promise.resolve(coords);
+    conversion.then(function (point) {
+      if (focusIntent !== intent || map !== activeMap || engineName !== activeEngine) return;
+      intent.converting = false; intent.centered = true;
+      if (activeEngine === "baidu") activeMap.centerAndZoom(new BMap.Point(point[0], point[1]), 14);
+      else activeMap.jumpTo({center:point,zoom:14});
+      schedule();
+    }).catch(function () { if (focusIntent === intent) { focusIntent = null; $("notice").textContent = "照片位置暂时不可用。"; } });
   }
   function requestFocusAsset(intent) {
     intent.attempts++;
     req(API + "/assets?asset_id=" + encodeURIComponent(intent.assetId) + "&limit=1", true).then(function (r) {
       if (focusIntent !== intent || !map) return;
       var a = r.assets && r.assets[0];
-      if (!a) { focusIntent = null; return; }
+      if (!a || String(a.asset_id) !== String(intent.assetId)) { focusIntent = null; $("notice").textContent = "目标照片没有可用位置。"; return; }
       intent.version = r.member_version; intent.asset = a;
       applyFocusIntent();
-    }).catch(function (error) { if (focusIntent === intent && (!error || error.name !== "AbortError")) focusIntent = null; });
+    }).catch(function (error) { if (focusIntent === intent && (!error || error.name !== "AbortError")) { focusIntent = null; $("notice").textContent = "照片位置读取失败。"; } });
   }
   function loadMore() {
     if (mapWindow) {
@@ -1387,6 +1461,8 @@
     clearPhotoHover();
     if (hoverMarker) { try { if (engineName === "maplibre") hoverMarker.remove(); else if (map) map.removeOverlay(hoverMarker); } catch (_) {} }
     hoverMarker=null; hoverMarkerElement=null;
+    selectedSerial++; if (selectedMarker) { try { if (engineName === "maplibre") selectedMarker.remove(); else if (map) map.removeOverlay(selectedMarker); } catch (_) {} }
+    selectedMarker=null; selectedMarkerElement=null;
     if (engine) { try { if (engine.destroy) engine.destroy(); else { engine.clear(); engine.map.destroy(); } } catch (_) {} engine=null; }
     map=null;
   }
@@ -1456,6 +1532,7 @@
             map.centerAndZoom(new BMap.Point(center[0],center[1]),Math.max(3,Math.round(zoom)));
             function cameraCurrent() { return map===liveMap && lifecycle===mapLifecycle; }
             function cameraChanging() { pointSnapshot=null; cancelViewport(); selectionGeneration++; sequence++; if (engine) engine.invalidate(); clearTimeout(timer); cursor=null; cellPaging=null; clusterPaging=null; $("more").hidden=true; }
+            map.addEventListener("dragstart",function () { if (cameraCurrent()) { mapDragGeneration++; focusIntent = null; } });
             map.addEventListener("movestart",function () { if (!cameraCurrent()) return; cameraMoving=true; cameraChanging(); });
             map.addEventListener("zoomstart",function () { if (!cameraCurrent()) return; cameraZooming=true; cameraChanging(); });
             map.addEventListener("moveend",function () { if (!cameraCurrent()) return; cameraMoving=false; if (!cameraZooming) schedule(); });
@@ -1463,6 +1540,7 @@
           } else {
             disposeRegionSearch();
             engine=window.AISEARCH_MAPLIBRE_ENGINE.create("map",{center:center,zoom:zoom,key:key,layer:basemapLayer,onSelect:select,onCluster:selectCluster}); map=engine.map;
+            map.on("dragstart",function () { mapDragGeneration++; focusIntent = null; });
             map.on("movestart",function () { pointSnapshot=null; cancelViewport(); sequence++; }); map.on("zoomstart",function () { pointSnapshot=null; cancelViewport(); sequence++; });
             map.on("moveend",schedule); map.on("zoomend",schedule); map.once("style.load",ready);
             // A failed or slow tile service must not hold the list hostage.

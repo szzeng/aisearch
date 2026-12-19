@@ -558,6 +558,12 @@ def test_baidu_viewport_uses_same_saved_members_for_points_and_pages(api_env):
         second = (await client.get("/api/v1/map/assets", params={**bounds, "limit": 48, "cursor": old_cursor})).json()
         members = {x["asset_id"] for x in page["assets"] + second["assets"]}
         assert len(members) == page["total"]
+        focus_id = second["assets"][0]["asset_id"]
+        for sort in ("asset_id_desc", "capture_time_desc", "capture_time_asc"):
+            focused = await client.get("/api/v1/map/assets", params={**bounds, "limit":48, "order":sort, "focus_asset_id":focus_id})
+            assert focused.status_code == 200 and focused.json()["assets"][0]["asset_id"] == focus_id
+            resumed = await client.get("/api/v1/map/assets", params={**bounds, "limit":48, "order":sort, "anchor":focused.json()["start_cursor"]})
+            assert resumed.status_code == 200 and resumed.json()["assets"] == focused.json()["assets"]
         earlier = await client.get("/api/v1/map/assets", params={**bounds, "limit":48, "before_cursor":second["start_cursor"]})
         assert earlier.status_code == 200, earlier.text
         assert [x["asset_id"] for x in earlier.json()["assets"]] == [x["asset_id"] for x in page["assets"]]
@@ -815,3 +821,40 @@ def test_cluster_location_projection_rechecks_membership_and_versions(api_env):
         outside = {**body, "west": -10, "east": 10, "south": -10, "north": 10}
         assert (await client.post("/api/v1/map/assets/location-summaries", json=outside, headers=headers)).status_code == 422
     api_env.scenario(scenario)
+
+
+def test_map_focus_asset_page_respects_scope_and_order(api_env):
+    import pytest
+    from fastapi import HTTPException
+
+    from photo_search.api import map_api
+
+    _seed_map(api_env, count=75)
+    catalog = api_env.service.catalog
+    bounds = dict(west=119.99, south=29.99, east=122.0, north=32.0)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        first = (await client.get("/api/v1/map/assets", params={**bounds, "limit": 10})).json()
+        second = (await client.get("/api/v1/map/assets", params={**bounds, "limit": 10, "cursor": first["next_cursor"]})).json()
+        target = second["assets"][0]["asset_id"]
+        focused = await client.get("/api/v1/map/assets", params={**bounds, "limit": 10, "focus_asset_id": target})
+        assert focused.status_code == 200 and focused.json()["assets"][0]["asset_id"] == target
+        assert (await client.get("/api/v1/map/assets", params={**bounds, "focus_asset_id": 999999})).status_code == 404
+        assert (await client.get("/api/v1/map/assets", params={**bounds, "focus_asset_id": 9223372036854775808})).status_code == 422
+    api_env.scenario(scenario)
+    for order in ("asset_id_desc", "capture_time_desc", "capture_time_asc"):
+        first = map_api._map_assets(catalog, **bounds, order=order, limit=10)
+        second = map_api._map_assets(catalog, **bounds, order=order, limit=10, cursor=first["next_cursor"])
+        target = second["assets"][3]["asset_id"]
+        focused = map_api._map_assets(catalog, **bounds, order=order, limit=10, focus_asset_id=target)
+        assert focused["assets"][0]["asset_id"] == target
+        assert focused["total"] == first["total"]
+        assert focused["assets"][:7] == second["assets"][3:]
+        again = map_api._map_assets(catalog, **bounds, order=order, limit=10, anchor=focused["start_cursor"])
+        assert again["assets"] == focused["assets"]
+        with pytest.raises(HTTPException) as missing:
+            map_api._map_assets(catalog, **bounds, order=order, limit=10, focus_asset_id=999999)
+        assert missing.value.status_code == 404
+        with pytest.raises(HTTPException) as conflict:
+            map_api._map_assets(catalog, **bounds, order=order, limit=10, focus_asset_id=target, cursor=first["next_cursor"])
+        assert conflict.value.status_code == 422

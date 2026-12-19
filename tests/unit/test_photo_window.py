@@ -485,7 +485,7 @@ let owner;
 const window={PhotoWindow:{create(value){options=value;owner={tiles:()=>[{mapAsset:{asset_id:7}}],reset:async()=>{const body=await value.fetchPage({limit:48});assert(value.validate(body));value.onChanged();value.onUpdate(body);return true;},viewerFocusTarget:()=>null};return owner;}}};
 const scope={bbox:{west:1},selection:null,version:4,baiduRevision:null,total:1};
 let hoverCleared=false;const hover={};
-const ctx={PAGE:48,window,document:{querySelector:()=>null},mapWindow:null,mapPreviewId:null,mouseHoverOwner:hover,focusHoverOwner:null,highlightedOwner:null,clearPhotoHover(){hoverCleared=true},gridAssets:[],
+const ctx={PAGE:48,window,document:{querySelector:()=>null},mapWindow:null,mapPreviewId:null,mouseHoverOwner:hover,focusHoverOwner:null,highlightedOwner:null,clearPhotoHover(){hoverCleared=true},updateSelectedTile(){},gridAssets:[],
  $:id=>id==="grid"?box:id==="more"?more:notice,validGridScope:()=>!invalid,isTimeOrder:()=>true,
  fetchCellMembers:(b,selection,version,baidu,values)=>{seen={b,selection,version,values};return Promise.resolve({member_version:4,total:1,catalog_filter_revision:2,time_rules_version:3});},makeGridTile:()=>({})};
 const source=fs.readFileSync("src/photo_search/web/map.js","utf8");vm.createContext(ctx);
@@ -514,7 +514,7 @@ const owner={viewerFocusTarget:id=>nodes.find(node=>node.dataset.assetId===Strin
  canNeighbor:(t,step)=>step===1&&t===one||step===-1&&t===two,nearby:()=>nodes,neighbor:async(t,step)=>step===1?two:one};
 const window={getComputedStyle:()=>({overflowY:"visible"}),innerHeight:600,AIPhotoInfo:{open(id,opts){options=opts;handle={dialog:{open:true},setNavigationEnabled(p,n){this.prev=p;this.next=n},setPosition(s){this.position=s},setAsset(id){opts.onAssetChange(id,this)}};opts.onAssetChange(id,handle);return handle;}}};
 const ctx={window,document:{activeElement:focused},location:{},mapWindow:owner,mapPreviewId:null,clusterSelectionController:null,selectionGeneration:0,
- gridScope:{total:2},gridAssets:[one.mapAsset,two.mapAsset],cursor:null,clusterPaging:null,validGridScope:()=>true,clearPhotoHover(){},clearPendingClusterNotice(){},
+ gridScope:{total:2},gridAssets:[one.mapAsset,two.mapAsset],cursor:null,clusterPaging:null,selectedAsset:null,selectPhoto(){},validGridScope:()=>true,clearPhotoHover(){},clearPendingClusterNotice(){},
  mapGridReturnTarget:(id,scope,reposition)=>{if(reposition)restored=Number(id);return focused},$:()=>({parentNode:{getBoundingClientRect(){return {top:0,bottom:600}}}})};
 const source=fs.readFileSync("src/photo_search/web/map.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("  function openAsset("),source.indexOf("  function openCell(")),ctx);
