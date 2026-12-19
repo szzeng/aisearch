@@ -52,7 +52,7 @@ const c={AbortController,window:{addEventListener(){},AISEARCH_BAIDU:{convertPoi
 vm.createContext(c);vm.runInContext(source,c);
 let center,refreshes=0;c.probe.setSchedule(()=>refreshes++);
 c.probe.setState({centerAndZoom:(p,z)=>{center=[p.lng,p.lat,z]}},{version:7,asset:{longitude:0,latitude:0}},7);
-c.probe.applyFocusIntent();setImmediate(()=>{assert.deepStrictEqual(center,[0,0,14]);assert.equal(refreshes,1);});
+c.probe.applyFocusIntent();setImmediate(()=>{assert.deepStrictEqual(center,[0,0,16]);assert.equal(refreshes,1);});
 """
     subprocess.run([node, "-e", script], cwd=root, check=True, capture_output=True, text=True, timeout=20)
 

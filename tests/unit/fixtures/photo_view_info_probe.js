@@ -49,8 +49,8 @@ class Element {
 const document={cookie:"ps_csrf=synthetic-token",referrer:"",createElement:t=>new Element(t),createElementNS:(_ns,t)=>new Element(t),querySelector:s=>s==="dialog[open]"?(document.body.children.find(n=>n.tagName==="dialog"&&n.open)||null):null};
 document.body=new Element("body"); document.head=new Element("head");
 const maps=[];
-class FakeMap { constructor(container,options){this.container=container;this.options=options;this.removed=false;this.events={};maps.push(this);} addEventListener(name,fn){this.events[name]=fn;} centerAndZoom(point,zoom){this.center=point;this.zoom=zoom;} setMapType(type){this.type=type;} addOverlay(marker){this.marker=marker;} enableScrollWheelZoom(){this.wheel=true;} panTo(point){this.center=point;} destroy(){this.removed=true;} }
-const BMap={Map:FakeMap,Point:class { constructor(lng,lat){this.lng=lng;this.lat=lat;} },Marker:class { constructor(point){this.point=point;} }};
+class FakeMap { constructor(container,options){this.container=container;this.options=options;this.removed=false;this.events={};maps.push(this);} addEventListener(name,fn){this.events[name]=fn;} centerAndZoom(point,zoom){this.center=point;this.zoom=zoom;} getCenter(){return this.center;} getZoom(){return this.zoom;} setMapType(type){this.type=type;} addOverlay(marker){this.marker=marker;} enableScrollWheelZoom(){this.wheel=true;} panTo(point){this.center=point;} destroy(){this.removed=true;} }
+const BMap={Map:FakeMap,Point:class { constructor(lng,lat){this.lng=lng;this.lat=lat;} },Marker:class { constructor(point){this.point=point;} },Geocoder:class {getLocation(point,cb){cb({address:"测试地点"});}}};
 const resizeObservers=[];
 class FakeResizeObserver { constructor(callback){this.callback=callback;this.disconnected=false;resizeObservers.push(this);} observe(){} disconnect(){this.disconnected=true;} }
 let preferredMap="baidu", libreMarkerRemoved=0;
@@ -529,9 +529,9 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.ok(!host.textContent.includes("D:\\library\\E:drive-relative.jpg"),"drive-relative paths are rejected");
   assert.match(host.textContent,/文件时间 2020-01-02 03:04:05/);
   assert.ok(!host.textContent.includes("03:04:05.000"));
-  assert.equal(maps[0].center.lng,1); assert.equal(maps[0].center.lat,2); assert.equal(maps[0].wheel,true);
-  assert.equal(maps[0].marker.point.lng,1); assert.equal(maps[0].marker.point.lat,2);
-  maps[0].center={lng:55,lat:66}; all(host,n=>n.tagName==="button" && n.textContent==="回到拍摄位置")[0].onclick(); assert.equal(maps[0].center.lng,1);
+  assert.equal(maps[0].center.lng,0); assert.equal(maps[0].center.lat,0); assert.equal(maps[0].wheel,true);
+  assert.equal(maps[0].marker.point.lng,0); assert.equal(maps[0].marker.point.lat,0);
+  maps[0].center={lng:55,lat:66}; maps[0].zoom=18; all(host,n=>n.tagName==="button" && n.textContent==="回到拍摄位置")[0].onclick(); assert.equal(maps[0].center.lng,0); assert.equal(maps[0].zoom,15); assert.match(host.textContent,/百度位置：测试地点/);
   assert.equal(maps[0].type,"normal");
   assert.ok(all(host,n=>n.tagName==="a" && n.textContent==="在地图相册中查看").length===1);
   assert.equal(all(host,n=>n.tagName==="button"&&n.textContent==="复制路径").length,3);
@@ -819,6 +819,12 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(next,1,"right arrow advances the viewer sequence");
   const input=new Element("INPUT"); dialog.fire("keydown",{target:input,key:"ArrowRight",preventDefault(){}});
   assert.equal(next,1,"arrow keys in text inputs do not hijack their editing behavior");
+  dialog.fire("keydown",{target:{closest:selector=>selector===".photo-info-map"},key:"ArrowRight",preventDefault(){assert.fail("map keyboard input must not be prevented")}});
+  assert.equal(next,1,"arrow keys inside the map do not change the media");
+  const priorMap=maps.at(-1); priorMap.center={lng:121.25,lat:31.25}; priorMap.zoom=17;
+  viewer.setAsset(101); await flush(); await flush();
+  assert.equal(maps.at(-1).center.lng,121.25,"same media refresh preserves map center");
+  assert.equal(maps.at(-1).zoom,17,"same media refresh preserves zoom");
   dialog.fire("click",{target:dialog.children[0]});
   assert.equal(dialog.open,true,"clicks inside the photo viewer do not dismiss it");
   for (const point of [[1,1],[799,1],[1,599],[799,599],[400,300]]) {

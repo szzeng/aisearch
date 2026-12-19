@@ -41,6 +41,8 @@
 
 ## 5. 最近完成的任务
 
+- 2026-12-19 | P4-VIEWER-MAP-COORDINATE-FIX-A | 查看器和地图相册坐标、缩放及百度地址 | USER CHECKED（浏览器覆盖未逐项说明；SDK 内部坐标契约未独立证实） | [报告](reports/P4-VIEWER-MAP-COORDINATE-FIX-A.md)
+
 - 2026-12-19 | P4-MAP-LIST-STALL-FIX-A | 地图列表独立加载、超时恢复和聚合分页 | USER CHECKED（浏览器逐项覆盖未说明，Sol low 获用户认可；148 项通过） | [报告](reports/P4-MAP-LIST-STALL-FIX-A.md)
 
 - 2026-12-18 | P4-DEV-DOCS-COMPACT-A | 状态页与交接规则压缩 | 文档核对通过 | [报告](reports/P4-DEV-DOCS-COMPACT-A.md)

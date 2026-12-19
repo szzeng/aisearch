@@ -509,7 +509,7 @@
     if (selectedMarker) { if (engineName === "baidu") selectedMarker.hide(); else if (selectedMarkerElement) selectedMarkerElement.style.display = "none"; }
     var serial = ++selectedSerial, targetMap = map, targetEngine = engineName, dragGeneration = mapDragGeneration;
     var coords = [Number(asset.longitude), Number(asset.latitude)];
-    var conversion = targetEngine === "baidu" ? window.AISEARCH_BAIDU.convertPoints([coords], function () { return serial === selectedSerial && map === targetMap; }).then(function (items) { return items[0]; }) : Promise.resolve(coords);
+    var conversion = Promise.resolve(coords);
     conversion.then(function (point) {
       if (serial !== selectedSerial || targetMap !== map || targetEngine !== engineName) return;
       if (targetEngine === "baidu") {
@@ -1391,12 +1391,12 @@
     }
     var activeMap = map, activeEngine = engineName, coords = [intent.asset.longitude, intent.asset.latitude];
     intent.converting = true;
-    var conversion = activeEngine === "baidu" ? window.AISEARCH_BAIDU.convertPoints([coords], function () { return focusIntent === intent && map === activeMap; }).then(function (items) { return items[0]; }) : Promise.resolve(coords);
+    var conversion = Promise.resolve(coords);
     conversion.then(function (point) {
       if (focusIntent !== intent || map !== activeMap || engineName !== activeEngine) return;
       intent.converting = false; intent.centered = true;
-      if (activeEngine === "baidu") activeMap.centerAndZoom(new BMap.Point(point[0], point[1]), 14);
-      else activeMap.jumpTo({center:point,zoom:14});
+      if (activeEngine === "baidu") activeMap.centerAndZoom(new BMap.Point(point[0], point[1]), 16);
+      else activeMap.jumpTo({center:point,zoom:16});
       schedule();
     }).catch(function () { if (focusIntent === intent) { focusIntent = null; $("notice").textContent = "照片位置暂时不可用。"; } });
   }

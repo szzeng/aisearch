@@ -360,31 +360,42 @@
         if (name === "baidu") {
           state.mapAuthError=unavailable; window.addEventListener("aisearch-baidu-auth-error",unavailable);
           return window.AISEARCH_BAIDU.load(key).then(function () {
-            if (!state.active || !canvas.isConnected) return;
-            return window.AISEARCH_BAIDU.convertPoints([[asset.longitude, asset.latitude]], function () { return state.active && canvas.isConnected && !mapUnavailable; }).then(function (points) {
-              if (!state.active || !canvas.isConnected || mapUnavailable) return;
-              var point=new BMap.Point(points[0][0],points[0][1]);
-              state.map=new BMap.Map(canvas); state.mapEngine="baidu";
-              var saved = state.mapView && state.mapView.engine === "baidu" ? state.mapView : null;
-              state.map.centerAndZoom(saved ? new BMap.Point(saved.lng, saved.lat) : point, saved ? saved.zoom : 12);
-              state.map.enableScrollWheelZoom();
-              state.map.setMapType(runtime.default_layer === "satellite" ? BMAP_SATELLITE_MAP : runtime.default_layer === "hybrid" ? BMAP_HYBRID_MAP : BMAP_NORMAL_MAP);
-              state.map.addOverlay(new BMap.Marker(point));
-              reset.disabled = false; reset.onclick = function () { if (state.map) state.map.panTo(point); };
-            });
+            if (!state.active || !canvas.isConnected || mapUnavailable) return;
+            var point=new BMap.Point(asset.longitude,asset.latitude);
+            state.map=new BMap.Map(canvas); state.mapEngine="baidu";
+            var saved = state.mapView && state.mapView.engine === "baidu" ? state.mapView : null;
+            state.map.centerAndZoom(saved ? new BMap.Point(saved.lng, saved.lat) : point, saved ? saved.zoom : 15);
+            state.map.enableScrollWheelZoom();
+            state.map.setMapType(runtime.default_layer === "satellite" ? BMAP_SATELLITE_MAP : runtime.default_layer === "hybrid" ? BMAP_HYBRID_MAP : BMAP_NORMAL_MAP);
+            state.map.addOverlay(new BMap.Marker(point));
+            var address = node("p", "正在读取百度位置…", "hint"); block.insertBefore(address, canvas);
+            try {
+              new BMap.Geocoder().getLocation(point, function (result) {
+                if (!state.active || !canvas.isConnected || mapUnavailable) return;
+                var parts = [], text = result && typeof result.address === "string" ? result.address.trim() : "";
+                if (text) parts.push("百度位置：" + text);
+                if (result && typeof result.business === "string" && result.business.trim()) parts.push("商圈：" + result.business.trim());
+                var nearby = result && Array.isArray(result.surroundingPois) ? result.surroundingPois.map(function (poi) {
+                  return poi && typeof poi.title === "string" ? poi.title.trim() : "";
+                }).filter(Boolean).slice(0, 3) : [];
+                if (nearby.length) parts.push("附近：" + nearby.join("、"));
+                address.textContent = parts.length ? parts.join("；") : "百度位置暂不可用";
+              });
+            } catch (_) { address.textContent = "百度位置暂不可用"; }
+            reset.disabled = false; reset.onclick = function () { if (state.map) state.map.centerAndZoom(point,15); };
           });
         }
         return window.AISEARCH_MAP_ENGINE.loadLibre().then(function () {
           if (!state.active || !canvas.isConnected) return;
           var saved = state.mapView && state.mapView.engine === "maplibre" ? state.mapView : null;
-          state.map=new maplibregl.Map({container:canvas,center:saved ? [saved.lng,saved.lat] : [asset.longitude,asset.latitude],zoom:saved ? saved.zoom : 12,style:window.AISEARCH_MAP_CONFIG.buildStyle(key,runtime.default_layer)}); state.mapEngine="maplibre";
+          state.map=new maplibregl.Map({container:canvas,center:saved ? [saved.lng,saved.lat] : [asset.longitude,asset.latitude],zoom:saved ? saved.zoom : 15,style:window.AISEARCH_MAP_CONFIG.buildStyle(key,runtime.default_layer)}); state.mapEngine="maplibre";
           var currentMap=state.map;
           currentMap.on("error",function () {
             // Do not log SDK errors: a tile URL may contain the private Key.
             if (state.map === currentMap) unavailable();
           });
           state.mapMarker=new maplibregl.Marker().setLngLat([asset.longitude,asset.latitude]).addTo(currentMap);
-          reset.disabled = false; reset.onclick = function () { if (state.map === currentMap) currentMap.panTo([asset.longitude,asset.latitude]); };
+          reset.disabled = false; reset.onclick = function () { if (state.map === currentMap) currentMap.jumpTo({center:[asset.longitude,asset.latitude],zoom:15}); };
         });
       });
     }).catch(unavailable);

@@ -1,0 +1,9 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const pending=[],selected=[],views=[];
+const ctx={API:'/api/v1/map',encodeURIComponent,Promise,Boolean,String,Number,Array,document:{activeElement:null},location:{},mapWindow:null,mapPreviewId:null,clusterSelectionController:null,selectionGeneration:0,selectedSerial:0,selectedAsset:null,selectedMarker:null,selectedMarkerElement:null,mapDragGeneration:0,engineName:'baidu',gridScope:null,gridAssets:[],focusIntent:{},cursor:null,clusterPaging:null,clearPendingClusterNotice(){},clearPhotoHover(){},updateSelectedTile(){},selectPhoto(a,move){selected.push([a.asset_id,move]);ctx.selectedAsset=a;ctx.selectedSerial++},req(url){return new Promise(resolve=>pending.push({url,resolve}))},window:{AIPhotoInfo:{open(id,options){let handle={dialog:{open:true},setPosition(){},setNavigationEnabled(){}};views.push({id,options,handle});return handle}}}};
+vm.createContext(ctx);let src=fs.readFileSync('src/photo_search/web/map.js','utf8');vm.runInContext(src.slice(src.indexOf('  function openAsset('),src.indexOf('  function openCell(')),ctx);
+(async()=>{
+ ctx.openAsset(1);ctx.openAsset(2);pending[0].resolve({assets:[{asset_id:1}]});await new Promise(setImmediate);assert.equal(selected.length,0,'old lookup must not override new asset');
+ views[1].handle.dialog.open=false;views[1].options.onClose();pending[1].resolve({assets:[{asset_id:2}]});await new Promise(setImmediate);assert.deepEqual(selected,[[2,true]],'closed viewer retains selected asset');
+ ctx.openAsset(3);views[2].handle.dialog.open=false;views[2].options.onClose();ctx.mapDragGeneration++;pending[2].resolve({assets:[{asset_id:3}]});await new Promise(setImmediate);assert.deepEqual(selected.at(-1),[3,false],'late lookup cannot override user drag');
+})().catch(e=>{console.error(e);process.exitCode=1});
