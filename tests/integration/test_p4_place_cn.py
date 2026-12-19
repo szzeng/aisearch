@@ -123,11 +123,50 @@ def test_cn_current_members_manual_exclusion_and_cursor(api_env):
         ]
         assert cn_facets.asset_projection(catalog, ids[0])["reason"] == "MANUAL_UNASSIGNED"
 
+        # The map returns the same authoritative facets in one bounded page,
+        # including manual assignment and conservative exclusion.
+        page = await client.get("/api/v1/map/assets", params={"limit": 48})
+        assert page.status_code == 200, page.text
+        rows = {row["asset_id"]: row for row in page.json()["assets"]}
+        for asset_id in ids:
+            expected = list(dict.fromkeys(f["name"] for f in cn_facets.asset_projection(catalog, asset_id)["facets"]))
+            assert rows[asset_id]["admin_names"] == expected
+        batch = await client.post("/api/v1/map/assets/location-summaries", json={
+            "asset_ids": ids, "member_version": page.json()["member_version"]
+        }, headers=api_env.post_headers(csrf))
+        assert batch.status_code == 200, batch.text
+        assert {row["asset_id"]: row["admin_names"] for row in batch.json()["assets"]} == {
+            asset_id: rows[asset_id]["admin_names"] for asset_id in ids
+        }
+
     api_env.scenario(scenario)
     assert original == [tuple(r) for r in catalog.read_all("SELECT * FROM asset_geo_facts")]
     assert catalog.read_one("SELECT COUNT(*) AS n FROM place_resolutions")["n"] == 0
     assert original_jobs == [tuple(r) for r in catalog.read_all("SELECT * FROM jobs")]
 
+
+
+def test_map_manual_foreign_city_and_no_nearby_city_guess(api_env):
+    catalog = api_env.service.catalog
+    install(catalog, api_env.tmp_path, legacy_jinan=True)
+    ids = seed(api_env, count=2)
+    resolve_batch(catalog, api_env.data_root)
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        tokyo = catalog.read_one("SELECT place_id FROM place_external_refs WHERE external_id='city-tokyo'")["place_id"]
+        response = await client.put(
+            f"/api/v1/assets/{ids[0]}/place-assignment",
+            json={"action": "assign", "target_place_id": tokyo, "expected_revision": 0, "request_id": "map-tokyo"},
+            headers=api_env.post_headers(csrf),
+        )
+        assert response.status_code == 200, response.text
+        page = await client.get("/api/v1/map/assets", params={"limit": 48})
+        rows = {row["asset_id"]: row["admin_names"] for row in page.json()["assets"]}
+        assert rows[ids[0]] == ["日本", "Tokyo"]
+        assert rows[ids[1]] == [facet["name"] for facet in cn_facets.asset_projection(catalog, ids[1])["facets"]]
+
+    api_env.scenario(scenario)
 
 def test_cn_album_paginates_more_than_48_members(api_env):
     catalog = api_env.service.catalog

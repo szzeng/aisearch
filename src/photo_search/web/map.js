@@ -560,7 +560,33 @@
       if (owner && owner.classList) owner.classList.add("map-photo-hover-active");
     }
   }
+  var hoverLocationTarget = null;
+  function clearHoverLocation() {
+    if (hoverLocationTarget && window.AIPhotoInfo && window.AIPhotoInfo.reverseLocation) window.AIPhotoInfo.reverseLocation.cancel(hoverLocationTarget);
+    hoverLocationTarget = null;
+    var line = $("map-hover-location");
+    if (line) { line.textContent = ""; line.hidden = true; }
+  }
+  function showHoverLocation(owner) {
+    clearHoverLocation();
+    if (!owner || mapPreviewId !== null) return;
+    var data = owner.__mapPhotoHover, line = $("map-hover-location");
+    if (!data || !line) return;
+    var local = (data.admin_names || []).join(" · ");
+    function display(text) {
+      line.textContent = text; line.hidden = !text;
+    }
+    display(local);
+    if (!map || engineName !== "baidu" || typeof BMap === "undefined" || typeof BMap.Point !== "function" ||
+        !window.AIPhotoInfo || !window.AIPhotoInfo.reverseLocation || !validPhotoCoordinates(data.coordinates)) return;
+    var targetMap = map, targetLifecycle = mapLifecycle;
+    var target = {point:new BMap.Point(data.coordinates[0], data.coordinates[1]),
+      valid:function () { return mouseHoverOwner === owner && mapPreviewId === null && map === targetMap && mapLifecycle === targetLifecycle && engineName === "baidu"; }, started:function () {},
+      update:function (text) { display([local, text].filter(Boolean).join("；")); }};
+    hoverLocationTarget = target; window.AIPhotoInfo.reverseLocation.schedule(target);
+  }
   function clearPhotoHover() {
+    clearHoverLocation();
     mouseHoverOwner = null; focusHoverOwner = null;
     updateHoverMarker();
   }
@@ -572,12 +598,12 @@
     box.addEventListener("pointerover", function (event) {
       if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
       var owner = hoverOwner(event.target), previous = hoverOwner(event.relatedTarget);
-      if (owner && owner !== previous) { mouseHoverOwner = owner; updateHoverMarker(); }
+      if (owner && owner !== previous) { mouseHoverOwner = owner; updateHoverMarker(); showHoverLocation(owner); }
     });
     box.addEventListener("pointerout", function (event) {
       if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
       var owner = hoverOwner(event.target), next = hoverOwner(event.relatedTarget);
-      if (owner && owner !== next && mouseHoverOwner === owner) { mouseHoverOwner = null; updateHoverMarker(); }
+      if (owner && owner !== next && mouseHoverOwner === owner) { mouseHoverOwner = null; updateHoverMarker(); clearHoverLocation(); }
     });
     box.addEventListener("focusin", function (event) {
       if (!keyboardFocusMode) return;
@@ -594,12 +620,12 @@
     document.addEventListener("pointerdown", function (event) {
       keyboardFocusMode = false;
       focusHoverOwner = null;
-      if (event.pointerType === "touch") mouseHoverOwner = null;
+      if (event.pointerType === "touch") { mouseHoverOwner = null; clearHoverLocation(); }
       updateHoverMarker();
     });
   }
-  function addPhotoHoverData(node, assetId, longitude, latitude) {
-    node.__mapPhotoHover = { asset_id: assetId, coordinates: [longitude, latitude] };
+  function addPhotoHoverData(node, assetId, longitude, latitude, adminNames) {
+    node.__mapPhotoHover = { asset_id: assetId, coordinates: [longitude, latitude], admin_names: adminNames };
   }
   function syncOrderControls() {
     $("map-order").value = orderMode;
@@ -628,7 +654,7 @@
   }
   function makeGridTile(a) {
     var tile = document.createElement("article"), img = document.createElement("img"), imageButton = document.createElement("button");
-    addPhotoHoverData(tile, a.asset_id, a.longitude, a.latitude);
+    addPhotoHoverData(tile, a.asset_id, a.longitude, a.latitude, a.admin_names);
     tile.className = "tile"; if (selectedAsset && String(selectedAsset.asset_id) === String(a.asset_id)) tile.classList.add("map-photo-selected"); tile.dataset.assetId = String(a.asset_id); tile.dataset.mediaType = a.media_type || ""; tile.mapAsset = a;
     if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(tile, imageButton);
     img.loading = "lazy"; img.decoding = "async"; img.src = (a.thumbnail || ("/api/v1/assets/" + encodeURIComponent(a.asset_id) + "/thumbnail")) + "?verify_original=0"; img.alt = "照片 " + a.asset_id;
@@ -751,7 +777,7 @@
     (data.assets || []).forEach(function (a) {
       gridAssets.push({ asset_id: a.asset_id, longitude: a.longitude, latitude: a.latitude, thumbnail: a.thumbnail,
         media_type: a.media_type, duration_ms: a.duration_ms,
-        current_location: a.current_location, location_count: a.location_count,
+        current_location: a.current_location, location_count: a.location_count, admin_names: a.admin_names,
         capture_time: a.capture_time && a.capture_time.taken_at ? { taken_at: a.capture_time.taken_at } : null,
         display_time: a.display_time || (a.capture_time && a.capture_time.taken_at) || "", display_time_source: a.display_time_source || "" });
     });
@@ -860,7 +886,7 @@
           }
           return {start:start, rows:rows.map(function (row, i) {
             return Object.assign({}, row, {current_location:data.assets[i].current_location, location_count:data.assets[i].location_count,
-              duration_ms:data.assets[i].duration_ms});
+              duration_ms:data.assets[i].duration_ms, admin_names:data.assets[i].admin_names});
           })};
       });
     state.flight=flight; state.flightStart=start; state.flightLimit=limit;

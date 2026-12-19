@@ -69,7 +69,7 @@ const detail=id=>({asset_id:id,sha256:"sha-"+id,byte_size:2048,width:1200,height
 const postCalls=[]; let deferLocal=false,releaseLocal;
 class FakeURL extends URL {}
 FakeURL.createObjectURL=()=>"blob:synthetic"; FakeURL.revokeObjectURL=()=>{};
-const context={document,window,setTimeout:()=>0,BMap,BMAP_NORMAL_MAP:"normal",BMAP_SATELLITE_MAP:"satellite",BMAP_HYBRID_MAP:"hybrid",navigator:{clipboard:{writeText:()=>Promise.reject(new Error("clipboard denied"))}},ResizeObserver:FakeResizeObserver,URL:FakeURL,AbortController,fetch:async (url,options)=>{
+const context={document,window,setTimeout:()=>0,clearTimeout:()=>{},BMap,BMAP_NORMAL_MAP:"normal",BMAP_SATELLITE_MAP:"satellite",BMAP_HYBRID_MAP:"hybrid",navigator:{clipboard:{writeText:()=>Promise.reject(new Error("clipboard denied"))}},ResizeObserver:FakeResizeObserver,URL:FakeURL,AbortController,fetch:async (url,options)=>{
   if (/\/assets\/\d+\/preview/.test(url)) { fetches.push(url); return {ok:true,headers:{get:name=>name==="X-Photo-Display" ? (url.includes("/assets/906/") ? "thumbnail" : url.includes("/assets/905/") || url.includes("/assets/907/") ? "cached" : "original") : name==="X-Original-Available" ? (url.includes("/assets/905/") || url.includes("/assets/906/") ? "false" : url.includes("/assets/907/") ? "true" : null) : null},blob:async()=>({})}; }
   if(url.includes("/favorites/states")) {
     if(url.includes("asset_ids=701")) return new Promise(resolve=>{releaseFavoriteState=()=>resolve(ok({favorite_asset_ids:[701],favorites_revision:1}));});
@@ -531,7 +531,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.ok(!host.textContent.includes("03:04:05.000"));
   assert.equal(maps[0].center.lng,0); assert.equal(maps[0].center.lat,0); assert.equal(maps[0].wheel,true);
   assert.equal(maps[0].marker.point.lng,0); assert.equal(maps[0].marker.point.lat,0);
-  maps[0].center={lng:55,lat:66}; maps[0].zoom=18; all(host,n=>n.tagName==="button" && n.textContent==="回到拍摄位置")[0].onclick(); assert.equal(maps[0].center.lng,0); assert.equal(maps[0].zoom,15); assert.match(host.textContent,/百度位置：测试地点/);
+  maps[0].center={lng:55,lat:66}; maps[0].zoom=18; all(host,n=>n.tagName==="button" && n.textContent==="回到拍摄位置")[0].onclick(); assert.equal(maps[0].center.lng,0); assert.equal(maps[0].zoom,15); assert.doesNotMatch(host.textContent,/百度位置：测试地点/, "standalone details do not request online location");
   assert.equal(maps[0].type,"normal");
   assert.ok(all(host,n=>n.tagName==="a" && n.textContent==="在地图相册中查看").length===1);
   assert.equal(all(host,n=>n.tagName==="button"&&n.textContent==="复制路径").length,3);

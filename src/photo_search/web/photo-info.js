@@ -326,7 +326,48 @@
     if (!sourceRoots.has(key)) sourceRoots.set(key, request("/sources/" + encodeURIComponent(key)).then(function (body) { return body.root_path; }).catch(function (error) { sourceRoots.delete(key); throw error; }));
     return sourceRoots.get(key);
   }
-  function disposeMap(state) {
+  // One page-wide SDK flight; invalidated targets never accumulate.
+  var reverseFlight = false, reverseTarget = null, reverseTimer = null;
+  function reverseCancel(target) {
+    if (reverseTarget !== target) return;
+    reverseTarget = null;
+    if (reverseTimer !== null) { clearTimeout(reverseTimer); reverseTimer = null; }
+  }
+  function reversePump() {
+    if (reverseFlight || !reverseTarget || !reverseTarget.ready) return;
+    var target = reverseTarget;
+    if (!target.valid()) { reverseCancel(target); return; }
+    reverseFlight = true; target.started(); target.update("正在读取百度位置…");
+    var completed = false;
+    function finish(result) {
+      if (completed) return;
+      completed = true; reverseFlight = false;
+      if (reverseTarget === target && target.valid()) {
+        var parts = [], text = result && typeof result.address === "string" ? result.address.trim() : "";
+        if (text) parts.push("百度位置：" + text);
+        if (result && typeof result.business === "string" && result.business.trim()) parts.push("商圈：" + result.business.trim());
+        var nearby = result && Array.isArray(result.surroundingPois) ? result.surroundingPois.map(function (poi) {
+          return poi && typeof poi.title === "string" ? poi.title.trim() : "";
+        }).filter(Boolean).slice(0, 3) : [];
+        if (nearby.length) parts.push("附近：" + nearby.join("、"));
+        reverseTarget = null; target.update(parts.length ? parts.join("；") : "百度位置暂不可用");
+      }
+      reversePump();
+    }
+    try { new BMap.Geocoder().getLocation(target.point, finish); }
+    catch (_) { finish(null); }
+  }
+  function reverseSchedule(target) {
+    if (reverseTarget) reverseCancel(reverseTarget);
+    reverseTarget = target; target.ready = false;
+    reverseTimer = setTimeout(function () {
+      reverseTimer = null;
+      if (reverseTarget !== target || !target.valid()) { reverseCancel(target); return; }
+      target.ready = true; reversePump();
+    }, 1500);
+  }
+  function disposeMap(state, preserveReverse) {
+    if (state.reverseTarget && !preserveReverse) reverseCancel(state.reverseTarget);
     if (state.mapAuthError) {
       window.removeEventListener("aisearch-baidu-auth-error", state.mapAuthError); state.mapAuthError = null;
     }
@@ -336,6 +377,7 @@
   function showMap(host, asset, assetId, state) {
     var block = node("section", undefined, "photo-info-map");
     block.append(node("h3", "拍摄位置"));
+    if (asset.admin_names && asset.admin_names.length) block.append(node("p", asset.admin_names.join(" · "), "hint"));
     block.append(node("p", "坐标：" + asset.latitude + ", " + asset.longitude, "hint"));
     var canvas = node("div", undefined, "photo-info-map-canvas");
     canvas.setAttribute("aria-label", "照片 GPS 位置地图"); block.append(canvas); host.append(block);
@@ -368,20 +410,14 @@
             state.map.enableScrollWheelZoom();
             state.map.setMapType(runtime.default_layer === "satellite" ? BMAP_SATELLITE_MAP : runtime.default_layer === "hybrid" ? BMAP_HYBRID_MAP : BMAP_NORMAL_MAP);
             state.map.addOverlay(new BMap.Marker(point));
-            var address = node("p", "正在读取百度位置…", "hint"); block.insertBefore(address, canvas);
-            try {
-              new BMap.Geocoder().getLocation(point, function (result) {
-                if (!state.active || !canvas.isConnected || mapUnavailable) return;
-                var parts = [], text = result && typeof result.address === "string" ? result.address.trim() : "";
-                if (text) parts.push("百度位置：" + text);
-                if (result && typeof result.business === "string" && result.business.trim()) parts.push("商圈：" + result.business.trim());
-                var nearby = result && Array.isArray(result.surroundingPois) ? result.surroundingPois.map(function (poi) {
-                  return poi && typeof poi.title === "string" ? poi.title.trim() : "";
-                }).filter(Boolean).slice(0, 3) : [];
-                if (nearby.length) parts.push("附近：" + nearby.join("、"));
-                address.textContent = parts.length ? parts.join("；") : "百度位置暂不可用";
-              });
-            } catch (_) { address.textContent = "百度位置暂不可用"; }
+            var session = state.locationSession || { started: false, text: "" };
+            var address = node("p", session.text || "", "hint"); block.insertBefore(address, canvas);
+            session.update = function (text) { session.text = text; if (state.active && canvas.isConnected) address.textContent = text; };
+            if (state.locationSession && !session.started) {
+              var target = { point: point, valid: function () { return state.locationSession ? session.live : state.active && canvas.isConnected && !mapUnavailable; },
+                started: function () { session.started = true; }, update: function (text) { session.update(text); } };
+              state.reverseTarget = target; reverseSchedule(target);
+            }
             reset.disabled = false; reset.onclick = function () { if (state.map) state.map.centerAndZoom(point,15); };
           });
         }
@@ -652,7 +688,7 @@
   function render(host, assetId, options) {
     var prior = mounts.get(host);
     if (prior) prior.dispose();
-    var state = { active: true, map: null, mapView: options && options.mapView, seq: ++serial, onPerson: options && options.onPerson,
+    var state = { active: true, map: null, mapView: options && options.mapView, locationSession: options && options.locationSession, seq: ++serial, onPerson: options && options.onPerson,
       onFaces: options && options.onFaces, onFacesError: options && options.onFacesError,
       onFacesChanged: options && options.onFacesChanged, canFaceWrite: options && options.canFaceWrite,
       faceWrites: 0, faceWriteVersion: 0, faceReadVersion: 0, faceUncertain: false, scopeUncertain: false };
@@ -837,7 +873,7 @@
           if (geo.status !== "VALID" || geo.input_revision !== detail.sha256 || !["WGS84", "ASSUMED_WGS84"].includes(geo.datum_status) || !point) return;
           var lat = Number(point.latitude), lon = Number(point.longitude);
           if (!isFinite(lat) || !isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return;
-          showMap(content, { latitude: lat, longitude: lon }, assetId, state);
+          showMap(content, { latitude: lat, longitude: lon, admin_names: members.assets && members.assets[0] && members.assets[0].admin_names }, assetId, state);
         });
       }).catch(function () { if (current()) content.append(node("p", "GPS 信息暂时无法读取。", "hint")); });
       if (detail.media_type !== "video") loadOcrText();
@@ -846,8 +882,8 @@
       if (!state.map || !state.map.getCenter || !state.map.getZoom) return null;
       var center = state.map.getCenter(), zoom = Number(state.map.getZoom());
       return center && [Number(center.lng), Number(center.lat), zoom].every(Number.isFinite) ? {engine:state.mapEngine,lng:Number(center.lng),lat:Number(center.lat),zoom:zoom} : null;
-    }, isNavigationBlocked: function () { return state.faceWrites > 0 || state.faceUncertain || state.scopeUncertain; }, dispose: function () {
-      state.active = false; state.seq++; if (state.disposeOcr) state.disposeOcr(); disposeMap(state);
+    }, isNavigationBlocked: function () { return state.faceWrites > 0 || state.faceUncertain || state.scopeUncertain; }, dispose: function (preserveReverse) {
+      state.active = false; state.seq++; if (state.disposeOcr) state.disposeOcr(); disposeMap(state, preserveReverse);
       if (mounts.get(host) === mount) mounts.delete(host);
     } };
     mounts.set(host, mount);
@@ -1283,7 +1319,10 @@
       window.addEventListener("pointercancel", onWindowPointerEnd);
       window.addEventListener("blur", onWindowBlur);
     }
+    var viewerLocationSession = null;
     function setAsset(nextId, nextOptions) {
+      var sameLocationSession = viewerLocationSession && viewerLocationSession.assetId === String(nextId);
+      if (!sameLocationSession) { if (viewerLocationSession) viewerLocationSession.live = false; viewerLocationSession = {assetId:String(nextId), live:true, started:false, text:""}; }
       var priorMapView = mounted && currentAssetId === String(nextId) && mounted.getMapView ? mounted.getMapView() : null;
       if (stripRequest && !stripRequest.thumbnailAnchor && currentAssetId !== String(nextId)) {
         stripRequest.abort(); stripRequest = null; stripEpoch += 1;
@@ -1307,10 +1346,11 @@
       favoriteButton.setAttribute("aria-label", "正在读取收藏状态");
       [zoomOut, fit, actual, zoomIn].forEach(function (button) { button.disabled = true; }); zoomLabel.textContent = "读取尺寸中…";
       imageNote.textContent = "正在加载照片预览…"; image.alt = "照片 #" + currentAssetId; image.removeAttribute("src");
-      if (mounted) mounted.dispose();
+      if (mounted) mounted.dispose(Boolean(sameLocationSession && viewerLocationSession.started));
       panel.replaceChildren();
       var renderOptions = Object.assign({}, options, nextOptions || {}), callerOnDetail = renderOptions.onDetail;
       if (priorMapView) renderOptions.mapView = priorMapView;
+      renderOptions.locationSession = viewerLocationSession;
       var originalOffline = false, previewOriginalAvailable = null, photoLoaded = false;
       function isOriginalOffline() { return previewOriginalAvailable === null ? originalOffline : !previewOriginalAvailable; }
       function previewStatus() {
@@ -1813,6 +1853,7 @@
       if (historyOwned && !closingFromHistory && !navigatingToDetails && window.history.back) window.history.back();
       stripEpoch += 1; if (stripRequest) { stripRequest.abort(); stripRequest = null; }
       if (options.navigation && options.navigation.setThumbnailEdges) options.navigation.setThumbnailEdges(null, null);
+      if (viewerLocationSession) viewerLocationSession.live = false;
       if (mounted) mounted.dispose(); if (typeof video.pause === "function") video.pause(); video.removeAttribute("src");
       if (typeof video.load === "function") video.load(); image.removeAttribute("src"); if (strip) strip.replaceChildren(); dialog.remove();
       if (options.onClose) options.onClose(currentAssetId, handle);
@@ -1853,5 +1894,6 @@
     });
   }
   window.AIPhotoInfo = { render: render, renderAdvanced: renderAdvanced, open: open, navigateToDetails: saveDetailReturn, consumeDetailReturn: consumeDetailReturn, restoreDetailReturn: restoreDetailReturn, wholeCard: wholeCard,
+    reverseLocation: { schedule: reverseSchedule, cancel: reverseCancel },
     actionDialog: actionDialog, liveBadge: liveBadge, mediaBadge: mediaBadge, decorateThumbnail: decorateThumbnail, thumbnailFrame: thumbnailFrame };
 })();

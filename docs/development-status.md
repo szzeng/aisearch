@@ -10,6 +10,8 @@
 
 ## 2. 当前任务
 
+- **P4-MAP-REVERSE-GEOCODE-LITE-A — IMPLEMENTED / VALIDATION PENDING**：本地行政区批量展示与百度停留查询已实施；按用户反馈移除卡片浮动位置提示，相关 11 项通过；此前 Sol low 复核问题已修，用户确认该复核足够；浏览器验收待完成。[任务卡](tasks/P4-MAP-REVERSE-GEOCODE-LITE-A.md) · [报告](reports/P4-MAP-REVERSE-GEOCODE-LITE-A.md)。
+
 - **P4-VIEWER-MAP-INTERACTION-A — IMPLEMENTED / VALIDATION PENDING**：查看器地图交互和相册定位联动已实施，定向 101 项及后续增量 36 项通过；独立 Sol low 发现问题已修，最终复看及异步行为测试缺口、浏览器验收待完成。[任务卡](tasks/P4-VIEWER-MAP-INTERACTION-A.md) · [报告](reports/P4-VIEWER-MAP-INTERACTION-A.md)。
 
 - **P4-SOURCE-STATISTICS-PERSISTENCE-A — IMPLEMENTED / VALIDATION PENDING**：后端快照、失效及有限重试已实施，独立 Sol / low 复核问题已修并复看；修复后定向 150 项、71 项通过，其他组合证据及中间失败见报告。浏览器和真实退出验收待完成。[任务卡](tasks/P4-SOURCE-STATISTICS-PERSISTENCE-A.md) · [报告](reports/P4-SOURCE-STATISTICS-PERSISTENCE-A.md)。

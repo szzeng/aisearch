@@ -1,5 +1,6 @@
 const fs = require('fs');
 const vm = require('vm');
+const assert = require('assert/strict');
 
 class Node {
   constructor(tag) {
@@ -37,6 +38,8 @@ class Node {
   get clientWidth() { return 600; }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
+  getAttribute(name) { return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null; }
+  removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
   querySelectorAll(selector) {
     const wanted = selector.split(',').map((s) => s.trim().slice(1));
@@ -91,7 +94,7 @@ review.setMap(map);
 review.bindPhotoHover();
 review.bindPhotoHover();
 review.drawGrid({ assets: [
-  { asset_id: 1, longitude: 0, latitude: 0 },
+  { asset_id: 1, longitude: 0, latitude: 0, admin_names: ["浙江省", "杭州市"] },
   { asset_id: 2, longitude: -73.5, latitude: 40.7 },
   { asset_id: 3, longitude: null, latitude: 12 }
 ], next_cursor: 'next' }, true);
@@ -99,18 +102,43 @@ const [a, b, invalid] = grid.children.filter(node => node.classList.contains("ti
 const aButton = a.children[0];
 const state = () => review.state();
 const result = {};
+let scheduled=[], cancelled=[];
+context.window.AIPhotoInfo = {reverseLocation:{schedule(t){scheduled.push(t)},cancel(t){cancelled.push(t)}}};
 result.listenerCounts = { pointerover: grid.listeners.pointerover.length, keydown: docListeners.keydown.length };
 
 grid.dispatch('pointerover', { target: a, pointerType: 'mouse' });
 const marker = state().hoverMarker;
+assert.equal(getElement('map-hover-location').textContent, '浙江省 · 杭州市');
+assert.equal(scheduled.length, 1);
+assert.equal(scheduled[0].valid(), true);
+review.setMap({}); assert.equal(scheduled[0].valid(), false, 'map replacement invalidates the target'); review.setMap(map);
+assert.equal(a.getAttribute('title'), null, 'no location tooltip on card');
+scheduled[0].update('百度位置：测试长地址');
+assert.equal(a.getAttribute('title'), null, 'online result does not add a card tooltip');
+assert.equal(getElement('map-hover-location').textContent, '浙江省 · 杭州市；百度位置：测试长地址');
+
 result.mouseA = { coords: marker && marker.lngLat, visible: marker.element.style.display };
 aButton.dispatch('pointerover', { relatedTarget: a, pointerType: 'mouse' });
 result.sameCardStable = state().hoverMarker === marker;
+assert.equal(scheduled.length, 1, 'movement within a card does not restart the dwell');
+b.setAttribute('title', '原有提示');
 grid.dispatch('pointerover', { target: b, relatedTarget: a, pointerType: 'mouse' });
 grid.dispatch('pointerout', { target: a, relatedTarget: b, pointerType: 'mouse' });
 result.mouseB = { coords: marker && marker.lngLat, visible: marker.element.style.display };
 grid.dispatch('pointerout', { target: b, relatedTarget: null, pointerType: 'mouse' });
 result.mouseLeft = marker.element.style.display;
+assert.equal(b.getAttribute('title'), '原有提示', 'unrelated title remains untouched');
+assert.equal(getElement('map-hover-location').textContent, '');
+assert.equal(a.getAttribute('title'), null);
+const savedBMap = context.BMap; context.BMap = undefined; review.setMap(null);
+const beforeFallback = scheduled.length;
+grid.dispatch('pointerover', {target:a, pointerType:'mouse'});
+assert.equal(getElement('map-hover-location').textContent, '浙江省 · 杭州市');
+assert.equal(scheduled.length, beforeFallback, 'offline fallback never schedules a Baidu request');
+grid.dispatch('pointerout', {target:a, pointerType:'mouse'});
+context.BMap = savedBMap; review.setMap(map);
+assert(cancelled.length >= 2, 'leaving or changing cards cancels pending targets');
+context.window.AIPhotoInfo = null;
 grid.dispatch('pointerover', { target: invalid, pointerType: 'mouse' });
 result.invalidGps = marker.element.style.display;
 grid.dispatch('pointerout', { target: invalid, relatedTarget: null, pointerType: 'mouse' });
