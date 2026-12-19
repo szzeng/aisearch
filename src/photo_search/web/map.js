@@ -582,7 +582,7 @@
     var targetMap = map, targetLifecycle = mapLifecycle;
     var target = {point:new BMap.Point(data.coordinates[0], data.coordinates[1]),
       valid:function () { return mouseHoverOwner === owner && mapPreviewId === null && map === targetMap && mapLifecycle === targetLifecycle && engineName === "baidu"; }, started:function () {},
-      update:function (text) { display([local, text].filter(Boolean).join("；")); }};
+      update:function (text, success) { display(success ? text : [local, text].filter(Boolean).join("；")); }};
     hoverLocationTarget = target; window.AIPhotoInfo.reverseLocation.schedule(target);
   }
   function clearPhotoHover() {

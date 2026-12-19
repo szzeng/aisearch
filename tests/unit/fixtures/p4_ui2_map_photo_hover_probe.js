@@ -113,9 +113,11 @@ assert.equal(scheduled.length, 1);
 assert.equal(scheduled[0].valid(), true);
 review.setMap({}); assert.equal(scheduled[0].valid(), false, 'map replacement invalidates the target'); review.setMap(map);
 assert.equal(a.getAttribute('title'), null, 'no location tooltip on card');
-scheduled[0].update('百度位置：测试长地址');
+scheduled[0].update('百度位置暂不可用', false);
+assert.equal(getElement('map-hover-location').textContent, '浙江省 · 杭州市；百度位置暂不可用', 'failure preserves local address');
+scheduled[0].update('测试长地址', true);
 assert.equal(a.getAttribute('title'), null, 'online result does not add a card tooltip');
-assert.equal(getElement('map-hover-location').textContent, '浙江省 · 杭州市；百度位置：测试长地址');
+assert.equal(getElement('map-hover-location').textContent, '测试长地址');
 
 result.mouseA = { coords: marker && marker.lngLat, visible: marker.element.style.display };
 aButton.dispatch('pointerover', { relatedTarget: a, pointerType: 'mouse' });

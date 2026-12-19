@@ -64,3 +64,11 @@ def test_map_hover_marker_and_photo_actions_keep_local_styles():
     assert "window.PhotoFavorites.button(a.asset_id, { focusablePending: true })" in js
     assert "map.css?v=p4-map-bounded-window-a-2" in html
     assert "map.js?v=p4-video-viewer-startup-a-1-browse-consistency-3" in html
+
+
+def test_hover_location_wraps_long_addresses():
+    css = Path("src/photo_search/web/map.css").read_text(encoding="utf-8")
+    rule = css.split("#map-hover-location {", 1)[1].split("}", 1)[0]
+    assert "white-space: normal" in rule
+    assert "overflow-wrap: anywhere" in rule
+    assert "overflow: visible" in rule

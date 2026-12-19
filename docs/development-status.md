@@ -14,7 +14,7 @@
 
 - **P4-SEARCH-SESSION-RESUME-A — IMPLEMENTED / VALIDATION PENDING**：前进后退中快照保存失败时恢复无关结果的问题已修复，定向 59 项通过；用户反馈浏览器测试没问题（逐项覆盖未说明），独立 Sol / low 复核待完成。[任务卡](tasks/P4-SEARCH-SESSION-RESUME-A.md) · [报告](reports/P4-SEARCH-SESSION-RESUME-A.md)。
 
-- **P4-MAP-REVERSE-GEOCODE-LITE-A — IMPLEMENTED / VALIDATION PENDING**：本地行政区批量展示与百度停留查询已实施；按用户反馈移除卡片浮动位置提示，相关 11 项通过；此前 Sol low 复核问题已修，用户确认该复核足够；浏览器验收待完成。[任务卡](tasks/P4-MAP-REVERSE-GEOCODE-LITE-A.md) · [报告](reports/P4-MAP-REVERSE-GEOCODE-LITE-A.md)。
+- **P4-MAP-REVERSE-GEOCODE-LITE-A — IMPLEMENTED / VALIDATION PENDING**：百度详细位置成功后替换行政区并移除前缀，地图位置文字允许换行；相关 25 项通过，用户反馈浏览器测试没问题（覆盖未逐项说明）。[任务卡](tasks/P4-MAP-REVERSE-GEOCODE-LITE-A.md) · [报告](reports/P4-MAP-REVERSE-GEOCODE-LITE-A.md)。
 
 - **P4-VIEWER-MAP-INTERACTION-A — IMPLEMENTED / VALIDATION PENDING**：查看器地图交互和相册定位联动已实施，定向 101 项及后续增量 36 项通过；独立 Sol low 发现问题已修，最终复看及异步行为测试缺口、浏览器验收待完成。[任务卡](tasks/P4-VIEWER-MAP-INTERACTION-A.md) · [报告](reports/P4-VIEWER-MAP-INTERACTION-A.md)。
 

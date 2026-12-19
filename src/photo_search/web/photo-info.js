@@ -344,13 +344,13 @@
       completed = true; reverseFlight = false;
       if (reverseTarget === target && target.valid()) {
         var parts = [], text = result && typeof result.address === "string" ? result.address.trim() : "";
-        if (text) parts.push("百度位置：" + text);
+        if (text) parts.push(text);
         if (result && typeof result.business === "string" && result.business.trim()) parts.push("商圈：" + result.business.trim());
         var nearby = result && Array.isArray(result.surroundingPois) ? result.surroundingPois.map(function (poi) {
           return poi && typeof poi.title === "string" ? poi.title.trim() : "";
         }).filter(Boolean).slice(0, 3) : [];
         if (nearby.length) parts.push("附近：" + nearby.join("、"));
-        reverseTarget = null; target.update(parts.length ? parts.join("；") : "百度位置暂不可用");
+        reverseTarget = null; target.update(parts.length ? parts.join("；") : "百度位置暂不可用", parts.length > 0);
       }
       reversePump();
     }
@@ -377,7 +377,8 @@
   function showMap(host, asset, assetId, state) {
     var block = node("section", undefined, "photo-info-map");
     block.append(node("h3", "拍摄位置"));
-    if (asset.admin_names && asset.admin_names.length) block.append(node("p", asset.admin_names.join(" · "), "hint"));
+    var localText = (asset.admin_names || []).join(" · ");
+    var localAddress = node("p", localText, "hint"); block.append(localAddress);
     block.append(node("p", "坐标：" + asset.latitude + ", " + asset.longitude, "hint"));
     var canvas = node("div", undefined, "photo-info-map-canvas");
     canvas.setAttribute("aria-label", "照片 GPS 位置地图"); block.append(canvas); host.append(block);
@@ -411,11 +412,18 @@
             state.map.setMapType(runtime.default_layer === "satellite" ? BMAP_SATELLITE_MAP : runtime.default_layer === "hybrid" ? BMAP_HYBRID_MAP : BMAP_NORMAL_MAP);
             state.map.addOverlay(new BMap.Marker(point));
             var session = state.locationSession || { started: false, text: "" };
-            var address = node("p", session.text || "", "hint"); block.insertBefore(address, canvas);
-            session.update = function (text) { session.text = text; if (state.active && canvas.isConnected) address.textContent = text; };
+            var address = node("p", session.success ? "" : (session.text || ""), "hint"); block.insertBefore(address, canvas);
+            if (session.success) localAddress.textContent = session.text;
+            session.update = function (text, success) {
+              session.text = text; session.success = Boolean(success);
+              if (state.active && canvas.isConnected) {
+                localAddress.textContent = success ? text : localText;
+                address.textContent = success ? "" : text;
+              }
+            };
             if (state.locationSession && !session.started) {
               var target = { point: point, valid: function () { return state.locationSession ? session.live : state.active && canvas.isConnected && !mapUnavailable; },
-                started: function () { session.started = true; }, update: function (text) { session.update(text); } };
+                started: function () { session.started = true; }, update: function (text, success) { session.update(text, success); } };
               state.reverseTarget = target; reverseSchedule(target);
             }
             reset.disabled = false; reset.onclick = function () { if (state.map) state.map.centerAndZoom(point,15); };
