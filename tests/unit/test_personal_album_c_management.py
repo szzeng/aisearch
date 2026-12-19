@@ -34,8 +34,9 @@ u.state.sourceBuildProgress["1"].stages.gps.total=1;u.updateGlobalRefreshActions
 u.state.sources[0].display_name="旅行";u.state.sourceBuildProgress["1"].stages.gps={state:"UNAVAILABLE",total:5};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/图库「旅行」定位信息不可用/);
 u.state.sourceBuildProgress["1"].stages.gps={state:"BLOCKED",total:5};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/定位信息受阻/);delete u.state.sourceBuildProgress["1"].stages.gps;
 u.state.sourceBuildProgress["1"].stages.face={state:"PENDING",total:5,pending:0};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/可继续建库/);delete u.state.sourceBuildProgress["1"].stages.face;
-u.state.sourceStatisticsBatch={};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/正在读取图库建库进度/);assert.doesNotMatch(unknown.textContent,/建库进度尚未读到/);
-u.state.sourceStatisticsBatch=null;u.state.sourceStatisticsBatchError="[NETWORK_ERROR] 读取失败";u.updateGlobalRefreshActions();assert.match(unknown.textContent,/图库建库进度读取失败/);u.state.sourceStatisticsBatchError=null;
+u.state.sourceBuildStatusBatch={};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/正在读取图库建库进度/);assert.doesNotMatch(unknown.textContent,/建库进度尚未读到/);
+u.state.sourceBuildStatusBatch=null;u.state.sourceBuildStatusError="[NETWORK_ERROR] 读取失败";u.updateGlobalRefreshActions();assert.match(unknown.textContent,/图库建库进度读取失败/);u.state.sourceBuildStatusError=null;
+u.state.sourceStatisticsBatchError="缓存保存失败";u.state.sourceStatisticsBatch={};u.state.sourceBuildProgress["1"].stages.semantic.state="BUILDING";u.updateGlobalRefreshActions();assert.equal(build.hidden,false);u.state.sourceStatisticsBatchError=null;u.state.sourceStatisticsBatch=null;
 u.state.sourceBuildProgress["1"].stages.semantic.state="BUILDING";u.updateGlobalRefreshActions(); assert.equal(build.hidden,false);
 u.state.refreshStatusReadFailed=true; u.updateGlobalRefreshActions(); assert.equal(build.hidden,true);assert.equal(retry.hidden,false);assert.match(unknown.textContent,/任务状态读取失败/);
 u.state.refreshStatusReadFailed=false;u.state.refreshRunning=true;u.state.refreshStatus={state:"COMPLETE",mode:"refresh"};u.updateGlobalRefreshActions();assert.equal(build.hidden,true);assert.equal(retry.hidden,false);
@@ -45,8 +46,7 @@ u.state.refreshStatus={state:"PARTIAL_FAILED",mode:"build",failed_stages:["seman
 u.state.sourceBuildProgress={"1":{built:true,stages:{semantic:{state:"SEARCHABLE"},face:{state:"COMPLETE"}}}};u.updateGlobalRefreshActions();assert.equal(build.hidden,true);assert.match(unknown.textContent,/未发现需要继续/);
 u.state.sourceBuildProgress={"1":{built:true,stages:{semantic:{state:"UNAVAILABLE"}}}};u.updateGlobalRefreshActions();assert.equal(build.hidden,true);assert.match(unknown.textContent,/画面搜索索引不可用/);
 u.state.sourceBuildProgress={"1":{built:true,stages:{semantic:{state:"BUILDING"}}}};u.updateGlobalRefreshActions();assert.equal(build.hidden,false);
-const calls=[];u.setupRetry(calls);u.state.sourcesLoadFailed=false;u.state.sourcePathsLoaded=false;u.retryBuildStatus();assert.deepEqual(calls,["stale","paths","status","statistics"]);
-calls.length=0;u.state.sourcesLoadFailed=true;u.retryBuildStatus();assert.deepEqual(calls,["stale","sources","status","statistics"]);
+
 let summary = u.storageOverview({exists:true,physical_bytes:42}, null); assert.match(summary,/总占用：无法确定/); assert.match(summary,/尚无检查结果/);
 summary = u.storageOverview({physical_bytes:42}, {partial:true,directories:{vectors:{bytes:123},thumbnails:{bytes:0}}});
 assert.match(summary,/部分结果/); assert.doesNotMatch(summary,/搜索索引：尚无/); assert.doesNotMatch(summary,/缩略图：尚无/);
@@ -56,6 +56,38 @@ u.renderDeepStorage({status:"ok",completed_at_ms:2,directories:{vectors:{bytes:1
 u.renderDeepStorage({status:"busy"});assert.match(details.textContent,/123 B/);assert.match(details.textContent,/数据库页：99/);assert.match(details.textContent,/扫描占用检查锁/);
 '''
     result = subprocess.run([node, "-e", script], text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_build_status_uses_authoritative_read_independent_of_statistics():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for the JavaScript probe")
+    script = r'''
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const retry={},unknown={},build={},sync={},primary={textContent:'建库/补齐',hidden:false,attrs:{'data-primary-build':'1'},getAttribute(k){return this.attrs[k]},setAttribute(k,v){this.attrs[k]=v}};
+const document={readyState:'loading',addEventListener(){},getElementById(id){return id==='build-status-retry'?retry:id==='build-status-unknown'?unknown:null}};
+let code=fs.readFileSync('src/photo_search/web/app.js','utf8');
+code=code.replace('  if (document.readyState === "loading")',`  globalThis.ui={state,retryBuildStatus,loadSourceDetail,setup(fn){els={buildAllLibrary:build,refreshLibrary:sync,views:{sources:{hidden:false}},sourcesList:{querySelectorAll(){return [primary]}}};request=fn;pollRefresh=()=>{};renderSources=renderSourceDetail=()=>{};element=()=>({addEventListener(){}});}};
+  if (document.readyState === "loading")`);
+const ctx={document,window:{AbortController},build,sync,primary,setTimeout,clearTimeout};vm.createContext(ctx);vm.runInContext(code,ctx);
+const ui=ctx.ui,calls=[];
+ui.setup(path=>new Promise((resolve,reject)=>calls.push({path,resolve,reject})));
+Object.assign(ui.state,{sourcesLoaded:true,sources:[{source_id:1}],sourcePathsLoaded:true,sourcePathsById:{'1':'library'},sourceStatisticsStatusKnown:true,sourceStatisticsBatchError:'写入失败',sourceStatisticsSnapshots:{'1':{stale:false}}});
+(async()=>{
+ ui.retryBuildStatus();await Promise.resolve();assert.equal(calls[0].path,'/sources');
+ const panel={textContent:'',appendChild(){}};ui.loadSourceDetail(ui.state.sources[0],panel,ui.state.sourceDetailGeneration,false,true,true);
+ assert.equal(calls[1].path,'/source-statistics/1');
+ calls[1].resolve({body:{saved:false,detail:{counts:{assets:0},progress:{stages:{semantic:{state:'UNBUILT'}}}}}});
+ await new Promise(setImmediate);assert.equal(ui.state.sourceBuildProgress['1'],undefined);
+ calls[0].resolve({body:{sources:[{source_id:1,root_path:'library',progress:{built:true,stages:{semantic:{state:'BUILDING'}}}}]}});
+ await new Promise(setImmediate);assert.equal(build.hidden,false);assert.equal(build.disabled,false);assert.equal(primary.textContent,'继续建库');
+ ui.loadSourceDetail(ui.state.sources[0],panel,ui.state.sourceDetailGeneration,false,true,true);
+ calls[2].reject({message:'统计不可用'});await new Promise(setImmediate);
+ assert.equal(ui.state.sourceBuildProgress['1'].stages.semantic.state,'BUILDING');assert.equal(build.hidden,false);
+})().catch(e=>{console.error(e);process.exitCode=1});
+'''
+    result = subprocess.run([node, "-e", script], text=True, encoding="utf-8", capture_output=True, check=False)
     assert result.returncode == 0, result.stderr
 
 
@@ -137,7 +169,7 @@ function sources(n,pending){u.state.sources=[];u.state.sourcePathsById={};u.stat
  calls.length=0;sources(2,[]);u.continueCheckedBuild();assert.equal(calls.length,0);assert.match(msg.textContent,/范围尚未确认/);
  sources(65,Array.from({length:65},(_,i)=>i+1));u.continueCheckedBuild();assert.equal(calls.length,1);assert.equal(calls[0].ids.length,64);calls[0].done(true);await Promise.resolve();assert.equal(calls.length,2);assert.deepEqual(Array.from(calls[1].ids),[65]);calls[1].done(false);assert.match(feedback.textContent,/已确认提交 64 个图库/);msg.textContent="后续任务进度";u.updateGlobalRefreshActions();assert.match(feedback.textContent,/已确认提交 64 个图库/);
  calls.length=0;sources(65,Array.from({length:65},(_,i)=>i+1));u.continueCheckedBuild();calls[0].done(true);u.state.sourcePathsById[65]="replaced";await Promise.resolve();assert.equal(calls.length,1);assert.match(feedback.textContent,/图库列表已变化/);
- calls.length=0;sources(3,[1]);u.state.sourceStatisticsBatch={};u.continueCheckedBuild();assert.equal(calls.length,0);
+ calls.length=0;sources(3,[1]);u.state.sourceStatisticsBatch={};u.continueCheckedBuild();assert.equal(calls.length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''
     result = subprocess.run([node, "-e", script], text=True, capture_output=True, check=False)

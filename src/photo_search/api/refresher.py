@@ -19,6 +19,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,7 @@ class LibraryRefresher:
         self._lock = threading.RLock()
         self._status: RefreshStatus | None = None
         self._running = False
+        self._statistics_generation = 0
         self._closed = False
         self._cleanup_failed = False
         self._cancel = threading.Event()
@@ -131,6 +133,7 @@ class LibraryRefresher:
             self._pause = RefreshPause()
             self._status = status
             self._running = True
+            self._statistics_generation += 1
             self._thread = threading.Thread(
                 target=self._loop,
                 args=(status, requested, requested_mode, requested_profile),
@@ -143,6 +146,16 @@ class LibraryRefresher:
     def status(self) -> dict[str, Any]:
         with self._lock:
             return self._snapshot_locked(accepted=False)
+
+    def statistics_generation(self) -> tuple[int, bool]:
+        with self._lock:
+            return self._statistics_generation, self._running
+
+    @contextmanager
+    def statistics_save_guard(self, generation: int):
+        """Serialize the final short cache commit against accepting a refresh."""
+        with self._lock:
+            yield not self._running and generation == self._statistics_generation
 
     def set_paused(self, source_id: int, *, paused: bool) -> dict[str, Any]:
         """Change the active single-source build without creating another worker."""
@@ -215,6 +228,7 @@ class LibraryRefresher:
                 self._pause.close()
                 if self._closed or not self._pending_builds:
                     self._running = False
+                    self._statistics_generation += 1
                     self._thread = None
                     return
                 source_ids, face_profile = self._pending_builds.popleft()
@@ -229,6 +243,12 @@ class LibraryRefresher:
     ) -> None:
         try:
             self._service = self._service_factory()
+            try:
+                from photo_search.source_statistics import invalidate_quickly
+                if not self._cancel.is_set() and hasattr(self._service, "catalog"):
+                    invalidate_quickly(self._service.catalog)
+            except Exception:  # noqa: BLE001 - display statistics must not stop a build
+                logger.warning("could not invalidate source statistics", exc_info=True)
             if mode == "build" and source_ids is None and hasattr(self._service, "list_sources"):
                 if not self._service.list_sources():
                     status.note_error(

@@ -32,6 +32,8 @@ _WRITE_OPERATIONS = frozenset({
 
 
 _CATALOG_OPERATIONS = {
+    "source_statistics_reserve": ("source_statistics", "reserve"),
+    "source_statistics_save": ("source_statistics", "save"),
     "baidu_coordinate_save": ("baidu_coordinates", "save_batch"),
     "baidu_coordinate_automatic": ("baidu_coordinates", "set_automatic"),
     "favorite": ("favorites", "set_favorite"),
@@ -68,6 +70,20 @@ def _dispatch(service: CatalogService, operation: str, parameters: dict[str, Any
     from importlib import import_module
 
     function = getattr(import_module(f"photo_search.{module}"), name)
+    if module == "source_statistics":
+        guard = parameters.pop("_statistics_guard", None)
+        connection = service.catalog.connection
+        timeout = int(connection.execute("PRAGMA busy_timeout").fetchone()[0])
+        try:
+            connection.execute("PRAGMA busy_timeout=100")
+            if guard is not None:
+                with guard() as allowed:
+                    if not allowed:
+                        return {"saved": False, "reason": "refresh_changed"}
+                    return function(service.catalog, **parameters)
+            return function(service.catalog, **parameters)
+        finally:
+            connection.execute(f"PRAGMA busy_timeout={timeout}")
     return function(service.catalog, **parameters)
 
 

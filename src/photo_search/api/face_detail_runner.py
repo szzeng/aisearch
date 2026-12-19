@@ -11,6 +11,7 @@ import logging
 import threading
 from collections import deque
 from collections.abc import Callable
+from contextlib import contextmanager
 from typing import Any
 
 from photo_search.runtime.resource_lifecycle import close_owned_resource
@@ -38,6 +39,7 @@ class FaceDetailRunner:
         self._condition = threading.Condition()
         self._pending: deque[tuple[str, str]] = deque()
         self._active: tuple[str, str] | None = None
+        self._statistics_generation = 0
         self._closed = False
         self._thread: threading.Thread | None = None
         self._name = str(name)
@@ -51,6 +53,7 @@ class FaceDetailRunner:
             if requested == self._active or requested in self._pending:
                 return False
             self._pending.append(requested)
+            self._statistics_generation += 1
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._loop, name=self._name, daemon=True)
                 self._thread.start()
@@ -65,6 +68,7 @@ class FaceDetailRunner:
             if requested == self._active or requested in self._pending:
                 return False
             self._pending.append(requested)
+            self._statistics_generation += 1
             self._start_locked()
             self._condition.notify_all()
             return True
@@ -80,6 +84,23 @@ class FaceDetailRunner:
             return self._condition.wait_for(
                 lambda: self._active is None and not self._pending, timeout=float(timeout)
             )
+
+    def statistics_generation(self) -> tuple[int, bool]:
+        with self._condition:
+            return self._statistics_generation, bool(self._active or self._pending)
+
+    @contextmanager
+    def statistics_save_guard(self, generation: int):
+        with self._condition:
+            yield not self._active and not self._pending and generation == self._statistics_generation
+
+    def _invalidate_statistics(self, service: Any) -> None:
+        try:
+            from photo_search.source_statistics import invalidate_quickly
+            if hasattr(service, "catalog"):
+                invalidate_quickly(service.catalog)
+        except Exception:  # noqa: BLE001 - display cache cannot stop face processing
+            logger.warning("could not invalidate source statistics", exc_info=True)
 
     def close(self, *, timeout: float = 5.0) -> bool:
         with self._condition:
@@ -151,6 +172,7 @@ class FaceDetailRunner:
                 self._active = (kind, identifier)
             try:
                 service = self._service_for_thread()
+                self._invalidate_statistics(service)
                 if kind == "batch":
                     try:
                         self._run_batch(service, identifier)
@@ -184,6 +206,8 @@ class FaceDetailRunner:
             except Exception:  # noqa: BLE001 - durable job state carries the user-visible result
                 logger.exception("source-detail face queue failed for %s=%s", kind, identifier)
             finally:
+                if self._service is not None:
+                    self._invalidate_statistics(self._service)
                 remaining_batches = []
                 if kind == "batch" and self._service is not None:
                     try:
@@ -194,6 +218,7 @@ class FaceDetailRunner:
                         logger.exception("reading remaining face batches failed")
                 with self._condition:
                     self._active = None
+                    self._statistics_generation += 1
                     if not self._closed:
                         for remaining in remaining_batches:
                             if ("batch", remaining) not in self._pending:

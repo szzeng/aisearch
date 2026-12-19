@@ -749,6 +749,18 @@ def run_smoke(
                 time.sleep(0.3)
             checks["scan_state"] = job_state
 
+            statistics = client.post(f"/api/v1/source-statistics/{source_id}", json={}, headers=headers)
+            checks["source_statistics_refresh"] = statistics.status_code
+            statistics_body = statistics.json() if statistics.status_code == 200 else {}
+            checks["source_statistics_saved"] = statistics_body.get("saved") is True
+            saved_statistics = client.get("/api/v1/source-statistics")
+            checks["source_statistics_restore"] = (
+                saved_statistics.status_code == 200 and any(
+                    row.get("source_id") == source_id and row.get("stale") is False
+                    for row in saved_statistics.json().get("snapshots", [])
+                )
+            )
+
             assets = client.get("/api/v1/assets").json()
             checks["asset_count"] = len(assets["assets"])
             checks["asset_has_more"] = assets["has_more"]
@@ -1452,6 +1464,9 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("source registration")
     if checks.get("scan_request") != 202 or checks.get("scan_state") != "SUCCEEDED":
         problems.append("scan")
+    if (checks.get("source_statistics_refresh") != 200 or checks.get("source_statistics_saved") is not True
+            or checks.get("source_statistics_restore") is not True):
+        problems.append("source statistics persistence")
     if checks.get("asset_count") != 5:
         problems.append("asset listing")
     from photo_search.refresh.state import REFRESH_STATES

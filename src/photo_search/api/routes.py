@@ -17,8 +17,9 @@ import json
 import secrets
 import sqlite3
 import sys
+import threading
 from collections.abc import Mapping
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from email.utils import formatdate
 from pathlib import Path
@@ -880,6 +881,101 @@ async def storage_cancel_maintenance(request: Request) -> dict[str, Any]:
 
 
 # ----------------------------------------------------------------------------- sources
+def _statistics_model_key(context: ApiContext) -> str | None:
+    path = context.refresh_manifest_path()
+    if path is None:
+        return None
+    try:
+        with Path(path).open("rb") as manifest:
+            contents = manifest.read(1024 * 1024 + 1)
+        if len(contents) > 1024 * 1024:
+            return "unreadable:" + secrets.token_hex(16)
+        return f"{hashlib.sha256(contents).hexdigest()}:{context.refresh_device_policy()}"
+    except OSError:
+        return "unreadable:" + secrets.token_hex(16)
+
+
+@router.get("/source-statistics", summary="Saved display-only source statistics")
+async def get_source_statistics(request: Request) -> dict[str, Any]:
+    from photo_search.source_statistics import load
+
+    context = context_of(request)
+    result = await run_catalog_read(service_of(request).catalog, load, model_key=_statistics_model_key(context))
+    if context.refresher().is_running() or context.face_detail_runner().statistics_generation()[1]:
+        for snapshot in result["snapshots"]:
+            snapshot["stale"] = True
+    return result
+
+
+@router.post("/source-statistics/{source_id}", response_model=None, summary="Refresh one source's display statistics")
+async def refresh_source_statistics(request: Request, source_id: int) -> dict[str, Any] | Response:
+    cancelled = threading.Event()
+    async def wait_for_disconnect() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    work = asyncio.create_task(_refresh_source_statistics(request, source_id, cancelled=cancelled))
+    disconnected = asyncio.create_task(wait_for_disconnect())
+    try:
+        await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        if work.done():
+            return work.result()
+        disconnected.result()
+        return Response(status_code=499)
+    finally:
+        if not work.done():
+            cancelled.set()
+        disconnected.cancel()
+        work.cancel()
+        await asyncio.gather(disconnected, work, return_exceptions=True)
+
+
+async def _refresh_source_statistics(request: Request, source_id: int, *, cancelled: threading.Event) -> dict[str, Any]:
+    from photo_search.source_statistics import active_profile
+
+    context = context_of(request)
+    service = context.service()
+    model_key = _statistics_model_key(context)
+    refresher = context.refresher()
+    generation, running_at_start = refresher.statistics_generation()
+    face_runner = context.face_detail_runner()
+    face_generation, face_running_at_start = face_runner.statistics_generation()
+    token = None
+    try:
+        token = await context.run_foreground_write("source_statistics_reserve", source_id=int(source_id))
+    except Exception:  # noqa: BLE001 - display persistence must not break a successful read
+        pass
+
+    def read(catalog: Any) -> dict[str, Any]:
+        scoped = CatalogService(catalog, data_root=service.data_root)
+        with catalog.read_snapshot():
+            profile = active_profile(catalog.connection)
+            binding, available = _source_progress_context(context, scoped)
+            full = _with_progress(scoped, scoped.get_source(int(source_id)),
+                                  binding=binding, available=available)
+            return {"source_id": int(source_id), "root_path": full["root_path"], "model_key": model_key,
+                    "profile": profile, "detail": {"counts": full["counts"],
+                    "progress": full["progress"], "last_successful_scan": full["last_successful_scan"]}}
+
+    item = await context.source_detail_reads.read(service.catalog, read)
+    saved: dict[str, Any] = {"saved": False, "reason": "persistence_unavailable"}
+    @contextmanager
+    def guard():
+        with refresher.statistics_save_guard(generation) as refresh_ok:
+            with face_runner.statistics_save_guard(face_generation) as face_ok:
+                yield refresh_ok and face_ok
+
+    if token is not None and not running_at_start and not face_running_at_start and model_key == _statistics_model_key(context):
+        try:
+            saved = await context.run_foreground_write(
+                "source_statistics_save", token=token, items=[item], cancelled=cancelled,
+                _statistics_guard=guard,
+            )
+        except Exception:  # noqa: BLE001 - keep the successfully computed result visible
+            pass
+    return {"source_id": item["source_id"], "detail": item["detail"], **saved}
+
+
 @router.get(
     "/sources/summary",
     response_model=SourceSummaryResponse,

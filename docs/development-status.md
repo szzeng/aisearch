@@ -10,6 +10,8 @@
 
 ## 2. 当前任务
 
+- **P4-SOURCE-STATISTICS-PERSISTENCE-A — IMPLEMENTED / VALIDATION PENDING**：后端快照、失效及有限重试已实施，独立 Sol / low 复核问题已修并复看；修复后定向 150 项、71 项通过，其他组合证据及中间失败见报告。浏览器和真实退出验收待完成。[任务卡](tasks/P4-SOURCE-STATISTICS-PERSISTENCE-A.md) · [报告](reports/P4-SOURCE-STATISTICS-PERSISTENCE-A.md)。
+
 
 - **P4-RELEASE-085 — RELEASE BLOCKED**：首轮 102 个失败中 98 个同节点已通过、2 个改名后的测试通过；剩余两项均为 1000/5000 搜索上限的冻结契约矛盾。核心验收 149/149，所改测试组合 636 passed、1 failed、11 skipped；高风险独立 DS-H 审查及契约裁决待完成。Windows 实包由用户负责。[任务卡](tasks/P4-RELEASE-085.md) · [报告](reports/P4-RELEASE-085.md)。
 

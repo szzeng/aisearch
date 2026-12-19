@@ -264,6 +264,8 @@ class CatalogService:
                     "state": str(active["state"]),
                     "reused": True,
                 }
+            from photo_search.source_statistics import invalidate_for_business_operation
+            invalidate_for_business_operation(connection)
             scan_id = store.insert_scan_run(connection, source_id=source_id)
             job_id = jobs.enqueue(
                 connection,
@@ -306,6 +308,8 @@ class CatalogService:
             result = store.delete_source(
                 connection, source_id=source_id, now_ms=self.catalog.now_ms()
             )
+            from photo_search.source_statistics import invalidate_for_business_operation
+            invalidate_for_business_operation(connection, removed_source_id=source_id)
             if affected:
                 filter_revision.bump_filter_revision(
                     connection,

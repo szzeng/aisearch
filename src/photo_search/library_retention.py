@@ -526,6 +526,8 @@ def create_library_retention_run(
                 }
             run_id = str(active["run_id"])
             if str(active["state"]) == "PARTIAL":
+                from photo_search.source_statistics import invalidate_for_business_operation
+                invalidate_for_business_operation(connection)
                 connection.execute(
                     "UPDATE library_retention_runs SET state='QUEUED',stage='等待安全续做',updated_at_ms=? "
                     "WHERE run_id=?", (now, run_id),
@@ -575,6 +577,9 @@ def create_library_retention_run(
         ).fetchone()[0])
         initial_state = "QUEUED" if selection_max else "COMPLETE"
         initial_stage = "等待执行" if selection_max else "没有符合条件的候选"
+        if selection_max:
+            from photo_search.source_statistics import invalidate_for_business_operation
+            invalidate_for_business_operation(connection)
         connection.execute(
             "UPDATE library_retention_runs SET state=?,stage=?,selection_max_asset_id=?,"
             "selection_cutoff_at_ms=?,has_more_candidates=? WHERE run_id=?",

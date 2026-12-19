@@ -14,11 +14,11 @@ const button=(node,label)=>find(node,x=>x.tag==='button'&&x.textContent===label)
 const full={source_id:1,root_path:'path1',counts:{assets:3},progress:{stages:{}}};
 (async()=>{
  ui.renderSources();button(list,'修改名称').click();let form=getForm(),input=find(form,x=>x.tag==='input');input.value='新的名称';
- ui.maybeRefreshSourceStatistics();assert.equal(calls[0].path,'/sources');calls[0].resolve({body:{sources:[full]}});await flush();assert.equal(getForm(),form);assert.equal(input.value,'新的名称');assert.equal(form.hidden,false);
+ ui.maybeRefreshSourceStatistics();assert.equal(calls[0].path,'/source-statistics/1');calls[0].resolve({body:{saved:true,detail:full}});await flush();assert.equal(getForm(),form);assert.equal(input.value,'新的名称');assert.equal(form.hidden,false);
  form.submit({preventDefault(){}});assert.equal(calls[1].opts.method,'PATCH');assert.equal(input.disabled,true);
- button(list,'刷新统计').click();assert.equal(calls[2].path,'/sources/1');calls[2].resolve({body:full});await flush();assert.equal(getForm(),form);assert.equal(input.disabled,true);
+ button(list,'刷新统计').click();assert.equal(calls[2].path,'/source-statistics/1');calls[2].resolve({body:{saved:true,detail:full}});await flush();assert.equal(getForm(),form);assert.equal(input.disabled,true);
  calls[1].reject({message:'temporary'});await flush();assert.equal(getForm(),form);assert.equal(input.disabled,false);assert.match(find(form,x=>x.attrs.role==='status').textContent,/保存失败/);assert.equal(input.value,'新的名称');
- form.submit({preventDefault(){}});assert.equal(calls[3].opts.method,'PATCH');ui.state.sourceStatisticsSnapshots['1'].stale=true;ui.maybeRefreshSourceStatistics();calls[4].resolve({body:{sources:[full]}});await flush();assert.equal(getForm(),form);assert.equal(input.disabled,true);
+ form.submit({preventDefault(){}});assert.equal(calls[3].opts.method,'PATCH');ui.state.sourceStatisticsSnapshots['1'].stale=true;ui.maybeRefreshSourceStatistics();calls[4].resolve({body:{saved:true,detail:full}});await flush();assert.equal(getForm(),form);assert.equal(input.disabled,true);
  calls[3].resolve({body:{display_name:'新的名称'}});await flush();assert.equal(form.hidden,true);assert.equal(ui.state.sources[0].display_name,'新的名称');assert.equal(find(list,x=>x.attrs['data-source-title']==='1').textContent,'新的名称');
 
 })().catch(e=>{console.error(e);process.exitCode=1});

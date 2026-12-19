@@ -82,19 +82,23 @@
     sourcesLoadFailed: false,
     sourceDetails: {},
     sourceBuildProgress: {},
+    sourceBuildStatusBatch: null,
+    sourceBuildStatusError: null,
     buildStatusCheckRequested: false,
     buildContinueSourceIds: [],
     buildContinueSubmitting: false,
     sourceStatisticsSnapshots: {},
-    sourceStatisticsFingerprints: {},
-    sourceStatisticsLastFingerprints: {},
-    sourceStatisticsEpoch: 0,
+    sourceStatisticsRestoreSeq: 0,
     sourceStatisticsStaleEpoch: 0,
-    sourceStatisticsNeedsStale: false,
-    sourceStatisticsRestored: false,
+    sourceBuildRevision: 0,
     sourceStatisticsBatch: null,
+    sourceStatisticsBatchId: null,
     sourceStatisticsBatchError: null,
     sourceStatisticsRestoreReady: false,
+    sourceStatisticsRetryTimer: null,
+    sourceStatisticsRetries: {},
+    sourceStatisticsErrors: {},
+    sourceStatisticsController: null,
     sourceStatisticsStartPending: 0,
     sourceStatisticsStatusKnown: false,
     sourceStatisticsActive: false,
@@ -539,12 +543,12 @@
     // A new source list can reuse an ID for a different root. Requests and
     // pathless session snapshots cannot be carried across that boundary.
     state.sourcesLoading = true;
+    state.sourceBuildRevision += 1;
+    if (state.sourceStatisticsController) state.sourceStatisticsController.abort();
     state.sourceBuildProgress = {};
     updateGlobalRefreshActions();
-    invalidateSourceDetails(Object.keys(state.sourceDetailRequests));
+    invalidateSourceDetails(new Set([...Object.keys(state.sourceDetails), ...Object.keys(state.sourceDetailRequests)]));
     state.sourcePathsLoaded = false;
-    state.sourceStatisticsFingerprints = {};
-    state.sourceStatisticsRestored = false;
     state.sourceStatisticsRestoreReady = false;
     setStatus(els.sourcesStatus, "正在读取图库入口…");
     return request("/sources/summary")
@@ -573,6 +577,7 @@
           }
         }
         renderSources();
+        restoreSourceStatistics(requestVersion);
         renderSourceOptions();
         updateSearchScopeAction();
         if (!els.views.sources.hidden && !sourcePathsCoverSources()) loadSourcePaths(true);
@@ -586,6 +591,7 @@
           return;
         }
         state.sourcesLoading = false;
+        state.sourceStatisticsRestoreReady = true;
         setStatus(els.sourcesStatus, "读取来源失败：" + describe(failure), "error");
         if (!els.views.sources.hidden) renderSources();
         state.sourcesLoaded = true;
@@ -617,7 +623,9 @@
           return byId;
         }, {});
         state.sourcePathsLoaded = true;
-        restoreSourceStatistics(requestVersion);
+        Object.entries(state.sourceStatisticsSnapshots).forEach(function (pair) {
+          if (pair[1].sourceVersion === requestVersion) pair[1].identityPath = state.sourcePathsById[pair[0]] || null;
+        });
         if (state.sourcesLoaded) renderSources();
       })
       .catch(function (failure) {
@@ -639,110 +647,114 @@
     return state.sourcePathsPromise;
   }
 
-  function persistSourceStatistics() {
-    if (!state.sourceStatisticsRestored || typeof window === "undefined" || !window.SourceStatisticsCache) return;
-    window.SourceStatisticsCache.write(Object.values(state.sourceStatisticsSnapshots));
-  }
-
   function restoreSourceStatistics(requestVersion) {
-    var cache = window.SourceStatisticsCache;
-    if (!cache) { state.sourceStatisticsRestoreReady = true; maybeRefreshSourceStatistics(); return; }
-    var epoch = ++state.sourceStatisticsEpoch;
-    var staleEpoch = state.sourceStatisticsStaleEpoch;
-    var ids = state.sources.map(function (source) { return String(source.source_id); });
-    Promise.all(ids.map(function (id) {
-      return cache.fingerprint(state.sourcePathsById[id]).then(function (fingerprint) { return [id, fingerprint]; });
-    })).then(function (pairs) {
-      if (epoch !== state.sourceStatisticsEpoch || requestVersion !== state.sourcesRequestVersion) return;
-      var old = state.sourceStatisticsSnapshots, stored = cache.read(), next = {}, fingerprints = {};
-      pairs.forEach(function (pair) {
-        var id = pair[0], fingerprint = pair[1];
-        if (!fingerprint) {
-          if (old[id] && !old[id].root_fingerprint && !old[id].sessionPath && old[id].sourceVersion === state.sourcesRequestVersion && state.sourcePathsById[id]) old[id].sessionPath = state.sourcePathsById[id];
-          if (old[id] && !old[id].root_fingerprint && ((!old[id].sessionPath && !state.sourcePathsById[id]) || (old[id].sessionPath && old[id].sessionPath === state.sourcePathsById[id]))) {
-            next[id] = old[id];
-            if (state.sourceStatisticsNeedsStale || staleEpoch !== state.sourceStatisticsStaleEpoch) next[id].stale = true;
-          }
-          return;
-        }
-        fingerprints[id] = fingerprint;
-        if (state.sourceStatisticsLastFingerprints[id] && state.sourceStatisticsLastFingerprints[id] !== fingerprint) {
-          invalidateSourceDetails([id]);
-        }
-        var current = old[id];
-        if (current && !current.root_fingerprint && !current.sessionPath && current.sourceVersion === state.sourcesRequestVersion && state.sourcePathsById[id]) current.sessionPath = state.sourcePathsById[id];
-        if (current && !current.root_fingerprint && current.sessionPath && current.sessionPath === state.sourcePathsById[id]) {
-          current.root_fingerprint = fingerprint;
-        }
-        var candidate = current && current.root_fingerprint === fingerprint ? current : stored.find(function (item) {
-          return String(item.source_id) === id && item.root_fingerprint === fingerprint;
-        });
-        if (candidate) {
-          if (candidate.root_fingerprint) candidate = cache.clean(candidate);
-          if (candidate) { if (state.sourceStatisticsNeedsStale || staleEpoch !== state.sourceStatisticsStaleEpoch) candidate.stale = true; next[id] = candidate; }
-        }
+    var restoreSeq = ++state.sourceStatisticsRestoreSeq;
+    var epoch = state.sourceStatisticsStaleEpoch;
+    var previous = state.sourceStatisticsSnapshots;
+    request("/source-statistics").then(function (result) {
+      if (requestVersion !== state.sourcesRequestVersion || restoreSeq !== state.sourceStatisticsRestoreSeq) return;
+      var next = {};
+      ((result.body && result.body.snapshots) || []).forEach(function (item) {
+        var detail = item.detail || {}, id = String(item.source_id);
+        if (!state.sources.some(function (source) { return String(source.source_id) === id; })) return;
+        next[id] = {counts: detail.counts || {}, detail_rows: statisticsRows(detail),
+          fetched_at: item.fetched_at, stale: Boolean(item.stale), model_changed: Boolean(item.model_changed),
+          sourceVersion: requestVersion, identityPath: state.sourcePathsLoaded ? state.sourcePathsById[id] : null};
       });
-      state.sourceStatisticsRestoreReady = true;
-      state.sourceStatisticsFingerprints = fingerprints;
-      state.sourceStatisticsLastFingerprints = fingerprints;
+      if (epoch !== state.sourceStatisticsStaleEpoch) Object.values(next).forEach(function (item) { item.stale = true; });
       state.sourceStatisticsSnapshots = next;
-      state.sourceStatisticsRestored = pairs.every(function (pair) { return Boolean(pair[1]); });
-      if (state.sourceStatisticsRestored) state.sourceStatisticsNeedsStale = false;
-      // Do not erase recoverable history if path lookup or Web Crypto is unavailable.
-      if (pairs.every(function (pair) { return Boolean(pair[1]); })) persistSourceStatistics();
-      if (state.sourcesLoaded) renderSources();
+      state.sourceStatisticsRestoreReady = true;
+      state.sourceStatisticsBatchError = null;
+      if (!els.views.sources.hidden) renderSources();
       maybeRefreshSourceStatistics();
+    }).catch(function (failure) {
+      if (requestVersion !== state.sourcesRequestVersion || restoreSeq !== state.sourceStatisticsRestoreSeq) return;
+      state.sourceStatisticsBatchError = "历史统计读取失败：" + safeText(describe(failure));
+      if (els.views.sources.hidden) {
+        state.sourceStatisticsSnapshots = {};
+        state.sourceStatisticsRestoreReady = true;
+        return;
+      }
+      loadSourcePaths(false).then(function () {
+        if (requestVersion !== state.sourcesRequestVersion || restoreSeq !== state.sourceStatisticsRestoreSeq) return;
+        var next = {};
+        state.sources.forEach(function (source) {
+          var id = String(source.source_id), item = previous[id];
+          if (item && item.identityPath && state.sourcePathsLoaded && item.identityPath === state.sourcePathsById[id]) {
+            next[id] = Object.assign({}, item, {stale: true, sourceVersion: requestVersion});
+          }
+        });
+        state.sourceStatisticsSnapshots = next;
+        state.sourceStatisticsRestoreReady = true;
+        if (!els.views.sources.hidden) renderSources();
+        maybeRefreshSourceStatistics();
+      });
     });
   }
 
   function markSourceStatisticsStale() {
     state.sourceBuildProgress = {};
+    state.sourceBuildRevision += 1;
     state.sourceStatisticsStaleEpoch += 1;
-    state.sourceStatisticsNeedsStale = !state.sourceStatisticsRestored;
     Object.values(state.sourceStatisticsSnapshots).forEach(function (snapshot) { snapshot.stale = true; });
-    if (!state.sourceStatisticsRestored && typeof window !== "undefined" && window.SourceStatisticsCache) {
-      var stored = window.SourceStatisticsCache.read();
-      stored.forEach(function (snapshot) { snapshot.stale = true; });
-      if (stored.length) window.SourceStatisticsCache.write(stored);
-    }
-    persistSourceStatistics();
+    if (state.sourceStatisticsRetryTimer !== null) clearTimeout(state.sourceStatisticsRetryTimer);
+    state.sourceStatisticsRetryTimer = null;
+    state.sourceStatisticsRetries = {};
+    state.sourceStatisticsErrors = {};
     invalidateSourceDetails(new Set([...Object.keys(state.sourceDetails), ...Object.keys(state.sourceDetailRequests), ...Object.keys(state.sourceDetailFailures)]));
     if (state.sourcesLoaded && els.views && els.views.sources && !els.views.sources.hidden) renderSources();
   }
 
   function maybeRefreshSourceStatistics() {
-    if (!state.sourcesLoaded || state.sourcesLoading || !state.sourcePathsLoaded || !state.sourceStatisticsRestoreReady || !state.sourceStatisticsStatusKnown || state.refreshStatusReadFailed || state.sourceStatisticsStartPending || state.sourceStatisticsActive || state.refreshRunning || state.sourceStatisticsBatch || !state.sources.length) return;
-    if (!state.sources.some(function (source) { var id = String(source.source_id), item = visibleSourceStatistics(id); return !item || item.stale || !Object.prototype.hasOwnProperty.call(state.sourceBuildProgress, id); })) return;
-    var version = state.sourcesRequestVersion, epoch = state.sourceStatisticsStaleEpoch;
-    state.sourceStatisticsBatchError = null;
-    var promise = request("/sources").then(function (result) {
-      if (version !== state.sourcesRequestVersion || epoch !== state.sourceStatisticsStaleEpoch || state.refreshRunning) return;
-      var rows = result.body && result.body.sources;
-      if (!Array.isArray(rows)) throw new Error("统计结果不可用");
-      var byId = new Map(rows.map(function (row) { return [String(row.source_id), row]; }));
-      // Apply only an identity-matched complete response, so an incomplete response cannot erase history.
-      if (!state.sources.every(function (source) { var id = String(source.source_id), row = byId.get(id); return row && row.root_path === state.sourcePathsById[id]; })) throw new Error("图库列表已变化");
-      state.sources.forEach(function (source) {
-        var id = String(source.source_id), full = byId.get(id), fingerprint = state.sourceStatisticsFingerprints[id];
-        state.sourceBuildProgress[id] = full.progress || null;
-        var snapshot = {source_id: id, root_fingerprint: fingerprint || "", sessionPath: state.sourcePathsById[id], sourceVersion: version, fetched_at: window.SourceStatisticsCache ? window.SourceStatisticsCache.now() : String(Date.now()), counts: full.counts || {}, detail_rows: statisticsRows(full), stale: false};
-        state.sourceStatisticsSnapshots[id] = fingerprint && window.SourceStatisticsCache ? window.SourceStatisticsCache.clean(snapshot) : snapshot;
-      });
-      persistSourceStatistics();
-      if (!els.views.sources.hidden) renderSources();
-      updateGlobalRefreshActions();
-    }).catch(function (failure) {
-      if (version === state.sourcesRequestVersion && epoch === state.sourceStatisticsStaleEpoch) {
-        state.sourceStatisticsBatchError = safeText(describe(failure));
-        if (!els.views.sources.hidden) setStatus(els.sourcesStatus, "批量读取统计失败，保留历史状态：" + describe(failure), "error");
-      }
-    }).finally(function () {
-      state.sourceStatisticsBatch = null;
-      updateGlobalRefreshActions();
-      // A newer task or source list invalidated this response; retry only that newer state.
-      if (version !== state.sourcesRequestVersion || epoch !== state.sourceStatisticsStaleEpoch) maybeRefreshSourceStatistics();
+    if (!state.sourcesLoaded || state.sourcesLoading || !state.sourceStatisticsRestoreReady || state.sourceStatisticsStartPending || state.sourceStatisticsActive || state.refreshRunning || state.sourceStatisticsBatch || state.sourceDetailActive || state.sourceStatisticsRetryTimer !== null || !els.views.sources || els.views.sources.hidden) return;
+    var source = state.sources.find(function (item) {
+      var id = String(item.source_id), snapshot = visibleSourceStatistics(id);
+      return (!snapshot || snapshot.stale) && (state.sourceStatisticsRetries[id] || 0) < 3 && !state.sourceDetailRequests[id];
     });
-    state.sourceStatisticsBatch = promise;
+    if (!source) return;
+    var id = String(source.source_id), epoch = state.sourceStatisticsStaleEpoch, version = state.sourcesRequestVersion;
+    state.sourceStatisticsBatchError = null;
+    var controller = typeof window.AbortController === "function" ? new window.AbortController() : null;
+    state.sourceStatisticsBatchId = id;
+    state.sourceStatisticsController = controller;
+    state.sourceStatisticsBatch = request("/source-statistics/" + encodeURIComponent(id), {method: "POST", body: {}, signal: controller && controller.signal})
+      .then(function (result) {
+        if (version !== state.sourcesRequestVersion || epoch !== state.sourceStatisticsStaleEpoch) return;
+        var payload = result.body || {}, detail = payload.detail;
+        if (!detail || !detail.counts || !detail.progress) throw new Error("统计结果不完整");
+        state.sourceStatisticsRestoreSeq += 1;
+        state.sourceStatisticsSnapshots[id] = {counts: detail.counts, detail_rows: statisticsRows(detail),
+          fetched_at: payload.fetched_at || new Date().toISOString(), stale: !payload.saved, save_failed: !payload.saved,
+          sourceVersion: version, identityPath: state.sourcePathsLoaded ? state.sourcePathsById[id] : null};
+        state.sourceDetails[id] = detail;
+        delete state.sourceDetailFailures[id];
+        delete state.sourceStatisticsErrors[id];
+        delete state.sourceStatisticsRetries[id];
+        if (!payload.saved) {
+          state.sourceStatisticsBatchError = "统计已读取，但持久化未完成";
+          state.sourceStatisticsRetries[id] = 3;
+        }
+      }).catch(function (failure) {
+        if (version !== state.sourcesRequestVersion || epoch !== state.sourceStatisticsStaleEpoch) return;
+        var attempts = (state.sourceStatisticsRetries[id] || 0) + 1;
+        state.sourceStatisticsRetries[id] = attempts;
+        state.sourceStatisticsErrors[id] = "统计读取失败：" + safeText(describe(failure));
+        state.sourceStatisticsBatchError = state.sourceStatisticsErrors[id];
+        if (failure && Number(failure.status) >= 400 && Number(failure.status) < 500 && Number(failure.status) !== 429) attempts = state.sourceStatisticsRetries[id] = 3;
+        if (attempts < 3 && !els.views.sources.hidden) {
+          state.sourceStatisticsRetryTimer = setTimeout(function () {
+            state.sourceStatisticsRetryTimer = null; maybeRefreshSourceStatistics();
+          }, attempts === 1 ? 2000 : 5000);
+        }
+      }).finally(function () {
+        state.sourceStatisticsBatch = null;
+        state.sourceStatisticsBatchId = null;
+        if (state.sourceStatisticsController === controller) state.sourceStatisticsController = null;
+        if (!els.views.sources.hidden) renderSources();
+        updateGlobalRefreshActions();
+        if (state.sourceStatisticsRetryTimer === null) maybeRefreshSourceStatistics();
+      });
+    if (!els.views.sources.hidden) renderSources();
     updateGlobalRefreshActions();
   }
 
@@ -1199,7 +1211,10 @@
         var c = snapshot.counts || {};
         var count = function (value) { return value == null ? "未知" : String(value); };
         statistics.textContent = count(c.assets) + " 张资产 · 在库位置：" + count(c.locations_present) + " · 缺失位置：" + count(c.locations_missing) + " · 上次读取：" + formatMoment(Date.parse(snapshot.fetched_at)) + (snapshot.stale ? " · 可能已过期（" + sourceStatisticsStaleNote() + "）" : " · 历史统计");
-      } else statistics.textContent = "尚无历史统计，状态未知。";
+      } else statistics.textContent = state.sourceStatisticsErrors[key] || state.sourceDetailFailures[key] ? "统计读取失败，请点击刷新统计重试。" : "正在读取统计…";
+      if (state.sourceStatisticsBatchId === key) statistics.textContent += " · 正在更新统计";
+      if (state.sourceStatisticsErrors[key]) statistics.textContent += " · " + state.sourceStatisticsErrors[key];
+      if (snapshot && snapshot.save_failed) statistics.textContent += " · 统计已读取，但持久化未完成";
       if (state.sourceDetailRequests[key]) statistics.textContent += state.sourceDetailActive === state.sourceDetailRequests[key] ? " · 正在读取统计…" : " · 统计读取正在排队…";
       if (state.sourceDetailFailures[key]) statistics.textContent += " · 读取失败：" + safeText(describe(state.sourceDetailFailures[key])) + "；请重试";
       statistics.setAttribute("role", "status");
@@ -1208,6 +1223,7 @@
       var overviewLabels = ["语义索引", "语义状态"].concat(ENRICHMENT_LABELS.map(function (pair) { return pair[1]; }));
       overviewLabels.forEach(function (label) {
         var row = snapshot && (snapshot.detail_rows || []).find(function (item) { return item[0] === label; });
+        if (row && snapshot.model_changed && (label === "语义索引" || label === "语义状态")) row = [row[0], row[1] + "（旧模型历史状态）"];
         overview.appendChild(element("dt", null, label === "语义索引" ? "画面搜索索引" : label));
         if (row && label === "语义状态") {
           var semanticValue = element("dd"); semanticValue.appendChild(semanticStateValue(row[1])); overview.appendChild(semanticValue);
@@ -1224,7 +1240,7 @@
         showView("browse");
       });
       var summaryActions = element("p", "source-actions source-primary-actions");
-      var sourceProgress = state.sourceStatisticsFingerprints[key] && state.sourceStatisticsFingerprints[key] === state.sourceStatisticsLastFingerprints[key] ? state.sourceDetails[key] : null;
+      var sourceProgress = state.sourceBuildProgress[key] ? {progress: state.sourceBuildProgress[key]} : null;
       var actionMode = sourceProgress ? sourceActionMode(sourceProgress.progress) : "unknown";
       var buildAction = element("button", "source-primary", actionMode === "build"
         ? "开始建库" : (actionMode === "continue" ? "继续建库" : "建库/补齐"));
@@ -1256,9 +1272,11 @@
       statisticsRefresh.type = "button";
       statisticsRefresh.title = "只重新读取数据库统计，不扫描照片文件夹，不启动建库。";
       statisticsRefresh.setAttribute("data-statistics-refresh", key);
-      statisticsRefresh.disabled = state.sourcesLoading || Boolean(state.sourceDetailRequests[key]);
+      statisticsRefresh.disabled = state.sourcesLoading || !state.sourceStatisticsRestoreReady || Boolean(state.sourceDetailRequests[key]) || Boolean(state.sourceStatisticsBatch);
       statisticsRefresh.addEventListener("click", function () {
-        if (state.sourcesLoading) return;
+        if (state.sourcesLoading || !state.sourceStatisticsRestoreReady) return;
+        delete state.sourceStatisticsRetries[key];
+        delete state.sourceStatisticsErrors[key];
         delete state.sourceDetailFailures[key];
         loadSourceDetail(source, detailContent, generation, false, true, true);
         statisticsRefresh.disabled = true;
@@ -1288,10 +1306,8 @@
 
   function visibleSourceStatistics(key) {
     var snapshot = state.sourceStatisticsSnapshots[key];
-    if (!snapshot || state.sourcesLoading) return null;
-    if (snapshot.root_fingerprint) return snapshot.root_fingerprint === state.sourceStatisticsFingerprints[key] ? snapshot : null;
-    if (!snapshot.sessionPath) return snapshot.sourceVersion === state.sourcesRequestVersion ? snapshot : null;
-    return state.sourcePathsLoaded && snapshot.sessionPath === state.sourcePathsById[key] ? snapshot : null;
+    if (!snapshot || state.sourcesLoading || !state.sourceStatisticsRestoreReady) return null;
+    return snapshot;
   }
 
   function showSourceStatistics(source, container) {
@@ -1468,10 +1484,9 @@
   function loadSourceDetail(source, container, generation, rendering, force, actionsOnly) {
     if (generation !== state.sourceDetailGeneration) return;
     var key = String(source.source_id);
-    if (force) { delete state.sourceBuildProgress[key]; updateGlobalRefreshActions(); }
     var cached = state.sourceDetails[key];
     if (cached && !force) {
-      renderSourceDetail(source, cached, container);
+      renderSourceDetail(source, Object.assign({}, cached, {detail_rows: statisticsRows(cached)}), container, true, actionsOnly);
       return;
     }
     if (state.sourceDetailFailures[key]) {
@@ -1498,31 +1513,28 @@
     entry.consumers.forEach(function (_consumer, container) {
       if (!_consumer.actionsOnly) container.textContent = "正在读取这个图库的统计与任务状态…";
     });
-    request("/sources/" + encodeURIComponent(entry.key), { signal: entry.controller && entry.controller.signal })
+    request("/source-statistics/" + encodeURIComponent(entry.key), {method: "POST", body: {}, signal: entry.controller && entry.controller.signal })
       .then(function (result) {
         if (state.sourceDetailRequests[entry.key] !== entry) return;
-        var full = result.body || {};
+        var payload = result.body || {}, full = payload.detail;
+        if (!full || !full.counts || !full.progress) throw new Error("统计结果不完整");
+        delete state.sourceStatisticsRetries[entry.key];
+        delete state.sourceStatisticsErrors[entry.key];
+        state.sourceStatisticsBatchError = null;
         state.sourceStatisticsStaleEpoch += 1;
+        state.sourceStatisticsRestoreSeq += 1;
         state.sourceDetails[entry.key] = full;
-        state.sourceBuildProgress[entry.key] = full.progress || null;
-        var fingerprint = state.sourceStatisticsFingerprints[entry.key];
-        var snapshot = {source_id: entry.key, root_fingerprint: fingerprint || "", sessionPath: state.sourcePathsLoaded ? state.sourcePathsById[entry.key] : null, sourceVersion: state.sourcesRequestVersion, fetched_at: window.SourceStatisticsCache ? window.SourceStatisticsCache.now() : String(Date.now()), counts: full.counts || {}, detail_rows: statisticsRows(full), stale: Boolean(state.refreshRunning || state.sourceStatisticsStartPending || state.sourceStatisticsActive || !state.sourceStatisticsStatusKnown || state.refreshStatusReadFailed)};
-        // Keep a session snapshot even if persistence or path fingerprinting is unavailable.
-        state.sourceStatisticsSnapshots[entry.key] = snapshot;
-        if (fingerprint && window.SourceStatisticsCache) {
-          state.sourceStatisticsSnapshots[entry.key] = window.SourceStatisticsCache.clean(snapshot);
-          persistSourceStatistics();
-        }
+        state.sourceStatisticsSnapshots[entry.key] = {fetched_at: payload.fetched_at || new Date().toISOString(), counts: full.counts, detail_rows: statisticsRows(full), save_failed: !payload.saved, sourceVersion: state.sourcesRequestVersion, identityPath: state.sourcePathsLoaded ? state.sourcePathsById[entry.key] : null, stale: !payload.saved || Boolean(state.refreshRunning || state.sourceStatisticsStartPending || state.sourceStatisticsActive || !state.sourceStatisticsStatusKnown || state.refreshStatusReadFailed)};
+        if (!payload.saved) state.sourceStatisticsBatchError = "统计已读取，但持久化未完成";
         entry.consumers.forEach(function (consumer, container) {
           if (consumer.generation === state.sourceDetailGeneration) {
-            renderSourceDetail(consumer.source, full, container, false, consumer.actionsOnly);
+            renderSourceDetail(consumer.source, Object.assign({}, full, {detail_rows: statisticsRows(full)}), container, true, consumer.actionsOnly);
           }
         });
       })
       .catch(function (failure) {
         if (state.sourceDetailRequests[entry.key] !== entry) return;
         state.sourceDetailFailures[entry.key] = failure;
-        delete state.sourceBuildProgress[entry.key];
         updateGlobalRefreshActions();
         entry.consumers.forEach(function (consumer, container) {
           if (consumer.generation === state.sourceDetailGeneration) {
@@ -1534,6 +1546,7 @@
         if (state.sourceDetailRequests[entry.key] === entry) delete state.sourceDetailRequests[entry.key];
         if (state.sourceDetailActive === entry) state.sourceDetailActive = null;
         startNextSourceDetail();
+        maybeRefreshSourceStatistics();
         if (els.views && els.views.sources && !els.views.sources.hidden) renderSources();
       });
   }
@@ -1678,19 +1691,19 @@
     if (!els.buildAllLibrary || !els.refreshLibrary) return;
     var noSources = state.sourcesLoaded && !state.sourcesLoadFailed && !state.sources.length;
     var refresh = state.refreshStatus || {};
-    var known = state.sourcesLoaded && !state.sourcesLoading && !state.sourcesLoadFailed && state.sourceStatisticsStatusKnown && !state.refreshStatusReadFailed && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending && !state.sourceStatisticsBatch && !state.refreshPollInFlight;
+    var known = state.sourcesLoaded && !state.sourcesLoading && !state.sourcesLoadFailed && state.sourceStatisticsStatusKnown && !state.refreshStatusReadFailed && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending && !state.sourceBuildStatusBatch && !state.refreshPollInFlight;
     var statusUsable = state.sourcesLoaded && !state.sourcesLoading && !state.sourcesLoadFailed && state.sourceStatisticsStatusKnown && !state.refreshStatusReadFailed;
     var unknownReasons = [];
     if (state.sourcesLoading || !state.sourcesLoaded) unknownReasons.push("正在读取图库列表");
     else if (state.sourcesLoadFailed) unknownReasons.push("图库列表读取失败");
     if (state.sourcePathsError) unknownReasons.push("图库路径信息读取失败");
-    if (state.sourceStatisticsBatch) unknownReasons.push("正在读取图库建库进度，请稍候");
-    else if (state.sourceStatisticsBatchError) unknownReasons.push("图库建库进度读取失败：" + state.sourceStatisticsBatchError);
+    if (state.sourceBuildStatusBatch) unknownReasons.push("正在读取图库建库进度，请稍候");
+    else if (state.sourceBuildStatusError) unknownReasons.push("图库建库进度读取失败：" + state.sourceBuildStatusError);
     if (state.refreshPollInFlight) unknownReasons.push("正在检查任务状态，请稍候");
     if (state.refreshStatusReadFailed) unknownReasons.push("任务状态读取失败");
     else if (!state.sourceStatisticsStatusKnown) unknownReasons.push("任务状态尚未读取");
     if (state.refreshRunning || state.sourceStatisticsActive || state.sourceStatisticsStartPending) unknownReasons.push("建库或同步任务正在进行");
-    var progressUsable = statusUsable && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending && !state.sourceStatisticsBatch && !state.sourceStatisticsBatchError && !state.refreshPollInFlight;
+    var progressUsable = statusUsable && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending && !state.sourceBuildStatusBatch && !state.sourceBuildStatusError && !state.refreshPollInFlight;
     // A previous failed run is history, not proof that the current durable backlog still exists.
     var unfinishedIds = [];
     state.sources.forEach(function (source) {
@@ -1738,7 +1751,7 @@
     var unknown = typeof document.getElementById === "function" ? document.getElementById("build-status-unknown") : null;
     if (retry) {
       retry.hidden = false;
-      retry.disabled = noSources || Boolean(state.buildStatusCheckRequested && (state.sourcesLoading || state.sourceStatisticsBatch || state.refreshPollInFlight));
+      retry.disabled = noSources || Boolean(state.buildStatusCheckRequested && (state.sourcesLoading || state.sourceBuildStatusBatch || state.refreshPollInFlight));
     }
     if (unknown) {
       unknown.hidden = !state.buildStatusCheckRequested || noSources;
@@ -1751,13 +1764,37 @@
   }
 
   function retryBuildStatus() {
+    if (state.sourceBuildStatusBatch) return;
     state.buildStatusCheckRequested = true;
-    state.sourceStatisticsBatchError = null;
-    markSourceStatisticsStale();
-    if (state.sourcesLoadFailed || !state.sourcesLoaded) loadSources();
-    else if (!sourcePathsCoverSources()) loadSourcePaths(true);
+    if (state.sourcesLoadFailed || !state.sourcesLoaded) {
+      loadSources().then(function () { if (!state.sourcesLoadFailed) retryBuildStatus(); });
+      return;
+    }
+    state.sourceBuildStatusError = null;
+    state.sourceBuildProgress = {};
+    var version = state.sourcesRequestVersion, epoch = state.sourceBuildRevision;
+    var paths = sourcePathsCoverSources() ? Promise.resolve() : loadSourcePaths(true);
+    state.sourceBuildStatusBatch = paths.then(function () {
+      if (!sourcePathsCoverSources()) throw new Error("图库路径信息不可用");
+      return request("/sources");
+    }).then(function (result) {
+      if (version !== state.sourcesRequestVersion || epoch !== state.sourceBuildRevision) return;
+      var rows = result.body && result.body.sources;
+      if (!Array.isArray(rows) || !state.sources.every(function (source) {
+        var row = rows.find(function (item) { return String(item.source_id) === String(source.source_id); });
+        return row && row.root_path === state.sourcePathsById[String(source.source_id)] && row.progress;
+      })) throw new Error("图库列表或进度已变化");
+      rows.forEach(function (row) { state.sourceBuildProgress[String(row.source_id)] = row.progress; });
+      if (els.sourcesList && els.views && els.views.sources && !els.views.sources.hidden) {
+        rows.forEach(function (row) { updatePrimarySourceActions(row.source_id, row.progress); });
+      }
+    }).catch(function (failure) {
+      if (version === state.sourcesRequestVersion && epoch === state.sourceBuildRevision) state.sourceBuildStatusError = safeText(describe(failure));
+    }).finally(function () {
+      state.sourceBuildStatusBatch = null;
+      updateGlobalRefreshActions();
+    });
     pollRefresh();
-    maybeRefreshSourceStatistics();
     updateGlobalRefreshActions();
   }
 
@@ -2682,15 +2719,7 @@
             var summary = "扫描已结束。" + describeJob(job);
             // The refreshed list rebuilds the cards, so the final summary is written
             // back afterwards instead of disappearing with the old progress line.
-            Object.values(state.sourceStatisticsSnapshots).forEach(function (snapshot) { snapshot.stale = true; });
-            state.sourceStatisticsStaleEpoch += 1;
-            state.sourceStatisticsNeedsStale = !state.sourceStatisticsRestored;
-            persistSourceStatistics();
-            invalidateSourceDetails(new Set([
-              ...Object.keys(state.sourceDetails),
-              ...Object.keys(state.sourceDetailRequests),
-              ...Object.keys(state.sourceDetailFailures),
-            ]));
+            markSourceStatisticsStale();
             loadSources().then(function () {
               var refreshed = progressNode(sourceId);
               if (refreshed) {
@@ -4178,7 +4207,12 @@
       if (state.detailUrls) state.detailUrls.releaseAll();
     }
     if (previousView === "sources" && name !== "sources") {
+      state.sourceStatisticsRestoreSeq += 1;
       pruneSourceDetailConsumers(++state.sourceDetailGeneration);
+      if (state.sourceStatisticsRetryTimer !== null) clearTimeout(state.sourceStatisticsRetryTimer);
+      state.sourceStatisticsRetryTimer = null;
+      if (state.sourceStatisticsController) state.sourceStatisticsController.abort();
+      state.sourceStatisticsStaleEpoch += 1;
     }
     if (previousView === "photoCollection" && name !== "photoCollection") {
       if (state.photoCollections.timelineMount) state.photoCollections.timelineMount.suspend();
@@ -4236,8 +4270,11 @@
     els.main.focus({ preventScroll: true });
     if (name === "browse") showBrowseMode(state.browse.mode);
     if (name === "sources") {
+      if (previousView !== "sources") state.sourceStatisticsRetries = {};
       if (previousView !== "sources" && state.sourcesLoaded) renderSources();
+      if (previousView !== "sources" && state.sourcesLoaded) restoreSourceStatistics(state.sourcesRequestVersion);
       loadSourcePaths(false);
+      maybeRefreshSourceStatistics();
       loadEmbeddingManagementStatus();
     }
     if (name === "photoCollections") {

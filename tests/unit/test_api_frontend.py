@@ -277,7 +277,7 @@ def test_home_loads_rootless_summaries_and_source_scoped_browse() -> None:
     shell, script, style = _web_documents()
 
     assert 'request("/sources/summary")' in script
-    assert 'request("/sources/" + encodeURIComponent(entry.key),' in script
+    assert 'request("/source-statistics/" + encodeURIComponent(entry.key),' in script
     summaries = script.split("function loadSources()", 1)[1].split("function sourcePathsCoverSources", 1)[0]
     assert "root_path" not in summaries
     assert 'loadSources().then(probeCapabilities)' in script
@@ -306,7 +306,7 @@ const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
 const document={readyState:"loading",addEventListener(){},getElementById(){return null;}},window={};
 let code=fs.readFileSync("src/photo_search/web/app.js","utf8");
 code=code.replace('  if (document.readyState === "loading")',
-  '  globalThis.ui={state,loadSources,loadSourcePaths,setRequest(fn){request=fn;},setElements(value){els=value;renderSources=function(){};renderSourceOptions=function(){};updateGlobalRefreshActions=function(){};updateSearchScopeAction=function(){};}};\n  if (document.readyState === "loading")');
+  '  globalThis.ui={state,loadSources,loadSourcePaths,setRequest(fn){request=fn;},setElements(value){els=value;renderSources=function(){};renderSourceOptions=function(){};updateGlobalRefreshActions=function(){};updateSearchScopeAction=function(){};maybeRefreshSourceStatistics=function(){};}};\n  if (document.readyState === "loading")');
 const context={document,window};vm.createContext(context);vm.runInContext(code,context);
 const ui=context.ui,sourceView={hidden:false},status={};
 ui.setElements({sourcesStatus:status,views:{sources:sourceView,browse:{hidden:true}},
@@ -315,6 +315,7 @@ ui.state.sources=[{source_id:1}];ui.state.sourcesLoaded=true;
 const pathRequests=[];
 ui.setRequest(path=>{
   if(path==="/sources/summary")return Promise.resolve({body:{sources:[{source_id:1},{source_id:2}]}});
+  if(path==="/source-statistics")return Promise.resolve({body:{snapshots:[]}});
   assert.equal(path,"/sources/paths");
   return new Promise((resolve,reject)=>pathRequests.push({resolve,reject}));
 });
@@ -1179,7 +1180,7 @@ let code = fs.readFileSync("src/photo_search/web/app.js", "utf8");
 code = code.replace('  if (document.readyState === "loading")',
   '  globalThis.ui = {state, loadSourceDetail, releaseSourceDetail, reconcileSourceDetails, ' +
   'pruneSourceDetailConsumers, invalidateSourceDetails, setup(run, render, dom) {' +
-  'request = run; renderSourceDetail = render; element = dom; }};\n  if (document.readyState === "loading")');
+  'request = run; renderSourceDetail = render; element = dom; maybeRefreshSourceStatistics = () => {}; }};\n  if (document.readyState === "loading")');
 const context = {document, window};
 vm.createContext(context);
 vm.runInContext(code, context);
@@ -1198,7 +1199,7 @@ ui.setup((path, options) => new Promise((resolve, reject) => {
 const a = {source_id: 1}, b = {source_id: 2}, c = {source_id: 3};
 ui.state.sources = [a, b];
 const load = (source, target) => ui.loadSourceDetail(source, target, ui.state.sourceDetailGeneration);
-const reply = (index, label) => requests[index].resolve({body: {label}});
+const reply = (index, label) => requests[index].resolve({body: {saved:true,detail:{label,counts:{assets:0,locations_present:0,locations_missing:0},progress:{stages:{}}}}});
 const flush = () => new Promise(setImmediate);
 (async () => {
   const old = container(), alternate = container(), waiting = container();
@@ -1222,7 +1223,7 @@ const flush = () => new Promise(setImmediate);
   assert.equal(old.record, null);
   assert.equal(alternate.record, null);
   assert.equal(fresh.record, "A");
-  assert.equal(requests[1].path, "/sources/2");
+  assert.equal(requests[1].path, "/source-statistics/2");
 
   ui.reconcileSourceDetails([a, b, c]);
   ui.state.sources = [a, b, c];
@@ -1303,6 +1304,7 @@ code = code.replace('  if (document.readyState === "loading")',
   'pruneSourceDetailConsumers, setup(run, renderDetail, renderCards) {' +
   'request = run; renderSourceDetail = renderDetail; renderSources = renderCards;' +
   'renderRefresh = setStatus = updateFirstUseGuide = updateGlobalRefreshActions = () => {};' +
+  'maybeRefreshSourceStatistics = () => {};' +
   'renderSourceOptions = updateSearchScopeAction = () => {}; sourcePathsCoverSources = () => true;' +
   'els = {views: {sources: {hidden: false}}, browseSource: {}, browseOrder: {}, ' +
   'browseCaptureFrom: {}, browseCaptureTo: {}}; }};' +
@@ -1319,7 +1321,7 @@ let bPanel = {};
 const flush = () => new Promise(setImmediate);
 // The API integration test shows that building A can update B's shared-photo
 // progress without a scan of B. Model that response here to exercise the client cache.
-const detail = (stage) => ({progress: {stages: {semantic: {state: stage}}}});
+const detail = (stage) => ({counts:{assets:0,locations_present:0,locations_missing:0},progress: {stages: {semantic: {state: stage}}}});
 ui.state.sources = [a, b];
 ui.state.sourcesLoaded = true;
 const open = (source, panel) => ui.loadSourceDetail(source, panel, ui.state.sourceDetailGeneration);
@@ -1327,6 +1329,7 @@ const replyWithSummary = (index) => summaries[index].resolve({body: {sources: [a
 ui.setup((path, options) => {
   if (path === "/library/refresh") return Promise.resolve({body: terminal});
   if (path === "/sources/summary") return new Promise((resolve, reject) => summaries.push({resolve, reject}));
+  if (path === "/source-statistics") return new Promise(() => {});
   return new Promise(resolve => detailCalls.push({path, signal: options.signal, resolve}));
 }, (_source, payload, panel) => { panel.stage = payload.progress.stages.semantic.state; }, () => {
   ui.state.sourceDetailGeneration++;
@@ -1336,7 +1339,7 @@ ui.setup((path, options) => {
 
 (async () => {
   open(b, bPanel);
-  detailCalls[0].resolve({body: detail("UNBUILT")});
+  detailCalls[0].resolve({body: {saved:true,detail:detail("UNBUILT")}});
   await flush();
   assert.equal(ui.state.sourceDetails["2"].progress.stages.semantic.state, "UNBUILT");
   const registration = ui.loadSources();
@@ -1365,7 +1368,7 @@ ui.setup((path, options) => {
   }
   await flush();
   assert.equal(ui.state.sourcesLoadFailed, summaryOutcome !== "ok");
-  detailCalls[1].resolve({body: detail("UNBUILT")});
+  detailCalls[1].resolve({body: {saved:true,detail:detail("UNBUILT")}});
   await flush();
   assert.equal(oldAPanel.stage, undefined, "late old result must not render");
   assert.equal(ui.state.sourceDetails["1"], undefined);
@@ -1382,8 +1385,8 @@ ui.setup((path, options) => {
   await flush();
   assert.equal(detailCalls.length, 2, "a later terminal also remains manual-only");
   open(b, bPanel);
-  assert.equal(detailCalls[2].path, "/sources/2");
-  detailCalls[2].resolve({body: detail("SEARCHABLE")});
+  assert.equal(detailCalls[2].path, "/source-statistics/2");
+  detailCalls[2].resolve({body: {saved:true,detail:detail("SEARCHABLE")}});
   await flush();
   assert.equal(ui.state.sourceDetails["2"].progress.stages.semantic.state, "SEARCHABLE");
   assert.equal(Object.keys(ui.state.sourceDetailRequests).length, 0);

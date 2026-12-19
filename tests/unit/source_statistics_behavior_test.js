@@ -7,6 +7,7 @@ let code = fs.readFileSync('src/photo_search/web/app.js','utf8');
 code = code.replace('  if (document.readyState === "loading")', `  globalThis.ui = {state, renderSources, pollRefresh, restoreSourceStatistics, updateFirstUseGuide, setup(run, list) {
  request = run; els = {sourcesList:list, views:{sources:{hidden:false}}};
  updateSourceActions = updateGlobalRefreshActions = renderRefresh = () => {};
+ maybeRefreshSourceStatistics = () => {};
  loadSources = () => Promise.resolve();
  }};
   if (document.readyState === "loading")`);
@@ -21,7 +22,7 @@ const calls=[]; let terminal=null;
 ui.setup((path, opts) => {if(path==='/library/refresh') return Promise.resolve({body:terminal});
  return new Promise((resolve,reject)=>calls.push({path,opts,resolve,reject}));}, list);
 ui.state.sources=[{source_id:1,display_name:'A'},{source_id:2,display_name:'B'}];
-ui.state.sourcesLoaded=true; ui.state.sourcePathsLoaded=true;
+ui.state.sourcesLoaded=true; ui.state.sourcePathsLoaded=true; ui.state.sourceStatisticsRestoreReady=true;
 function find(n,p){if(p(n))return n;for(const c of n.children||[]){const x=find(c,p);if(x)return x;}return null;}
 function card(id){return list.children[id-1]}
 function allText(n){return [n.textContent,...(n.children||[]).map(allText)].join(' ')}
@@ -52,13 +53,12 @@ const flush=()=>new Promise(setImmediate);
  oldAdvanced.toggle();assert.equal(ui.state.sourceAdvancedOpen['1'],false);
  oldAdvanced=advanced(1);oldAdvanced.open=true;ui.renderSources();assert.equal(advanced(1).open,true);
  oldAdvanced.toggle();assert.equal(ui.state.sourceAdvancedOpen['1'],true);
- ui.state.sourceStatisticsFingerprints['1']='same';ui.state.sourceStatisticsLastFingerprints['1']='same';
- ui.state.sourceDetails['1']={progress:{built:true,stages:{semantic:{state:'SEARCHABLE'}}}};ui.renderSources();
+ ui.state.sourceBuildProgress['1']={built:true,stages:{semantic:{state:'SEARCHABLE'}}};ui.renderSources();
  let primary=find(card(1),x=>x.attrs && x.attrs['data-primary-build']==='1');assert.equal(primary.hidden,false);assert.equal(primary.textContent,'建库/补齐');
- delete ui.state.sourceDetails['1'];delete ui.state.sourceStatisticsFingerprints['1'];delete ui.state.sourceStatisticsLastFingerprints['1'];
+ delete ui.state.sourceBuildProgress['1'];
  refresh(1).click(); refresh(1).click(); assert.equal(calls.length,1); refresh(2).click(); assert.equal(calls.length,1);
- calls[0].resolve({body:{counts:{assets:3,locations_present:3,locations_missing:0},progress:{stages:{semantic:{state:'SEARCHABLE',confirmed:3,total:3},gps:{state:'COMPLETE'}}}}}); await flush();
- assert.equal(calls.length,2); assert.equal(calls[1].path,'/sources/2');
+ calls[0].resolve({body:{saved:true,fetched_at:'2026-01-01T00:00:00Z',detail:{counts:{assets:3,locations_present:3,locations_missing:0},progress:{stages:{semantic:{state:'SEARCHABLE',confirmed:3,total:3},gps:{state:'COMPLETE'}}}}}}); await flush();
+ assert.equal(calls.length,2); assert.equal(calls[1].path,'/source-statistics/2');
  assert.equal(ui.state.sourceStatisticsSnapshots['1'].counts.assets,3); assert.match(allText(card(1)),/3 张资产/); assert.match(allText(card(1)),/画面搜索索引 3 \/ 3/); assert.match(allText(card(1)),/定位信息 完成/); assert.equal(advanced(1).open,true);
  calls[1].reject({code:'TEMP',message:'failed'}); await flush();
  refresh(1).click(); assert.equal(calls.length,3); calls[2].reject({code:'TEMP',message:'failed'}); await flush();
@@ -71,22 +71,17 @@ const flush=()=>new Promise(setImmediate);
  assert.equal(calls[3].opts.signal.aborted,true);
  calls[3].resolve({body:{counts:{assets:999}}}); await flush();
  assert.equal(ui.state.sourceStatisticsSnapshots['1'].counts.assets,3);
- // Only matching path fingerprints can recover persisted rows; removed sources are pruned.
- let written;
- const one='a'.repeat(64), other='b'.repeat(64);
- window.SourceStatisticsCache={fingerprint: path=>Promise.resolve(path==='new-path'?other:one),
-   read:()=>[{source_id:'1',root_fingerprint:one,counts:{assets:44},detail_rows:[],fetched_at:'old'}],
-   clean:item=>item,write:items=>{written=items;}};
+ // Server-validated snapshots recover without paths or browser storage.
  ui.state.sources=[{source_id:1,display_name:'renamed'}];
- ui.state.sourceStatisticsSnapshots={}; ui.state.sourcePathsById={'1':'new-path'};
- ui.restoreSourceStatistics(ui.state.sourcesRequestVersion); await flush();
- assert.equal(ui.state.sourceStatisticsSnapshots['1'],undefined); assert.equal(written.length,0);
- ui.state.sourcePathsById={'1':'same-path'};
- ui.restoreSourceStatistics(ui.state.sourcesRequestVersion); await flush();
+ ui.state.sourceStatisticsSnapshots={}; ui.restoreSourceStatistics(ui.state.sourcesRequestVersion);
+ let restore=calls.length-1; assert.equal(calls[restore].path,'/source-statistics');
+ calls[restore].resolve({body:{snapshots:[{source_id:1,fetched_at:'2026-01-01T00:00:00Z',detail:{counts:{assets:44},progress:{stages:{}}},stale:false},{source_id:99,detail:{counts:{assets:99},progress:{stages:{}}}}]}});await flush();
  assert.equal(ui.state.sourceStatisticsSnapshots['1'].counts.assets,44);
- ui.state.sourceStatisticsSnapshots={'1':{source_id:'1',root_fingerprint:'',sessionPath:null,counts:{assets:777},detail_rows:[]}};
- ui.restoreSourceStatistics(ui.state.sourcesRequestVersion); await flush();
- assert.equal(ui.state.sourceStatisticsSnapshots['1'].counts.assets,44, 'pathless snapshot cannot be assigned to a newly resolved root');
- ui.state.sources=[]; ui.restoreSourceStatistics(ui.state.sourcesRequestVersion); await flush();
- assert.equal(Object.keys(ui.state.sourceStatisticsSnapshots).length,0); assert.equal(written.length,0);
+ assert.equal(ui.state.sourceStatisticsSnapshots['99'],undefined);
+ // A history read started earlier cannot replace a newer manual refresh.
+ ui.restoreSourceStatistics(ui.state.sourcesRequestVersion);let oldHistory=calls.length-1;
+ refresh(1).click();let manual=calls.length-1;
+ calls[manual].resolve({body:{saved:true,detail:{counts:{assets:55,locations_present:55,locations_missing:0},progress:{stages:{}}}}});await flush();
+ calls[oldHistory].resolve({body:{snapshots:[{source_id:1,detail:{counts:{assets:1},progress:{stages:{}}}}]}});await flush();
+ assert.equal(ui.state.sourceStatisticsSnapshots['1'].counts.assets,55);
 })().catch(e=>{console.error(e);process.exitCode=1});

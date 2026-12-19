@@ -544,6 +544,8 @@ def test_smoke_no_longer_uses_deleted_person_history_contract() -> None:
     assert "/api/v1/person-operations" not in source
     assert "person_operations_without_session" not in source
     assert "packaged_person_schema" in source
+    assert '"/api/v1/source-statistics"' in source
+    assert '"source statistics persistence"' in source
 
 
 @pytest.mark.parametrize("scenario", ["assertion", "early", "save_error", "success"])
