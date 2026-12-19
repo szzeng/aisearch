@@ -114,7 +114,7 @@ class ApiContext:
         self._retention_cleanup_runner: Any | None = None
         self._face_detail_recovery_started = False
         self._photo_smart_refresh_runner: Any | None = None
-        self._memories_runner: Any | None = None
+        self._memories_cache: Any | None = None
         self._data_root_lease_acquired = False
         self._smart_refresh_recovery_complete = False
         self._smart_refresh_recovery_lock = threading.Lock()
@@ -279,13 +279,11 @@ class ApiContext:
                 logger.exception("recovering source-detail face batches failed")
         return self._service
 
-    def memories_runner(self) -> Any:
-        """The one bounded, low-priority read worker for on-demand photo memories."""
-        if self._memories_runner is None:
-            from photo_search.api.memories import MemoriesRunner
-
-            self._memories_runner = MemoriesRunner(self.service().catalog)
-        return self._memories_runner
+    def memories_cache(self) -> Any:
+        if self._memories_cache is None:
+            from photo_search.api.memories import MemoriesCache
+            self._memories_cache = MemoriesCache(self.service().catalog)
+        return self._memories_cache
 
     def recover_smart_refreshes_after_lock(self) -> bool:
         """Confirm exclusive data-root ownership, then recover prior-process work."""
@@ -670,7 +668,6 @@ class ApiContext:
         self.source_detail_reads.close()
         workers = (
             ("_person_write_worker", self._person_write_worker),
-            ("_memories_runner", self._memories_runner),
             ("_embedding_candidate_manager", self._embedding_candidate_manager),
             ("_refresher", self._refresher),
             ("_face_detail_runner", self._face_detail_runner),

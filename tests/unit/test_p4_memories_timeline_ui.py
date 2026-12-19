@@ -52,3 +52,78 @@ ctx.setMemoryMode("cards");assert.equal(pushes,1);assert.equal(reloads,1);assert
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
                             capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+def test_memory_cards_late_responses_and_append_failures_do_not_overwrite():
+    node = shutil.which("node")
+    assert node
+    script = r'''
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const source=fs.readFileSync("src/photo_search/web/app.js","utf8");
+const begin=source.indexOf("  function renderMemoryCards(body, append)"), end=source.indexOf("  function renderMemoryPreview(body)",begin);
+assert(begin>=0 && end>begin);
+const memory={section:"day",requestVersion:0,previewTarget:null,loading:false,cards:null,revision:null,cursor:null};
+const state={memories:memory,currentView:"memories"}, els={memoriesRetry:{},memoriesStatus:{},memoriesMore:{}};
+const pending=[];
+const ctx={state,els,AbortController,Promise,Set,String,Boolean,encodeURIComponent,
+  renderMemorySection(){},cancelMemoryRequests(){ if(memory.cardController) memory.cardController.abort(); },
+  request(path,options){return new Promise((resolve,reject)=>pending.push({path,options,resolve,reject}));}};
+vm.createContext(ctx); vm.runInContext(source.slice(begin,end),ctx);
+const body=(kind,year,next)=>({today:"2026-10-23",catalog_filter_revision:1,favorites_revision:1,taken_time_rules_version:1,cards:{[kind]:[{memory_type:kind,year}]},status:"MORE",next_cursor:next});
+(async()=>{
+ const first=ctx.loadMemoryCards(false); assert(pending[0].path.includes("memory_type=day"));
+ ctx.cancelMemoryRequests(); memory.requestVersion++; memory.loading=false; memory.section="month";
+ const second=ctx.loadMemoryCards(false); assert(pending[0].options.signal.aborted); assert(pending[1].path.includes("memory_type=month"));
+ pending[1].resolve({body:body("month",2025,"next")}); await second;
+ pending[0].resolve({body:body("day",2024,null)}); await first;
+ assert.equal(memory.cards.month[0].year,2025); assert.equal(memory.cards.day.length,0);
+ const third=ctx.loadMemoryCards(true); assert(pending[2].path.includes("cursor=next"));
+ pending[2].reject({status:503,message:"busy"}); await third;
+ assert.equal(memory.cards.month[0].year,2025); assert.equal(memory.cursor,"next"); assert.equal(memory.status,"ERROR"); assert.equal(memory.retryAppend,true);
+})().catch(e=>{console.error(e);process.exitCode=1});
+'''
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_memory_card_actions_cancel_prior_requests_and_ignore_late_completion():
+    node = shutil.which("node")
+    assert node
+    script = r'''
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const src=fs.readFileSync("src/photo_search/web/app.js","utf8");
+const a=src.indexOf("  function memoryCardPreview("),b=src.indexOf("  function navigateMemoryRange(",a);
+const memory={revision:"r",previewRequestVersion:0,section:"day",previewTarget:null};
+const state={memories:memory,currentView:"memories"}, els={memoriesStatus:{},memoriesList:{children:[{dataset:{memoryKey:"day-2025"}},{dataset:{memoryKey:"day-2024"}}]}};
+let pending=[],actions=[];
+const ctx={state,els,AbortController,Array,Promise,encodeURIComponent,request(path,options){return new Promise((resolve,reject)=>pending.push({path,options,resolve,reject}));}};
+vm.createContext(ctx);vm.runInContext(src.slice(a,b),ctx);
+(async()=>{
+ const b1={},b2={}, one=ctx.memoryCardPreview({memory_type:"day",year:2025},b1,p=>actions.push(p.year));
+ const two=ctx.memoryCardPreview({memory_type:"day",year:2024},b2,p=>actions.push(p.year));
+ assert(pending[0].options.signal.aborted);
+ pending[0].resolve({body:{status:"READY",year:2025}}); await one;
+ pending[1].resolve({body:{status:"READY",year:2024}}); await two;
+ assert.deepEqual(actions,[2024]); assert.equal(b1.disabled,false); assert.equal(b2.disabled,false);
+})().catch(e=>{console.error(e);process.exitCode=1});
+'''
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_clearing_memory_capture_range_also_clears_memory_scope():
+    node = shutil.which("node")
+    assert node
+    script = r'''
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const source=fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8");
+const a=source.indexOf("    function clearCaptureRange()"),b=source.indexOf("    function changedRange()",a);
+let calls=0;const state={scope:{memory_range:true,capture_from:"2025-10-23",capture_to_exclusive:"2025-10-24"}};
+const ctx={state,adapter:{onCaptureRangeCleared(){calls++}}};vm.createContext(ctx);vm.runInContext(source.slice(a,b),ctx);ctx.clearCaptureRange();
+assert.equal(state.scope.memory_range,undefined);assert.equal(state.scope.capture_from,undefined);assert.equal(state.scope.capture_to_exclusive,undefined);assert.equal(calls,1);
+'''
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr

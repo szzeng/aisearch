@@ -9,20 +9,19 @@ from p3_persons_page_fixtures import seed_library
 def test_home_and_ordinary_browse_do_not_start_memories(api_env) -> None:
     async def scenario(client: AsyncClient) -> None:
         await api_env.authenticate(client)
-        assert api_env.context._memories_runner is None
+        assert api_env.context._memories_cache is None
         home = await client.get("/")
         assert home.status_code == 200
         browse = await client.get("/api/v1/assets", params={"limit": 1})
         assert browse.status_code == 200, browse.text
-        assert api_env.context._memories_runner is None
+        assert api_env.context._memories_cache is None
 
-        memories = await client.get("/api/v1/memories/cards")
+        memories = await client.get("/api/v1/memories/cards", params={"memory_type": "day"})
         assert memories.status_code == 200, memories.text
-        assert api_env.context._memories_runner is not None
+        assert api_env.context._memories_cache is not None
 
     api_env.scenario(scenario)
-    runner = api_env.context._memories_runner
-    assert runner is not None and runner.wait_idle()
+    assert api_env.context._memories_cache is not None
 
 
 def test_memories_save_rechecks_stale_members_without_partial_collection(api_env) -> None:
@@ -112,4 +111,110 @@ def test_memories_timeline_api_returns_full_indexed_photo_set(api_env, monkeypat
             assert second.status_code == 200, second.text
             assert len(second.json()["assets"]) == 1 and second.json()["next_cursor"] is None
             assert len({x["asset_id"] for x in page["assets"] + second.json()["assets"]}) == 3
+            cards = await client.get("/api/v1/memories/cards", params={"memory_type": "day"})
+            assert cards.status_code == 200, cards.text
+            preview = await client.get("/api/v1/memories/preview", params={"memory_type": "day", "year": 2012})
+            assert preview.status_code == 200, preview.text
+            bounds = preview.json()["all_range"]
+            scoped = {"memory_range": "true", **bounds}
+            all_page = await client.get("/api/v1/timeline/assets", params=scoped)
+            periods = await client.get("/api/v1/timeline/periods", params=scoped)
+            assert all_page.status_code == periods.status_code == 200
+            assert {item["asset_id"] for item in all_page.json()["assets"]} == {item["asset_id"] for item in preview.json()["assets"]}
+            assert periods.json()["counts"]["effective_total"] == 1
     asyncio.run(scenario())
+
+
+def test_memory_route_maps_actual_busy_to_retryable_error(monkeypatch):
+    import sqlite3
+    from types import SimpleNamespace
+
+    import pytest
+
+    from photo_search.api import routes
+    from photo_search.api.errors import ApiError
+
+    async def busy(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+    class Request:
+        async def is_disconnected(self):
+            return False
+    monkeypatch.setattr(routes, "run_catalog_read", busy)
+    monkeypatch.setattr(routes, "service_of", lambda _r: SimpleNamespace(catalog=object()))
+    with pytest.raises(ApiError) as error:
+        asyncio.run(routes._memory_disconnectable_read(Request(), lambda _: None))
+    assert error.value.status == 503 and error.value.code == "MEMORIES_DATABASE_BUSY"
+
+
+def test_memory_route_disconnect_cancels_catalog_read(monkeypatch):
+    from types import SimpleNamespace
+
+    from photo_search.api import routes
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    async def blocked(*_args, **_kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+    class Request:
+        async def is_disconnected(self):
+            await started.wait()
+            return True
+    monkeypatch.setattr(routes, "run_catalog_read", blocked)
+    monkeypatch.setattr(routes, "service_of", lambda _r: SimpleNamespace(catalog=object()))
+    result = asyncio.run(routes._memory_disconnectable_read(Request(), lambda _: None))
+    assert result.status_code == 499 and cancelled.is_set()
+
+
+def test_application_close_cancels_inflight_memories_and_releases_workers(api_env, monkeypatch):
+    import datetime as dt
+    import threading
+
+    import pytest
+
+    from photo_search.api import memories
+    from photo_search.api.catalog_reads import _workers
+    from photo_search.taken_time.contract import civil_key
+
+    seeded = seed_library(api_env, {"memory-close.jpg": []})
+    asset_id = int(next(iter(seeded.values()))["asset_id"])
+    with api_env.service.catalog.write() as connection:
+        connection.execute("INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) VALUES(?,?,'EXIF_ORIGINAL','HIGH') ON CONFLICT(asset_id) DO UPDATE SET taken_at_sort=excluded.taken_at_sort,time_source=excluded.time_source,time_confidence=excluded.time_confidence", (asset_id, civil_key(2025, 10, 23)))
+    started = threading.Event()
+    def wait_for_cancel(_connection, _year, *_args, cancelled=None, **_kwargs):
+        started.set()
+        assert cancelled is not None and cancelled.wait(3)
+        raise memories.MemoriesCancelled()
+    monkeypatch.setattr(memories, "_day_candidates", wait_for_cancel)
+    owner = api_env.context.service().catalog
+    pool = _workers(owner)
+    cache = api_env.context.memories_cache()
+    future, _ = pool.submit(cache.card_state, (), {"memory_type": "day", "now": dt.date(2026, 10, 23)}, projection=False)
+    assert started.wait(3)
+    assert api_env.context.close()
+    with pytest.raises(memories.MemoriesCancelled):
+        future.result(timeout=2)
+    assert not pool._requests
+    assert all(not thread.is_alive() for thread in pool._executor._threads)
+
+
+def test_memory_timeline_routes_use_disconnectable_catalog_reads(api_env, monkeypatch):
+    from photo_search.api import routes
+    calls = []
+    original = routes._memory_disconnectable_read
+    async def observed(request, query, **kwargs):
+        calls.append((query.__name__, kwargs.get("memory_type"), kwargs.get("memory_range")))
+        return await original(request, query, **kwargs)
+    monkeypatch.setattr(routes, "_memory_disconnectable_read", observed)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        assert (await client.get("/api/v1/timeline/assets", params={"memory_type": "day"})).status_code == 200
+        bounds = {"memory_range": "true", "capture_from": "2025-10-23", "capture_to_exclusive": "2025-10-24"}
+        assert (await client.get("/api/v1/timeline/assets", params=bounds)).status_code == 200
+        assert (await client.get("/api/v1/timeline/periods", params=bounds)).status_code == 200
+        assert (await client.get("/api/v1/timeline/assets")).status_code == 200
+        assert (await client.get("/api/v1/timeline/periods")).status_code == 200
+    api_env.scenario(scenario)
+    assert calls == [("timeline_page", "day", False), ("timeline_page", None, True),
+                     ("timeline_periods", None, True)]

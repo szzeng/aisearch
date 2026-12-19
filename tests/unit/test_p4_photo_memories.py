@@ -3,7 +3,6 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import threading
-import time
 
 import pytest
 
@@ -15,12 +14,14 @@ from photo_search.api.memories import (
     MAX_CACHE_ENTRIES,
     MemoriesBudgetExceeded,
     MemoriesCancelled,
-    MemoriesRunner,
     _day_candidates,
     _day_range,
     _month_candidates,
     _range_rows,
     _spread,
+)
+from photo_search.api.memories import (
+    MemoriesCache as MemoriesRunner,
 )
 from photo_search.catalog.db import Catalog
 from photo_search.taken_time import contract
@@ -119,39 +120,26 @@ def test_memories_use_only_active_present_images_with_trusted_capture_date(catal
            offline_photo_with_present_video=True)
 
     runner = MemoriesRunner(catalog, max_years=3)
-    try:
-        first = runner.card_state(catalog, now=dt.date(2026, 10, 23))
-        assert first["status"] in {"QUEUED", "RUNNING", "PARTIAL"}
-        assert runner.wait_idle()
-        result = runner.card_state(catalog, now=dt.date(2026, 10, 23))
-        assert result["status"] in {"QUEUED", "RUNNING", "PARTIAL", "MORE"}
-        assert [(item["year"], item["selected_count"]) for item in result["cards"]["day"]] == [(2025, 1)]
-        assert [(item["year"], item["selected_count"]) for item in result["cards"]["month"]] == [(2025, 2)]
-        preview = runner.preview_state(catalog, memory_type="day", year=2025, now=dt.date(2026, 10, 23))
-        assert preview["status"] == "READY"
-        assert runner.wait_idle()
-        ready = runner.preview_state(catalog, memory_type="day", year=2025, now=dt.date(2026, 10, 23))
-        assert ready["status"] == "READY"
-        assert [item["asset_id"] for item in ready["assets"]] == [valid_day]
-        assert ready["assets"][0]["current_location"]["source_display_name"] == "synthetic"
-        assert ready["assets"][0]["location_count"] == 1
-        assert ready["assets"][0]["display_time"] == {"source": "capture", "value": "2025-10-23T09:15:00.000"}
-        assert preview["assets"][0]["display_time"] == ready["assets"][0]["display_time"]
-        with catalog.write() as connection:
-            connection.execute("UPDATE source_roots SET display_name='更新图库' WHERE source_id=1")
-        renamed = runner.preview_state(catalog, memory_type="day", year=2025, now=dt.date(2026, 10, 23))
-        assert renamed["status"] == "READY"
-        assert renamed["assets"][0]["current_location"]["source_display_name"] == "更新图库"
-        assert ready["assets"][0]["current_location"]["source_display_name"] == "synthetic"
-        assert ready["all_range"] == {"capture_from": "2025-10-23", "capture_to_exclusive": "2025-10-24"}
-        month_preview = runner.preview_state(catalog, memory_type="month", year=2025, now=dt.date(2026, 10, 23))
-        assert month_preview["status"] == "READY"
-        assert runner.wait_idle()
-        month_ready = runner.preview_state(catalog, memory_type="month", year=2025, now=dt.date(2026, 10, 23))
-        assert month_ready["status"] == "READY"
-        assert month_ready["selected_count"] == result["cards"]["month"][0]["selected_count"]
-    finally:
-        runner.close()
+    today = dt.date(2026, 10, 23)
+    day = runner.card_state(catalog, memory_type="day", now=today)
+    month = runner.card_state(catalog, memory_type="month", now=today)
+    assert [(item["year"], item["selected_count"]) for item in day["cards"]["day"]] == [(2025, 1)]
+    assert [(item["year"], item["selected_count"]) for item in month["cards"]["month"]] == [(2025, 2)]
+    ready = runner.preview_state(catalog, memory_type="day", year=2025, now=today)
+    assert ready["status"] == "READY"
+    assert [item["asset_id"] for item in ready["assets"]] == [valid_day]
+    assert ready["assets"][0]["current_location"]["source_display_name"] == "synthetic"
+    assert ready["assets"][0]["location_count"] == 1
+    assert ready["assets"][0]["display_time"] == {"source": "capture", "value": "2025-10-23T09:15:00.000"}
+    with catalog.write() as connection:
+        connection.execute("UPDATE source_roots SET display_name='更新图库' WHERE source_id=1")
+    renamed = runner.preview_state(catalog, memory_type="day", year=2025, now=today)
+    assert renamed["assets"][0]["current_location"]["source_display_name"] == "更新图库"
+    assert ready["assets"][0]["current_location"]["source_display_name"] == "synthetic"
+    assert ready["all_range"] == {"capture_from": "2025-10-23", "capture_to_exclusive": "2025-10-24"}
+    month_ready = runner.preview_state(catalog, memory_type="month", year=2025, now=today)
+    assert month_ready["status"] == "READY"
+    assert month_ready["selected_count"] == month["cards"]["month"][0]["selected_count"]
 
 
 def test_memories_date_ranges_and_capture_index_are_bounded(catalog):
@@ -178,828 +166,238 @@ def test_memories_date_ranges_and_capture_index_are_bounded(catalog):
 
 
 def test_memories_cache_is_bounded_and_revision_invalidates(catalog):
-    runner = MemoriesRunner(catalog, max_years=1)
-    try:
-        today = dt.date(2026, 10, 23)
-        for year in range(1, MAX_CACHE_ENTRIES + 5):
-            runner._remember((today.isoformat(), "day", year, 1, 1, contract.RULES_VERSION,
-                              ALGORITHM_VERSION), {"memory_type": "day", "year": year, "selected_count": 1})
-        assert runner.cache_size == MAX_CACHE_ENTRIES
-        before = runner.card_state(catalog, now=today)
-        assert before["cache_entries"] <= MAX_CACHE_ENTRIES
-        with catalog.write() as connection:
-            connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
-        after = runner.card_state(catalog, now=today)
-        assert after["cards"] == {"day": [], "month": []}
-        with catalog.write() as connection:
-            connection.execute("UPDATE metadata SET value=CAST(value AS INTEGER)+1 WHERE key='favorites_revision'")
-        after_favorite = runner.card_state(catalog, now=today)
-        assert after_favorite["cards"] == {"day": [], "month": []}
-    finally:
-        runner.close()
-
-
-def test_memories_discovery_autonomously_processes_the_initial_ten_year_window(catalog, monkeypatch):
-    years = []
-    years_lock = threading.Lock()
-
-    def day_candidates(_connection, year, *_args, **_kwargs):
-        with years_lock:
-            years.append(int(year))
-        return []
-
-    monkeypatch.setattr(memories_module, "_day_candidates", day_candidates)
-    monkeypatch.setattr(memories_module, "_month_candidates", lambda *_args, **_kwargs: [])
-    runner = MemoriesRunner(catalog)
-    try:
-        today = dt.date(2026, 10, 23)
-        first = runner.card_state(catalog, now=today)
-        assert first["status"] in {"QUEUED", "RUNNING", "PARTIAL"}
-        assert runner.wait_idle(timeout=5)
-        assert years == list(range(2025, 2015, -1))
-        result = runner.card_state(catalog, now=today)
-        assert result["status"] == "MORE"
-        assert result["next_cursor"]
-        assert runner._next_year == 2015
-        assert years == list(range(2025, 2015, -1))  # Hot state read reused results without scheduling SQL.
-    finally:
-        runner.close()
-
-
-def test_memories_reentry_without_cursor_restores_first_window_after_paging(catalog, monkeypatch):
-    years = []
-
-    def day_candidates(_connection, year, *_args, **_kwargs):
-        years.append(int(year))
-        return []
-
-    monkeypatch.setattr(memories_module, "_day_candidates", day_candidates)
-    monkeypatch.setattr(memories_module, "_month_candidates", lambda *_args, **_kwargs: [])
-    runner = MemoriesRunner(catalog, max_years=1)
     today = dt.date(2026, 10, 23)
-    try:
-        runner.card_state(catalog, now=today)
-        assert runner.wait_idle()
-        first_window = runner.card_state(catalog, now=today)
-        assert first_window["status"] == "MORE"
-        assert first_window["next_cursor"]
-
-        runner.card_state(catalog, cursor=first_window["next_cursor"], now=today)
-        assert runner.wait_idle()
-        older_window = runner.card_state(catalog, cursor=first_window["next_cursor"], now=today)
-        assert runner._window_start_year == 2024
-        assert older_window["status"] == "MORE"
-
-        reentered = runner.card_state(catalog, now=today)
-        assert runner._window_start_year == 2025
-        assert runner._next_year == 2024
-        assert reentered["status"] == "MORE"
-        assert years.count(2025) == 1
-    finally:
-        runner.close()
+    photo = _asset(catalog, "bounded", dt.datetime(2025, 10, 23))
+    cache = MemoriesRunner(catalog)
+    for year in range(1, MAX_CACHE_ENTRIES + 5):
+        cache._remember((today.isoformat(), "day", year, 1, 0, contract.RULES_VERSION,
+                         ALGORITHM_VERSION), {"year": year})
+    assert cache.cache_size == MAX_CACHE_ENTRIES
+    assert cache.card_state(catalog, memory_type="day", now=today)["cards"]["day"][0]["cover_asset_id"] == photo
+    with catalog.write() as connection:
+        connection.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=?", (photo,))
+        connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
+    assert cache.card_state(catalog, memory_type="day", now=today)["cards"]["day"] == []
 
 
-def test_memories_reentry_without_cursor_restores_first_window_after_page_cancel(catalog, monkeypatch):
-    second_year_started = threading.Event()
-    release_second_year = threading.Event()
-    years = []
-
-    def day_candidates(_connection, year, *_args, cancelled=None, **_kwargs):
-        years.append(int(year))
-        if year == 2024:
-            second_year_started.set()
-            assert release_second_year.wait(3)
-            if cancelled is not None and cancelled.is_set():
-                raise MemoriesCancelled()
-        return []
-
-    monkeypatch.setattr(memories_module, "_day_candidates", day_candidates)
-    monkeypatch.setattr(memories_module, "_month_candidates", lambda *_args, **_kwargs: [])
-    runner = MemoriesRunner(catalog, max_years=1)
+def test_memories_populated_year_window_is_bounded_and_reentry_starts_first_page(catalog, monkeypatch):
     today = dt.date(2026, 10, 23)
-    try:
-        runner.card_state(catalog, now=today)
-        assert runner.wait_idle()
-        first_window = runner.card_state(catalog, now=today)
-        assert first_window["next_cursor"]
-
-        runner.card_state(catalog, cursor=first_window["next_cursor"], now=today)
-        assert second_year_started.wait(2)
-        assert runner.cancel()["status"] == "CANCELLING"
-        release_second_year.set()
-        assert runner.wait_idle()
-        assert runner._status == "CANCELLED"
-
-        reentered = runner.card_state(catalog, now=today)
-        assert runner._window_start_year == 2025
-        assert runner._next_year == 2024
-        assert reentered["status"] == "MORE"
-        assert years.count(2025) == 1
-    finally:
-        release_second_year.set()
-        runner.close()
-
-
-def test_memories_deferred_discovery_resumes_with_backoff(catalog, monkeypatch):
-    busy_checks = 0
+    for year in range(2000, 2026):
+        _asset(catalog, f"bounded-{year}", dt.datetime(year, 10, 23))
     years = []
-
-    def busy_once(_connection):
-        nonlocal busy_checks
-        busy_checks += 1
-        return busy_checks == 1
-
-    def day_candidates(_connection, year, *_args, **_kwargs):
-        years.append(int(year))
-        return []
-
-    monkeypatch.setattr(MemoriesRunner, "_high_priority_busy", staticmethod(busy_once))
-    monkeypatch.setattr(memories_module, "_day_candidates", day_candidates)
-    monkeypatch.setattr(memories_module, "_month_candidates", lambda *_args, **_kwargs: [])
-    runner = MemoriesRunner(catalog, max_years=2)
-    try:
-        runner.card_state(catalog, now=dt.date(2026, 10, 23))
-        assert runner.wait_idle(timeout=5)
-        assert years == [2025, 2024]
-        assert busy_checks == 3
-    finally:
-        runner.close()
-
-
-def test_memories_preview_preempts_then_resumes_the_unfinished_year(catalog, monkeypatch):
-    _asset(catalog, "priority-preview", dt.datetime(2025, 10, 23, 12, 0))
-    discovery_started = threading.Event()
-    preview_started = threading.Event()
-    release_preview = threading.Event()
-    call_lock = threading.Lock()
-    calls = 0
     original = memories_module._day_candidates
-
-    def interruptible_candidates(connection, year, *args, cancelled=None, **kwargs):
-        nonlocal calls
-        with call_lock:
-            calls += 1
-            current = calls
-        if current == 1:
-            discovery_started.set()
-            assert cancelled is not None and cancelled.wait(3)
-            raise MemoriesCancelled()
-        if current == 2:
-            preview_started.set()
-            assert release_preview.wait(3)
-        return original(connection, year, *args, cancelled=cancelled, **kwargs)
-
-    monkeypatch.setattr(memories_module, "_day_candidates", interruptible_candidates)
-    runner = MemoriesRunner(catalog, max_years=1)
-    today = dt.date(2026, 10, 23)
-    try:
-        runner.card_state(catalog, now=today)
-        assert discovery_started.wait(2)
-        assert runner.preview_state(catalog, memory_type="day", year=2025, now=today)["status"] in {
-            "QUEUED", "RUNNING"
-        }
-        assert preview_started.wait(2)
-        assert runner.card_state(catalog, now=today)["status"] == "RUNNING"
-        release_preview.set()
-        assert runner.wait_idle(timeout=5)
-        assert calls == 3  # interrupted discovery, priority preview, resumed discovery
-        assert runner.preview_state(catalog, memory_type="day", year=2025, now=today)["status"] == "READY"
-        result = runner.card_state(catalog, now=today)
-        assert [(item["year"], item["selected_count"]) for item in result["cards"]["day"]] == [(2025, 1)]
-    finally:
-        release_preview.set()
-        runner.close()
+    def count(connection, year, *args, **kwargs):
+        years.append(year)
+        return original(connection, year, *args, **kwargs)
+    monkeypatch.setattr(memories_module, "_day_candidates", count)
+    monkeypatch.setattr(memories_module, "_month_candidates", lambda *_a, **_k: pytest.fail("unrequested category"))
+    cache = MemoriesRunner(catalog)
+    first = cache.card_state(catalog, memory_type="day", now=today)
+    assert years == list(range(2025, 2015, -1))
+    assert first["next_cursor"]
+    older = cache.card_state(catalog, memory_type="day", now=today, cursor=first["next_cursor"])
+    assert [item["year"] for item in older["cards"]["day"]] == list(range(2015, 2005, -1))
+    assert cache.card_state(catalog, memory_type="day", now=today)["cards"] == first["cards"]
+    assert years.count(2025) == 1
 
 
 def test_memories_completed_cache_has_no_wall_clock_expiry_and_lru_protects_cards(catalog):
-    runner = MemoriesRunner(catalog)
-    try:
-        today = dt.date(2026, 10, 23).isoformat()
-        for year in range(2025, 2015, -1):
-            runner._remember((today, "day", year, 0, 0, contract.RULES_VERSION,
-                              ALGORITHM_VERSION), {"memory_type": "day", "year": year})
-            runner._remember((today, "month", year, 0, 0, contract.RULES_VERSION,
-                              ALGORITHM_VERSION), {"memory_type": "month", "year": year})
-        for year in range(2025, 2012, -1):
-            runner._remember((today, "day", year, 0, 0, 0, 1, ALGORITHM_VERSION), {"assets": []})
-        time.sleep(1.05)
-        assert runner.cache_size == MAX_CACHE_ENTRIES
-        assert all(runner._cached((today, kind, year, 0, 0, contract.RULES_VERSION,
-                                  ALGORITHM_VERSION)) is not None
-                   for year in range(2025, 2015, -1) for kind in ("day", "month"))
-    finally:
-        runner.close()
+    cache = MemoriesRunner(catalog)
+    today = dt.date(2026, 10, 23).isoformat()
+    for year in range(2025, 2015, -1):
+        for kind in ("day", "month"):
+            cache._remember((today, kind, year, 0, 0, contract.RULES_VERSION, ALGORITHM_VERSION), {"year": year})
+    for year in range(2025, 2012, -1):
+        cache._remember((today, "day", year, 0, 0, 0, 1, ALGORITHM_VERSION), {"assets": []})
+    assert cache.cache_size == MAX_CACHE_ENTRIES
+    assert all(cache._cached((today, kind, year, 0, 0, contract.RULES_VERSION, ALGORITHM_VERSION)) is not None
+               for year in range(2025, 2015, -1) for kind in ("day", "month"))
 
 
-def test_memories_worker_waits_for_foreground_catalog_read(catalog, monkeypatch):
-    foreground_started = threading.Event()
-    release_foreground = threading.Event()
-    background_query_started = threading.Event()
-
-    def foreground_query(_worker):
-        foreground_started.set()
-        assert release_foreground.wait(3)
-        return "foreground-finished"
-
-    def tracked_range(*args, **kwargs):
-        background_query_started.set()
-        return []
-
-    monkeypatch.setattr(memories_module, "_range_rows", tracked_range)
+def test_memories_foreground_reads_do_not_block_other_available_catalog_worker(catalog, monkeypatch):
+    _asset(catalog, "concurrent-read", dt.datetime(2025, 10, 23))
     pool = _workers(catalog)
-    future, _request = pool.submit(foreground_query, (), {}, projection=False)
-    assert foreground_started.wait(2)
-    runner = MemoriesRunner(catalog, max_years=1)
-    try:
-        runner.card_state(catalog, now=dt.date(2026, 10, 23))
-        assert not background_query_started.wait(0.15)
-        release_foreground.set()
-        assert future.result(timeout=2) == "foreground-finished"
-        assert runner.wait_idle()
-        assert background_query_started.is_set()
-    finally:
-        release_foreground.set()
-        runner.close()
-
-
-def test_memories_repeated_requests_coalesce_into_one_worker_task(catalog, monkeypatch):
-    started = threading.Event()
-    release = threading.Event()
-
-    def blocked_candidates(*_args, **_kwargs):
+    started, release = threading.Event(), threading.Event()
+    def foreground(_worker):
         started.set()
         assert release.wait(3)
-        return []
-
-    monkeypatch.setattr(memories_module, "_day_candidates", blocked_candidates)
-    runner = MemoriesRunner(catalog, max_years=1)
-    today = dt.date(2026, 10, 23)
-    try:
-        runner.card_state(catalog, now=today)
-        assert started.wait(2)
-        for _ in range(100):
-            runner.card_state(catalog, now=today)
-        with runner._condition:
-            assert runner._active is not None
-            assert runner._pending is None
-            assert runner._thread.is_alive()
-        assert sum(thread.name == "photo-memories-low-priority" for thread in threading.enumerate()) == 1
-    finally:
-        release.set()
-        runner.close()
-
-
-def test_memories_budget_exhaustion_is_incomplete_and_waits_for_manual_retry(catalog, monkeypatch):
-    calls = 0
-
-    def budget_once(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise MemoriesBudgetExceeded()
-        return []
-
-    monkeypatch.setattr(memories_module, "_day_candidates", budget_once)
-    runner = MemoriesRunner(catalog, max_years=1)
-    today = dt.date(2026, 10, 23)
-    try:
-        runner.card_state(catalog, now=today)
-        assert runner.wait_idle()
-        incomplete = runner.card_state(catalog, now=today)
-        assert incomplete["status"] == "BUDGET"
-        assert incomplete["cards"] == {"day": [], "month": []}
-        assert "尚未完成" in incomplete["error"]
-        assert calls == 1
-        with runner._condition:
-            assert runner._active is None and runner._pending is None
-
-        runner.card_state(catalog, now=today, retry=True)
-        assert runner.wait_idle()
-        assert calls == 2
-    finally:
-        runner.close()
-
-
-def test_memories_old_revision_snapshot_is_not_visible_after_revision_change(catalog, monkeypatch):
-    _asset(catalog, "revision-race", dt.datetime(2025, 10, 23, 12, 0))
-    old_batch_started = threading.Event()
-    release_old_batch = threading.Event()
-    current_batch_started = threading.Event()
-    release_current_batch = threading.Event()
-    call_lock = threading.Lock()
-    call_count = 0
-    original = memories_module._day_candidates
-
-    def delayed_candidates(*args, **kwargs):
-        nonlocal call_count
-        with call_lock:
-            call_count += 1
-            current_call = call_count
-        if current_call == 1:
-            old_batch_started.set()
-            assert release_old_batch.wait(3)
-        elif current_call == 2:
-            current_batch_started.set()
-            assert release_current_batch.wait(3)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(memories_module, "_day_candidates", delayed_candidates)
-    runner = MemoriesRunner(catalog, max_years=1)
-    try:
-        runner.card_state(catalog, now=dt.date(2026, 10, 23))
-        assert old_batch_started.wait(2)
-        with catalog.write() as connection:
-            connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
-        while_new_revision_old_batch_active = runner.card_state(catalog, now=dt.date(2026, 10, 23))
-        assert while_new_revision_old_batch_active["cards"] == {"day": [], "month": []}
-        release_old_batch.set()
-        assert current_batch_started.wait(2)
-        # A result computed after the current revision advances is not published.
-        assert not any(key[0] == "2026-10-23" and key[3] == 0 for key in runner._cache)
-        while_new_batch_active = runner.card_state(catalog, now=dt.date(2026, 10, 23))
-        assert while_new_batch_active["cards"] == {"day": [], "month": []}
-        release_current_batch.set()
-        assert runner.wait_idle(timeout=3)
-        # Current-revision results are available only after that revision's own
-        # batch completes; old cached cards were never mixed into its response.
-        refreshed = runner.card_state(catalog, now=dt.date(2026, 10, 23))
-        assert [(item["year"], item["selected_count"]) for item in refreshed["cards"]["day"]] == [(2025, 1)]
-        assert refreshed["catalog_filter_revision"] == 1
-    finally:
-        release_old_batch.set()
-        release_current_batch.set()
-        runner.close()
-
-
-def test_memories_revision_change_replaces_stale_pending_discovery(catalog, monkeypatch):
-    _asset(catalog, "pending-revision-race", dt.datetime(2025, 10, 23, 12, 0))
-    today = dt.date(2026, 10, 23)
-    processed_years = []
-    original = memories_module._day_candidates
-
-    def track_year(*args, **kwargs):
-        processed_years.append(args[1])
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(memories_module, "_day_candidates", track_year)
-    runner = MemoriesRunner(catalog, max_years=1)
-    try:
-        with catalog.read_snapshot() as connection:
-            old_revision = memories_module._revision(connection)
-        with runner._condition:
-            runner._today = today
-            runner._revision = old_revision
-            runner._window_start = 2025
-            runner._window_end = 2025
-            runner._next_year = 2025
-            runner._status = "QUEUED"
-            runner._pending = ("discover", today, old_revision, 2025, 2025)
-            with catalog.write() as connection:
-                connection.execute(
-                    "UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1"
-                )
-
-            refreshed = runner.card_state(catalog, now=today)
-            assert refreshed["catalog_filter_revision"] == old_revision[0] + 1
-            assert runner._pending is not None
-            assert runner._pending[2][0] == old_revision[0] + 1
-
-        assert runner.wait_idle(timeout=3)
-        final = runner.card_state(catalog, now=today)
-        assert final["catalog_filter_revision"] == old_revision[0] + 1
-        assert [(item["year"], item["selected_count"]) for item in final["cards"]["day"]] == [(2025, 1)]
-        assert processed_years == [2025]
-    finally:
-        runner.close()
-
-
-def test_memories_cancel_stops_batch_and_reentry_retries(catalog, monkeypatch):
-    started = threading.Event()
-    original = memories_module._range_rows
-
-    def cancellable_range(*args, cancelled=None, **kwargs):
-        started.set()
-        if cancelled is None or not cancelled.wait(3):
-            raise AssertionError("test cancellation was not delivered")
-        raise MemoriesCancelled()
-
-    monkeypatch.setattr(memories_module, "_range_rows", cancellable_range)
-    runner = MemoriesRunner(catalog, max_years=1)
-    today = dt.date(2026, 10, 23)
-    try:
-        runner.preview_state(catalog, memory_type="day", year=2025, now=today)
-        assert started.wait(2)
-        assert runner.cancel()["status"] == "CANCELLING"
-        assert runner.wait_idle()
-        assert runner._status == "CANCELLED"
-
-        monkeypatch.setattr(memories_module, "_range_rows", original)
-        retried = runner.preview_state(catalog, memory_type="day", year=2025, now=today)
-        assert retried["status"] in {"QUEUED", "RUNNING"}
-        assert runner.wait_idle()
-        assert runner.preview_state(catalog, memory_type="day", year=2025, now=today)["status"] == "READY"
-    finally:
-        runner.close()
-
-
-def test_memories_cancelled_discovery_resumes_on_next_card_request(catalog, monkeypatch):
-    started = threading.Event()
-    original = memories_module._day_candidates
-    calls = 0
-
-    def cancel_first_batch(*args, cancelled=None, **kwargs):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            started.set()
-            assert cancelled is not None and cancelled.wait(3)
-            raise MemoriesCancelled()
-        return original(*args, cancelled=cancelled, **kwargs)
-
-    monkeypatch.setattr(memories_module, "_day_candidates", cancel_first_batch)
-    runner = MemoriesRunner(catalog, max_years=1)
-    today = dt.date(2026, 10, 23)
-    try:
-        runner.card_state(catalog, now=today)
-        assert started.wait(2)
-        assert runner.cancel()["status"] == "CANCELLING"
-        assert runner.wait_idle()
-        assert runner._status == "CANCELLED"
-
-        resumed = runner.card_state(catalog, now=today)
-        assert resumed["status"] in {"QUEUED", "RUNNING"}
-        assert runner.wait_idle()
-        completed_batch = runner.card_state(catalog, now=today)
-        assert completed_batch["status"] in {"PARTIAL", "MORE", "COMPLETE"}
-        assert calls > 1
-    finally:
-        runner.close()
-
-
-def test_memories_cancel_after_last_query_prevents_year_publication_and_progress(catalog, monkeypatch):
-    _asset(catalog, "cancel-after-query", dt.datetime(2025, 10, 23, 12, 0))
-    month_returning = threading.Event()
-    release_month = threading.Event()
-    original_month = memories_module._month_candidates
-
-    def pause_after_month(*args, **kwargs):
-        rows = original_month(*args, **kwargs)
-        month_returning.set()
-        assert release_month.wait(3)
-        return rows
-
-    monkeypatch.setattr(memories_module, "_month_candidates", pause_after_month)
-    runner = MemoriesRunner(catalog, max_years=2)
-    today = dt.date(2026, 10, 23)
-    try:
-        runner.card_state(catalog, now=today)
-        assert month_returning.wait(2)
-        assert runner.cancel()["status"] == "CANCELLING"
-        release_month.set()
-        assert runner.wait_idle()
-        assert runner._status == "CANCELLED"
-        assert runner._next_year == 2025
-        assert not any(key[0] == today.isoformat() and len(key) == 7 for key in runner._cache)
-    finally:
-        release_month.set()
-        runner.close()
-
-
-def test_memories_cancel_after_year_publication_prevents_auto_advance(catalog, monkeypatch):
-    batch_published = threading.Event()
-    release_worker = threading.Event()
-    years = []
-
-    def candidates(_connection, year, *_args, **_kwargs):
-        years.append(int(year))
-        return []
-
-    monkeypatch.setattr(memories_module, "_day_candidates", candidates)
-    monkeypatch.setattr(memories_module, "_month_candidates", candidates)
-    runner = MemoriesRunner(catalog, max_years=2)
-    original_process = runner._process
-
-    def pause_after_publish(task, cancelled):
-        status = original_process(task, cancelled)
-        if task[0] == "discover" and status == "BATCH_COMPLETE":
-            batch_published.set()
-            assert release_worker.wait(3)
-        return status
-
-    monkeypatch.setattr(runner, "_process", pause_after_publish)
-    today = dt.date(2026, 10, 23)
-    try:
-        runner.card_state(catalog, now=today)
-        assert batch_published.wait(2)
-        assert runner._next_year == 2024
-        assert runner.cancel()["status"] == "CANCELLING"
-        release_worker.set()
-        assert runner.wait_idle()
-        assert runner._status == "CANCELLED"
-        assert runner._pending is None
-        assert runner._next_year == 2024
-        assert years.count(2025) == 2  # day and month for one completed year only
-        assert 2024 not in years
-    finally:
-        release_worker.set()
-        runner.close()
-
-
-def test_memories_cancel_without_work_preserves_completed_discovery(catalog):
-    runner = MemoriesRunner(catalog, max_years=1)
-    try:
-        today = dt.date(2026, 10, 23)
-        runner.card_state(catalog, now=today)
-        assert runner.wait_idle()
-        with runner._condition:
-            runner._next_year = None
-            runner._status = "COMPLETE"
-        assert runner.cancel()["status"] == "COMPLETE"
-        result = runner.card_state(catalog, now=today)
-        assert result["status"] == "COMPLETE"
-        assert result["cards"] == {"day": [], "month": []}
-    finally:
-        runner.close()
-
-
-def test_memories_frontend_does_not_report_cancelled_or_more_as_empty():
-    source = memories_module.__file__.replace("api\\memories.py", "web\\app.js")
-    app = open(source, encoding="utf-8").read()
-    assert '"CANCELLING", "CANCELLED", "STALE"' in app
-    assert 'memory.status === "MORE" ? "最近检查的年份中，当前分类暂未找到回忆；还可以继续查看更早年份。"' in app
-    assert '"暂无" + (month ? "那年这个月的回忆" : "往年今日的回忆")' in app
-    assert "拍摄日期尚未提取的照片仍可能" in app
-    assert 'memory.status === "DEFERRED" ? 900 : (count ? 600 : 250)' in app
-    assert 'String(body.today || "")' in app
-    assert 'if (!state.memories.loading) loadMemoryCards(false);' in app
-    assert 'state.memories.requestVersion += 1;\n      state.memories.previewRequestVersion += 1;\n      state.memories.loading = false;' in app
-    assert 'state.currentView !== "memories" || memory.previewTarget' in app
-    assert 'if (memory.pollTimer) window.clearTimeout(memory.pollTimer);\n    memory.pollTimer = null;' in app
-    assert 'state.memories.requestVersion += 1;\n    state.memories.loading = false;' in app
-    assert 'if (validPreview) {\n      state.memories.requestVersion += 1;\n      state.memories.loading = false;' in app
-    assert 'if (failure.status === 409)' in app
-    assert 'memory.cards = {day: [], month: []};' in app
-
-
-def test_memories_close_interrupts_and_joins_active_batch(catalog, monkeypatch):
-    started = threading.Event()
-    original = memories_module._range_rows
-
-    def blocked_range(*args, cancelled=None, **kwargs):
-        started.set()
-        assert cancelled is not None and cancelled.wait(3)
-        raise MemoriesCancelled()
-
-    monkeypatch.setattr(memories_module, "_range_rows", blocked_range)
-    runner = MemoriesRunner(catalog, max_years=1)
-    runner.card_state(catalog, now=dt.date(2026, 10, 23))
-    assert started.wait(2)
-    runner.close(timeout=2)
-    assert not runner._thread.is_alive()
-    monkeypatch.setattr(memories_module, "_range_rows", original)
-
-
-@pytest.mark.parametrize("stranded_status", ["STALE", "PARTIAL"])
-def test_memories_stranded_discovery_resumes(catalog, stranded_status):
-    today = dt.date(2026, 10, 23)
-    runner = MemoriesRunner(catalog, max_years=1)
-    try:
-        with catalog.read_snapshot() as connection:
-            revision = memories_module._revision(connection)
-        with runner._condition:
-            runner._today, runner._revision = today, revision
-            runner._next_year = runner._window_start_year = runner._window_end_year = 2025
-            runner._status = stranded_status
-        runner.card_state(catalog, now=today)
-        assert runner.wait_idle()
-        assert runner.card_state(catalog, now=today)["status"] == "MORE"
-    finally:
-        runner.close()
-
-
-def test_memories_old_task_completion_preserves_new_identity_queue(catalog, monkeypatch):
-    started = threading.Event()
-    release = threading.Event()
-    runner = MemoriesRunner(catalog, max_years=1)
-    original = runner._process
-    old_day = dt.date(2026, 10, 23)
-    new_day = dt.date(2026, 10, 24)
-
-    def delayed(task, cancelled):
-        if task[1] == old_day:
-            started.set()
-            assert release.wait(3)
-            return "STALE"
-        return original(task, cancelled)
-
-    monkeypatch.setattr(runner, "_process", delayed)
-    try:
-        runner.card_state(catalog, now=old_day)
-        assert started.wait(2)
-        runner.card_state(catalog, now=new_day)
-        release.set()
-        assert runner.wait_idle()
-        result = runner.card_state(catalog, now=new_day)
-        assert result["today"] == new_day.isoformat()
-        assert result["status"] == "MORE"
-    finally:
-        release.set()
-        runner.close()
-
-
-def test_memories_persistent_empty_and_month_reuse_across_days(catalog, monkeypatch):
-    calls = {"day": [], "month": []}
-    for kind in calls:
-        def candidates(_connection, year, *_args, _kind=kind, **_kwargs):
-            calls[_kind].append(year)
-            return []
-        monkeypatch.setattr(memories_module, "_" + kind + "_candidates", candidates)
-    first_day = dt.date(2026, 10, 23)
-    runner = MemoriesRunner(catalog, max_years=2)
-    try:
-        runner.card_state(catalog, now=first_day)
-        assert runner.wait_idle()
-        assert calls == {"day": [2025, 2024], "month": [2025, 2024]}
-    finally:
-        assert runner.close()
-    restarted = MemoriesRunner(catalog, max_years=2)
-    try:
-        assert restarted.card_state(catalog, now=first_day)["status"] == "MORE"
-        assert restarted.wait_idle()
-        assert calls == {"day": [2025, 2024], "month": [2025, 2024]}
-        restarted.card_state(catalog, now=first_day + dt.timedelta(days=1))
-        assert restarted.wait_idle()
-        assert calls == {"day": [2025, 2024, 2025, 2024], "month": [2025, 2024]}
-        restarted.card_state(catalog, now=dt.date(2026, 11, 1))
-        assert restarted.wait_idle()
-        assert calls == {"day": [2025, 2024, 2025, 2024, 2025, 2024],
-                         "month": [2025, 2024, 2025, 2024]}
-    finally:
-        assert restarted.close()
-
-
-def test_memories_persistent_corruption_and_revision_recompute(catalog, monkeypatch):
-    calls = []
-    monkeypatch.setattr(memories_module, "_day_candidates", lambda *args, **kwargs: calls.append(args[1]) or [])
-    monkeypatch.setattr(memories_module, "_month_candidates", lambda *args, **kwargs: [])
-    today = dt.date(2026, 10, 23)
-    runner = MemoriesRunner(catalog, max_years=1)
-    runner.card_state(catalog, now=today)
-    assert runner.wait_idle() and runner.close()
-    assert calls == [2025]
-    path = catalog.data_root / "cache" / "memories-v1.json"
-    path.write_text("{bad", encoding="utf-8")
-    runner = MemoriesRunner(catalog, max_years=1)
-    runner.card_state(catalog, now=today)
-    assert runner.wait_idle() and runner.close()
-    assert calls == [2025, 2025]
-    with catalog.write() as connection:
-        connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
-    runner = MemoriesRunner(catalog, max_years=1)
-    runner.card_state(catalog, now=today)
-    assert runner.wait_idle() and runner.close()
-    assert calls == [2025, 2025, 2025]
-
-
-def test_memories_status_read_does_not_count_as_foreground(catalog):
-    pool = _workers(catalog)
-    started = threading.Event()
-    release = threading.Event()
-    def query(_catalog):
-        started.set()
-        assert release.wait(3)
-    future, _ = pool.submit(query, (), {}, projection=False, foreground=False)
+    future, _ = pool.submit(foreground, (), {}, projection=False)
     try:
         assert started.wait(2)
-        assert not pool.foreground_busy()
-        assert pool.wait_foreground_idle(threading.Event())
+        cache = MemoriesRunner(catalog)
+        work, _ = pool.submit(cache.card_state, (), {"memory_type": "day", "now": dt.date(2026, 10, 23)}, projection=False)
+        assert len(work.result(timeout=3)["cards"]["day"]) == 1
     finally:
         release.set()
         future.result(timeout=3)
 
 
-def test_memories_expired_jobs_do_not_block_but_live_leases_do(catalog):
-    runner = MemoriesRunner(catalog, max_years=1)
+def test_memories_cancelled_query_does_not_publish_and_reentry_retries(catalog, monkeypatch):
+    _asset(catalog, "cancel-inflight", dt.datetime(2025, 10, 23))
+    pool = _workers(catalog)
+    cache = MemoriesRunner(catalog)
+    started, release = threading.Event(), threading.Event()
+    original = memories_module._day_candidates
+    def delayed(connection, year, *args, **kwargs):
+        rows = original(connection, year, *args, **kwargs)
+        started.set()
+        assert release.wait(3)
+        return rows
+    monkeypatch.setattr(memories_module, "_day_candidates", delayed)
+    future, request = pool.submit(cache.card_state, (), {"memory_type": "day", "now": dt.date(2026, 10, 23)}, projection=False)
     try:
-        now = catalog.lease_now_ms()
-        with catalog.write() as connection:
-            connection.execute("INSERT INTO jobs(subject_type,subject_id,input_revision,task_type,processor_id,state,run_after,lease_expires_at,created_at,updated_at) VALUES('asset','1','1','example','test','RUNNING',0,?,?,?)", (now - 1, now, now))
-        assert not runner._high_priority_busy(catalog.connection)
-        with catalog.write() as connection:
-            connection.execute("UPDATE jobs SET lease_expires_at=?", (now + 60000,))
-        assert runner._high_priority_busy(catalog.connection)
+        assert started.wait(3)
+        request.cancel()
+        release.set()
+        with pytest.raises(MemoriesCancelled):
+            future.result(timeout=3)
+        assert cache.cache_size == 0
+        result, _ = pool.submit(cache.card_state, (), {"memory_type": "day", "now": dt.date(2026, 10, 23)}, projection=False)
+        assert len(result.result(timeout=3)["cards"]["day"]) == 1
     finally:
-        runner.close()
+        release.set()
+
+
+def test_memories_revision_change_during_snapshot_does_not_pollute_new_cache(catalog, monkeypatch):
+    photo = _asset(catalog, "revision-race", dt.datetime(2025, 10, 23))
+    pool = _workers(catalog)
+    cache = MemoriesRunner(catalog)
+    started, release = threading.Event(), threading.Event()
+    original = memories_module._day_candidates
+    calls = 0
+    guard = threading.Lock()
+    def delayed(connection, year, *args, **kwargs):
+        nonlocal calls
+        rows = original(connection, year, *args, **kwargs)
+        with guard:
+            calls += 1
+            first = calls == 1
+        if first:
+            started.set()
+            assert release.wait(3)
+        return rows
+    monkeypatch.setattr(memories_module, "_day_candidates", delayed)
+    args = {"memory_type": "day", "now": dt.date(2026, 10, 23)}
+    old, _ = pool.submit(cache.card_state, (), args, projection=False)
+    try:
+        assert started.wait(3)
+        with catalog.write() as connection:
+            connection.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=?", (photo,))
+            connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
+        new, _ = pool.submit(cache.card_state, (), args, projection=False)
+        new_result = new.result(timeout=3)
+        assert new_result["cards"]["day"] == []
+        release.set()
+        old_result = old.result(timeout=3)
+        assert old_result["catalog_filter_revision"] != new_result["catalog_filter_revision"]
+        latest, _ = pool.submit(cache.card_state, (), args, projection=False)
+        assert latest.result(timeout=3)["cards"]["day"] == []
+    finally:
+        release.set()
+
+
+def test_memories_shutdown_cancels_catalog_read_and_releases_worker(catalog, monkeypatch):
+    _asset(catalog, "shutdown", dt.datetime(2025, 10, 23))
+    pool = _workers(catalog)
+    cache = MemoriesRunner(catalog)
+    started = threading.Event()
+    def cancellable(_connection, _year, *_args, cancelled=None, **_kwargs):
+        started.set()
+        assert cancelled is not None and cancelled.wait(3)
+        raise MemoriesCancelled()
+    monkeypatch.setattr(memories_module, "_day_candidates", cancellable)
+    future, _ = pool.submit(cache.card_state, (), {"memory_type": "day", "now": dt.date(2026, 10, 23)}, projection=False)
+    assert started.wait(3)
+    pool.close()
+    with pytest.raises(MemoriesCancelled):
+        future.result(timeout=1)
+    assert not pool._requests
+
+
+def test_memories_cache_month_reuse_across_days_and_day_invalidation(catalog, monkeypatch):
+    _asset(catalog, "date-reuse", dt.datetime(2025, 10, 23))
+    cache = MemoriesRunner(catalog)
+    today = dt.date(2026, 10, 23)
+    counts = {"day": 0, "month": 0}
+    for kind in counts:
+        original = getattr(memories_module, "_" + kind + "_candidates")
+        def wrapped(*args, _kind=kind, _original=original, **kwargs):
+            counts[_kind] += 1
+            return _original(*args, **kwargs)
+        monkeypatch.setattr(memories_module, "_" + kind + "_candidates", wrapped)
+    for day in (today, today + dt.timedelta(days=1)):
+        for kind in counts:
+            cache.card_state(catalog, memory_type=kind, now=day)
+    assert counts == {"day": 2, "month": 1}
+    cache.card_state(catalog, memory_type="month", now=dt.date(2026, 11, 1))
+    assert counts["month"] == 2
+
+
+def test_memories_cache_persistent_corruption_and_revision_recompute(catalog, monkeypatch):
+    today = dt.date(2026, 10, 23)
+    _asset(catalog, "corrupt", dt.datetime(2025, 10, 23))
+    calls = []
+    original = memories_module._day_candidates
+    def counted(*args, **kwargs):
+        calls.append(args[1])
+        return original(*args, **kwargs)
+    monkeypatch.setattr(memories_module, "_day_candidates", counted)
+    MemoriesRunner(catalog).card_state(catalog, memory_type="day", now=today)
+    path = catalog.data_root / "cache" / "memories-v1.json"
+    path.write_text("{bad", encoding="utf-8")
+    MemoriesRunner(catalog).card_state(catalog, memory_type="day", now=today)
+    with catalog.write() as connection:
+        connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
+    MemoriesRunner(catalog).card_state(catalog, memory_type="day", now=today)
+    assert calls == [2025, 2025, 2025]
 
 
 def test_memories_atomic_replace_failure_preserves_previous_cache(catalog, monkeypatch):
     today = dt.date(2026, 10, 23)
-    runner = MemoriesRunner(catalog, max_years=1)
-    try:
-        runner.card_state(catalog, now=today)
-        assert runner.wait_idle()
-        path = catalog.data_root / "cache" / "memories-v1.json"
-        previous = path.read_bytes()
-        def fail_replace(*_args):
-            raise OSError("injected replace failure")
-        monkeypatch.setattr(memories_module.os, "replace", fail_replace)
-        runner._persist(today, runner._revision)
-        assert path.read_bytes() == previous
-        assert not path.with_suffix(".tmp").exists()
-    finally:
-        runner.close()
-
-
-def test_memories_cache_is_bound_to_database_identity(catalog, tmp_path, monkeypatch):
-    import shutil
-
-    today = dt.date(2026, 10, 23)
-    calls = []
-    monkeypatch.setattr(memories_module, "_day_candidates", lambda *args, **kwargs: calls.append(args[1]) or [])
-    monkeypatch.setattr(memories_module, "_month_candidates", lambda *args, **kwargs: [])
-    runner = MemoriesRunner(catalog, max_years=1)
-    runner.card_state(catalog, now=today)
-    assert runner.wait_idle() and runner.close()
-    other = Catalog.open(data_root=tmp_path / "other")
-    try:
-        target = other.data_root / "cache" / "memories-v1.json"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(catalog.data_root / "cache" / "memories-v1.json", target)
-        runner = MemoriesRunner(other, max_years=1)
-        runner.card_state(other, now=today)
-        assert runner.wait_idle() and runner.close()
-        assert calls == [2025, 2025]
-    finally:
-        other.close()
-
-
-def test_memories_persist_nonempty_cards_and_never_publish_budget_as_empty(catalog, monkeypatch):
-    photo_id = _asset(catalog, "persisted-card", dt.datetime(2025, 10, 23, 12))
-    today = dt.date(2026, 10, 23)
-    runner = MemoriesRunner(catalog, max_years=1)
-    try:
-        runner.card_state(catalog, now=today)
-        assert runner.wait_idle()
-        before = runner.card_state(catalog, now=today)["cards"]
-        assert before["day"][0]["cover_asset_id"] == photo_id
-    finally:
-        runner.close()
-    def fail_if_queried(*_args, **_kwargs):
-        raise AssertionError("valid cache unexpectedly queried")
-    monkeypatch.setattr(memories_module, "_day_candidates", fail_if_queried)
-    monkeypatch.setattr(memories_module, "_month_candidates", fail_if_queried)
-    runner = MemoriesRunner(catalog, max_years=1)
-    try:
-        assert runner.card_state(catalog, now=today)["cards"] == before
-        assert runner.wait_idle()
-    finally:
-        runner.close()
-    # Corrupt the old file, then force budget exhaustion: no completed entry
-    # may be written for that incomplete year.
+    _asset(catalog, "atomic-old", dt.datetime(2025, 10, 23))
+    cache = MemoriesRunner(catalog)
+    cache.card_state(catalog, memory_type="day", now=today)
     path = catalog.data_root / "cache" / "memories-v1.json"
-    path.write_text("bad", encoding="utf-8")
-    def budget(*_args, **_kwargs):
-        raise MemoriesBudgetExceeded()
-    monkeypatch.setattr(memories_module, "_day_candidates", budget)
-    runner = MemoriesRunner(catalog, max_years=1)
-    try:
-        runner.card_state(catalog, now=today)
-        assert runner.wait_idle()
-        assert runner.card_state(catalog, now=today)["status"] == "BUDGET"
-        assert path.read_text(encoding="utf-8") == "bad"
-    finally:
-        runner.close()
+    previous = path.read_bytes()
+    def fail(*_args):
+        raise OSError("injected replace failure")
+    monkeypatch.setattr(memories_module.os, "replace", fail)
+    cache.card_state(catalog, memory_type="month", now=today)
+    assert path.read_bytes() == previous
+    assert not path.with_suffix(".tmp").exists()
 
 
-def test_memories_replaced_database_at_same_path_rejects_cache(tmp_path, monkeypatch):
+def test_memories_replaced_database_at_same_path_rejects_cache(tmp_path):
     import os
     import shutil
-
-    root = tmp_path / "original"
-    other_root = tmp_path / "replacement"
-    original = Catalog.open(data_root=root)
-    other = Catalog.open(data_root=other_root)
     today = dt.date(2026, 10, 23)
-    calls = []
-    monkeypatch.setattr(memories_module, "_day_candidates", lambda *args, **kwargs: calls.append(args[1]) or [])
-    monkeypatch.setattr(memories_module, "_month_candidates", lambda *args, **kwargs: [])
-    runner = MemoriesRunner(original, max_years=1)
-    runner.card_state(original, now=today)
-    assert runner.wait_idle() and runner.close()
-    target, replacement = original.db_path, other.db_path
+    root = tmp_path / "original"
+    original = Catalog.open(data_root=root)
+    with original.write() as conn:
+        conn.execute("INSERT INTO source_roots(display_name,root_path,status) VALUES('synthetic','/synthetic','ONLINE')")
+    _asset(original, "original", dt.datetime(2025, 10, 23))
+    MemoriesRunner(original).card_state(original, memory_type="day", now=today)
+    target = original.db_path
     original.close()
-    other.close()
+    other = Catalog.open(data_root=tmp_path / "other")
     staging = target.with_name("replacement-test.db")
-    shutil.copyfile(replacement, staging)
+    other.close()
+    shutil.copyfile(other.db_path, staging)
     os.replace(staging, target)
     reopened = Catalog.open(data_root=root)
     try:
-        runner = MemoriesRunner(reopened, max_years=1)
-        runner.card_state(reopened, now=today)
-        assert runner.wait_idle() and runner.close()
-        assert calls == [2025, 2025]
+        assert MemoriesRunner(reopened).card_state(reopened, memory_type="day", now=today)["cards"]["day"] == []
     finally:
         reopened.close()
+
+
+def test_memories_frontend_has_no_background_polling_or_false_empty_state():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[2] / "src/photo_search/web/app.js").read_text(encoding="utf-8")
+    assert '后台任务繁忙，回忆将在空闲时生成' not in text
+    assert '/memories/jobs' not in text
+    assert '当前批次没有回忆，可以继续查看更早年份' in text
+    assert 'memory.cardController.abort()' in text or 'state.memories.cardController.abort()' in text
 
 
 def test_memory_timeline_pages_both_directions_and_preserves_eligibility(catalog, monkeypatch):
@@ -1102,3 +500,347 @@ def test_memory_timeline_skips_empty_years_in_bounded_batches(catalog, monkeypat
             break
     else:
         pytest.fail("reverse continuation lost the newer year")
+
+
+def test_on_demand_memories_query_only_selected_kind_and_page_by_populated_year(catalog, monkeypatch):
+    today = dt.date(2026, 10, 23)
+    expected = [_asset(catalog, f"year-{year}", dt.datetime(year, 10, 23, 12))
+                for year in (2025, 2021, 2010)]
+    cache = MemoriesRunner(catalog, max_years=2)
+    monkeypatch.setattr(memories_module, "_month_candidates", lambda *a, **kw: pytest.fail("unrequested kind"))
+    first = cache.card_state(catalog, memory_type="day", now=today)
+    assert [card["cover_asset_id"] for card in first["cards"]["day"]] == expected[:2]
+    assert first["next_cursor"]
+    second = cache.card_state(catalog, memory_type="day", now=today, cursor=first["next_cursor"])
+    assert [card["cover_asset_id"] for card in second["cards"]["day"]] == expected[2:]
+    assert second["next_cursor"] is None
+    with pytest.raises(ApiError):
+        cache.card_state(catalog, memory_type="month", now=today, cursor=first["next_cursor"])
+    with catalog.write() as connection:
+        connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
+    with pytest.raises(ApiError):
+        cache.card_state(catalog, memory_type="day", now=today, cursor=first["next_cursor"])
+
+
+def test_on_demand_memory_cache_persists_and_invalidates(catalog, monkeypatch):
+    today = dt.date(2026, 10, 23)
+    asset_id = _asset(catalog, "persisted", dt.datetime(2025, 10, 23, 9))
+    first = MemoriesRunner(catalog).card_state(catalog, memory_type="day", now=today)
+    assert first["cards"]["day"][0]["cover_asset_id"] == asset_id
+    real_candidates = memories_module._day_candidates
+    monkeypatch.setattr(memories_module, "_day_candidates", lambda *a, **kw: pytest.fail("cache missed"))
+    restarted = MemoriesRunner(catalog)
+    assert restarted.card_state(catalog, memory_type="day", now=today)["cards"] == first["cards"]
+    monkeypatch.setattr(memories_module, "_day_candidates", real_candidates)
+    with catalog.write() as connection:
+        connection.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=?", (asset_id,))
+        connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
+    assert restarted.card_state(catalog, memory_type="day", now=today)["cards"]["day"] == []
+
+
+def test_on_demand_memory_budget_failure_is_retryable_not_empty(catalog, monkeypatch):
+    _asset(catalog, "busy", dt.datetime(2025, 10, 23))
+    cache = MemoriesRunner(catalog)
+    def fail(*args, **kwargs):
+        raise MemoriesBudgetExceeded()
+    monkeypatch.setattr(memories_module, "_day_candidates", fail)
+    with pytest.raises(ApiError) as error:
+        cache.card_state(catalog, memory_type="day", now=dt.date(2026, 10, 23))
+    assert error.value.status == 503
+
+
+def test_on_demand_ignores_running_jobs_and_uses_same_qualification_as_timeline(catalog, monkeypatch):
+    from photo_search.api.timeline import timeline_page
+    today = dt.date(2026, 10, 23)
+    monkeypatch.setattr(memories_module, "_service_day", lambda: today)
+    valid = _asset(catalog, "common-photo", dt.datetime(2025, 10, 23, 9))
+    _asset(catalog, "offline-common", dt.datetime(2025, 10, 23, 10), present=False)
+    _asset(catalog, "video-common", dt.datetime(2025, 10, 23, 11), extension="mp4")
+    now = catalog.lease_now_ms()
+    with catalog.write() as connection:
+        for index, kind in enumerate(("scan", "semantic", "face", "ocr")):
+            connection.execute("INSERT INTO jobs(subject_type,subject_id,input_revision,task_type,processor_id,state,run_after,lease_expires_at,created_at,updated_at) VALUES('asset',?,'1',?,'test','RUNNING',0,NULL,?,?)", (str(index), kind, now, now))
+    cache = MemoriesRunner(catalog)
+    for kind in ("day", "month"):
+        result = cache.card_state(catalog, memory_type=kind, now=today)
+        preview = cache.preview_state(catalog, memory_type=kind, year=2025, now=today)
+        timeline = timeline_page(catalog, memory_type=kind)
+        assert result["cards"][kind][0]["cover_asset_id"] == valid
+        assert {item["asset_id"] for item in preview["assets"]} == {item["asset_id"] for item in timeline["assets"]} == {valid}
+
+
+def test_on_demand_corrupt_cache_and_atomic_write_failure(catalog, monkeypatch):
+    today = dt.date(2026, 10, 23)
+    _asset(catalog, "atomic", dt.datetime(2025, 10, 23))
+    path = catalog.data_root / "cache" / "memories-v1.json"
+    first = MemoriesRunner(catalog).card_state(catalog, memory_type="day", now=today)
+    previous = path.read_bytes()
+    def fail_replace(*args):
+        raise OSError("injected failure")
+    monkeypatch.setattr(memories_module.os, "replace", fail_replace)
+    assert MemoriesRunner(catalog).card_state(catalog, memory_type="day", now=today)["cards"] == first["cards"]
+    assert path.read_bytes() == previous
+    assert not path.with_suffix(".tmp").exists()
+    path.write_bytes(b"{broken")
+    assert MemoriesRunner(catalog).card_state(catalog, memory_type="day", now=today)["cards"] == first["cards"]
+
+
+def test_on_demand_cancelled_worker_cannot_publish_empty_result(catalog):
+    _asset(catalog, "cancel", dt.datetime(2025, 10, 23))
+    cancel = threading.Event()
+    cancel.set()
+    catalog._catalog_cancel_event = cancel
+    try:
+        with pytest.raises(MemoriesCancelled):
+            MemoriesRunner(catalog).card_state(catalog, memory_type="day", now=dt.date(2026, 10, 23))
+    finally:
+        del catalog._catalog_cancel_event
+
+
+def test_on_demand_cache_date_and_database_identity(catalog, tmp_path, monkeypatch):
+    import shutil
+    today = dt.date(2026, 10, 23)
+    _asset(catalog, "date-cache", dt.datetime(2025, 10, 23))
+    cache = MemoriesRunner(catalog)
+    calls = []
+    original = memories_module._day_candidates
+    def counted(*args, **kwargs):
+        calls.append(args[1])
+        return original(*args, **kwargs)
+    monkeypatch.setattr(memories_module, "_day_candidates", counted)
+    cache.card_state(catalog, memory_type="day", now=today)
+    cache.card_state(catalog, memory_type="day", now=today)
+    assert calls == [2025]
+    cache.card_state(catalog, memory_type="day", now=today + dt.timedelta(days=1))
+    assert calls == [2025, 2025]
+    other = Catalog.open(data_root=tmp_path / "other")
+    try:
+        target = other.data_root / "cache" / "memories-v1.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(catalog.data_root / "cache" / "memories-v1.json", target)
+        loaded = MemoriesRunner(other)
+        with other.read_snapshot() as conn:
+            revision = memories_module._revision(conn)
+            loaded._prepare(today, revision)
+        assert loaded.cache_size == 0
+    finally:
+        other.close()
+
+
+def test_memories_reads_during_continuous_wal_writes(catalog, monkeypatch):
+    import sqlite3
+    photo = _asset(catalog, "concurrent-writes", dt.datetime(2025, 10, 23))
+    started, stop = threading.Event(), threading.Event()
+    during_query, overlap = threading.Event(), threading.Event()
+    writes = []
+    errors = []
+    def writer():
+        connection = sqlite3.connect(str(catalog.db_path), isolation_level=None, timeout=2)
+        try:
+            while not stop.is_set():
+                connection.execute("UPDATE assets SET created_at=created_at+1 WHERE asset_id=?", (photo,))
+                writes.append(1)
+                if during_query.is_set():
+                    overlap.set()
+                started.set()
+                stop.wait(0.003)
+        except Exception as error:
+            errors.append(error)
+        finally:
+            connection.close()
+    thread = threading.Thread(target=writer)
+    thread.start()
+    try:
+        assert started.wait(3)
+        original = memories_module._day_candidates
+        def concurrent_query(*args, **kwargs):
+            during_query.set()
+            assert overlap.wait(3)
+            return original(*args, **kwargs)
+        monkeypatch.setattr(memories_module, "_day_candidates", concurrent_query)
+        cache = MemoriesRunner(catalog)
+        pool = _workers(catalog)
+        for _ in range(5):
+            future, _ = pool.submit(cache.card_state, (), {"memory_type": "day", "now": dt.date(2026, 10, 23)}, projection=False)
+            assert future.result(timeout=3)["cards"]["day"][0]["cover_asset_id"] == photo
+        assert overlap.is_set()
+    finally:
+        stop.set()
+        thread.join(timeout=3)
+    assert not thread.is_alive() and not errors
+
+
+def test_memories_real_sqlite_exclusive_lock_fails_then_recovers(tmp_path, monkeypatch):
+    import sqlite3
+
+    from photo_search.catalog import sqlite_io
+    root = tmp_path / "locked"
+    owner = Catalog.open(data_root=root)
+    path = owner.db_path
+    owner.close()
+    connection = sqlite3.connect(str(path), isolation_level=None, timeout=1)
+    connection.execute("PRAGMA locking_mode=EXCLUSIVE")
+    connection.execute("BEGIN EXCLUSIVE")
+    connection.execute("UPDATE metadata SET value=value WHERE key='favorites_revision'")
+    monkeypatch.setattr(sqlite_io, "BUSY_TIMEOUT_SECONDS", 0.05)
+    try:
+        reader = sqlite_io.open_readonly(path, immutable=False)
+        worker = Catalog(reader, db_path=path, data_root=root)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                MemoriesRunner(worker).card_state(worker, memory_type="day", now=dt.date(2026, 10, 23))
+        finally:
+            worker.close()
+    finally:
+        connection.execute("ROLLBACK")
+        connection.close()
+    reopened = Catalog.open(data_root=root)
+    try:
+        result = MemoriesRunner(reopened).card_state(reopened, memory_type="day", now=dt.date(2026, 10, 23))
+        assert result["cards"]["day"] == [] and result["status"] == "COMPLETE"
+    finally:
+        reopened.close()
+
+
+def test_view_all_uses_same_photo_scope_as_memory_timeline(catalog, monkeypatch):
+    from photo_search.api.timeline import timeline_page, timeline_periods
+    today = dt.date(2026, 10, 23)
+    monkeypatch.setattr(memories_module, "_service_day", lambda: today)
+    valid = _asset(catalog, "all-valid", dt.datetime(2025, 10, 23, 9))
+    _asset(catalog, "all-missing", dt.datetime(2025, 10, 23, 10), present=False)
+    _asset(catalog, "all-video", dt.datetime(2025, 10, 23, 11), extension="mp4")
+    _asset(catalog, "all-other-day", dt.datetime(2025, 10, 24, 10))
+    _asset(catalog, "all-untrusted", dt.datetime(2025, 10, 23, 10), source="EXIF_ROOT")
+    scope = {"memory_range": True, "capture_from": "2025-10-23", "capture_to_exclusive": "2025-10-24"}
+    timeline = timeline_page(catalog, memory_type="day")
+    page = timeline_page(catalog, **scope)
+    periods = timeline_periods(catalog, **scope)
+    preview = MemoriesRunner(catalog).preview_state(catalog, memory_type="day", year=2025, now=today)
+    for assets in (timeline["assets"], page["assets"], preview["assets"]):
+        assert [item["asset_id"] for item in assets] == [valid]
+    assert periods["counts"]["effective_total"] == 1
+    assert page["scope"]["memory_range"] is True
+
+
+def test_memories_populated_year_seek_uses_capture_index(catalog):
+    plan = catalog.connection.execute(
+        "EXPLAIN QUERY PLAN SELECT taken_at_sort FROM asset_metadata INDEXED BY idx_asset_metadata_capture "
+        "WHERE time_source=? AND taken_at_sort<? ORDER BY taken_at_sort DESC LIMIT 1",
+        ("EXIF_ORIGINAL", contract.civil_key(2026, 1, 1)),
+    ).fetchall()
+    assert any("SEARCH" in str(row["detail"]) and "idx_asset_metadata_capture" in str(row["detail"]) for row in plan)
+
+
+def test_memory_range_summary_uses_capture_index_and_budget_failure_is_retryable(catalog, monkeypatch):
+    from photo_search.api import timeline
+    for i in range(20):
+        _asset(catalog, f"summary-{i}", dt.datetime(2025, 10, 23, i % 24))
+    scope = {"memory_range": True, "capture_from": "2025-10-23", "capture_to_exclusive": "2025-10-24"}
+    statements = []
+    catalog.connection.set_trace_callback(statements.append)
+    try:
+        result = timeline.timeline_periods(catalog, **scope)
+    finally:
+        catalog.connection.set_trace_callback(None)
+    assert result["counts"]["effective_total"] == 20
+    sql = next(item for item in statements if "GROUP BY date_rank,period" in item)
+    plan = catalog.connection.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+    assert any("SEARCH m USING" in str(row["detail"]) and "idx_asset_metadata_capture" in str(row["detail"]) for row in plan)
+    tick = iter([0.0] + [1.0] * 10000)
+    with monkeypatch.context() as patch:
+        patch.setattr(timeline.time, "perf_counter", lambda: next(tick, 1.0))
+        with pytest.raises(ApiError) as error:
+            timeline.timeline_periods(catalog, **scope)
+    assert error.value.status == 503 and error.value.code == "MEMORIES_QUERY_BUDGET"
+    assert timeline.timeline_periods(catalog, **scope)["counts"]["effective_total"] == 20
+
+
+def test_concurrent_memory_categories_persist_without_overwriting_each_other(catalog, monkeypatch):
+    import json
+    import time
+    photo = _asset(catalog, "concurrent-cache", dt.datetime(2025, 10, 23))
+    cache = MemoriesRunner(catalog)
+    pool = _workers(catalog)
+    original_replace = memories_module.os.replace
+    active, peak = 0, 0
+    guard = threading.Lock()
+    def checked_replace(*args):
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+        try:
+            time.sleep(0.01)
+            return original_replace(*args)
+        finally:
+            with guard:
+                active -= 1
+    monkeypatch.setattr(memories_module.os, "replace", checked_replace)
+    today = dt.date(2026, 10, 23)
+    jobs = [pool.submit(cache.card_state, (), {"memory_type": kind, "now": today}, projection=False)[0]
+            for kind in ("day", "month")]
+    assert all(job.result(timeout=3)["cards"][kind][0]["cover_asset_id"] == photo
+               for job, kind in zip(jobs, ("day", "month")))
+    assert peak == 1
+    data = json.loads((catalog.data_root / "cache" / "memories-v1.json").read_text(encoding="utf-8"))
+    assert {entry["kind"] for entry in data["entries"]} == {"day", "month"}
+    restarted = MemoriesRunner(catalog)
+    for kind in ("day", "month"):
+        assert restarted.card_state(catalog, memory_type=kind, now=today)["cards"][kind][0]["cover_asset_id"] == photo
+
+
+def test_memory_budget_never_publishes_or_persists_empty_and_retry_recovers(catalog, monkeypatch):
+    photo = _asset(catalog, "budget-preserve", dt.datetime(2025, 10, 23))
+    today = dt.date(2026, 10, 23)
+    cache = MemoriesRunner(catalog)
+    path = catalog.data_root / "cache" / "memories-v1.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"{bad")
+    original = memories_module._day_candidates
+    def fail(*_args, **_kwargs):
+        raise MemoriesBudgetExceeded()
+    monkeypatch.setattr(memories_module, "_day_candidates", fail)
+    with pytest.raises(ApiError) as error:
+        cache.card_state(catalog, memory_type="day", now=today)
+    assert error.value.status == 503
+    assert path.read_bytes() == b"{bad" and cache.cache_size == 0
+    monkeypatch.setattr(memories_module, "_day_candidates", original)
+    assert cache.card_state(catalog, memory_type="day", now=today)["cards"]["day"][0]["cover_asset_id"] == photo
+
+
+def test_memory_preview_can_complete_while_other_page_is_reading(catalog, monkeypatch):
+    photo = _asset(catalog, "parallel-preview", dt.datetime(2025, 10, 23))
+    started, release = threading.Event(), threading.Event()
+    original = memories_module._day_candidates
+    calls = 0
+    guard = threading.Lock()
+    def delayed(*args, **kwargs):
+        nonlocal calls
+        with guard:
+            calls += 1
+            first = calls == 1
+        if first:
+            started.set()
+            assert release.wait(3)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(memories_module, "_day_candidates", delayed)
+    cache, pool = MemoriesRunner(catalog), _workers(catalog)
+    today = dt.date(2026, 10, 23)
+    page, _ = pool.submit(cache.card_state, (), {"memory_type": "day", "now": today}, projection=False)
+    try:
+        assert started.wait(3)
+        preview, _ = pool.submit(cache.preview_state, (), {"memory_type": "day", "year": 2025, "now": today}, projection=False)
+        assert [asset["asset_id"] for asset in preview.result(timeout=3)["assets"]] == [photo]
+        release.set()
+        assert page.result(timeout=3)["cards"]["day"][0]["cover_asset_id"] == photo
+    finally:
+        release.set()
+
+
+def test_memory_cursor_rejects_malformed_json_object(catalog):
+    import base64
+    import json
+    token = base64.urlsafe_b64encode(json.dumps({str(i): i for i in range(8)}).encode()).decode().rstrip("=")
+    with pytest.raises(ApiError) as error:
+        MemoriesRunner(catalog).card_state(catalog, memory_type="day", now=dt.date(2026, 10, 23), cursor=token)
+    assert error.value.status == 409 and error.value.code == "MEMORIES_CURSOR_STALE"

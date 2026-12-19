@@ -698,10 +698,13 @@ def test_map_disconnect_interrupts_worker_and_other_reads_continue(api_env, monk
         assert response.status_code == 499
         workers = catalog_reads._workers(catalog)
         for _ in range(200):
-            if not workers.foreground_busy():
+            with workers._lock:
+                active = bool(workers._requests)
+            if not active:
                 break
             await asyncio.sleep(.01)
-        assert not workers.foreground_busy()
+        with workers._lock:
+            assert not workers._requests
         result = await asyncio.wait_for(catalog_reads.run_catalog_read(catalog, lambda db: db.read_one("SELECT 1 AS n")["n"]), 5)
         assert result == 1
     asyncio.run(run())

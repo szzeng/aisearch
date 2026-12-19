@@ -156,7 +156,7 @@
       collectionId: null, collection: null, memberCursor: null, memberHasMore: false,
       timelineMount: null, timelineScope: null, detailMode: "list", windowMount: null, windowViewerTile: null },
     memories: { cards: null, cursor: null, hasMore: false, requestVersion: 0, preview: null, previewTarget: null, previewRequestVersion: 0,
-      scrollY: 0, loading: false, pollTimer: null, appendWindow: false, revision: null, today: null, cancelPromise: null,
+      scrollY: 0, loading: false, revision: null, today: null,
       section: "day", status: "IDLE", error: "", renderedSection: null, renderedRevision: null },
     photoCollectionKind: "ordinary",
     photoSmart: { cursor: null, hasMore: false, requestVersion: 0, viewEpoch: 0, entryEpoch: 0, smartId: null,
@@ -3375,6 +3375,7 @@
     Object.assign(scope, state.browse.advanced);
     if (state.browse.captureFrom) scope.capture_from = state.browse.captureFrom;
     if (state.browse.captureTo) scope.capture_to_exclusive = state.browse.captureTo;
+    if (state.browse.memoryRange && state.browse.captureFrom && state.browse.captureTo) scope.memory_range = true;
     if (!state.browse.timelineMount) {
       state.browse.timelineMount = window.PhotoTimeline.mount({
         host: els.browseTimeline,
@@ -3388,6 +3389,7 @@
           onRangeChange: function () { cancelAdvancedFilterTimer(); if (state.browse.photoSelection) state.browse.photoSelection.reset(); },
           onCaptureRangeCleared: function () {
             state.browse.captureFrom = ""; state.browse.captureTo = "";
+            state.browse.memoryRange = false;
             state.browse.timelineScope = "";
             state.browse.dateDraftDirty = false;
             els.browseCaptureFrom.value = ""; els.browseCaptureTo.value = "";
@@ -4224,9 +4226,13 @@
     }
   }
 
-  function stopMemoriesPolling() {
-    if (state.memories.pollTimer) window.clearTimeout(state.memories.pollTimer);
-    state.memories.pollTimer = null;
+  function cancelMemoryRequests() {
+    if (state.memories.cardController) state.memories.cardController.abort();
+    if (state.memories.previewController) state.memories.previewController.abort();
+    if (state.memories.actionController) state.memories.actionController.abort();
+    state.memories.cardController = null;
+    state.memories.previewController = null;
+    state.memories.actionController = null;
   }
 
   function showView(name) {
@@ -4267,8 +4273,7 @@
       state.memories.loading = false;
       if (state.memories.timelineMount) state.memories.timelineMount.dispose();
       state.memories.timelineMount = null;
-      stopMemoriesPolling();
-      state.memories.cancelPromise = request("/memories/jobs", {method:"DELETE", body:{}}).catch(function () {});
+      cancelMemoryRequests();
     }
     if (name === "sources") enterEmbeddingManagementView(previousView);
     state.currentView = name;
@@ -4800,25 +4805,11 @@
     });
     els.memoriesMore.hidden = !memory.hasMore;
     var count = items.length;
-    var busy = ["QUEUED", "RUNNING", "DEFERRED", "PARTIAL", "CANCELLING", "CANCELLED", "STALE"].includes(memory.status);
-    var sectionBusy = busy && (!memory.sectionStatus || memory.sectionStatus[section] !== "COMPLETE");
-    els.memoriesRetry.hidden = !["ERROR", "BUDGET"].includes(memory.status);
-    els.memoriesStatus.textContent = count
-      ? "已找到 " + count + " 组" + (month ? "那年这个月" : "往年今日") + "回忆。" +
-        (memory.status === "ERROR" && (!memory.sectionStatus || memory.sectionStatus[section] !== "COMPLETE") ? " 部分回忆查询失败：" + (memory.error || "可重试") :
-          memory.status === "BUDGET" && (!memory.sectionStatus || memory.sectionStatus[section] !== "COMPLETE") ? " 部分回忆查询未完成，可重试。" : (sectionBusy ? " 正在加载更多回忆…" : ""))
-      : sectionBusy ? (memory.status === "DEFERRED" ? "后台任务繁忙，回忆将在空闲时生成。" : "正在寻找往年回忆…")
-        : memory.sectionStatus && memory.sectionStatus[section] === "COMPLETE" && (busy || memory.status === "MORE") ? "最近10年暂无符合条件的回忆。"
-        : memory.status === "ERROR" ? "回忆生成遇到问题：" + (memory.error || "可重试")
-          : memory.status === "BUDGET" ? "查询达到单批工作预算，当前结果尚未完成；这不表示没有回忆。可点击重试。"
-            : memory.status === "MORE" ? "最近检查的年份中，当前分类暂未找到回忆；还可以继续查看更早年份。"
-            : memory.status === "IDLE" || memory.status === "LOADING" ? "正在寻找过去的照片…"
-              : "暂无" + (month ? "那年这个月的回忆" : "往年今日的回忆") + "。拍摄日期尚未提取的照片仍可能在建库完成后出现。";
-    if (busy && state.currentView === "memories") {
-      if (memory.pollTimer) window.clearTimeout(memory.pollTimer);
-      var delay = memory.status === "DEFERRED" ? 900 : (count ? 600 : 250);
-      memory.pollTimer = window.setTimeout(function () { loadMemoryCards(memory.appendWindow); }, delay);
-    }
+    els.memoriesRetry.hidden = memory.status !== "ERROR";
+    els.memoriesStatus.textContent = memory.status === "ERROR"
+      ? "加载失败，请重试。" : memory.loading ? "正在加载回忆…"
+      : count ? "已找到 " + count + " 组回忆。"
+      : memory.hasMore ? "当前批次没有回忆，可以继续查看更早年份。" : "没有符合条件的回忆。";
   }
 
   function renderMemoryCards(body, append) {
@@ -4827,7 +4818,6 @@
     var currentRevision = String(body.today || "") + ":" + String(body.catalog_filter_revision) + ":" + String(body.favorites_revision) + ":" + String(body.taken_time_rules_version);
     if ((memory.revision && memory.revision !== currentRevision) || !memory.cards) {
       memory.cards = {day: [], month: []};
-      memory.appendWindow = false;
     }
     memory.revision = currentRevision;
     memory.today = body.today || null;
@@ -4837,39 +4827,36 @@
         if (!existing.has(String(item.year))) memory.cards[section].push(item);
       });
     });
-    // Keep the requested older-window cursor while its discovery is running.
-    // A null next_cursor means the window is still in progress, not page one.
-    if (body.next_cursor || !append || !["QUEUED", "RUNNING", "DEFERRED", "PARTIAL", "CANCELLING"].includes(String(body.status))) {
-      memory.cursor = body.next_cursor || null;
-    }
+    memory.cursor = body.next_cursor || null;
     memory.hasMore = Boolean(body.next_cursor);
-    memory.sectionStatus = body.section_status || null;
     memory.status = String(body.status || "COMPLETE");
     memory.error = String(body.error || "");
     renderMemorySection();
   }
 
-  function loadMemoryCards(append, retry) {
+  function loadMemoryCards(append) {
     var memory = state.memories;
     if (memory.loading) return Promise.resolve();
-    if (memory.pollTimer) window.clearTimeout(memory.pollTimer);
-    memory.pollTimer = null;
+    var controller = new AbortController();
+    memory.cardController = controller;
     var version = ++memory.requestVersion;
     var retryWithoutCursor = false;
     memory.loading = true;
-    memory.appendWindow = Boolean(append);
     els.memoriesRetry.hidden = true;
     memory.status = memory.cards ? memory.status : "LOADING";
     if (!memory.cards) renderMemorySection();
     else els.memoriesStatus.textContent = append ? "正在加载更多回忆…" : "正在寻找回忆…";
-    var query = append && memory.cursor ? "?cursor=" + encodeURIComponent(memory.cursor) : "";
-    if (retry) query += (query ? "&" : "?") + "retry=true";
+    var query = "?memory_type=" + encodeURIComponent(memory.section);
+    if (append && memory.cursor) query += "&cursor=" + encodeURIComponent(memory.cursor);
     var path = "/memories/cards" + query;
-    return Promise.resolve(memory.cancelPromise).catch(function () {}).then(function () { return request(path); }).then(function (result) {
+    return request(path, {signal:controller.signal}).then(function (result) {
       if (version !== memory.requestVersion || state.currentView !== "memories" || memory.previewTarget) return;
+      memory.loading = false;
+      memory.retryAppend = false;
       renderMemoryCards(result.body, append);
     }).catch(function (failure) {
       if (version !== memory.requestVersion || state.currentView !== "memories" || memory.previewTarget) return;
+      memory.retryAppend = Boolean(append);
       if (failure.status === 409) {
         memory.cards = {day: [], month: []};
         memory.cursor = null;
@@ -4877,11 +4864,10 @@
         memory.revision = null;
         memory.today = null;
         memory.renderedSection = null;
-        memory.appendWindow = false;
-        memory.error = failure.message || "回忆状态已变化，正在重新读取";
+          memory.error = failure.message || "回忆状态已变化，正在重新读取";
         retryWithoutCursor = Boolean(append);
         memory.status = retryWithoutCursor ? "LOADING" : "ERROR";
-        stopMemoriesPolling();
+        cancelMemoryRequests();
       } else {
         memory.status = "ERROR";
         memory.error = failure.message || "请刷新重试";
@@ -4891,6 +4877,7 @@
     }).finally(function () {
       if (version === memory.requestVersion) {
         memory.loading = false;
+        if (memory.cardController === controller) memory.cardController = null;
         if (retryWithoutCursor && state.currentView === "memories" && !memory.previewTarget) {
           loadMemoryCards(false);
         }
@@ -4939,28 +4926,23 @@
     var memory = state.memories, revision = memory.revision, routeVersion = memory.previewRequestVersion;
     var key = card.memory_type + "-" + card.year;
     function current() {
-      return state.currentView === "memories" && !memory.previewTarget && memory.section === card.memory_type && memory.previewRequestVersion === routeVersion && memory.revision === revision && Array.prototype.some.call(els.memoriesList.children, function (item) {
+      return memory.actionController === controller && state.currentView === "memories" && !memory.previewTarget && memory.section === card.memory_type && memory.previewRequestVersion === routeVersion && memory.revision === revision && Array.prototype.some.call(els.memoriesList.children, function (item) {
           return item.dataset.memoryKey === key;
         });
     }
     button.disabled = true;
+    if (memory.actionController) memory.actionController.abort();
+    var controller = new AbortController();
+    memory.actionController = controller;
     els.memoriesStatus.textContent = "正在寻找回忆…";
-    function poll() {
-      if (!current()) return Promise.resolve();
-      return request("/memories/preview?memory_type=" + encodeURIComponent(card.memory_type) + "&year=" + encodeURIComponent(card.year)).then(function (result) {
-        if (!current()) return;
-        var preview = result.body || {};
-        if (preview.status === "READY") return action(preview, current);
-        if (["ERROR", "BUDGET"].includes(preview.status)) {
-          els.memoriesStatus.textContent = preview.status === "ERROR" ? "回忆读取失败：" + (preview.error || "请重试") : "回忆查询尚未完成，请重试。";
-          return;
-        }
-        return new Promise(function (resolve) { window.setTimeout(resolve, 900); }).then(poll);
-      });
-    }
-    return poll().catch(function (failure) {
+    return request("/memories/preview?memory_type=" + encodeURIComponent(card.memory_type) + "&year=" + encodeURIComponent(card.year), {signal:controller.signal}).then(function (result) {
+      if (current() && result.body && result.body.status === "READY") return action(result.body, current);
+    }).catch(function (failure) {
       if (current()) els.memoriesStatus.textContent = "回忆读取失败：" + (failure.message || "请重试");
-    }).finally(function () { button.disabled = false; });
+    }).finally(function () {
+      if (memory.actionController === controller) memory.actionController = null;
+      button.disabled = false;
+    });
   }
 
   function navigateMemoryRange(preview) {
@@ -4991,7 +4973,7 @@
   }
 
   function openMemoryPreview(card) {
-    stopMemoriesPolling();
+    cancelMemoryRequests();
     // Any in-flight list response belongs to the route being left. Invalidate
     // it so Back can always request a fresh server state before reusing cards.
     state.memories.requestVersion += 1;
@@ -5009,6 +4991,11 @@
     if (section !== "day" && section !== "month") return;
     var memory = state.memories;
     if (memory.section === section && !memory.preview) return;
+    cancelMemoryRequests();
+    memory.requestVersion += 1;
+    memory.previewRequestVersion += 1;
+    memory.loading = false;
+    memory.cards = null; memory.cursor = null; memory.hasMore = false; memory.revision = null;
     memory.section = section;
     memory.preview = null;
     memory.previewTarget = null;
@@ -5022,10 +5009,10 @@
   }
 
   function loadMemoryPreview(memoryType, year) {
-    var retry = arguments.length > 2 && arguments[2];
     var memory = state.memories;
-    if (memory.pollTimer) window.clearTimeout(memory.pollTimer);
-    memory.pollTimer = null;
+    if (memory.previewController) memory.previewController.abort();
+    var controller = new AbortController();
+    memory.previewController = controller;
     var version = ++memory.previewRequestVersion;
     var monthLabel = String(new Date().getMonth() + 1) + "月";
     var targetLabel = String(year) + (memoryType === "month" ? "年" + monthLabel : "年往年今日");
@@ -5045,25 +5032,11 @@
     els.memoriesSave.hidden = true;
     els.memoriesStatus.textContent = "正在读取这组回忆的精选照片…";
     els.memoriesRetry.hidden = true;
-    return Promise.resolve(memory.cancelPromise).catch(function () {}).then(function () {
-      return request("/memories/preview?memory_type=" + encodeURIComponent(memoryType) + "&year=" + encodeURIComponent(year) + (retry ? "&retry=true" : ""));
-    })
+    return request("/memories/preview?memory_type=" + encodeURIComponent(memoryType) + "&year=" + encodeURIComponent(year), {signal:controller.signal})
       .then(function (result) {
         if (version !== state.memories.previewRequestVersion || state.currentView !== "memories") return;
         if (result.body.status === "READY") { renderMemoryPreview(result.body); return result.body; }
-        else if (["ERROR", "BUDGET"].includes(result.body.status)) {
-          els.memoriesPreviewTitle.textContent = targetLabel + (result.body.status === "BUDGET" ? " · 精选查询未完成" : " · 精选生成失败");
-          els.memoriesStatus.textContent = result.body.status === "BUDGET"
-            ? "精选查询达到单批工作预算，结果未完成；这不表示该日期没有照片。可以手动重试。"
-            : "读取精选失败：" + (result.body.error || "可重试");
-          els.memoriesRetry.hidden = false;
-        }
-        else {
-          els.memoriesCards.hidden = true; els.memoriesPreview.hidden = false; els.memoriesBack.hidden = false;
-          els.memoriesPreviewTitle.textContent = targetLabel + " · 正在生成精选…";
-          els.memoriesStatus.textContent = "正在寻找回忆…";
-          state.memories.pollTimer = window.setTimeout(function () { loadMemoryPreview(memoryType, year); }, 900);
-        }
+        else throw new Error("精选读取失败，请重试");
       }).catch(function (failure) {
         if (version !== state.memories.previewRequestVersion || state.currentView !== "memories") return;
         els.memoriesPreviewTitle.textContent = targetLabel + " · 精选读取失败";
@@ -5146,12 +5119,22 @@
   }
 
   function loadMemoriesRoute() {
-    stopMemoriesPolling();
+    cancelMemoryRequests();
+    state.memories.requestVersion += 1;
+    state.memories.previewRequestVersion += 1;
+    state.memories.loading = false;
     var params = new URLSearchParams(String(location.search || ""));
     var type = params.get("type"), year = Number(params.get("year"));
     var validPreview = (type === "day" || type === "month") && Number.isInteger(year);
     var section = params.get("section") || (validPreview ? type : "day");
-    state.memories.section = section === "month" ? "month" : "day";
+    section = section === "month" ? "month" : "day";
+    if (state.memories.loadedSection && state.memories.loadedSection !== section) {
+      state.memories.requestVersion += 1; state.memories.loading = false;
+      state.memories.cards = null; state.memories.cursor = null; state.memories.hasMore = false;
+      state.memories.revision = null;
+    }
+    state.memories.loadedSection = section;
+    state.memories.section = section;
     els.memoriesBack.href = "/?view=memories&section=" + state.memories.section;
     els.memoriesSwitcher.hidden = Boolean(validPreview);
     els.memoriesSectionDescription.hidden = true;
@@ -5179,7 +5162,6 @@
       els.memoriesStatus.textContent = "";
       els.memoriesSectionDay.setAttribute("aria-pressed", String(state.memories.section === "day"));
       els.memoriesSectionMonth.setAttribute("aria-pressed", String(state.memories.section === "month"));
-      state.memories.cancelPromise = request("/memories/jobs", {method:"DELETE", body:{}}).catch(function () {});
       mountMemoryTimeline(state.memories.section);
       return;
     }
@@ -6331,6 +6313,7 @@
     }
     setBrowseScope(params.get("view") === "favorites" ? "favorites" : "all");
     var view = params.get("view");
+    state.browse.memoryRange = view === "memories-all";
     if (!location.hash && !view && state.browse.scope === "all") {
       var savedRandom = readRandomBrowse();
       if (savedRandom && restoreRandomSnapshot(savedRandom)) state.browse.mode = "random";
@@ -6350,6 +6333,10 @@
     } else if (view === "memories") {
       showView("memories");
     } else if (view === "memories-all") {
+      state.browse.sourceId = "";
+      state.browse.advanced = {};
+      if (els.browseSource) els.browseSource.value = "";
+      document.getElementById("browse-media-type").value = "all";
       state.browse.captureFrom = params.get("capture_from") || "";
       state.browse.captureTo = params.get("capture_to_exclusive") || "";
       state.browse.dateDraftDirty = false;
@@ -6613,7 +6600,6 @@
     });
     els.memoriesMore.addEventListener("click", function () {
       if (!state.memories.loading && state.memories.cursor) {
-        state.memories.appendWindow = true;
         loadMemoryCards(true);
       }
     });
@@ -6624,7 +6610,7 @@
     els.memoriesRetry.addEventListener("click", function () {
       var current = state.memories.preview || state.memories.previewTarget;
       if (current) loadMemoryPreview(current.memory_type, current.year, true);
-      else loadMemoryCards(false, true);
+      else loadMemoryCards(Boolean(state.memories.retryAppend));
     });
     els.memoriesBack.addEventListener("click", function (event) {
       event.preventDefault();
@@ -6920,11 +6906,7 @@
     });
     window.addEventListener("pagehide", function () {
       pruneSourceDetailConsumers(++state.sourceDetailGeneration);
-      if (state.currentView !== "memories") return;
-      try {
-        fetch(API + "/memories/jobs", {method:"DELETE", credentials:"same-origin", keepalive:true,
-          headers:{"Content-Type":"application/json", "X-CSRF-Token":cookieValue("ps_csrf")}, body:"{}"});
-      } catch (_) {}
+      if (state.currentView === "memories") cancelMemoryRequests();
     });
     window.addEventListener("popstate", function (event) {
       if (state.detailViewer && state.detailViewer.dialog && state.detailViewer.dialog.open) return;

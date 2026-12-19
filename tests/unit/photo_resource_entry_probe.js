@@ -26,7 +26,7 @@ const app=fs.readFileSync('src/photo_search/web/app.js','utf8');vm.runInContext(
  await context.loadFavorites(true);let favorite=state.browse.favoritesWindow;await favorite.loadMore();favorite.dispose();assert.equal(released.length,14,'favorites disposal releases pages');
  assert.deepEqual(released,unobserved);assert(created.every(f=>f.children[0].src===null),'all page images released');
  let hover=null,cleared=0;Object.assign(context,{PAGE:50,mapWindow:null,mapPreviewId:null,mouseHoverOwner:null,focusHoverOwner:null,highlightedOwner:null,
-  validGridScope:()=>true,isTimeOrder:()=>false,clearPhotoHover:()=>{cleared++},$:id=>id==='grid'?grid:els.loadMore,
+  validGridScope:()=>true,isTimeOrder:()=>false,updateSelectedTile:()=>{},clearPhotoHover:()=>{cleared++},$:id=>id==='grid'?grid:els.loadMore,
   makeGridTile:asset=>{const tile=makeTile(asset);tile.mapAsset=asset;hover=tile;return tile},
   fetchCellMembers:async()=>({assets:[{asset_id:1}],start_cursor:'1',end_cursor:'1',next_cursor:null,has_more:false,member_version:1,total:1})});
  const map=fs.readFileSync('src/photo_search/web/map.js','utf8');vm.runInContext(map.slice(map.indexOf('  function mountMapWindow('),map.indexOf('  function requestCellPage(')),context);

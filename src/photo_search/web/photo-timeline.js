@@ -147,7 +147,7 @@
     function scopeParams() {
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis,
         group_by: state.group, bucket: state.bucket, limit: String(PAGE_SIZE) });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "capture_from", "capture_to_exclusive", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (state.year !== null) params.set("year", String(state.year));
@@ -167,7 +167,7 @@
       return JSON.stringify([value.kind || "all", value.source_id || "", value.person_id || "", value.collection_id || "",
         value.photo_collection_id || "", value.photo_collection_instance || "", value.photo_collection_revision || "",
         value.place_kind || "", value.place_key || "", value.media_type || "all",
-        value.capture_from || "", value.capture_to_exclusive || "", value.video_codec || "all",
+        value.memory_range || "", value.capture_from || "", value.capture_to_exclusive || "", value.video_codec || "all",
         value.duration_min_ms == null ? "" : value.duration_min_ms,
         value.duration_max_ms == null ? "" : value.duration_max_ms, value.resolution || "all"]);
     }
@@ -211,6 +211,7 @@
     function clearCaptureRange() {
       if (!state.scope.capture_from && !state.scope.capture_to_exclusive) return;
       delete state.scope.capture_from; delete state.scope.capture_to_exclusive;
+      delete state.scope.memory_range;
       if (typeof adapter.onCaptureRangeCleared === "function") adapter.onCaptureRangeCleared();
     }
 
@@ -276,7 +277,7 @@
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       state.periodsController = controller;
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "capture_from", "capture_to_exclusive", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (selectedYear) params.set("year", String(selectedYear));

@@ -62,11 +62,10 @@ def _run_order(case: str) -> None:
     class ObservedPoolLock:
         def __enter__(self):
             if threading.current_thread() is waiter and not waiter_at_pool_lock.is_set():
-                assert pool._activity._is_owned()
                 available = pool_lock.acquire(blocking=False)
                 if available:
                     pool_lock.release()
-                print(f"waiter: activity_owned=True pool_lock_busy={not available}", flush=True)
+                print(f"waiter: pool_lock_busy={not available}", flush=True)
                 waiter_at_pool_lock.set()
             return pool_lock.__enter__()
 
@@ -80,10 +79,16 @@ def _run_order(case: str) -> None:
         target=lambda: submitted.append(pool.submit(lambda _catalog: 17, (), {}, projection=False)),
         name="catalog-submit",
     )
-    waiter = threading.Thread(
-        target=lambda: idle.append(catalog_reads.wait_foreground_idle(owner, threading.Event())),
-        name="foreground-idle",
-    )
+    def active():
+        with pool._lock:
+            return bool(pool._requests)
+
+    def wait_until_idle():
+        while active():
+            threading.Event().wait(.001)
+        idle.append(True)
+
+    waiter = threading.Thread(target=wait_until_idle, name="catalog-idle-observer")
 
     faulthandler.dump_traceback_later(6, exit=True)
     if completed_on_submit:
@@ -106,14 +111,14 @@ def _run_order(case: str) -> None:
         waiter.start()
         waiter_at_pool_lock.wait()
     if finish_in_gap:
-        assert catalog_reads.foreground_busy(owner)
+        assert active()
         assert not pool._executor.submitted_future.done()
         finish_work.set()
         assert pool._executor.submitted_future.result() == 17
     if close_in_gap:
         queued = pool._executor.submitted_future
         assert not queued.running() and not queued.done()
-        assert catalog_reads.foreground_busy(owner)
+        assert active()
         cancellation_observed = threading.Event()
         Future.add_done_callback(queued, lambda _done: cancellation_observed.set())
         closer = threading.Thread(target=pool.close, name="catalog-close")
@@ -134,7 +139,7 @@ def _run_order(case: str) -> None:
         if not overlaps_registration:
             waiter.start()
             waiter_at_pool_lock.wait()
-        assert catalog_reads.foreground_busy(owner)
+        assert active()
         assert pool._requests == {future: request}
         assert not future.done() and not idle
         finish_work.set()
@@ -147,7 +152,7 @@ def _run_order(case: str) -> None:
     if not close_in_gap:
         assert future.result() == 17
     pool.close()
-    assert not catalog_reads.foreground_busy(owner)
+    assert not active()
     assert not pool._requests
     assert not (root / "unused.db").exists()
     faulthandler.cancel_dump_traceback_later()
@@ -163,7 +168,7 @@ def _run_order(case: str) -> None:
     "finish-during-registration",
     "close-with-queued-future",
 ])
-def test_completion_callback_and_foreground_idle_lock_order(case, tmp_path):
+def test_completion_callback_and_request_tracking_lock_order(case, tmp_path):
     result = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), case],
         cwd=tmp_path, capture_output=True, text=True, timeout=20, check=False,

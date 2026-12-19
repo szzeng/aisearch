@@ -61,8 +61,7 @@ def map_count_cache(catalog: Catalog) -> MapCountCache:
 
 
 class _Request:
-    def __init__(self, *, foreground: bool = True) -> None:
-        self.foreground = foreground
+    def __init__(self) -> None:
         self.cancelled = threading.Event()
         self.lock = threading.Lock()
         self.connection: sqlite3.Connection | None = None
@@ -85,13 +84,12 @@ class _CatalogWorkers:
             max_workers=CATALOG_WORKERS, thread_name_prefix="catalog-worker",
         )
         self._lock = threading.RLock()
-        self._activity = threading.Condition()
         self._closed = False
         self._requests: dict[Future[Any], _Request] = {}
 
     def submit(self, query: Callable[..., Any], args: tuple[Any, ...],
-               kwargs: dict[str, Any], *, projection: bool, foreground: bool = True) -> tuple[Future[Any], _Request]:
-        request = _Request(foreground=foreground)
+               kwargs: dict[str, Any], *, projection: bool) -> tuple[Future[Any], _Request]:
+        request = _Request()
         with self._lock:
             if self._closed:
                 raise CatalogError(CATALOG_UNREADABLE, "catalog workers are closed")
@@ -101,36 +99,13 @@ class _CatalogWorkers:
                 self._run, request, query, args, kwargs, projection, submitted_at,
             )
             self._requests[future] = request
-        # A finished Future calls back inline. Register outside the pool lock so
-        # _finished cannot wait for _activity while wait_foreground_idle needs _lock.
+        # A finished Future calls back inline, so never register while holding the pool lock.
         future.add_done_callback(self._finished)
-        with self._activity:
-            self._activity.notify_all()
         return future, request
 
     def _finished(self, future: Future[Any]) -> None:
         with self._lock:
             self._requests.pop(future, None)
-        with self._activity:
-            self._activity.notify_all()
-
-    def foreground_busy(self) -> bool:
-        with self._lock:
-            return any(request.foreground for request in self._requests.values())
-
-    def wait_foreground_idle(self, cancelled: threading.Event) -> bool:
-        """Wait for owned foreground reads to drain; new work wakes low-priority callers."""
-        with self._activity:
-            while not cancelled.is_set():
-                with self._lock:
-                    if not any(request.foreground for request in self._requests.values()):
-                        return True
-                self._activity.wait(timeout=0.25)
-            return False
-
-    def wake_activity_waiters(self) -> None:
-        with self._activity:
-            self._activity.notify_all()
 
     def _run(self, request: _Request, query: Callable[..., Any], args: tuple[Any, ...],
              kwargs: dict[str, Any], projection: bool,
@@ -161,6 +136,7 @@ class _CatalogWorkers:
                 clock=self.clock, lease_seconds=self.lease_seconds,
             )
             worker._map_count_cache = self.count_cache
+            worker._catalog_cancel_event = request.cancelled
             if isinstance(metrics, dict):
                 connection.set_trace_callback(perf_diagnostics.sql_trace_callback(metrics))
                 perf_diagnostics.add_duration(
@@ -212,27 +188,6 @@ def _workers(catalog: Catalog) -> _CatalogWorkers:
                 raise
             catalog._catalog_workers = pool
         return pool
-
-
-def foreground_busy(catalog: Catalog) -> bool:
-    """Whether a foreground catalog request is active for this app-owned catalog."""
-    with _POOL_INIT_LOCK:
-        pool = getattr(catalog, "_catalog_workers", None)
-    return False if pool is None else pool.foreground_busy()
-
-
-def wait_foreground_idle(catalog: Catalog, cancelled: threading.Event) -> bool:
-    """Event-driven foreground priority gate for bounded background catalog work."""
-    with _POOL_INIT_LOCK:
-        pool = getattr(catalog, "_catalog_workers", None)
-    return True if pool is None else pool.wait_foreground_idle(cancelled)
-
-
-def wake_foreground_idle(catalog: Catalog) -> None:
-    with _POOL_INIT_LOCK:
-        pool = getattr(catalog, "_catalog_workers", None)
-    if pool is not None:
-        pool.wake_activity_waiters()
 
 
 class SourceDetailReads:
@@ -324,9 +279,9 @@ async def _await_catalog_future(future: Future[Any], request: _Request) -> Any:
 
 
 async def _run_catalog_work(catalog: Catalog, query: Callable[..., Any], args: tuple[Any, ...],
-                            kwargs: dict[str, Any], *, projection: bool, foreground: bool = True) -> Any:
+                            kwargs: dict[str, Any], *, projection: bool) -> Any:
     future, request = _workers(catalog).submit(
-        query, args, kwargs, projection=projection, foreground=foreground)
+        query, args, kwargs, projection=projection)
     return await _await_catalog_future(future, request)
 
 
@@ -334,12 +289,6 @@ async def run_catalog_read(catalog: Catalog, query: Callable[..., Any], *args: A
                            **kwargs: Any) -> Any:
     """Run a query on a thread-owned, genuinely read-only connection."""
     return await _run_catalog_work(catalog, query, args, kwargs, projection=False)
-
-
-async def run_catalog_memory_status(catalog: Catalog, query: Callable[..., Any], *args: Any,
-                                    **kwargs: Any) -> Any:
-    """Read memory state without treating its polling as competing foreground work."""
-    return await _run_catalog_work(catalog, query, args, kwargs, projection=False, foreground=False)
 
 
 async def run_catalog_projection(catalog: Catalog, prepare: Callable[..., Any], *args: Any,

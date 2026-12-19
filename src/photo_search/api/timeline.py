@@ -13,13 +13,15 @@ import hashlib
 import json
 import ntpath
 import re
+import sqlite3
+import time
 from datetime import date, datetime
 from typing import Any
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.api.queries import location_summaries_by_asset
 from photo_search.catalog.errors import CATALOG_FILTER_REVISION_STALE
-from photo_search.catalog.image_policy import image_location_sql
+from photo_search.catalog.image_policy import image_location_sql, photo_asset_sql
 from photo_search.catalog.video import (
     is_supported_video_path,
     media_asset_sql,
@@ -494,6 +496,14 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
     return result
 
 
+def _memory_eligibility(where: str, params: list[Any]) -> tuple[str, list[Any]]:
+    photo, photo_params = photo_asset_sql(asset_alias="a")
+    return (where + " AND " + photo + " AND EXISTS (SELECT 1 FROM file_locations AS p "
+            "INDEXED BY idx_file_locations_present_asset WHERE p.asset_id=a.asset_id "
+            "AND p.availability='PRESENT' AND " + image_location_sql("p") + ")",
+            [*params, *photo_params])
+
+
 def _memory_timeline_rows(connection: Any, where: str, params: list[Any], *, today: date,
                           memory_type: str, after: list[int] | None, inclusive: bool,
                           size: int, before: bool) -> tuple[list[dict[str, Any]], int | None]:
@@ -558,7 +568,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                   media_type: str = "all", capture_from: str | None = None,
                   capture_to_exclusive: str | None = None, video_codec: str = "all",
                   duration_min_ms: int | None = None, duration_max_ms: int | None = None,
-                  resolution: str = "all", memory_type: str | None = None) -> dict[str, Any]:
+                  resolution: str = "all", memory_type: str | None = None,
+                  memory_range: bool = False) -> dict[str, Any]:
     """Return one read-snapshot page with date projections and a scope-bound continuation."""
     _validate(time_basis, group_by, bucket, year, month)
     if memory_type is not None and (
@@ -573,6 +584,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
     if memory_type is not None:
         bucket = "capture"
     capture = time_contract.parse_capture_range(capture_from, capture_to_exclusive)
+    if memory_range and (memory_type is not None or kind not in ("all", "source") or time_basis != "capture" or capture is None):
+        raise _fail("memory range requires a photo capture range", field="memory_range")
     advanced = capture is not None or video_codec != "all" or duration_min_ms is not None or duration_max_ms is not None or resolution != "all"
     if advanced and kind not in ("all", "source"):
         raise _fail("advanced filters require all or source scope", field="kind")
@@ -600,9 +613,13 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             memories._check_trusted(connection)
             today = memories._service_day()
             scope.update(memory_type=memory_type, memory_date=(today.isoformat() if memory_type == "day" else today.isoformat()[:7]))
-            where += (" AND EXISTS (SELECT 1 FROM file_locations AS p "
-                      "INDEXED BY idx_file_locations_present_asset WHERE p.asset_id=a.asset_id "
-                      "AND p.availability='PRESENT' AND " + image_location_sql("p") + ")")
+            where, params = _memory_eligibility(where, params)
+        if memory_range:
+            from photo_search.api import memories
+            memories._check_trusted(connection)
+            where, params = _memory_eligibility(where, params)
+            where += " AND m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED')"
+            scope.update(memory_range=True)
         if capture is not None:
             scope.update(capture_from=capture.from_text, capture_to_exclusive=capture.to_text)
         binding_parameters = _params(kind=kind, scope=scope, time_basis=time_basis,
@@ -635,7 +652,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                                   size=page_limit + 1, before=reverse,
                                   photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
                                   photo_collection_member_count=(int(scope["photo_collection_member_count"])
-                                      if kind == "photo_collection" else None))
+                                      if kind == "photo_collection" else None), memory_only=memory_range)
         page = list(rows[:page_limit])
         has_more = len(rows) > page_limit or continuation is not None
         if before_cursor is not None or before_anchor is not None:
@@ -675,8 +692,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             assets.append({
                 "asset_id": asset_id,
                 **location_summaries[asset_id],
-                "media_type": "photo" if memory_type is not None else row["media_type"],
-                "duration_ms": None if memory_type is not None else row["duration_ms"],
+                "media_type": "photo" if memory_type is not None or memory_range else row["media_type"],
+                "duration_ms": None if memory_type is not None or memory_range else row["duration_ms"],
                 "thumbnail_url": f"/api/v1/assets/{asset_id}/thumbnail",
                 "filename": filename,
                 "directory_path": directory_path,
@@ -718,13 +735,15 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
                      media_type: str = "all", capture_from: str | None = None,
                      capture_to_exclusive: str | None = None, video_codec: str = "all",
                      duration_min_ms: int | None = None, duration_max_ms: int | None = None,
-                     resolution: str = "all") -> dict[str, Any]:
+                     resolution: str = "all", memory_range: bool = False) -> dict[str, Any]:
     """Exact scoped date facets and mutually exclusive capture-time readiness counts."""
     if time_basis not in BASES:
         raise _fail("time_basis must be capture or library", field="time_basis")
     if year is not None and not 1 <= int(year) <= 9999:
         raise _fail("year is outside 0001..9999", field="year")
     capture = time_contract.parse_capture_range(capture_from, capture_to_exclusive)
+    if memory_range and (kind not in ("all", "source") or time_basis != "capture" or capture is None):
+        raise _fail("memory range requires a photo capture range", field="memory_range")
     advanced = capture is not None or video_codec != "all" or duration_min_ms is not None or duration_max_ms is not None or resolution != "all"
     if advanced and kind not in ("all", "source"):
         raise _fail("advanced filters require all or source scope", field="kind")
@@ -736,6 +755,12 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
                                      place_kind, place_key, data_root, media_type=media_type,
                                      video_codec=video_codec, duration_min_ms=duration_min_ms,
                                      duration_max_ms=duration_max_ms, resolution=resolution)
+        if memory_range:
+            from photo_search.api import memories
+            memories._check_trusted(connection)
+            base, params = _memory_eligibility(base, params)
+            base += " AND m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED')"
+            scope.update(memory_range=True)
         revision_value = revision.read_filter_revision(connection)
         rules = time_read.rules_version(connection)
         rules_match = rules == time_contract.RULES_VERSION
@@ -770,24 +795,45 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
             member_filter = " AND pcm.collection_id=?"
             member_params: list[Any] = [int(photo_collection_id)]
         else:
-            source = "assets AS a LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id"
+            source = ("asset_metadata AS m INDEXED BY idx_asset_metadata_capture CROSS JOIN assets AS a ON a.asset_id=m.asset_id"
+                      if memory_range else "assets AS a LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id")
             member_filter = ""
             member_params = []
         source += (" LEFT JOIN asset_video_metadata AS v ON v.asset_id=a.asset_id "
                    "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED')")
-        effective_source = "(CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END)"
-        effective_sort = "(CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END)"
+        effective_source = ("m.time_source" if memory_range else
+                            "(CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END)")
+        effective_sort = ("m.taken_at_sort" if memory_range else
+                          "(CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END)")
         if capture is not None:
             scope.update(capture_from=capture.from_text, capture_to_exclusive=capture.to_text)
             base, params = _capture_filter(base, params, capture, rules_match)
             base = base.replace("m.time_source", effective_source).replace("m.taken_at_sort", effective_sort)
         rank_sql = rank_sql.replace("m.time_source", effective_source).replace("m.taken_at_sort", effective_sort)
         period_sql = period_sql.replace("m.time_source", effective_source).replace("m.taken_at_sort", effective_sort)
-        rows = connection.execute(
-            f"SELECT {rank_sql} AS date_rank,{period_sql} AS period,COUNT(*) AS count "
-            f"FROM {source} WHERE ({base}){member_filter} GROUP BY date_rank,period",
-            (*period_params, *params, *member_params)
-        ).fetchall()
+        cancelled = getattr(catalog, "_catalog_cancel_event", None)
+        timed_out = False
+        deadline = time.perf_counter() + 0.075
+        def stop_memory_summary() -> int:
+            nonlocal timed_out
+            timed_out = time.perf_counter() >= deadline
+            return int(timed_out or (cancelled is not None and cancelled.is_set()))
+        if memory_range:
+            connection.set_progress_handler(stop_memory_summary, 1000)
+        try:
+            rows = connection.execute(
+                f"SELECT {rank_sql} AS date_rank,{period_sql} AS period,COUNT(*) AS count "
+                f"FROM {source} WHERE ({base}){member_filter} GROUP BY date_rank,period",
+                (*period_params, *params, *member_params)
+            ).fetchall()
+        except sqlite3.OperationalError as error:
+            if memory_range and timed_out:
+                raise ApiError("MEMORIES_QUERY_BUDGET", "回忆日期摘要繁忙，请重试", status=503) from error
+            raise
+        finally:
+            if memory_range:
+                connection.set_progress_handler((lambda: int(cancelled.is_set())) if cancelled is not None else None, 10000)
+
         totals = [0, 0, 0]
         periods: dict[int, int] = {}
         for row in rows:

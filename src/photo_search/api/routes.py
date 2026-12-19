@@ -32,7 +32,6 @@ from photo_search import photo_collections, photo_smart_collections
 from photo_search.api import random_browse
 from photo_search.api import timeline as timeline_queries
 from photo_search.api.catalog_reads import (
-    run_catalog_memory_status,
     run_catalog_projection,
     run_catalog_read,
     run_catalog_search,
@@ -1275,16 +1274,38 @@ async def get_favorites(
     )
 
 
+async def _memory_disconnectable_read(request: Request, query: Any, **kwargs: Any) -> Any:
+    async def wait_for_disconnect() -> None:
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.1)
+
+    work = asyncio.create_task(run_catalog_read(service_of(request).catalog, query, **kwargs))
+    disconnected = asyncio.create_task(wait_for_disconnect())
+    try:
+        await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        if work.done():
+            try:
+                return work.result()
+            except sqlite3.OperationalError as error:
+                if "locked" in str(error).casefold() or "busy" in str(error).casefold():
+                    raise ApiError("MEMORIES_DATABASE_BUSY", "数据库繁忙，请重试", status=503) from error
+                raise
+        return Response(status_code=499)
+    finally:
+        disconnected.cancel()
+        work.cancel()
+        await asyncio.gather(disconnected, work, return_exceptions=True)
+
+
 @router.get("/memories/cards", summary="Discover a bounded page of photo memories")
 async def get_memory_cards(
     request: Request,
+    memory_type: Literal["day", "month"] = Query(...),
     cursor: str | None = Query(default=None, max_length=2048),
-    retry: bool = Query(default=False),
 ) -> dict[str, Any]:
     context = context_of(request)
-    service = context.service()
-    return await run_catalog_memory_status(service.catalog, context.memories_runner().card_state,
-                                  cursor=cursor, retry=retry)
+    return await _memory_disconnectable_read(request, context.memories_cache().card_state,
+                                  memory_type=memory_type, cursor=cursor)
 
 
 @router.get("/memories/preview", summary="Read a bounded photo memory preview")
@@ -1292,19 +1313,10 @@ async def get_memory_preview(
     request: Request,
     memory_type: Literal["day", "month"] = Query(...),
     year: int = Query(..., ge=1, le=9998),
-    retry: bool = Query(default=False),
 ) -> dict[str, Any]:
     context = context_of(request)
-    service = context.service()
-    return await run_catalog_read(service.catalog, context.memories_runner().preview_state,
-        memory_type=memory_type, year=year, retry=retry)
-
-
-@router.delete("/memories/jobs", summary="Cancel the in-memory photo memories calculation")
-async def cancel_memory_jobs(request: Request) -> dict[str, Any]:
-    context = context_of(request)
-    runner = context._memories_runner
-    return {"status": "IDLE"} if runner is None else runner.cancel()
+    return await _memory_disconnectable_read(request, context.memories_cache().preview_state,
+        memory_type=memory_type, year=year)
 
 
 @router.get("/favorites/states", response_model=FavoriteStatesResponse, summary="Batch favorite states")
@@ -2218,6 +2230,7 @@ async def list_timeline_assets(
     place_kind: Literal["city", "province", "district", "country"] | None = None,
     place_key: str | None = Query(default=None, min_length=1, max_length=256),
     media_type: Literal["all", "photo", "video"] = "all",
+    memory_range: bool = False,
     capture_from: str | None = None,
     capture_to_exclusive: str | None = None,
     video_codec: Literal["all", "h264", "hevc"] = "all",
@@ -2238,8 +2251,10 @@ async def list_timeline_assets(
     limit: int | None = Query(default=None, ge=1, le=200),
 ) -> dict[str, Any]:
     service = service_of(request)
-    return await run_catalog_read(
-        service.catalog, timeline_queries.timeline_page,
+    read = _memory_disconnectable_read if memory_type is not None or memory_range else run_catalog_read
+    target = request if memory_type is not None or memory_range else service.catalog
+    return await read(
+        target, timeline_queries.timeline_page,
         kind=kind, memory_type=memory_type,
         source_id=source_id,
         person_id=person_id,
@@ -2251,7 +2266,7 @@ async def list_timeline_assets(
         place_key=place_key,
         data_root=service.data_root,
         media_type=media_type,
-        capture_from=capture_from, capture_to_exclusive=capture_to_exclusive,
+        memory_range=memory_range, capture_from=capture_from, capture_to_exclusive=capture_to_exclusive,
         video_codec=video_codec, duration_min_ms=duration_min_ms,
         duration_max_ms=duration_max_ms, resolution=resolution,
         time_basis=time_basis,
@@ -2282,6 +2297,7 @@ async def get_timeline_periods(
     place_kind: Literal["city", "province", "district", "country"] | None = None,
     place_key: str | None = Query(default=None, min_length=1, max_length=256),
     media_type: Literal["all", "photo", "video"] = "all",
+    memory_range: bool = False,
     capture_from: str | None = None,
     capture_to_exclusive: str | None = None,
     video_codec: Literal["all", "h264", "hevc"] = "all",
@@ -2292,8 +2308,10 @@ async def get_timeline_periods(
     year: int | None = Query(default=None, ge=1, le=9999),
 ) -> dict[str, Any]:
     service = service_of(request)
-    return await run_catalog_read(
-        service.catalog, timeline_queries.timeline_periods,
+    read = _memory_disconnectable_read if memory_range else run_catalog_read
+    target = request if memory_range else service.catalog
+    return await read(
+        target, timeline_queries.timeline_periods,
         kind=kind,
         source_id=source_id,
         person_id=person_id,
@@ -2305,7 +2323,7 @@ async def get_timeline_periods(
         place_key=place_key,
         data_root=service.data_root,
         media_type=media_type,
-        capture_from=capture_from, capture_to_exclusive=capture_to_exclusive,
+        memory_range=memory_range, capture_from=capture_from, capture_to_exclusive=capture_to_exclusive,
         video_codec=video_codec, duration_min_ms=duration_min_ms,
         duration_max_ms=duration_max_ms, resolution=resolution,
         time_basis=time_basis,
