@@ -38,7 +38,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -302,7 +302,8 @@ def _bounded_catch_up_write(catalog: Catalog) -> Iterator[sqlite3.Connection]:
 
 
 def catch_up(
-    catalog: Catalog, *, batches: int = CATCH_UP_BATCHES, batch_size: int = DRAIN_BATCH_SIZE
+    catalog: Catalog, *, batches: int = CATCH_UP_BATCHES, batch_size: int = DRAIN_BATCH_SIZE,
+    before_batch: Callable[[], bool] | None = None,
 ) -> dict[str, int | str]:
     """Catch the projection up in bounded batches and report the lag that is left.
 
@@ -311,6 +312,8 @@ def catch_up(
     A batch that cannot get the single-writer lock inside ``CATCH_UP_BUSY_BUDGET_MS`` ends the
     catch-up instead of failing it (P4-02V): the refused transaction wrote nothing, the
     affected set stays durable and the caller is told the projection is ``LAGGING``.
+    ``before_batch``, when supplied, runs outside the write transaction; returning false
+    leaves the remaining queue durable for a later catch-up.
     """
     queued = queue_depth(catalog.connection)
     if queued == 0:
@@ -325,6 +328,8 @@ def catch_up(
     processed = written = used = deferred = 0
     remaining = queued
     for _ in range(max(1, int(batches))):
+        if before_batch is not None and not before_batch():
+            break
         try:
             with _bounded_catch_up_write(catalog) as connection:
                 result = drain_queue(

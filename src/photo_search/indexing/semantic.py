@@ -892,6 +892,7 @@ def build_index(
     selection_progress: Callable[[int, int, int], None] | None = None,
     selection_cancel: Callable[[], bool] | None = None,
     selection_checkpoint: Callable[[], None] | None = None,
+    index_before_batch: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Build (or extend) the semantic index of one catalog with the pinned model.
 
@@ -1023,7 +1024,10 @@ def build_index(
         if not pending_drain:
             return
         notify_progress("confirming", steps, len(job_ids))
-        result = drain_semantic_outbox(catalog, limit=max(0, len(targets)) + 16, batch_size=batch_size)
+        result = drain_semantic_outbox(
+            catalog, limit=max(0, len(targets)) + 16, batch_size=batch_size,
+            **({"before_batch": index_before_batch} if index_before_batch is not None else {}),
+        )
         for key in ("applied", "confirmed_delta", "batches", "duration_ms"):
             drained[key] += result.get(key, 0)
         drained["write_rejections"]["count"] += int((result.get("write_rejections") or {}).get("count", 0))

@@ -137,7 +137,34 @@ def _release_encoder_under_slot(
                 return
             release()
         return
-    with _background_model_slot():
+    with ExitStack() as resources:
+        try:
+            resources.enter_context(_background_model_slot(cancel_check))
+        except _BackgroundModelSlotCancelled:
+            # The shared worker remains owned by the application for later cleanup.
+            return
+        release()
+
+
+def _release_at_pause_boundary(
+    pause_control: Any, release: Callable[[], None], cancel_check: Callable[[], bool] | None = None,
+) -> None:
+    """Release an idle worker now, or defer its release until a busy slot is free."""
+    from photo_search.runtime.background_slot import BackgroundSlotBusy, background_model_slot
+
+    with ExitStack() as held:
+        try:
+            held.enter_context(background_model_slot(timeout=0))
+        except BackgroundSlotBusy:
+            # Keep the registered release alive while paused. On wake it either runs
+            # under the slot or follows the existing cancellation cleanup path.
+            pause_control.checkpoint()
+            try:
+                held.enter_context(_background_model_slot(cancel_check, pause_control=pause_control))
+            except _BackgroundModelSlotCancelled:
+                # Registered release callbacks use the existing nonblocking cancel path.
+                release()
+                return
         release()
 
 
@@ -167,7 +194,14 @@ def _semantic_task_slot(
                 raise _BackgroundModelSlotCancelled() from error
         if waiting:
             on_wait()
-            release = (lambda: _release_encoder_under_slot(encoder_release)) if encoder_release else None
+            def release_after_pause() -> None:
+                if pause_control is not None and encoder_release is not None:
+                    _release_at_pause_boundary(
+                        pause_control, lambda: _release_encoder_under_slot(encoder_release, cancel_check),
+                        cancel_check,
+                    )
+
+            release = release_after_pause if encoder_release else None
             def notify_waiting(value: bool) -> None:
                 if waiting_callback is not None:
                     try:
@@ -862,11 +896,20 @@ def _catch_up_projection(
         if cancel_check is not None and cancel_check():
             state = "CANCELLED"
             break
+        def before_projection_batch() -> bool:
+            if pause_control is not None and pause_control.requested():
+                pause_control.checkpoint()
+            return cancel_check is None or not cancel_check()
+
         result = documents.catch_up(
             catalog,
             batches=PROJECTION_BATCHES_PER_ROUND,
             batch_size=PROJECTION_BATCH_SIZE,
+            **({"before_batch": before_projection_batch} if pause_control is not None else {}),
         )
+        # A busy refusal can end the round without reaching another batch callback.
+        if pause_control is not None and pause_control.requested():
+            pause_control.checkpoint()
         processed += int(result["processed"])
         written += int(result["written"])
         deferred += int(result["deferred_batches"])
@@ -874,6 +917,9 @@ def _catch_up_projection(
         if progress_callback is not None and int(result["processed"]) > 0:
             progress_callback(processed)
         state = str(result["state"])
+        if cancel_check is not None and cancel_check():
+            state = "CANCELLED"
+            break
         if state == "SYNCED":
             break
         if int(result["processed"]) == 0:
@@ -1465,9 +1511,11 @@ def _semantic_build_stage_impl(
 
         def classification_checkpoint() -> None:
             if pause_control is not None and pause_control.requested():
-                flush_classified_targets()
-                preflight_resources.close()
+                _release_at_pause_boundary(pause_control, preflight_resources.close, cancel_check)
                 pause_control.checkpoint()
+                # Unsubmitted targets remain in this bounded list while paused. Persist
+                # them after wake, including on cancellation, before leaving the stage.
+                flush_classified_targets()
 
         while pages < page_cap:
             classification_checkpoint()
@@ -1487,7 +1535,11 @@ def _semantic_build_stage_impl(
             targets = list(selection["targets"])
             pending_targets.extend(targets)
             if len(pending_targets) >= enqueue_limit:
+                classification_checkpoint()
                 flush_classified_targets()
+                if cancel_check is not None and cancel_check():
+                    cancelled = True
+                    break
             checked += int(selection["checked"])
             out_of_scope += int(selection["out_of_scope"]["count"])
             classified += len(targets)
@@ -1514,7 +1566,11 @@ def _semantic_build_stage_impl(
         if cancel_check is not None and cancel_check():
             cancelled = True
             break
+        classification_checkpoint()
         flush_classified_targets()
+        if cancel_check is not None and cancel_check():
+            cancelled = True
+            break
         if not scope_complete:
             classification_complete = False
             break
@@ -1547,8 +1603,14 @@ def _semantic_build_stage_impl(
         )
         with ExitStack() as resources:
             try:
+                def close_preflight_after_pause() -> None:
+                    if pause_control is not None:
+                        _release_at_pause_boundary(pause_control, preflight_resources.close, cancel_check)
+                    else:
+                        preflight_resources.close()
+
                 with _background_model_slot(
-                    cancel_check, pause_control=pause_control, before_pause=preflight_resources.close,
+                    cancel_check, pause_control=pause_control, before_pause=close_preflight_after_pause,
                 ):
                     status.set_activity(
                         phase="semantic", detail="loading_model", completed=semantic_completed,
@@ -1623,8 +1685,7 @@ def _semantic_build_stage_impl(
                     cursor = 0
                     while batches < BUILD_ROUND_CAP:
                         if pause_control is not None and pause_control.requested():
-                            # Drop the encoder and slot before a potentially long wait.
-                            resources.close()
+                            _release_at_pause_boundary(pause_control, resources.close, cancel_check)
                             encoder = None
                             pause_control.checkpoint()
                             if cancel_check is not None and cancel_check():
@@ -1641,7 +1702,7 @@ def _semantic_build_stage_impl(
                         def encoding_selection_checkpoint() -> None:
                             nonlocal encoder
                             if pause_control is not None and pause_control.requested():
-                                resources.close()
+                                _release_at_pause_boundary(pause_control, resources.close, cancel_check)
                                 encoder = None
                                 pause_control.checkpoint()
                                 if cancel_check is not None and cancel_check():
@@ -1672,6 +1733,11 @@ def _semantic_build_stage_impl(
 
                         status.set_activity(phase="semantic", detail="rechecking_images", completed=0,
                                             cycle=semantic_cycle, mark_progress=False)
+                        def before_index_batch() -> bool:
+                            if pause_control is not None and pause_control.requested():
+                                pause_control.checkpoint()
+                            return cancel_check is None or not cancel_check()
+
                         payload = semantic.build_index(
                             catalog,
                             encoder=encoder,
@@ -1695,6 +1761,7 @@ def _semantic_build_stage_impl(
                             progress_callback=on_encoding_progress,
                             selection_cancel=cancel_check,
                             selection_checkpoint=encoding_selection_checkpoint,
+                            **({"index_before_batch": before_index_batch} if pause_control is not None else {}),
                             selection_progress=lambda checked, candidates, excluded: status.set_activity(
                                 phase="semantic", detail="rechecking_images", completed=checked,
                                 candidates=candidates, excluded=excluded, cycle=semantic_cycle,
@@ -1724,7 +1791,7 @@ def _semantic_build_stage_impl(
                         )
                         last = payload
                         if pause_control is not None and pause_control.requested():
-                            resources.close()
+                            _release_at_pause_boundary(pause_control, resources.close, cancel_check)
                             encoder = None
                             pause_control.checkpoint()
                             if cancel_check is not None and cancel_check():
@@ -1745,7 +1812,10 @@ def _semantic_build_stage_impl(
                     closed_for_pause = False
                     def close_before_pause() -> None:
                         nonlocal closed_for_pause
-                        resources.close()
+                        if pause_control is not None:
+                            _release_at_pause_boundary(pause_control, resources.close, cancel_check)
+                        else:
+                            resources.close()
                         closed_for_pause = True
                     with _background_model_slot(
                         cancel_check, pause_control=pause_control, before_pause=close_before_pause,

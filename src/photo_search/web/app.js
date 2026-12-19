@@ -2244,6 +2244,7 @@
       var fallbackTitle = status.pause_state === "PAUSED" ? "已暂停" :
         (status.pause_state === "PAUSING" ? "正在暂停…" : (REFRESH_STATE_TEXT[status.state] || "正在运行"));
       var fallback = [fallbackTitle, "最近进度：" + refreshAgeText(status)];
+      if (status.pause_state === "PAUSING") fallback.push("正在等待当前建库操作到达安全暂停点。");
       if (status.pause_state !== "PAUSED" && status.pause_state !== "PAUSING" &&
           Number(status.progress_updated_at_ms) > 0 && Date.now() - Number(status.progress_updated_at_ms) >= 30000) {
         fallback.push("暂未报告新的处理进度，请检查运行状态。");
@@ -2256,6 +2257,7 @@
         (waiting ? "正在等待模型资源" : (REFRESH_ACTIVITY_TITLE[activity.phase] || "")));
     if (!title) return null;
     var lines = [title];
+    if (status.pause_state === "PAUSING") lines.push("正在等待当前建库操作到达安全暂停点。");
     var detail = REFRESH_DETAIL_TEXT[activity.detail] || "";
     if (!waiting && detail) lines.push("当前阶段：" + detail);
     var completed = Number(activity.completed);
@@ -2300,7 +2302,7 @@
       lines.push((activity.detail === "encoding_images" ? "任务处理速度：" : "速度：") + (rate < 10 ? rate.toFixed(1) : Math.round(rate)) + (activity.metric === "visited" || activity.detail === "encoding_images" ? " 项/秒" : (activity.detail === "processing_video" ? " 个/秒" : " 张/秒")));
     }
     lines.push("最近进度：" + refreshAgeText(status));
-    if (waiting) {
+    if (waiting && status.pause_state !== "PAUSING" && status.pause_state !== "PAUSED") {
       lines.push("后台任务暂时让出资源，等待后继续。");
     } else if (
       status.running && status.pause_state !== "PAUSED" && status.pause_state !== "PAUSING" &&

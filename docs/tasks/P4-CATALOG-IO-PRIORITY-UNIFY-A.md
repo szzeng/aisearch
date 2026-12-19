@@ -611,3 +611,7 @@
 - 首轮发现索引 apply 失败后 revert BUSY 遮蔽原错误；单条和批量路径已修，保留 IN_FLIGHT 现有恢复能力。最终受影响组合 72 passed，原始复现失败保留；独立复看未发现新增阻断，模型档位未核实。
 
 最终状态：IMPLEMENTED / VALIDATION PENDING。BUSY 修复与独立复看完成，浏览器由用户自行验收；真实环境公平性和硬件观察未验证。
+
+## A1 联合实施进度
+
+- [P4-CATALOG-IO-PRIORITY-UNIFY-A1](P4-CATALOG-IO-PRIORITY-UNIFY-A1.md) 进行中：投影、语义 outbox 与模型槽暂停边界已处理；普通 SQLite 写锁等待按用户要求保留，独立 Sol / low 复核及复看已完成，浏览器和真实环境验收待完成。详见[A1 报告](../reports/P4-CATALOG-IO-PRIORITY-UNIFY-A1.md)。

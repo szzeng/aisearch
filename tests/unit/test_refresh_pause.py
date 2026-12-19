@@ -557,7 +557,7 @@ def test_poll_refresh_deduplicates_discards_stale_and_retries() -> None:
 const fs = require('fs'), vm = require('vm'), assert = require('assert/strict');
 let source = fs.readFileSync('src/photo_search/web/app.js','utf8');
 source = source.replace('  if (document.readyState === "loading") {',
-  '  globalThis.testUI = {state, els, renderRefresh, pollRefresh, changeBuildPause, setRequest(fn) { request = fn; }};\n  if (document.readyState === "loading") {');
+  '  globalThis.testUI = {state, els, renderRefresh, pollRefresh, changeBuildPause, refreshActivityText, setRequest(fn) { request = fn; }};\n  if (document.readyState === "loading") {');
 function element() { return {children:[], hidden:false, className:'', textContent:'',
   appendChild(child){this.children.push(child);return child;}, setAttribute(){},
   querySelectorAll(){return [];}}; }
@@ -580,6 +580,9 @@ const pausing={...running,pause_state:'PAUSING'};
 const paused={...running,pause_state:'PAUSED'};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{
+  assert.ok(ui.refreshActivityText(pausing).includes("正在等待当前建库操作到达安全暂停点。"));
+  assert.ok(ui.refreshActivityText({...pausing,activity:{phase:"semantic"}}).includes("正在等待当前建库操作到达安全暂停点。"));
+  assert.ok(!ui.refreshActivityText({...paused,activity:{phase:"semantic",waiting_reason:"MODEL_RESOURCE"}}).includes("后台任务暂时让出资源，等待后继续。"));
   ui.renderRefresh({...running,state:'COMPLETE'}); assert.equal(pauseButton.hidden,true);
   ui.renderRefresh(running); assert.equal(pauseButton.hidden,false);
   ui.pollRefresh(); ui.pollRefresh();
@@ -753,3 +756,380 @@ def test_semantic_task_slot_reports_wait_and_resume_without_losing_flush():
                                       waiting_callback=lambda value: events.append(value)):
         events.append("acquired")
     assert events == ["flushed", True, False, "acquired"]
+
+
+def test_projection_pause_waits_between_batches_and_resumes(monkeypatch):
+    from types import SimpleNamespace
+
+    from photo_search.refresh import pipeline
+    from photo_search.search import documents
+
+    pause = RefreshPause()
+    first_done = threading.Event()
+    continue_first = threading.Event()
+    calls = []
+    result = []
+
+    def catch_up(catalog, *, batches, batch_size, before_batch):
+        for _ in range(2):
+            assert before_batch()
+            calls.append(1)
+            if len(calls) == 1:
+                first_done.set()
+                assert continue_first.wait(3)
+        return {"processed": 2, "written": 2, "deferred_batches": 0, "state": "SYNCED"}
+
+    monkeypatch.setattr(documents, "catch_up", catch_up)
+    monkeypatch.setattr(documents, "queue_depth", lambda connection: 0)
+    worker = threading.Thread(target=lambda: result.append(pipeline._catch_up_projection(
+        SimpleNamespace(connection=object()), cancel_check=lambda: False, pause_control=pause)))
+    worker.start()
+    try:
+        assert first_done.wait(2)
+        pause.pause()
+        continue_first.set()
+        _wait_until(lambda: pause.state() == "PAUSED")
+        assert calls == [1]
+        pause.resume()
+        worker.join(2)
+        assert not worker.is_alive() and calls == [1, 1]
+        assert result[0]["state"] == "SYNCED"
+    finally:
+        continue_first.set()
+        pause.close()
+        worker.join(3)
+
+
+def test_semantic_index_checks_pause_between_complete_batches():
+    from types import SimpleNamespace
+
+    from photo_search.indexing.store import IndexCoordinator
+
+    pause = RefreshPause()
+    seen = []
+
+    def process_batch(*, now_ms, max_events):
+        seen.append(1)
+        pause.pause()
+        return 1
+
+    fake = SimpleNamespace(ensure_scalar_indexes=lambda: {}, process_batch=process_batch, BATCH_SIZE=1)
+    count = IndexCoordinator.process_all(fake, now_ms=1, limit=3,
+                                         before_batch=lambda: not pause.requested())
+    assert count == 1 and seen == [1]
+    pause.resume()
+    assert not pause.requested()
+
+
+def test_pause_request_returns_while_catalog_write_lock_is_held(tmp_path):
+    import sqlite3
+
+    from photo_search.api.refresher import LibraryRefresher
+    from photo_search.catalog.db import Catalog
+
+    db_path = tmp_path / "catalog" / "catalog.db"
+    seed = Catalog.open(db_path)
+    seed.close()
+    ready, proceed, entering, committed = (threading.Event() for _ in range(4))
+
+    class Service:
+        def close(self):
+            pass
+
+    def execute(service, status, source_ids):
+        catalog = Catalog.open(db_path)
+        try:
+            ready.set()
+            assert proceed.wait(3)
+            entering.set()
+            with catalog.write() as connection:
+                connection.execute("CREATE TABLE pause_lock_test(value INTEGER)")
+            committed.set()
+            refresher._pause.checkpoint()
+            status.finish(state="COMPLETE", elapsed_ms=0)
+        finally:
+            catalog.close()
+
+    refresher = LibraryRefresher(Service, executor=execute)
+    lock = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        refresher.start([1], mode="build")
+        assert ready.wait(5)
+        lock.execute("BEGIN IMMEDIATE")
+        proceed.set()
+        assert entering.wait(2)
+        started = time.monotonic()
+        assert refresher.set_paused(1, paused=True)["pause_state"] == "PAUSING"
+        assert time.monotonic() - started < 0.5
+        assert not committed.is_set()
+        lock.execute("ROLLBACK")
+        _wait_until(lambda: refresher._pause.state() == "PAUSED", timeout=4)
+        assert committed.is_set()
+        refresher.set_paused(1, paused=False)
+        assert refresher.wait_idle(5)
+    finally:
+        proceed.set()
+        if lock.in_transaction:
+            lock.execute("ROLLBACK")
+        lock.close()
+        refresher.close(timeout=5)
+
+
+def test_semantic_pause_does_not_wait_for_busy_model_slot_to_release(monkeypatch):
+    from photo_search.face import service as face_service
+    from photo_search.refresh import pipeline
+
+    slot = threading.RLock()
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", slot)
+    pause = RefreshPause()
+    pause.pause()
+    released = []
+    acquired = []
+    errors = []
+
+    def run():
+        try:
+            with pipeline._semantic_task_slot(None, pause, lambda: released.append(1), lambda: None):
+                acquired.append(1)
+        except BaseException as error:
+            errors.append(error)
+
+    slot.acquire()
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        _wait_until(lambda: pause.state() == "PAUSED", timeout=1)
+        assert released == [] and acquired == []
+        pause.resume()
+    finally:
+        slot.release()
+        pause.close()
+        worker.join(3)
+    assert not worker.is_alive() and not errors
+    assert released == [1] and acquired == [1]
+
+
+def test_semantic_close_wakes_pause_without_waiting_for_busy_model_slot(monkeypatch):
+    from photo_search.face import service as face_service
+    from photo_search.refresh import pipeline
+
+    slot = threading.RLock()
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", slot)
+    pause = RefreshPause()
+    pause.pause()
+    cancelled = threading.Event()
+    released = []
+    finished = []
+
+    def run():
+        try:
+            with pipeline._semantic_task_slot(
+                    cancelled.is_set, pause, lambda: released.append(1), lambda: None):
+                raise AssertionError("cancelled worker acquired the model slot")
+        except pipeline._BackgroundModelSlotCancelled:
+            finished.append(True)
+
+    slot.acquire()
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        _wait_until(lambda: pause.state() == "PAUSED", timeout=1)
+        cancelled.set()
+        pause.close()
+        worker.join(2)
+        assert not worker.is_alive() and finished == [True] and released == []
+    finally:
+        cancelled.set()
+        pause.close()
+        slot.release()
+        worker.join(3)
+
+
+def test_pause_release_does_not_swallow_release_failure(monkeypatch):
+    import pytest
+
+    from photo_search.face import service as face_service
+    from photo_search.refresh import pipeline
+    from photo_search.runtime.background_slot import BackgroundSlotBusy
+
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", threading.RLock())
+    pause = RefreshPause()
+    pause.pause()
+
+    def fail():
+        raise BackgroundSlotBusy("release failure")
+
+    with pytest.raises(BackgroundSlotBusy, match="release failure"):
+        pipeline._release_at_pause_boundary(pause, fail)
+    assert pause.state() == "PAUSING"
+
+
+def test_projection_shutdown_while_paused_starts_no_next_batch(monkeypatch):
+    from types import SimpleNamespace
+
+    from photo_search.refresh import pipeline
+    from photo_search.search import documents
+
+    pause = RefreshPause()
+    cancelled = threading.Event()
+    entered = threading.Event()
+    result = []
+    calls = []
+
+    def catch_up(catalog, *, batches, batch_size, before_batch):
+        calls.append(1)
+        pause.pause()
+        entered.set()
+        if before_batch():
+            calls.append(2)
+        return {"processed": 1, "written": 1, "deferred_batches": 0, "state": "LAGGING"}
+
+    monkeypatch.setattr(documents, "catch_up", catch_up)
+    monkeypatch.setattr(documents, "queue_depth", lambda connection: 1)
+    worker = threading.Thread(target=lambda: result.append(pipeline._catch_up_projection(
+        SimpleNamespace(connection=object()), cancel_check=cancelled.is_set, pause_control=pause)))
+    worker.start()
+    try:
+        assert entered.wait(2)
+        _wait_until(lambda: pause.state() == "PAUSED")
+        cancelled.set()
+        pause.close()
+        worker.join(2)
+        assert not worker.is_alive() and calls == [1] and result[0]["state"] == "CANCELLED"
+    finally:
+        cancelled.set()
+        pause.close()
+        worker.join(3)
+
+
+def test_encoder_release_wait_can_be_cancelled_after_it_starts(monkeypatch):
+    from contextlib import contextmanager
+
+    from photo_search.face import service as face_service
+    from photo_search.refresh import pipeline
+    from photo_search.runtime import background_slot
+
+    slot = threading.RLock()
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", slot)
+    cancelled = threading.Event()
+    waiting = threading.Event()
+    released = []
+    original_slot = background_slot.background_model_slot
+
+    @contextmanager
+    def observed_slot(**kwargs):
+        try:
+            with original_slot(**kwargs):
+                yield
+        except background_slot.BackgroundSlotBusy:
+            waiting.set()
+            raise
+
+    monkeypatch.setattr(background_slot, "background_model_slot", observed_slot)
+
+    def run():
+        pipeline._release_encoder_under_slot(lambda: released.append(1), cancelled.is_set)
+
+    slot.acquire()
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert waiting.wait(2)
+        cancelled.set()
+        worker.join(2)
+        assert not worker.is_alive() and released == []
+    finally:
+        cancelled.set()
+        slot.release()
+        worker.join(3)
+
+
+def test_projection_checks_pause_after_busy_refusal_before_next_stage(monkeypatch):
+    from types import SimpleNamespace
+
+    from photo_search.refresh import pipeline
+    from photo_search.search import documents
+
+    pause = RefreshPause()
+    refused = threading.Event()
+    results = []
+
+    def catch_up(catalog, **kwargs):
+        pause.pause()
+        refused.set()
+        return {"processed": 0, "written": 0, "deferred_batches": 1, "state": "LAGGING"}
+
+    monkeypatch.setattr(documents, "catch_up", catch_up)
+    monkeypatch.setattr(documents, "queue_depth", lambda connection: 1)
+    worker = threading.Thread(target=lambda: results.append(pipeline._catch_up_projection(
+        SimpleNamespace(connection=object()), cancel_check=lambda: False, pause_control=pause)))
+    worker.start()
+    try:
+        assert refused.wait(2)
+        _wait_until(lambda: pause.state() == "PAUSED", timeout=1)
+        assert results == []
+        pause.resume()
+        worker.join(2)
+        assert not worker.is_alive() and results[0]["state"] == "LAGGING"
+        assert results[0]["remaining"] == 1
+    finally:
+        pause.close()
+        worker.join(2)
+
+
+def test_semantic_fast_repause_while_waiting_to_release_busy_slot(monkeypatch):
+    from contextlib import contextmanager
+
+    from photo_search.face import service as face_service
+    from photo_search.refresh import pipeline
+    from photo_search.runtime import background_slot
+
+    slot = threading.RLock()
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", slot)
+    original_slot = background_slot.background_model_slot
+    waiting = threading.Event()
+    pause = RefreshPause()
+    cancelled = threading.Event()
+    released, finished = [], []
+
+    @contextmanager
+    def observed_slot(**kwargs):
+        try:
+            with original_slot(**kwargs):
+                yield
+        except background_slot.BackgroundSlotBusy:
+            if not pause.requested():
+                waiting.set()
+            raise
+
+    monkeypatch.setattr(background_slot, "background_model_slot", observed_slot)
+
+    def run():
+        try:
+            with pipeline._semantic_task_slot(
+                    cancelled.is_set, pause, lambda: released.append(1), lambda: None):
+                finished.append(True)
+        except pipeline._BackgroundModelSlotCancelled:
+            pass
+
+    slot.acquire()
+    pause.pause()
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        _wait_until(lambda: pause.state() == "PAUSED", timeout=2)
+        pause.resume()
+        assert waiting.wait(2)
+        pause.pause()
+        _wait_until(lambda: pause.state() == "PAUSED", timeout=1)
+        assert not released and not finished
+        pause.resume()
+        slot.release()
+        worker.join(3)
+        assert not worker.is_alive() and released == [1] and finished == [True]
+    finally:
+        cancelled.set()
+        pause.close()
+        if slot._is_owned():
+            slot.release()
+        worker.join(3)

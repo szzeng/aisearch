@@ -12,7 +12,7 @@ import json
 import math
 import sqlite3
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -943,14 +943,21 @@ class IndexCoordinator:
                 details={"reason": type(error).__name__},
             ) from error
 
-    def process_all(self, *, now_ms: int, limit: int = 10_000) -> int:
+    def process_all(
+        self, *, now_ms: int, limit: int = 10_000,
+        before_batch: Callable[[], bool] | None = None,
+    ) -> int:
         # The one maintenance-side, optional index: creating it here (never on a read path)
         # is what turns the candidate-ID block query from a whole-generation scan into an
         # indexed lookup. "ensure_scalar_indexes" reports its outcome and cannot raise, and it
         # cannot change readiness.
+        if before_batch is not None and not before_batch():
+            return 0
         self.scalar_index_report = self.ensure_scalar_indexes()
         count = 0
         while count < int(limit):
+            if before_batch is not None and not before_batch():
+                break
             applied = self.process_batch(
                 now_ms=now_ms, max_events=min(self.BATCH_SIZE, int(limit) - count)
             )

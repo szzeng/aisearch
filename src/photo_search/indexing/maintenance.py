@@ -121,6 +121,7 @@ def drain_semantic_outbox(
     retry_limit: int = DEFAULT_RETRY_LIMIT,
     retry_backoff_ms: int = DEFAULT_RETRY_BACKOFF_MS,
     sleep: Callable[[float], None] | None = None,
+    before_batch: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Apply the pending semantic outbox events and return the maintenance report.
 
@@ -130,7 +131,8 @@ def drain_semantic_outbox(
     never exceeds ``limit`` and never understates the work the call did (P4-02A review A1).
     ``batch_size`` only decides how many events share one engine write (every event is still
     confirmed individually and a batch is still all-or-nothing), and ``repair`` additionally
-    runs the P2-03 repair audit first.
+    runs the P2-03 repair audit first. ``before_batch`` runs outside the index batch's
+    transactions; returning false leaves all remaining events in the durable queue.
     The audit is *off by default* on purpose: it visits every embedding artifact with one
     engine point query, so on a full library it is a separate, measured decision rather than
     something a routine drain pays for.
@@ -170,7 +172,10 @@ def drain_semantic_outbox(
             # confirmed batches stay counted even though ``process_all`` raised before returning
             # (P4-02A review A1); the retry then gets the remaining budget only.
             applied = int(coordinator.applied_events)
-            coordinator.process_all(now_ms=timestamp, limit=int(limit) - applied)
+            coordinator.process_all(
+                now_ms=timestamp, limit=int(limit) - applied,
+                **({"before_batch": before_batch} if before_batch is not None else {}),
+            )
             break
         except CatalogError as error:
             if not is_busy_rejection(error) or retries >= int(retry_limit):

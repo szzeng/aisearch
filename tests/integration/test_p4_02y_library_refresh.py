@@ -2410,9 +2410,13 @@ def test_semantic_build_pauses_between_jobs_and_resumes_same_batch(env, monkeypa
             time.sleep(0.02)
         assert refresher._pause.state() == "PAUSED"
         assert len(calls) == 1
+        # The completed encoding is durable, but a pause need not drain its outbox.
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM index_outbox WHERE state='PENDING'"
+        )["n"] == 1
         assert env.service().catalog.read_one(
             "SELECT COUNT(*) AS n FROM index_entries WHERE state='CONFIRMED'"
-        )["n"] == 1
+        )["n"] == 0
         with background_model_slot(timeout=0):
             pass
         refresher.set_paused(1, paused=False)
@@ -2779,3 +2783,90 @@ def test_multi_source_scan_publishes_current_source_identity(tmp_path: Path, mon
         assert "source_id" not in (result.get("activity") or {})
     finally:
         env.close()
+
+
+@pytest.mark.parametrize("small_batch", [False, True])
+def test_classification_pause_defers_unsubmitted_targets_until_resume(env, monkeypatch, small_batch):
+    import sqlite3
+    import time
+
+    from photo_search.refresh import pipeline
+
+    if small_batch:
+        monkeypatch.setattr(pipeline, "BUILD_PAGE_SIZE", 1)
+    original_selection = semantic.semantic_selection
+    refresher = env.context.refresher()
+    selected, continue_selection = threading.Event(), threading.Event()
+    calls = []
+    monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 1)
+
+    def selection(*args, **kwargs):
+        result = original_selection(*args, **kwargs)
+        if not calls:
+            calls.append(1)
+            refresher.set_paused(1, paused=True)
+            selected.set()
+            assert continue_selection.wait(10)
+        return result
+
+    monkeypatch.setattr(semantic, "semantic_selection", selection)
+    lock = sqlite3.connect(env.service().catalog.db_path, isolation_level=None)
+    try:
+        refresher.start([1], mode="build")
+        assert selected.wait(30)
+        # Keep a real external writer active as the paused worker reaches its
+        # classification boundary. A new enqueue here would block on this lock.
+        lock.execute("BEGIN IMMEDIATE")
+        continue_selection.set()
+        deadline = time.monotonic() + 3
+        while refresher._pause.state() != "PAUSED" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert refresher._pause.state() == "PAUSED"
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding'"
+        )["n"] == 0
+        lock.execute("ROLLBACK")
+        refresher.set_paused(1, paused=False)
+        assert refresher.wait_idle(60)
+        assert refresher.status()["stages"]["semantic"]["state"] == "OK"
+        assert len(env.adapter.image_calls) == 3
+    finally:
+        continue_selection.set()
+        if lock.in_transaction:
+            lock.execute("ROLLBACK")
+        lock.close()
+        refresher._pause.close()
+
+
+def test_classification_close_persists_buffered_targets_without_encoding(env, monkeypatch):
+    import time
+
+    original_selection = semantic.semantic_selection
+    refresher = env.context.refresher()
+    selected = threading.Event()
+    calls = []
+    monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 1)
+
+    def selection(*args, **kwargs):
+        result = original_selection(*args, **kwargs)
+        if not calls:
+            calls.append(1)
+            refresher.set_paused(1, paused=True)
+            selected.set()
+        return result
+
+    monkeypatch.setattr(semantic, "semantic_selection", selection)
+    try:
+        refresher.start([1], mode="build")
+        assert selected.wait(30)
+        deadline = time.monotonic() + 10
+        while refresher._pause.state() != "PAUSED" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert refresher._pause.state() == "PAUSED"
+        assert refresher.close(timeout=10)
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding'"
+        )["n"] == 1
+        assert len(env.adapter.image_calls) == 0
+    finally:
+        refresher._pause.close()

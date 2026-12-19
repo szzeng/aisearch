@@ -798,3 +798,26 @@ def test_apply_commit_failure_then_revert_begin_busy_keeps_original_and_recovers
         assert state["lance_rows"] == state["lance_unique_assets"]
     finally:
         fixture.catalog.close()
+
+
+def test_pause_boundary_preserves_pending_outbox_and_resume(tmp_path: Path) -> None:
+    fixture = build(tmp_path, events=4)
+    try:
+        calls = 0
+
+        def before_batch() -> bool:
+            nonlocal calls
+            assert not fixture.catalog.connection.in_transaction
+            calls += 1
+            return calls <= 2
+
+        first = maintenance.drain_semantic_outbox(
+            fixture.catalog, batch_size=1, before_batch=before_batch)
+        assert first["applied"] == 1 and first["confirmed_delta"] == 1
+        assert first["index"]["after"]["pending"] == 3
+        assert probe.outbox_states(fixture) == {"CONFIRMED": 1, "PENDING": 3}
+        resumed = maintenance.drain_semantic_outbox(fixture.catalog, batch_size=1)
+        assert resumed["applied"] == 3 and resumed["index"]["after"]["pending"] == 0
+        assert probe.state_digest(fixture)["outbox"] == {"CONFIRMED": 4}
+    finally:
+        fixture.catalog.close()

@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-CATALOG-IO-PRIORITY-UNIFY-A1 — IN PROGRESS / VALIDATION PENDING**：暂停批次与模型槽等待已局部优化，Sol / low 复核问题已修并复看；普通 SQLite 写锁等待按用户要求不做大改，用户浏览器及真实环境待验证。[任务卡](tasks/P4-CATALOG-IO-PRIORITY-UNIFY-A1.md) · [报告](reports/P4-CATALOG-IO-PRIORITY-UNIFY-A1.md)。
+
 - **P4-CATALOG-IO-PRIORITY-UNIFY-A — IMPLEMENTED / VALIDATION PENDING**：统计写队列及地点/智能合集写隔离已实施；当前合并 153 项、LanceDB 争用及恢复 3 项通过，独立复核无代码阻断（模型档位未核实），索引维护/搜索共享 BUSY 分类误判 COMMIT 已获授权修复，独立复核发现的恢复错误遮蔽已修，最终受影响组合 72 项通过、独立复看无新增阻断（模型档位未核实）；真实环境争用及用户自行浏览器验收待完成。[任务卡](tasks/P4-CATALOG-IO-PRIORITY-UNIFY-A.md) · [报告](reports/P4-CATALOG-IO-PRIORITY-UNIFY-A.md)。
 
 - **P4-MAP-BAIDU-ONLY-A — IMPLEMENTED / VALIDATION PENDING**：统一百度地图并清理旧运行时；主组合 163 项及受影响增量通过（组合证据），独立复核问题已修并复看；底图正常时的超时误提示已修、19 项通过，用户反馈修复后浏览器测试可以（覆盖未逐项说明），境外真实 SDK 验收待确认，审查模型档位未核实。[任务卡](tasks/P4-MAP-BAIDU-ONLY-A.md) · [报告](reports/P4-MAP-BAIDU-ONLY-A.md)。

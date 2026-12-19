@@ -373,3 +373,25 @@ def test_projection_summary_counts_both_version_mismatches_and_current_queue(
     repaired = documents.projection_summary(catalog.connection)
     assert repaired["documents"] == 4
     assert repaired["queued_assets"] == repaired["stale_documents"] == 0
+
+
+def test_projection_stops_between_transactions_and_resumes(catalog: Catalog) -> None:
+    seeded = seed(catalog, assets=5, place_names=("中国", "杭州"))
+    for index, asset_id in enumerate(seeded.assets):
+        assign(catalog, int(asset_id), seeded.city, operation_id=f"pause-{index}")
+    documents.catch_up(catalog)
+    rename(catalog, seeded.country, "新中国")
+    calls = []
+
+    def before_batch() -> bool:
+        assert not catalog.connection.in_transaction
+        calls.append(1)
+        return len(calls) == 1
+
+    partial = documents.catch_up(catalog, batches=10, batch_size=2, before_batch=before_batch)
+    assert partial["processed"] == 2
+    assert partial["remaining"] == 3 and partial["state"] == "LAGGING"
+    assert len(queued(catalog)) == 3
+    final = documents.catch_up(catalog, batches=10, batch_size=2)
+    assert final["processed"] == 3 and final["state"] == "SYNCED"
+    assert hits(catalog, "新中国") == sorted(seeded.assets)
