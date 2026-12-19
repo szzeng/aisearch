@@ -252,6 +252,7 @@ def test_a_refusal_after_partial_progress_still_reports_every_confirmed_event(
                 raise CatalogError(
                     CATALOG_UNREADABLE,
                     "cannot start a catalog write transaction: database is locked",
+                    details={"phase": "begin_immediate", "sqlite_errorcode": sqlite3.SQLITE_BUSY},
                 )
             with original(self) as connection:
                 yield connection
@@ -616,6 +617,184 @@ def test_a_foreground_writer_is_never_silently_lost_during_maintenance(tmp_path:
         assert report["applied"] == 12
         state = probe.state_digest(fixture)
         assert state["outbox"] == {"CONFIRMED": 12}
+        assert state["lance_rows"] == state["lance_unique_assets"]
+    finally:
+        fixture.catalog.close()
+
+
+def test_person_rename_waits_for_active_outbox_batch_and_both_finish(tmp_path, monkeypatch):
+    from photo_search.persons.service import PersonService
+
+    fixture = build(tmp_path, events=6)
+    with fixture.catalog.write() as connection:
+        person_id = int(connection.execute(
+            "INSERT INTO persons(name, name_key, avatar_face_id, merged_into, revision, "
+            "created_at, updated_at) VALUES ('Before', 'before', NULL, NULL, 1, 1, 1)"
+        ).lastrowid)
+    apply_entered, writer_attempted, release_apply = (threading.Event() for _ in range(3))
+    writer_ready = threading.Event()
+    start_writer = threading.Event()
+    results, failures = {}, []
+    original_upsert = benchmark.LanceVectorIndex.upsert_batch
+
+    def gated_upsert(index, *, generation, records):
+        if records and not apply_entered.is_set():
+            apply_entered.set()
+            assert writer_attempted.wait(10)
+            assert release_apply.wait(10)
+        return original_upsert(index, generation=generation, records=records)
+
+    def rename():
+        handle = open_like_a_second_process(fixture)
+        try:
+            handle.connection.set_trace_callback(
+                lambda sql: writer_attempted.set() if sql == "BEGIN IMMEDIATE" else None
+            )
+            writer_ready.set()
+            assert start_writer.wait(10)
+            started = time.perf_counter()
+            results['rename'] = PersonService(handle).rename(
+                person_id=person_id, name='After', expected_revision=1, request_id='priority-outbox',
+            )
+            results['rename_wait_ms'] = (time.perf_counter() - started) * 1000
+        except BaseException as error:
+            failures.append(error)
+        finally:
+            handle.close()
+
+    def drain():
+        handle = open_like_a_second_process(fixture)
+        try:
+            results['drain'] = maintenance.drain_semantic_outbox(handle, batch_size=2)
+        except BaseException as error:
+            failures.append(error)
+        finally:
+            handle.close()
+
+    person_thread = threading.Thread(target=rename)
+    drain_thread = threading.Thread(target=drain)
+    try:
+        monkeypatch.setattr(benchmark.LanceVectorIndex, 'upsert_batch', gated_upsert)
+        person_thread.start()
+        assert writer_ready.wait(10)
+        drain_thread.start()
+        assert apply_entered.wait(10)
+        start_writer.set()
+        assert writer_attempted.wait(10)
+        assert person_thread.is_alive()
+        release_apply.set()
+        person_thread.join(30)
+        drain_thread.join(30)
+        assert not person_thread.is_alive() and not drain_thread.is_alive()
+        assert not failures
+        assert results['rename']['changed']
+        assert results['drain']['applied'] == 6
+        assert probe.state_digest(fixture)['outbox'] == {'CONFIRMED': 6}
+        assert fixture.catalog.read_one('SELECT name FROM persons WHERE person_id=?', (person_id,))[0] == 'After'
+        print('rename_ms=%.3f drain_hold=%s drain_wait=%s batches=%s' % (
+            results['rename_wait_ms'], results['drain']['write_hold_ms'],
+            results['drain']['lock_wait_ms'], results['drain']['batches'],
+        ))
+    finally:
+        start_writer.set()
+        release_apply.set()
+        if person_thread.ident is not None:
+            person_thread.join(30)
+        if drain_thread.ident is not None:
+            drain_thread.join(30)
+        fixture.catalog.close()
+
+
+def test_commit_busy_after_index_apply_propagates_without_automatic_retry(tmp_path, monkeypatch):
+    fixture = build(tmp_path, events=4)
+    original = Catalog.write
+    error = CatalogError(CATALOG_UNREADABLE, "database is locked", details={
+        "phase": "commit", "sqlite_errorcode": sqlite3.SQLITE_BUSY,
+    })
+    calls = {"writes": 0, "failed": False}
+
+    @contextmanager
+    def fail_apply_commit(self):
+        calls["writes"] += 1
+        call = calls["writes"]
+        with original(self) as connection:
+            yield connection
+            if call == 2:
+                calls["failed"] = True
+                # Fail after the Lance apply body but before the SQLite commit.
+                raise error
+
+    try:
+        monkeypatch.setattr(Catalog, "write", fail_apply_commit)
+        with pytest.raises(CatalogError) as raised:
+            maintenance.drain_semantic_outbox(
+                fixture.catalog, batch_size=2, retry_limit=2, retry_backoff_ms=0,
+            )
+        assert raised.value is error
+        assert calls == {"writes": 3, "failed": True}  # claim, apply, revert; no retry
+        assert probe.outbox_states(fixture) == {"PENDING": 4}
+        monkeypatch.setattr(Catalog, "write", original)
+        report = maintenance.drain_semantic_outbox(fixture.catalog, batch_size=2)
+        assert report["applied"] == 4
+        state = probe.state_digest(fixture)
+        assert state["outbox"] == {"CONFIRMED": 4}
+        assert state["lance_rows"] == state["lance_unique_assets"]
+    finally:
+        fixture.catalog.close()
+
+
+@pytest.mark.parametrize("single_event", [False, True], ids=["batch", "single"])
+@pytest.mark.parametrize("raw_error", [False, True], ids=["catalog-error", "body-error"])
+def test_apply_commit_failure_then_revert_begin_busy_keeps_original_and_recovers(
+    tmp_path, monkeypatch, single_event, raw_error,
+):
+    fixture = build(tmp_path, events=4)
+    original = Catalog.write
+    commit_error = (ValueError("injected body error") if raw_error else
+        CatalogError(CATALOG_UNREADABLE, "database is locked", details={
+            "phase": "commit", "sqlite_errorcode": sqlite3.SQLITE_BUSY,
+        }))
+    revert_error = CatalogError(CATALOG_UNREADABLE, "database is locked", details={
+        "phase": "begin_immediate", "sqlite_errorcode": sqlite3.SQLITE_BUSY,
+    })
+    calls = []
+
+    @contextmanager
+    def fail_twice(self):
+        calls.append(len(calls) + 1)
+        if len(calls) == 3:
+            raise revert_error
+        with original(self) as connection:
+            yield connection
+            if len(calls) == 2:
+                raise commit_error
+
+    try:
+        monkeypatch.setattr(Catalog, "write", fail_twice)
+        with pytest.raises(CatalogError) as raised:
+            if single_event:
+                IndexCoordinator(fixture.catalog).process_next(now_ms=benchmark.now_ms())
+            else:
+                maintenance.drain_semantic_outbox(
+                    fixture.catalog, batch_size=2, retry_limit=2, retry_backoff_ms=0,
+                )
+        if raw_error:
+            assert raised.value.code == "INDEX_SUBMISSION_FAILED"
+            assert raised.value.__cause__ is commit_error
+            assert any("revert also failed" in note for note in commit_error.__notes__)
+        else:
+            assert raised.value is commit_error
+            assert raised.value.__cause__ is revert_error
+        assert calls == [1, 2, 3]
+        expected_flight = 1 if single_event else 2
+        assert probe.outbox_states(fixture) == {
+            "IN_FLIGHT": expected_flight, "PENDING": 4 - expected_flight,
+        }
+        monkeypatch.setattr(Catalog, "write", original)
+        report = maintenance.drain_semantic_outbox(fixture.catalog, batch_size=2)
+        assert report["applied"] == 4
+        state = probe.state_digest(fixture)
+        assert state["outbox"] == {"CONFIRMED": 4}
         assert state["lance_rows"] == state["lance_unique_assets"]
     finally:
         fixture.catalog.close()

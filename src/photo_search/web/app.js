@@ -5236,7 +5236,6 @@
     if (els.photoCollectionCreate) els.photoCollectionCreate.hidden = false;
     if (els.photoCollectionsList) els.photoCollectionsList.hidden = false;
     if (els.photoCollectionsMore) els.photoCollectionsMore.hidden = false;
-    if (els.photoCollectionsIntro) els.photoCollectionsIntro.textContent = "普通照片合集保存你确认的照片；新照片不会自动加入。";
     if (els.photoCollectionsTabOrdinary) els.photoCollectionsTabOrdinary.setAttribute("aria-pressed", "true");
     if (els.photoCollectionsTabSmart) els.photoCollectionsTabSmart.setAttribute("aria-pressed", "false");
     var version = ++state.photoCollections.requestVersion;
@@ -5303,7 +5302,6 @@
     if (els.photoCollectionCreate) els.photoCollectionCreate.hidden = true;
     if (els.photoCollectionsList) els.photoCollectionsList.hidden = true;
     if (els.photoCollectionsMore) els.photoCollectionsMore.hidden = true;
-    if (els.photoCollectionsIntro) els.photoCollectionsIntro.textContent = "按已确认的规则动态筛选或更新排名。";
     if (els.photoCollectionsTabOrdinary) els.photoCollectionsTabOrdinary.setAttribute("aria-pressed", "false");
     if (els.photoCollectionsTabSmart) els.photoCollectionsTabSmart.setAttribute("aria-pressed", "true");
     var version = ++state.photoSmart.requestVersion;
@@ -6462,7 +6460,6 @@
       photoCollectionsStatus: document.getElementById("photo-collections-status"),
       photoCollectionsMore: document.getElementById("photo-collections-more"),
       photoCollectionCreate: document.getElementById("photo-collection-create-panel"),
-      photoCollectionsIntro: document.getElementById("photo-collections-intro"),
       photoCollectionsTabOrdinary: document.getElementById("photo-collections-tab-ordinary"),
       photoCollectionsTabSmart: document.getElementById("photo-collections-tab-smart"),
       photoSmartCollectionsPanel: document.getElementById("photo-smart-collections-panel"),

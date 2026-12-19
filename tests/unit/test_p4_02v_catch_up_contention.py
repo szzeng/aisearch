@@ -173,3 +173,53 @@ def test_a_text_search_serves_a_lagging_page_instead_of_refusing(catalog: Catalo
         first,
         second,
     ]
+
+@pytest.mark.parametrize("phase,sqlite_code,expected", [
+    ("begin_immediate", sqlite3.SQLITE_BUSY, True),
+    ("begin_immediate", sqlite3.SQLITE_BUSY | (2 << 8), True),
+    ("commit", sqlite3.SQLITE_BUSY, False),
+    ("body", sqlite3.SQLITE_BUSY, False),
+    (None, sqlite3.SQLITE_BUSY, False),
+    ("begin_immediate", sqlite3.SQLITE_LOCKED, False),
+    ("begin_immediate", None, False),
+])
+def test_only_structured_begin_busy_is_retryable(phase, sqlite_code, expected):
+    from photo_search.indexing.maintenance import is_busy_rejection
+
+    error = CatalogError(CATALOG_UNREADABLE, "database is locked", details={
+        "phase": phase, "sqlite_errorcode": sqlite_code,
+    })
+    assert is_busy_rejection(error) is expected
+
+
+def test_unstructured_and_other_errors_are_not_retryable():
+    from photo_search.indexing.maintenance import is_busy_rejection
+
+    assert not is_busy_rejection(sqlite3.OperationalError("database is locked"))
+    assert not is_busy_rejection(CatalogError("OTHER", "database is locked", details={
+        "phase": "begin_immediate", "sqlite_errorcode": sqlite3.SQLITE_BUSY,
+    }))
+
+
+def test_commit_busy_is_propagated_instead_of_search_lagging(catalog, monkeypatch):
+    from contextlib import contextmanager
+
+    queue_one_asset(catalog)
+    error = CatalogError(CATALOG_UNREADABLE, "database is locked", details={
+        "phase": "commit", "sqlite_errorcode": sqlite3.SQLITE_BUSY,
+    })
+
+    original = documents._bounded_catch_up_write
+
+    @contextmanager
+    def failed_commit(_catalog):
+        with original(_catalog) as connection:
+            yield connection
+            # Inject after the body, before the real commit, so rollback is exercised.
+            raise error
+
+    monkeypatch.setattr(documents, "_bounded_catch_up_write", failed_commit)
+    with pytest.raises(CatalogError) as raised:
+        documents.catch_up(catalog)
+    assert raised.value is error
+    assert documents.queue_depth(catalog.connection) == 1

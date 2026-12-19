@@ -919,12 +919,22 @@ class IndexCoordinator:
         except _InjectedCrash:
             raise
         except Exception as error:
-            with self._timed_write("revert") as connection:
-                connection.execute(
-                    "UPDATE index_outbox SET state = 'PENDING', last_error_code = ?, updated_at = ? "
-                    "WHERE event_id = ? AND state = 'IN_FLIGHT'",
-                    (getattr(error, "code", INDEX_SUBMISSION_FAILED), now_ms, event_id),
-                )
+            try:
+                with self._timed_write("revert") as connection:
+                    connection.execute(
+                        "UPDATE index_outbox SET state = 'PENDING', last_error_code = ?, updated_at = ? "
+                        "WHERE event_id = ? AND state = 'IN_FLIGHT'",
+                        (getattr(error, "code", INDEX_SUBMISSION_FAILED), now_ms, event_id),
+                    )
+            except Exception as revert_error:
+                error.add_note(f"outbox revert also failed: {type(revert_error).__name__}")
+                if isinstance(error, CatalogError):
+                    raise error from revert_error
+                raise CatalogError(
+                    INDEX_SUBMISSION_FAILED,
+                    "derived index submission failed; outbox revert also failed",
+                    details={"reason": type(error).__name__},
+                ) from error
             if isinstance(error, CatalogError):
                 raise
             raise CatalogError(
@@ -1180,12 +1190,22 @@ class IndexCoordinator:
         except _InjectedCrash:
             raise
         except Exception as error:
-            with self._timed_write("revert") as connection:
-                connection.execute(
-                    "UPDATE index_outbox SET state = 'PENDING', last_error_code = ?, "
-                    f"updated_at = ? WHERE event_id IN ({placeholders}) AND state = 'IN_FLIGHT'",
-                    (getattr(error, "code", INDEX_SUBMISSION_FAILED), now_ms, *event_ids),
-                )
+            try:
+                with self._timed_write("revert") as connection:
+                    connection.execute(
+                        "UPDATE index_outbox SET state = 'PENDING', last_error_code = ?, "
+                        f"updated_at = ? WHERE event_id IN ({placeholders}) AND state = 'IN_FLIGHT'",
+                        (getattr(error, "code", INDEX_SUBMISSION_FAILED), now_ms, *event_ids),
+                    )
+            except Exception as revert_error:
+                error.add_note(f"outbox revert also failed: {type(revert_error).__name__}")
+                if isinstance(error, CatalogError):
+                    raise error from revert_error
+                raise CatalogError(
+                    INDEX_SUBMISSION_FAILED,
+                    "derived index submission failed; outbox revert also failed",
+                    details={"reason": type(error).__name__},
+                ) from error
             if isinstance(error, CatalogError):
                 raise
             raise CatalogError(

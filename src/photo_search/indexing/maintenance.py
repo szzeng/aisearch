@@ -76,10 +76,8 @@ DEFAULT_REEXECUTION_LIMIT = 100
 #: How many isolated events :func:`awaiting_reexecution_summary` describes individually.
 AWAITING_SAMPLE_LIMIT = 10
 
-#: SQLite reports an expired ``busy_timeout`` through these texts. ``Catalog.write`` wraps it
-#: as ``CATALOG_UNREADABLE`` ("cannot start a catalog write transaction: database is locked").
+# Retained as a public compatibility constant; retry decisions use structured details.
 BUSY_MARKERS = ("database is locked", "database table is locked", "database is busy")
-
 
 def is_busy_rejection(error: BaseException) -> bool:
     """Whether ``error`` is SQLite refusing a write because another writer holds the lock.
@@ -87,16 +85,12 @@ def is_busy_rejection(error: BaseException) -> bool:
     This is the only retryable maintenance outcome: it is raised before the transaction body
     runs, so the caller can prove nothing was written and simply run the drain again.
     """
-    if isinstance(error, CatalogError):
-        if str(error.code) != CATALOG_UNREADABLE:
-            return False
-        text = str(error.message)
-    elif isinstance(error, sqlite3.OperationalError):
-        text = str(error)
-    else:
+    if not isinstance(error, CatalogError) or str(error.code) != CATALOG_UNREADABLE:
         return False
-    lowered = text.lower()
-    return any(marker in lowered for marker in BUSY_MARKERS)
+    if error.details.get("phase") != "begin_immediate":
+        return False
+    code = error.details.get("sqlite_errorcode")
+    return isinstance(code, int) and (code & 0xFF) == sqlite3.SQLITE_BUSY
 
 
 def summarize_ms(samples: Sequence[float]) -> dict[str, Any]:

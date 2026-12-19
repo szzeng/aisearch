@@ -1547,15 +1547,19 @@ async def post_photo_smart_refresh(payload: PhotoSmartRefreshRequest, request: R
 @router.patch("/photo-smart-collections/{smart_id}", summary="Rename a smart collection")
 async def patch_photo_smart_collection(payload: PhotoSmartCollectionRenameRequest, request: Request,
                                        smart_id: int) -> dict[str, Any]:
-    return photo_smart_collections.rename_collection(service_of(request).catalog, smart_id,
-        instance_token=payload.instance_token, expected_revision=payload.expected_revision, name=payload.name)
+    context_of(request).service()
+    return await context_of(request).run_foreground_write(
+        "photo_smart_rename", smart_id=smart_id, instance_token=payload.instance_token,
+        expected_revision=payload.expected_revision, name=payload.name)
 
 
 @router.delete("/photo-smart-collections/{smart_id}", summary="Delete a smart collection")
 async def delete_photo_smart_collection(payload: PhotoSmartCollectionDeleteRequest, request: Request,
                                         smart_id: int) -> dict[str, Any]:
-    return photo_smart_collections.delete_collection(service_of(request).catalog, smart_id,
-        instance_token=payload.instance_token, expected_revision=payload.expected_revision)
+    context_of(request).service()
+    return await context_of(request).run_foreground_write(
+        "photo_smart_delete", smart_id=smart_id, instance_token=payload.instance_token,
+        expected_revision=payload.expected_revision)
 
 
 @router.get("/photo-smart-collections/{smart_id}/exclusions", summary="Page recoverable smart collection exclusions")
@@ -1829,14 +1833,18 @@ def _photo_smart_summaries(service: Any, asset_ids: list[int]) -> list[dict[str,
 @router.put("/photo-smart-collections/{smart_id}/exclusions/{asset_id}", summary="Exclude a photo from a smart collection")
 async def put_photo_smart_exclusion(payload: PhotoSmartExclusionRequest, request: Request,
                                    smart_id: int, asset_id: int) -> dict[str, Any]:
-    return photo_smart_collections.set_exclusion(service_of(request).catalog, smart_id, asset_id,
+    context_of(request).service()
+    return await context_of(request).run_foreground_write(
+        "photo_smart_exclusion", smart_id=smart_id, asset_id=asset_id,
         instance_token=payload.instance_token, expected_revision=payload.expected_revision, excluded=True)
 
 
 @router.delete("/photo-smart-collections/{smart_id}/exclusions/{asset_id}", summary="Restore a smart collection exclusion")
 async def delete_photo_smart_exclusion(payload: PhotoSmartExclusionRequest, request: Request,
                                       smart_id: int, asset_id: int) -> dict[str, Any]:
-    return photo_smart_collections.set_exclusion(service_of(request).catalog, smart_id, asset_id,
+    context_of(request).service()
+    return await context_of(request).run_foreground_write(
+        "photo_smart_exclusion", smart_id=smart_id, asset_id=asset_id,
         instance_token=payload.instance_token, expected_revision=payload.expected_revision, excluded=False)
 
 
@@ -3101,7 +3109,9 @@ async def create_place(request: Request, payload: PlaceCreateRequest) -> dict[st
             "a country place comes from a validated name dataset, not from a manual create",
             field="kind",
         )
-    return places_of(request).create_place(
+    context_of(request).service()  # Preserve request-side initialization and recovery.
+    return await context_of(request).run_foreground_write(
+        "place_create",
         kind=payload.kind,
         canonical_name=payload.canonical_name,
         parent_place_id=payload.parent_place_id,
@@ -3128,13 +3138,14 @@ async def patch_place(
             "re-parenting a place is reserved for a later task and is refused here",
             field="parent_place_id",
         )
-    view, _changed = places_of(request).patch_place(
+    context_of(request).service()
+    return await context_of(request).run_foreground_write(
+        "place_patch",
         place_id=int(place_id),
         expected_revision=int(payload.expected_revision),
         canonical_name=payload.canonical_name,
         aliases=None if payload.aliases is None else [alias.model_dump() for alias in payload.aliases],
     )
-    return view
 
 
 @router.get(
@@ -3170,7 +3181,9 @@ async def asset_place(request: Request, asset_id: int) -> dict[str, Any]:
 async def put_place_assignment(
     request: Request, asset_id: int, payload: PlaceAssignmentRequest
 ) -> dict[str, Any]:
-    return places_of(request).write_assignment(
+    context_of(request).service()
+    return await context_of(request).run_foreground_write(
+        "place_assignment",
         asset_id=int(asset_id),
         action=_ACTION_BY_REQUEST[payload.action],
         target_place_id=payload.target_place_id,
@@ -3187,6 +3200,7 @@ async def put_place_assignment(
     summary="Apply one atomic place operation to 1..500 assets",
 )
 async def post_place_batch(request: Request, payload: PlaceBatchRequest) -> dict[str, Any]:
+    context_of(request).service()
     items = [
         {
             "asset_id": int(item.asset_id),
@@ -3197,7 +3211,9 @@ async def post_place_batch(request: Request, payload: PlaceBatchRequest) -> dict
         }
         for item in payload.items
     ]
-    return places_of(request).write_batch(items=items, request_id=payload.request_id)
+    return await context_of(request).run_foreground_write(
+        "place_batch", items=items, request_id=payload.request_id,
+    )
 
 
 

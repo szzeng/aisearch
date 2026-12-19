@@ -466,3 +466,428 @@ def test_source_registration_overflow_and_cancelled_waiter(api_env, monkeypatch)
             "active", "pending-0", "pending-1", "pending-2", "pending-3"
         }
     api_env.scenario(scenario)
+
+
+def test_place_writer_lock_does_not_block_health(api_env, monkeypatch):
+    from photo_search.places.service import PlaceService
+
+    entered, locked, release = (threading.Event() for _ in range(3))
+    owners = []
+    original = PlaceService.create_place
+
+    def traced(service, **kwargs):
+        owners.append((threading.get_ident(), service.catalog))
+        service.catalog.connection.set_trace_callback(
+            lambda sql: entered.set() if sql == "BEGIN IMMEDIATE" else None
+        )
+        try:
+            return original(service, **kwargs)
+        finally:
+            service.catalog.connection.set_trace_callback(None)
+
+    def hold():
+        with closing(connect_rw(api_env.service.catalog.db_path)) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            locked.set()
+            assert release.wait(10)
+            connection.rollback()
+
+    monkeypatch.setattr(PlaceService, "create_place", traced)
+    holder = threading.Thread(target=hold)
+
+    async def scenario(client):
+        headers = api_env.post_headers(await api_env.authenticate(client))
+        request_catalog = api_env.context.service().catalog
+        warm = await client.post("/api/v1/places", headers=headers,
+                                 json={"kind": "city", "canonical_name": "Warm"})
+        assert warm.status_code == 201, warm.text
+        entered.clear()
+        owners.clear()
+        holder.start()
+        assert await asyncio.to_thread(locked.wait, 3)
+        task = asyncio.create_task(client.post(
+            "/api/v1/places", headers=headers,
+            json={"kind": "city", "canonical_name": "Blocked"},
+        ))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            assert not task.done()
+            response = await asyncio.wait_for(client.get("/api/v1/health"), 2)
+            assert response.status_code == 200
+            assert owners[0][0] != threading.get_ident()
+            assert owners[0][1] is not request_catalog
+        finally:
+            release.set()
+            response = await asyncio.wait_for(task, 5)
+        assert response.status_code == 201, response.text
+        assert response.json()["canonical_name"] == "Blocked"
+
+    try:
+        api_env.scenario(scenario)
+    finally:
+        release.set()
+        if holder.ident is not None:
+            holder.join(10)
+
+
+def test_rename_during_repeated_synthetic_background_commits(api_env):
+    import time
+
+    person_id = _setup(api_env)
+    started, stop = threading.Event(), threading.Event()
+    commits = []
+    errors = []
+
+    def background():
+        try:
+            with closing(connect_rw(api_env.service.catalog.db_path)) as connection:
+                while not stop.is_set():
+                    connection.execute("BEGIN IMMEDIATE")
+                    connection.execute("UPDATE persons SET name=name WHERE person_id=?", (person_id,))
+                    connection.execute("COMMIT")
+                    commits.append(time.perf_counter())
+                    started.set()
+        except BaseException as error:
+            errors.append(error)
+            started.set()
+
+    thread = threading.Thread(target=background)
+
+    async def scenario(client):
+        headers = api_env.post_headers(await api_env.authenticate(client))
+        warm = await client.put(
+            f"/api/v1/persons/{person_id}/name", headers=headers,
+            json={"request_id": "priority-warm", "name": "Before", "expected_revision": 1},
+        )
+        assert warm.status_code == 200, warm.text
+        thread.start()
+        assert await asyncio.to_thread(started.wait, 3)
+        before = len(commits)
+        began = time.perf_counter()
+        response = await asyncio.wait_for(client.put(
+            f"/api/v1/persons/{person_id}/name", headers=headers,
+            json={"request_id": "priority-contended", "name": "After", "expected_revision": 1},
+        ), 15)
+        elapsed_ms = (time.perf_counter() - began) * 1000
+        assert response.status_code == 200, response.text
+        assert response.json()["changed"]
+        print(f"synthetic rename elapsed_ms={elapsed_ms:.1f}, background_commits={len(commits) - before}")
+
+    try:
+        api_env.scenario(scenario)
+    finally:
+        stop.set()
+        if thread.ident is not None:
+            thread.join(5)
+    assert not thread.is_alive()
+    assert not errors
+    assert len(commits) >= 1
+
+
+def test_scan_yields_consistent_results_while_users_browse_search_and_rename(api_env, monkeypatch):
+    from photo_search.ingestion import scanner
+
+    person_id = _setup(api_env)
+    for index in range(4):
+        api_env.add_photo(f"synthetic-{index}.jpg", noise=index + 1)
+    source_id = api_env.register_source("scan-fixture")["source_id"]
+    reached, release = threading.Event(), threading.Event()
+    original = scanner._ScanRun._process_file
+    calls = []
+
+    def gated(scan, **kwargs):
+        result = original(scan, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:
+            reached.set()
+            assert release.wait(10)
+        return result
+
+    monkeypatch.setattr(scanner._ScanRun, "_process_file", gated)
+
+    async def scenario(client):
+        headers = api_env.post_headers(await api_env.authenticate(client))
+        warm = await client.put(
+            f"/api/v1/persons/{person_id}/name", headers=headers,
+            json={"request_id": "scan-warm", "name": "Before", "expected_revision": 1},
+        )
+        assert warm.status_code == 200, warm.text
+        response = await client.post(f"/api/v1/sources/{source_id}/scan", headers=headers)
+        assert response.status_code == 202, response.text
+        try:
+            assert await asyncio.to_thread(reached.wait, 5)
+            assert not api_env.context.runner().is_idle()
+            for route in ("/api/v1/health", "/api/v1/assets", "/api/v1/persons/browse"):
+                response = await asyncio.wait_for(client.get(route), 3)
+                assert response.status_code == 200, (route, response.text)
+            search = await asyncio.wait_for(client.post(
+                "/api/v1/search", headers=headers,
+                json={"request_id": "scan-search", "retrieval_mode": "text", "text": "synthetic"},
+            ), 5)
+            assert search.status_code == 200, search.text
+            rename = await asyncio.wait_for(client.put(
+                f"/api/v1/persons/{person_id}/name", headers=headers,
+                json={"request_id": "scan-rename", "name": "After", "expected_revision": 1},
+            ), 5)
+            assert rename.status_code == 200, rename.text
+            assert rename.json()["changed"]
+        finally:
+            release.set()
+        runner = api_env.context.runner()
+        assert await asyncio.to_thread(runner.wait_idle, 10)
+        state = runner.state()
+        assert state.failed == 0
+        assert state.last is not None and state.last.state == "SUCCEEDED"
+        assert len(calls) == 4
+        assert api_env.service.catalog.read_one(
+            "SELECT name FROM persons WHERE person_id=?", (person_id,)
+        )[0] == "After"
+
+    try:
+        api_env.scenario(scenario)
+    finally:
+        release.set()
+
+
+def test_cancelled_place_assignment_completes_replays_and_drains_on_close(api_env, monkeypatch):
+    from p2_search_fixtures import install_source_places
+
+    from photo_search.places.service import PlaceService
+    from tests.integration.test_p2_place_api import prepare
+
+    assets = prepare(api_env, photos=2)
+    place_id = install_source_places(api_env.service.catalog)["hangzhou"]
+    entered, release, committed = threading.Event(), threading.Event(), threading.Event()
+    original = PlaceService.write_assignment
+    calls = []
+
+    def blocked(service, **kwargs):
+        calls.append(kwargs["request_id"])
+        if kwargs["request_id"] in ("cancel-place", "close-place"):
+            entered.set()
+            assert release.wait(8)
+        result = original(service, **kwargs)
+        committed.set()
+        return result
+
+    monkeypatch.setattr(PlaceService, "write_assignment", blocked)
+
+    async def scenario(client):
+        headers = api_env.post_headers(await api_env.authenticate(client))
+        catalog = api_env.context.service().catalog
+        revision = catalog.read_one("SELECT revision FROM catalog_filter_revision")[0]
+        payload = {"action": "assign", "target_place_id": place_id,
+                   "request_id": "cancel-place", "expected_revision": 0}
+        request = asyncio.create_task(client.put(
+            f"/api/v1/assets/{assets[0]}/place-assignment", headers=headers, json=payload,
+        ))
+        assert await asyncio.to_thread(entered.wait, 5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        release.set()
+        assert await asyncio.to_thread(committed.wait, 5)
+        replay = await client.put(
+            f"/api/v1/assets/{assets[0]}/place-assignment", headers=headers, json=payload,
+        )
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["replayed"]
+        assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == revision + 1
+        assert catalog.read_one(
+            "SELECT COUNT(*) FROM place_operations WHERE request_id='cancel-place'"
+        )[0] == 1
+
+        entered.clear()
+        release.clear()
+        committed.clear()
+        payload.update(request_id="close-place")
+        request = asyncio.create_task(client.put(
+            f"/api/v1/assets/{assets[1]}/place-assignment", headers=headers, json=payload,
+        ))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            worker = api_env.context._person_write_worker
+            assert worker.stop() is not None
+            assert not await asyncio.to_thread(worker.close, timeout=0.01)
+        finally:
+            release.set()
+        assert await asyncio.to_thread(worker.close, timeout=5)
+        assert committed.is_set()
+        assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == revision + 2
+        assert catalog.read_one(
+            "SELECT COUNT(*) FROM place_operations WHERE request_id='close-place'"
+        )[0] == 1
+        assert calls == ["cancel-place", "cancel-place", "close-place"]
+
+    try:
+        api_env.scenario(scenario)
+    finally:
+        release.set()
+
+
+def test_scan_transaction_contends_with_person_writer_without_blocking_api(api_env, monkeypatch):
+    from contextlib import contextmanager
+
+    from photo_search.ingestion import scanner
+    from photo_search.persons.service import PersonService
+
+    person_id = _setup(api_env)
+    for index in range(3):
+        api_env.add_photo(f"scan-contention-{index}.jpg", noise=index + 1)
+    source_id = api_env.register_source("scan-contention")["source_id"]
+    locked, release, begin = (threading.Event() for _ in range(3))
+    original_file = scanner._ScanRun._process_file
+    original_rename = PersonService.rename
+    gated = False
+
+    def instrumented_file(scan, **kwargs):
+        nonlocal gated
+        original_write = scan.catalog.write
+
+        @contextmanager
+        def instrumented_write():
+            nonlocal gated
+            with original_write() as connection:
+                if not gated:
+                    gated = True
+                    locked.set()
+                    assert release.wait(8)
+                yield connection
+
+        scan.catalog.write = instrumented_write
+        try:
+            return original_file(scan, **kwargs)
+        finally:
+            scan.catalog.write = original_write
+
+    def instrumented_rename(service, **kwargs):
+        if kwargs["request_id"] == "scan-locked-rename":
+            service.catalog.connection.set_trace_callback(
+                lambda sql: begin.set() if sql == "BEGIN IMMEDIATE" else None
+            )
+        try:
+            return original_rename(service, **kwargs)
+        finally:
+            service.catalog.connection.set_trace_callback(None)
+
+    monkeypatch.setattr(scanner._ScanRun, "_process_file", instrumented_file)
+    monkeypatch.setattr(PersonService, "rename", instrumented_rename)
+
+    async def scenario(client):
+        headers = api_env.post_headers(await api_env.authenticate(client))
+        warm = await client.put(
+            f"/api/v1/persons/{person_id}/name", headers=headers,
+            json={"request_id": "scan-lock-warm", "name": "Before", "expected_revision": 1},
+        )
+        assert warm.status_code == 200, warm.text
+        scan = await client.post(f"/api/v1/sources/{source_id}/scan", headers=headers)
+        assert scan.status_code == 202, scan.text
+        request = None
+        try:
+            assert await asyncio.to_thread(locked.wait, 5)
+            request = asyncio.create_task(client.put(
+                f"/api/v1/persons/{person_id}/name", headers=headers,
+                json={"request_id": "scan-locked-rename", "name": "After", "expected_revision": 1},
+            ))
+            assert await asyncio.to_thread(begin.wait, 5)
+            assert not request.done()
+            for path in ("/api/v1/health", "/api/v1/assets"):
+                response = await asyncio.wait_for(client.get(path), 3)
+                assert response.status_code == 200, response.text
+        finally:
+            release.set()
+        response = await asyncio.wait_for(request, 8)
+        assert response.status_code == 200, response.text
+        assert response.json()["changed"]
+        runner = api_env.context.runner()
+        assert await asyncio.to_thread(runner.wait_idle, 10)
+        state = runner.state()
+        assert state.failed == 0
+        assert state.last is not None and state.last.state == "SUCCEEDED"
+        assert api_env.service.catalog.read_one(
+            "SELECT COUNT(*) FROM person_operations WHERE request_id='scan-locked-rename'"
+        )[0] == 1
+
+    try:
+        api_env.scenario(scenario)
+    finally:
+        release.set()
+
+
+def test_smart_collection_rename_waits_off_api_loop(api_env, monkeypatch):
+    from photo_search import photo_smart_collections
+
+    rule = {"version": 1, "execution_kind": "TEXT", "request": {"retrieval_mode": "text"},
+            "display_query": "fixture", "content_query": "fixture", "confirmed_scope": None,
+            "confirmed_place_scope": None, "confirmed_person_scope": None,
+            "confirmed_filter_revision": 0, "confirmed_suggestion_revision": 0,
+            "confirmed_favorites_revision": None}
+    collection = photo_smart_collections.create_collection(
+        api_env.service.catalog, "Before", "smart-lock", rule,
+        request_hash="hash", auth_hash="auth", source_hash="source",
+    )["collection"]
+    locked, release, begin = (threading.Event() for _ in range(3))
+    original = photo_smart_collections.rename_collection
+
+    def traced(catalog, *args, **kwargs):
+        if kwargs["name"] == "After":
+            catalog.connection.set_trace_callback(
+                lambda sql: begin.set() if sql == "BEGIN IMMEDIATE" else None
+            )
+        try:
+            return original(catalog, *args, **kwargs)
+        finally:
+            catalog.connection.set_trace_callback(None)
+
+    def hold():
+        with closing(connect_rw(api_env.service.catalog.db_path)) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            locked.set()
+            assert release.wait(8)
+            connection.rollback()
+
+    monkeypatch.setattr(photo_smart_collections, "rename_collection", traced)
+    holder = threading.Thread(target=hold)
+
+    async def scenario(client):
+        headers = api_env.post_headers(await api_env.authenticate(client))
+        api_env.context.service()
+        path = f"/api/v1/photo-smart-collections/{collection['smart_id']}"
+        payload = {"instance_token": collection["instance_token"],
+                   "expected_revision": 1, "name": "Before"}
+        warm = await client.patch(path, headers=headers, json=payload)
+        assert warm.status_code == 200, warm.text
+        holder.start()
+        assert await asyncio.to_thread(locked.wait, 5)
+        payload["name"] = "After"
+        request = asyncio.create_task(client.patch(path, headers=headers, json=payload))
+        try:
+            assert await asyncio.to_thread(begin.wait, 5)
+            assert not request.done()
+            health = await asyncio.wait_for(client.get("/api/v1/health"), 2)
+            assert health.status_code == 200
+        finally:
+            release.set()
+        response = await asyncio.wait_for(request, 5)
+        assert response.status_code == 200, response.text
+        assert response.json()["collection"]["name"] == "After"
+        assert response.json()["collection"]["revision"] == 2
+        stale = await client.patch(path, headers=headers, json=payload)
+        assert stale.status_code == 409
+        assert stale.json()["code"] == "PHOTO_SMART_REVISION_CONFLICT"
+        deleted = await client.request(
+            "DELETE", path, headers=headers,
+            json={"instance_token": collection["instance_token"], "expected_revision": 2},
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted"]
+
+    try:
+        api_env.scenario(scenario)
+    finally:
+        release.set()
+        if holder.ident is not None:
+            holder.join(10)

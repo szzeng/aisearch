@@ -18,6 +18,15 @@ logger = logging.getLogger("photo_search.api")
 
 MAX_PENDING_PERSON_WRITES = 4
 PERSON_WRITE_CLOSE_GRACE_SECONDS = 5.0
+# Statistics are optional display persistence, not manual catalog facts.
+_AUXILIARY_OPERATIONS = frozenset({"source_statistics_reserve", "source_statistics_save"})
+_MAX_CONSECUTIVE_USER_WRITES = 2
+_PLACE_OPERATIONS = {
+    "place_create": "create_place",
+    "place_patch": "patch_place",
+    "place_assignment": "write_assignment",
+    "place_batch": "write_batch",
+}
 _WRITE_OPERATIONS = frozenset({
     "create_person_from_face",
     "decide_face_mappings",
@@ -42,6 +51,9 @@ _CATALOG_OPERATIONS = {
     "photo_collection_rename": ("photo_collections", "rename_collection"),
     "photo_collection_delete": ("photo_collections", "delete_collection"),
     "photo_collection_members": ("photo_collections", "edit_members"),
+    "photo_smart_rename": ("photo_smart_collections", "rename_collection"),
+    "photo_smart_delete": ("photo_smart_collections", "delete_collection"),
+    "photo_smart_exclusion": ("photo_smart_collections", "set_exclusion"),
     "person_collection_create": ("persons.collections", "create_collection"),
     "person_collection_rename": ("persons.collections", "rename_collection"),
     "person_collection_delete": ("persons.collections", "delete_collection"),
@@ -64,6 +76,11 @@ def catalog_write_busy() -> ApiError:
 def _dispatch(service: CatalogService, operation: str, parameters: dict[str, Any]) -> dict[str, Any]:
     if operation in _WRITE_OPERATIONS:
         return getattr(PersonService(service.catalog), operation)(**parameters)
+    if operation in _PLACE_OPERATIONS:
+        from photo_search.places.service import PlaceService
+
+        answer = getattr(PlaceService(service.catalog), _PLACE_OPERATIONS[operation])(**parameters)
+        return answer[0] if operation == "place_patch" else answer
     module, name = _CATALOG_OPERATIONS[operation]
     if module is None:
         return getattr(service, name)(**parameters)
@@ -104,12 +121,16 @@ class PersonWriteWorker:
         self._pending: deque[tuple[str, dict[str, Any], Future[dict[str, Any]]]] = deque()
         self._thread: threading.Thread | None = None
         self._stopping = False
+        self._consecutive_user_writes = 0
 
     def submit(self, operation: str, **parameters: Any) -> Future[dict[str, Any]]:
-        if operation not in _WRITE_OPERATIONS and operation not in _CATALOG_OPERATIONS:
+        if (operation not in _WRITE_OPERATIONS and operation not in _CATALOG_OPERATIONS
+                and operation not in _PLACE_OPERATIONS):
             raise ValueError(f"unsupported person write operation: {operation}")
         with self._condition:
-            if self._stopping or len(self._pending) >= MAX_PENDING_PERSON_WRITES:
+            auxiliary = operation in _AUXILIARY_OPERATIONS
+            if (self._stopping or len(self._pending) >= MAX_PENDING_PERSON_WRITES
+                    or (auxiliary and len(self._pending) >= MAX_PENDING_PERSON_WRITES - 1)):
                 raise (person_write_busy() if operation in _WRITE_OPERATIONS else catalog_write_busy())
             if self._thread is None:
                 # If the server loop exits after deferred shutdown, accepted writes still
@@ -146,7 +167,22 @@ class PersonWriteWorker:
                     self._condition.wait_for(lambda: self._pending or self._stopping)
                     if not self._pending:
                         break
-                    operation, parameters, result = self._pending.popleft()
+                    # Preserve FIFO within each class; periodically run optional work
+                    # even under continuous user traffic. Never interrupt active work.
+                    auxiliary_index = next((i for i, item in enumerate(self._pending)
+                                            if item[0] in _AUXILIARY_OPERATIONS), None)
+                    user_index = next((i for i, item in enumerate(self._pending)
+                                       if item[0] not in _AUXILIARY_OPERATIONS), None)
+                    if auxiliary_index is not None and (user_index is None or
+                            self._consecutive_user_writes >= _MAX_CONSECUTIVE_USER_WRITES):
+                        index = auxiliary_index
+                        self._consecutive_user_writes = 0
+                    else:
+                        index = user_index
+                        self._consecutive_user_writes += 1
+                    assert index is not None
+                    operation, parameters, result = self._pending[index]
+                    del self._pending[index]
                 try:
                     if service is None:
                         service = self._service_factory()
