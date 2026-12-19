@@ -6,7 +6,9 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import math
+import time
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
@@ -24,6 +26,8 @@ router = APIRouter(prefix="/api/v1/map", tags=["map"])
 MAX_PHOTO_POINTS = 5000
 MAX_GRID_CELLS = 1000
 ASSET_PAGE_PROBE_SIZE = 4096
+_LOG = logging.getLogger(__name__)
+_MAP_SLOW_SECONDS = 1.0
 
 
 def _display_time_value(taken_at_sort: Any, time_source: Any, file_creation_time: str | None) -> str | None:
@@ -58,13 +62,36 @@ async def _disconnectable_read(request: Request, query: Any, **kwargs: Any) -> A
         while (await request.receive())["type"] != "http.disconnect":
             pass
 
-    work = asyncio.create_task(run_catalog_read(_read(request), query, **kwargs))
+    submitted = time.perf_counter()
+    started = False
+
+    def measured(db: Any, **query_kwargs: Any) -> Any:
+        nonlocal started
+        started = True
+        begin = time.perf_counter()
+        outcome = "ok"
+        try:
+            return query(db, **query_kwargs)
+        except Exception as exc:
+            outcome = f"http_{exc.status_code}" if isinstance(exc, HTTPException) else type(exc).__name__
+            raise
+        finally:
+            end = time.perf_counter()
+            queue_ms = (begin - submitted) * 1000
+            execute_ms = (end - begin) * 1000
+            if queue_ms >= _MAP_SLOW_SECONDS * 1000 or execute_ms >= _MAP_SLOW_SECONDS * 1000 or outcome != "ok":
+                _LOG.warning("map_read operation=%s queue_ms=%.1f execution_ms=%.1f outcome=%s",
+                             query.__name__, queue_ms, execute_ms, outcome)
+
+    work = asyncio.create_task(run_catalog_read(_read(request), measured, **kwargs))
     disconnected = asyncio.create_task(wait_for_disconnect())
     try:
         await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
         if work.done():
             return work.result()
         disconnected.result()
+        if not started:
+            _LOG.info("map_read operation=%s outcome=disconnected_while_queued", query.__name__)
         return Response(status_code=499)
     finally:
         disconnected.cancel()

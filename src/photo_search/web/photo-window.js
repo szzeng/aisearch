@@ -5,7 +5,7 @@
     var host = options.host, entries = [], nextCursor = null, hasMore = true;
     var beforeMore = Boolean(options.beforeFirst);
     var scrollContainer = options.scrollContainer || null;
-    var generation = 0, activeRequest = null, disposed = false, blocked = false, suspended = false, invalid = false;
+    var generation = 0, activeRequest = null, disposed = false, blocked = false, suspended = false, invalid = false, failedAction = null;
     var thumbnailPins = [], thumbnailWalk = null;
     var frame = null, lastScroll = 0, direction = 0, attempts = 0;
     var continuationTimer = null, rearmTimer = null, continuationEpoch = 0, burstStartDistance = null, continuationAllowed = true;
@@ -125,7 +125,7 @@
       }
       compact();
     }
-    function execute(params, entry, automatic) {
+    function execute(params, entry, automatic, retryAction) {
       if (activeRequest || disposed || suspended) return Promise.resolve(null);
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       var request = { generation: generation, controller: controller, entry: entry || null, automatic: Boolean(automatic) };
@@ -141,7 +141,7 @@
         }).catch(function (error) {
           if (!disposed && request.generation === generation && activeRequest === request && !request.cancelled && error.name !== "AbortError") {
             if (error.status === 409 || error.status === 422 || error.status === 404) invalid = true;
-            blocked = true; if (options.onError) options.onError(error);
+            failedAction = retryAction; blocked = true; if (options.onError) options.onError(error);
           }
           return null;
         }).finally(function () {
@@ -152,16 +152,16 @@
     function loadMore(automatic) {
       if (!hasMore || blocked || activeRequest || disposed || suspended) return Promise.resolve(false);
       var params = { limit: pageSize }, requestGeneration = generation; if (nextCursor) params.cursor = nextCursor;
-      return execute(params, null, automatic).then(function (body) {
+      return execute(params, null, automatic, function () { return loadMore(false); }).then(function (body) {
         if (!body || requestGeneration !== generation || disposed) return false;
         var rows = body.assets || [];
         if (!rows.length) { hasMore = false; if (options.onUpdate) options.onUpdate(body); return true; }
         if (!body.start_cursor || !body.end_cursor || (body.has_more && (!body.next_cursor || body.next_cursor === nextCursor))) {
-          blocked = true; if (options.onError) options.onError(new Error("照片分页信息无效，请重新加载。")); return false;
+          invalid = true; blocked = true; if (options.onError) options.onError(new Error("照片分页信息无效，请重新加载。")); return false;
         }
         var seen = new Set(tiles().map(function (node) { return String(node.dataset.assetId); }));
         if (rows.some(function (asset) { var id = String(asset.asset_id); if (seen.has(id)) return true; seen.add(id); return false; })) {
-          blocked = true; if (options.onError) options.onError(new Error("照片分页出现重复，请重新加载。")); return false;
+          invalid = true; blocked = true; if (options.onError) options.onError(new Error("照片分页出现重复，请重新加载。")); return false;
         }
         var entry = { count: rows.length, start: body.start_cursor, end: body.end_cursor,
           startExclusive: false, endExclusive: false, height: 1, live: true };
@@ -179,12 +179,12 @@
       var exclusive = backwards ? entry.endExclusive : entry.startExclusive;
       params[backwards ? (exclusive ? "before_cursor" : "before_anchor") : (exclusive ? "cursor" : "anchor")] = boundary;
       var oldDirection = direction, oldPosition = position(), requestGeneration = generation;
-      return execute(params, entry, !force).then(function (body) {
+      return execute(params, entry, !force, function () { return recover(entry, backwards, true); }).then(function (body) {
         if (!body || requestGeneration !== generation || disposed || entries.indexOf(entry) < 0 || (!force && oldDirection !== direction)) return false;
         var rows = body.assets || [];
         if (rows.length !== limit || !body.start_cursor || !body.end_cursor ||
             (!exclusive && (backwards ? body.end_cursor : body.start_cursor) !== boundary)) {
-          blocked = true; if (options.onError) options.onError(new Error("照片范围已变化，请重新加载。")); return false;
+          invalid = true; blocked = true; if (options.onError) options.onError(new Error("照片范围已变化，请重新加载。")); return false;
         }
         var reference = Array.prototype.find.call(host.querySelectorAll("[data-asset-id]"), function (node) {
           var rect = node.getBoundingClientRect(), view = viewport(); return rect.bottom > view.top && rect.top < view.bottom;
@@ -216,14 +216,14 @@
     function loadBefore() {
       if (!beforeMore || !entries.length || blocked || activeRequest || disposed || suspended) return Promise.resolve(false);
       var first = entries[0], requestGeneration = generation;
-      return execute({limit:pageSize, before_cursor:first.start}, null, false).then(function (body) {
+      return execute({limit:pageSize, before_cursor:first.start}, null, false, loadBefore).then(function (body) {
         if (!body || requestGeneration !== generation || disposed || entries[0] !== first) return false;
         var rows = body.assets || [];
         if (!rows.length) { beforeMore = false; return false; }
-        if (!body.start_cursor || !body.end_cursor) { blocked = true; return false; }
+        if (!body.start_cursor || !body.end_cursor) { invalid = true; blocked = true; if (options.onError) options.onError(new Error("照片分页信息无效，请重新加载。")); return false; }
         var seen = new Set(tiles().map(function (node) { return String(node.dataset.assetId); }));
         if (rows.some(function (asset) { var id = String(asset.asset_id); if (seen.has(id)) return true; seen.add(id); return false; })) {
-          blocked = true; if (options.onError) options.onError(new Error("照片分页出现重复，请重新加载。")); return false;
+          invalid = true; blocked = true; if (options.onError) options.onError(new Error("照片分页出现重复，请重新加载。")); return false;
         }
         var reference = first.node, oldTop = reference.getBoundingClientRect().top, oldPosition = position();
         var entry = {count:rows.length, start:body.start_cursor, end:body.end_cursor,
@@ -522,7 +522,7 @@
       if (frame !== null && root.cancelAnimationFrame) root.cancelAnimationFrame(frame);
       frame = null; direction = 0; lastScroll = position();
       cancelContinuation(); continuationAllowed = true;
-      activeRequest = null; clearEntries(); nextCursor = null; hasMore = true; blocked = false; invalid = false; attempts = 0;
+      activeRequest = null; clearEntries(); nextCursor = null; hasMore = true; blocked = false; invalid = false; failedAction = null; attempts = 0;
       beforeMore = Boolean(options.beforeFirst);
       return loadMore().then(function (ok) { schedule(); return ok; });
     }
@@ -537,7 +537,13 @@
         if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
         activeRequest = null; if (options.onBusy) options.onBusy(false); },
       resume: function () { if (!disposed && suspended) { suspended = false; continuationAllowed = true; attempts = 0; schedule(); } },
-      retry: function () { if (invalid) return; blocked = false; continuationAllowed = true; attempts = 0; schedule(); },
+      retry: function () {
+        if (invalid || disposed || suspended) return Promise.resolve(false);
+        blocked = false; continuationAllowed = true; attempts = 0;
+        var action = failedAction; failedAction = null;
+        if (action) return action().then(function (ok) { if (ok) schedule(); return ok; });
+        schedule(); return Promise.resolve(false);
+      },
       hasMore: function () { return hasMore; },
       snapshot: function () { return { generation: generation, active: entries.filter(function (entry) { return entry.live; }).length,
         entries: entries.length, busy: Boolean(activeRequest), blocked: blocked, hasMore: hasMore }; },

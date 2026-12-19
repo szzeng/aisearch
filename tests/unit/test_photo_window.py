@@ -513,8 +513,8 @@ const one=tile(1),two=tile(2),nodes=[one,two];let focused=one;
 const owner={viewerFocusTarget:id=>nodes.find(node=>node.dataset.assetId===String(id)),positionOf:t=>Number(t.dataset.assetId),
  canNeighbor:(t,step)=>step===1&&t===one||step===-1&&t===two,nearby:()=>nodes,neighbor:async(t,step)=>step===1?two:one};
 const window={getComputedStyle:()=>({overflowY:"visible"}),innerHeight:600,AIPhotoInfo:{open(id,opts){options=opts;handle={dialog:{open:true},setNavigationEnabled(p,n){this.prev=p;this.next=n},setPosition(s){this.position=s},setAsset(id){opts.onAssetChange(id,this)}};opts.onAssetChange(id,handle);return handle;}}};
-const ctx={window,document:{activeElement:focused},location:{},mapWindow:owner,mapPreviewId:null,selectionGeneration:0,
- gridScope:{total:2},gridAssets:[one.mapAsset,two.mapAsset],cursor:null,clusterPaging:null,validGridScope:()=>true,clearPhotoHover(){},
+const ctx={window,document:{activeElement:focused},location:{},mapWindow:owner,mapPreviewId:null,clusterSelectionController:null,selectionGeneration:0,
+ gridScope:{total:2},gridAssets:[one.mapAsset,two.mapAsset],cursor:null,clusterPaging:null,validGridScope:()=>true,clearPhotoHover(){},clearPendingClusterNotice(){},
  mapGridReturnTarget:(id,scope,reposition)=>{if(reposition)restored=Number(id);return focused},$:()=>({parentNode:{getBoundingClientRect(){return {top:0,bottom:600}}}})};
 const source=fs.readFileSync("src/photo_search/web/map.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("  function openAsset("),source.indexOf("  function openCell(")),ctx);
@@ -533,7 +533,7 @@ def test_map_cluster_window_bidirectional_keeps_snapshot_order() -> None:
     script = r'''
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
 const state={version:4,total:130,items:Array.from({length:130},(_,i)=>({asset_id:1000-i}))};
-const ctx={PAGE:48,captureRevision:2,captureRules:3,requestClusterPage:async(s,start,limit)=>({start,rows:s.items.slice(start,start+limit)})};
+const ctx={PAGE:48,MAP_CYCLE_MS:20000,captureRevision:2,captureRules:3,requestClusterPage:async(s,start,limit)=>({start,rows:s.items.slice(start,start+limit)})};
 const source=fs.readFileSync("src/photo_search/web/map.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("  function requestClusterWindow("),source.indexOf("  function applyClusterPage(")),ctx);
 (async()=>{const a=await ctx.requestClusterWindow(state,{limit:48,anchor:"c0"});assert.equal(a.assets.length,48);assert.equal(a.next_cursor,"c47");
@@ -856,9 +856,11 @@ def test_map_cluster_page_different_requests_do_not_reuse_inflight_response() ->
     assert node is not None
     script = r'''
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");let pending=[],max=0,inflight=0;
-const state={version:2,offset:0,items:Array.from({length:6},(_,i)=>({asset_id:i+1}))};
+const state={version:2,offset:0,cycle:{deadline:Date.now()+20000},items:Array.from({length:6},(_,i)=>({asset_id:i+1}))};
 const ctx={PAGE:48,bbox:null,captureRevision:null,captureRules:null,viewportController:{signal:{}},API:"/api/v1/map",csrfToken:()=>"x",isTimeOrder:()=>false,
  fetch:(path,options)=>new Promise((resolve,reject)=>{inflight++;max=Math.max(max,inflight);pending.push({options,resolve(body){inflight--;resolve({ok:true,json:async()=>body})}})})};
+ctx.mapJson=(url,options)=>ctx.fetch(url,options).then(r=>r.json());
+ctx.boundedMapOperation=(promise)=>promise;
 const source=fs.readFileSync("src/photo_search/web/map.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("  function requestClusterPage("),source.indexOf("  function requestClusterWindow(")),ctx);
 (async()=>{const c1=new AbortController(),c2=new AbortController();let a=ctx.requestClusterPage(state,0,2,c1.signal);let b=ctx.requestClusterPage(state,2,2,c2.signal);
@@ -902,6 +904,7 @@ const ctx={API:"/api/v1/map",PAGE:48,orderMode:"asset_id_desc",viewportControlle
  fetch:(url,opts)=>{postSignal=opts.signal;return Promise.resolve({ok:true,json:async()=>({})})},
  window:{PhotoWindow:{create(o){windowOptions=o;owner={reset(){},tiles:()=>[]};return owner}}},
  $:id=>id==="grid"?box:more,mapWindow:null,gridAssets:[],mapPreviewId:null};
+ctx.mapJson=(url,options)=>ctx.fetch(url,options).then(r=>r.json());
 const source=fs.readFileSync("src/photo_search/web/map.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("  function fetchCellMembers("),source.indexOf("  function requestCellPage(")),ctx);
 (async()=>{await ctx.fetchCellMembers({},null,4,null,{limit:1},controller.signal);assert.equal(getSignal,controller.signal);

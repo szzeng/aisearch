@@ -34,6 +34,8 @@
 
 ## 5. 最近完成的任务
 
+- 2026-12-19 | P4-MAP-LIST-STALL-FIX-A | 地图列表独立加载、超时恢复和聚合分页 | USER CHECKED（浏览器逐项覆盖未说明，Sol low 获用户认可；148 项通过） | [报告](reports/P4-MAP-LIST-STALL-FIX-A.md)
+
 - 2026-12-18 | P4-DEV-DOCS-COMPACT-A | 状态页与交接规则压缩 | 文档核对通过 | [报告](reports/P4-DEV-DOCS-COMPACT-A.md)
 - 2026-12-18 | P4-PERSON-RENAME-LATENCY-A | 人物改名与索引状态诊断修正 | USER CHECKED（浏览器覆盖未逐项确认） | [报告](reports/P4-PERSON-RENAME-LATENCY-A.md)
 - 2026-12-17 | P4-PHOTO-BROWSE-CLOSEOUT-A | 浏览及随机返回收尾 | USER CHECKED（覆盖范围未逐项确认） | [报告](reports/P4-PHOTO-BROWSE-CLOSEOUT-A.md)

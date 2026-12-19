@@ -58,6 +58,17 @@ const grid=window.PhotoWindow.create({host,protectedNode:()=>protectedTile,rende
  const restoredTile=restored.tiles()[0];assert.equal(restored.positionOf(restoredTile),Number(restoredTile.dataset.assetId));
  const brokenSnapshot={...saved,entries:saved.entries.map((entry,i)=>i?entry:{...entry,count:-1})};assert.equal(restored.restore(brokenSnapshot),false);
  restored.dispose();grid.dispose();
+ const retryHost=new Element(),retryCalls=[];let failRecovery=false;
+ const retryGrid=window.PhotoWindow.create({host:retryHost,pageSize:1,renderAsset:item=>{let tile=new Element();tile.dataset.assetId=String(item.asset_id);return tile;},
+  fetchPage:async params=>{retryCalls.push({...params});if(failRecovery){failRecovery=false;throw new Error('offline');}
+   const start=params.before_anchor?decode(params.before_anchor):params.anchor?decode(params.anchor):params.cursor?decode(params.cursor)+1:1;
+   return {assets:[{asset_id:start}],start_cursor:'a'+start,end_cursor:'a'+start,next_cursor:start<10?'a'+start:null,has_more:start<10};}});
+ assert(await retryGrid.reset());for(let i=1;i<10;i++)assert(await retryGrid.loadMore());assert(!retryGrid.hasMore());
+ const retryBoundary=retryHost.children.findIndex((node,i)=>node.className==='photo-window-page grid'&&i>0&&retryHost.children[i-1].className==='photo-window-spacer');
+ assert(retryBoundary>=0,'recycled page borders live page');const retryTile=retryHost.children[retryBoundary].querySelectorAll('[data-asset-id]')[0];
+ failRecovery=true;assert.equal(await retryGrid.neighbor(retryTile,-1),null);assert(retryGrid.snapshot().blocked);const failedParams=retryCalls.at(-1);
+ assert(await retryGrid.retry());assert.deepEqual(retryCalls.at(-1),failedParams,'retry repeats the failed recovery, even at end of list');
+ assert(!retryGrid.snapshot().blocked);retryGrid.dispose();
  const axisHost=new Element(),axisCalls=[];let axisFail=false,axisHold=null,axisRevision=1;
  const axis=window.PhotoWindow.create({host:axisHost,pageSize:5,beforeFirst:true,
   renderAsset:item=>{let tile=new Element();tile.dataset.assetId=String(item.asset_id);if(item.asset_id===102)tile.dataset.mediaType="video";return tile;},

@@ -14,7 +14,7 @@ const fs=require('fs'),vm=require('vm'),assert=require('assert');
 let nodes={},pending=[];
 function el(id){return nodes[id] ||= {textContent:'',hidden:false,disabled:false,children:[],
  appendChild(x){this.children.push(x)},setAttribute(){},querySelectorAll(){return []}}}
-const c={window:{addEventListener(){}},document:{readyState:'loading',addEventListener(){},getElementById:el,
+const c={setTimeout,clearTimeout,window:{addEventListener(){}},document:{readyState:'loading',addEventListener(){},getElementById:el,
  createElement:()=>({appendChild(){},setAttribute(){},className:'',dataset:{}})},
  AbortController,URLSearchParams,Promise,Number,Math,location:{href:''},fetch:url=>new Promise(resolve=>pending.push({url,resolve}))};
 let code=fs.readFileSync('src/photo_search/web/map.js','utf8');
@@ -44,7 +44,7 @@ def test_cluster_reverse_cursor_at_start_is_an_empty_page() -> None:
     root = Path(__file__).resolve().parents[2]
     script = r"""
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const c={window:{addEventListener(){}},document:{readyState:'loading',addEventListener(){}},
+const c={setTimeout,clearTimeout,window:{addEventListener(){}},document:{readyState:'loading',addEventListener(){}},
  AbortController,URLSearchParams,Promise,Number,Math,location:{href:''},fetch(){throw Error('unexpected request');}};
 let source=fs.readFileSync('src/photo_search/web/map.js','utf8');
 source=source.replace('  if (document.readyState === "loading")',
