@@ -22,8 +22,10 @@ def test_discovery_reuses_result_and_invalidates_changed_location(tmp_path: Path
         calls = []
         monkeypatch.setattr(live_photo, 'jpeg_motion_candidate', lambda path: calls.append(path) or None)
         args = dict(scopes=[1], build=False, cancel_check=None, pause_control=None)
-        first = live_photo.discover_google_jpegs(catalog, **args)
-        second = live_photo.discover_google_jpegs(catalog, **args)
+        checked = []
+        first = live_photo.discover_google_jpegs(catalog, progress_callback=checked.append, **args)
+        second = live_photo.discover_google_jpegs(catalog, progress_callback=checked.append, **args)
+        assert checked == [1, 1]  # reused locations are still actually checked
         assert (first['processed'], second['processed'], len(calls)) == (1, 0, 1)
         still.write_bytes(b'second')
         stat = still.stat()

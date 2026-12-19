@@ -564,7 +564,15 @@ def test_the_daily_source_refresh_still_only_processes_the_change(tmp_path: Path
 def test_daily_refresh_confirms_pending_semantic_artifact_without_reencoding(
     tmp_path: Path, monkeypatch: MonkeyPatch,
 ) -> None:
+    from photo_search.refresh.state import RefreshStatus
+
     adapter = StubPinnedAdapter()
+    original_activity = RefreshStatus.set_activity
+    snapshots = []
+    def activity(status, **kwargs):
+        original_activity(status, **kwargs)
+        if kwargs.get("work_state") == "batch_complete":
+            snapshots.append(status.snapshot()["activity"])
     env = RefreshEnv.build(tmp_path, photos=3, adapter=adapter, manifest=MANIFEST)
     try:
         assert run(env, mode="build", source_ids=[1])["search_ready"] is True
@@ -576,7 +584,9 @@ def test_daily_refresh_confirms_pending_semantic_artifact_without_reencoding(
         assert len(before) == 4
         assert source_payload(env, 1)["progress"]["stages"]["semantic"]["pending"] == 1
 
+        monkeypatch.setattr(RefreshStatus, "set_activity", activity)
         assert run(env, mode="refresh", source_ids=[1])["search_ready"] is True
+        assert snapshots[-1]["processed"] == 0 and snapshots[-1]["run_confirmed"] == 1
         assert adapter.image_calls == before
         progress = source_payload(env, 1)["progress"]["stages"]["semantic"]
         assert (progress["confirmed"], progress["pending"]) == (4, 0)
@@ -1159,6 +1169,7 @@ def test_activity_uses_confirmed_assets_not_outbox_event_delta(tmp_path: Path, m
     original_activity = RefreshStatus.set_activity
     expected = []
     observed = []
+    run_counts = []
 
     def build_with_duplicate_events(catalog, **kwargs):
         payload = original_build(catalog, **kwargs)
@@ -1170,9 +1181,10 @@ def test_activity_uses_confirmed_assets_not_outbox_event_delta(tmp_path: Path, m
 
     def record_activity(self, **kwargs):
         result = original_activity(self, **kwargs)
-        if kwargs.get("detail") == "encoding_images" and expected:
+        if kwargs.get("detail") == "encoding_images" and kwargs.get("work_state") == "batch_complete" and expected:
             observed.append((self.snapshot()["activity"]["completed"],
                              self.snapshot()["activity"]["total"]))
+            run_counts.append(self.snapshot()["activity"]["run_confirmed"])
         return result
 
     monkeypatch.setattr(pipeline, "SEMANTIC_BATCH_LIMIT", 1)
@@ -1182,6 +1194,7 @@ def test_activity_uses_confirmed_assets_not_outbox_event_delta(tmp_path: Path, m
         run(env, mode="build", source_ids=[1])
         assert len(expected) >= 2
         assert observed == expected
+        assert run_counts == [1, 2, 3]  # injected outbox event delta never drives this count
         card = source_payload(env, 1)["progress"]["stages"]["semantic"]
         assert expected[-1] == (card["confirmed"], card["total"])
     finally:
@@ -1332,4 +1345,400 @@ def test_single_source_pause_resume_api_keeps_worker_and_queue(tmp_path: Path, m
         assert sum(row['source_id'] == other for row in rows) == 1
     finally:
         proceed.set()
+        env.close()
+
+
+def test_classification_progress_crosses_empty_pages_without_losing_later_images(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    env = RefreshEnv.build(tmp_path, photos=6, adapter=StubPinnedAdapter(), manifest=MANIFEST)
+    try:
+        monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 2)
+        original_eligibility = semantic.image_eligibility
+        original_activity = pipeline.RefreshStatus.set_activity
+        snapshots = []
+
+        def eligibility(path: Path) -> tuple[bool, str]:
+            if Path(path).name in {f"photo-{index:03d}.jpg" for index in range(4)}:
+                return False, "UNSUPPORTED"
+            return original_eligibility(path)
+
+        def activity(status: Any, **kwargs: Any) -> None:
+            original_activity(status, **kwargs)
+            if kwargs.get("detail") == "classifying_images":
+                snapshots.append(status.snapshot()["activity"])
+
+        monkeypatch.setattr(semantic, "image_eligibility", eligibility)
+        monkeypatch.setattr(pipeline.RefreshStatus, "set_activity", activity)
+        status = run(env, mode="build", source_ids=[1])
+        stage = status["stages"]["semantic"]
+        assert stage["checked"] == 6
+        assert stage["classified"] == 2 and stage["classification_excluded"] == 4
+        assert any(item["completed"] == 2 and item["candidates"] == 0 for item in snapshots)
+        assert any(item["completed"] == 4 and item["excluded"] == 4 for item in snapshots)
+        assert stage["backlog_confirmed"] == 2
+        assert len(env.adapter.image_calls) == 2
+    finally:
+        env.close()
+
+
+def test_classification_pause_and_cancel_at_page_boundary_preserve_jobs(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from photo_search.refresh.state import RefreshStatus
+
+    adapter = StubPinnedAdapter()
+    env = RefreshEnv.build(tmp_path, photos=6, adapter=adapter, manifest=MANIFEST)
+    service = env.factory()
+    original_selection = semantic.semantic_selection
+    observed = []
+    cancelled = [False]
+    releases = []
+
+    class PauseProbe:
+        pending = False
+        waits = 0
+
+        def requested(self):
+            return self.pending
+
+        def checkpoint(self):
+            assert releases
+            assert observed == [2]
+            self.waits += 1
+            self.pending = False
+            cancelled[0] = True
+
+    pause = PauseProbe()
+
+    def selection(*args, **kwargs):
+        result = original_selection(*args, **kwargs)
+        observed.append(result["checked"])
+        if len(observed) == 1:
+            pause.pending = True
+        return result
+
+    monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 2)
+    monkeypatch.setattr(semantic, "semantic_selection", selection)
+    status = RefreshStatus(refresh_id="classification-cancel", source_ids=[1], batch_size=2, started_at_ms=0)
+    try:
+        result = pipeline._semantic_build_stage(
+            service.catalog, status, scopes=[1], content_delta=set(), delta_overflow=False,
+            encoder_factory=lambda: adapter, manifest_path=MANIFEST, device="auto",
+            device_policy="cpu_allowed", cancel_check=lambda: cancelled[0],
+            encoder_release=lambda: releases.append(True), pause_control=pause,
+        )
+        assert result["reason"] == "CANCELLED" and result["checked"] == 2
+        assert pause.waits == 1 and not adapter.image_calls
+        monkeypatch.setattr(semantic, "semantic_selection", original_selection)
+        resumed = pipeline._semantic_build_stage(
+            service.catalog, status, scopes=[1], content_delta=set(), delta_overflow=False,
+            encoder_factory=lambda: adapter, manifest_path=MANIFEST, device="auto",
+            device_policy="cpu_allowed", cancel_check=None,
+            encoder_release=lambda: releases.append(True),
+        )
+        assert resumed["backlog_confirmed"] == 6
+        assert len(adapter.image_calls) == 6
+    finally:
+        service.close()
+        env.close()
+
+
+def test_classification_pause_does_not_keep_preflight_encoder_reference(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import gc
+    import weakref
+
+    from photo_search.refresh.state import RefreshStatus
+
+    env = RefreshEnv.build(tmp_path, photos=4, adapter=StubPinnedAdapter(), manifest=MANIFEST)
+    service = env.factory()
+    cancelled = [False]
+    references = []
+    original_selection = semantic.semantic_selection
+
+    class PauseProbe:
+        pending = False
+        def requested(self):
+            return self.pending
+        def checkpoint(self):
+            gc.collect()
+            assert references[0]() is None
+            self.pending = False
+            cancelled[0] = True
+
+    pause = PauseProbe()
+    def factory():
+        encoder = StubPinnedAdapter()
+        references.append(weakref.ref(encoder))
+        return encoder
+    def selection(*args, **kwargs):
+        result = original_selection(*args, **kwargs)
+        pause.pending = True
+        return result
+
+    monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 2)
+    monkeypatch.setattr(semantic, "semantic_selection", selection)
+    status = RefreshStatus(refresh_id="preflight-release", source_ids=[1], batch_size=2, started_at_ms=0)
+    try:
+        result = pipeline._semantic_build_stage(
+            service.catalog, status, scopes=[1], content_delta=set(), delta_overflow=False,
+            encoder_factory=factory, manifest_path=MANIFEST, device="auto", device_policy="cpu_allowed",
+            cancel_check=lambda: cancelled[0], encoder_release=lambda: None, pause_control=pause,
+        )
+        assert result["reason"] == "CANCELLED"
+    finally:
+        service.close()
+        env.close()
+
+
+def test_taken_time_stage_uses_enqueue_count_without_extra_global_aggregates(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from photo_search.taken_time import service as taken_time
+
+    env = RefreshEnv.build(tmp_path, photos=3, adapter=StubPinnedAdapter(), manifest=MANIFEST)
+    service = env.factory()
+    counts = []
+    original = taken_time.job_counts
+    def count(*args, **kwargs):
+        counts.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(taken_time, "job_counts", count)
+    try:
+        assets = {int(row["asset_id"]) for row in service.catalog.read_all("SELECT asset_id FROM assets")}
+        first = pipeline._taken_time_stage(service.catalog, assets)
+        assert first["new_jobs"] == 3
+        assert len(counts) == 2  # queue's own status reads; no before/after aggregate pair
+        counts.clear()
+        again = pipeline._taken_time_stage(service.catalog, assets)
+        assert again["new_jobs"] == 0
+        assert len(counts) <= 2
+    finally:
+        service.close()
+        env.close()
+
+
+def test_encoding_activity_distinguishes_processing_from_confirmed_targets(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from photo_search.refresh.state import RefreshStatus
+
+    env = RefreshEnv.build(tmp_path, photos=3, adapter=StubPinnedAdapter(), manifest=MANIFEST)
+    original_activity = RefreshStatus.set_activity
+    snapshots = []
+    def activity(status, **kwargs):
+        original_activity(status, **kwargs)
+        if kwargs.get("detail") == "encoding_images":
+            snapshots.append(status.snapshot()["activity"])
+    monkeypatch.setattr(RefreshStatus, "set_activity", activity)
+    try:
+        result = run(env, mode="build", source_ids=[1])
+        active = [item for item in snapshots if item.get("work_state") == "processing"]
+        processed = [item for item in snapshots if item.get("work_state") == "processed"]
+        confirming = [item for item in snapshots if item.get("work_state") == "confirming"]
+        complete = [item for item in snapshots if item.get("work_state") == "batch_complete"]
+        assert [item["current_task"] for item in active] == [1, 2, 3]
+        assert [item["processed"] for item in processed] == [1, 2, 3]
+        assert all(item["run_confirmed"] == 0 and item["completed"] == 0 for item in processed)
+        assert confirming and confirming[-1]["run_confirmed"] == 0
+        assert complete[-1]["run_confirmed"] == complete[-1]["completed"] == 3
+        assert complete[-1]["pending"] == 0 and complete[-1]["failed"] == 0
+        assert result["search_ready"] is True
+    finally:
+        env.close()
+
+
+def test_daily_refresh_reports_processed_and_confirmed_separately(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from photo_search.refresh.state import RefreshStatus
+
+    env = RefreshEnv.build(tmp_path, photos=2, adapter=StubPinnedAdapter(), manifest=MANIFEST)
+    original_activity = RefreshStatus.set_activity
+    snapshots = []
+    def activity(status, **kwargs):
+        original_activity(status, **kwargs)
+        if kwargs.get("detail") == "encoding_images":
+            snapshots.append(status.snapshot()["activity"])
+    try:
+        assert run(env, mode="build", source_ids=[1])["search_ready"] is True
+        write_jpeg(env.library / "daily-new.jpg", noise=98)
+        monkeypatch.setattr(RefreshStatus, "set_activity", activity)
+        result = run(env, mode="refresh", source_ids=[1])
+        processed = [item for item in snapshots if item.get("work_state") == "processed"]
+        final = [item for item in snapshots if item.get("work_state") == "batch_complete"]
+        assert processed[-1]["processed"] == 1 and processed[-1]["run_confirmed"] == 0
+        assert final[-1]["run_confirmed"] == 1 and final[-1]["completed"] == 3
+        assert result["search_ready"] is True
+    finally:
+        env.close()
+
+
+def test_encoding_reports_failed_jobs_without_claiming_confirmation(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from photo_search.refresh.state import RefreshStatus
+
+    adapter = StubPinnedAdapter()
+    env = RefreshEnv.build(tmp_path, photos=2, adapter=adapter, manifest=MANIFEST)
+    original_activity = RefreshStatus.set_activity
+    snapshots = []
+    def activity(status, **kwargs):
+        original_activity(status, **kwargs)
+        if kwargs.get("work_state") == "batch_complete":
+            snapshots.append(status.snapshot()["activity"])
+    monkeypatch.setattr(adapter, "encode_image", lambda _path: [0.0, 1.0])
+    monkeypatch.setattr(RefreshStatus, "set_activity", activity)
+    try:
+        result = run(env, mode="build", source_ids=[1])
+        assert snapshots[-1]["processed"] == 2 and snapshots[-1]["run_confirmed"] == 0
+        assert snapshots[-1]["completed"] == 0 and snapshots[-1]["failed"] == 2
+        assert result["search_ready"] is False
+    finally:
+        env.close()
+
+
+def test_encoding_confirmation_stat_failure_keeps_build_and_marks_partial(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import sqlite3
+
+    from photo_search.catalog.db import Catalog
+    from photo_search.refresh.state import RefreshStatus
+
+    env = RefreshEnv.build(tmp_path, photos=2, adapter=StubPinnedAdapter(), manifest=MANIFEST)
+    original_read = Catalog.read_one
+    original_activity = RefreshStatus.set_activity
+    snapshots = []
+    def read(catalog, sql, parameters=()):
+        if "FROM json_each(?) t" in sql:
+            raise sqlite3.OperationalError("injected statistic failure")
+        return original_read(catalog, sql, parameters)
+    def activity(status, **kwargs):
+        original_activity(status, **kwargs)
+        if kwargs.get("work_state") == "batch_complete":
+            snapshots.append(status.snapshot()["activity"])
+    monkeypatch.setattr(Catalog, "read_one", read)
+    monkeypatch.setattr(RefreshStatus, "set_activity", activity)
+    try:
+        result = run(env, mode="build", source_ids=[1])
+        assert result["search_ready"] is True
+        assert snapshots[-1]["completed"] == 2
+        assert snapshots[-1]["run_confirmed"] == 0
+        assert snapshots[-1]["confirmed_incomplete"] is True
+    finally:
+        env.close()
+
+
+def test_daily_classification_can_cancel_before_model_loading(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from photo_search.refresh.state import RefreshStatus
+
+    env = RefreshEnv.build(tmp_path, photos=5, adapter=StubPinnedAdapter(), manifest=MANIFEST)
+    service = env.factory()
+    status = RefreshStatus(refresh_id="daily-cancel", source_ids=[1], batch_size=2, started_at_ms=0)
+    original_activity = status.set_activity
+    cancelled = [False]
+    loaded = []
+    def activity(**kwargs):
+        original_activity(**kwargs)
+        if kwargs.get("detail") == "classifying_images" and kwargs.get("completed", 0) >= 2:
+            cancelled[0] = True
+    monkeypatch.setattr(status, "set_activity", activity)
+    monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 2)
+    try:
+        result = pipeline._semantic_stage(
+            service.catalog, status, content_delta=set(), delta_overflow=False,
+            encoder_factory=lambda: loaded.append(True), manifest_path=MANIFEST,
+            device="auto", device_policy="cpu_allowed", cancel_check=lambda: cancelled[0],
+        )
+        assert result["reason"] == "CANCELLED"
+        assert status.snapshot()["activity"]["completed"] == 2
+        assert loaded == []
+        assert service.catalog.read_one("SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding'")["n"] == 0
+    finally:
+        service.close()
+        env.close()
+
+
+def test_classification_batches_registration_across_selection_pages(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from photo_search.refresh.state import RefreshStatus
+
+    adapter = StubPinnedAdapter()
+    env = RefreshEnv.build(tmp_path, photos=12, adapter=adapter, manifest=MANIFEST)
+    service = env.factory()
+    original = semantic.enqueue_targets
+    batches = []
+    def enqueue(catalog, targets, **kwargs):
+        if "retry_failed" not in kwargs:
+            batches.append(len(targets))
+        return original(catalog, targets, **kwargs)
+    monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 2)
+    monkeypatch.setattr(pipeline, "BUILD_PAGE_SIZE", 12)
+    monkeypatch.setattr(semantic, "enqueue_targets", enqueue)
+    status = RefreshStatus(refresh_id="batch-count", source_ids=[1], batch_size=2, started_at_ms=0)
+    try:
+        result = pipeline._semantic_build_stage(
+            service.catalog, status, scopes=[1], content_delta=set(), delta_overflow=False,
+            encoder_factory=lambda: adapter, manifest_path=MANIFEST, device="auto",
+            device_policy="cpu_allowed", cancel_check=None,
+        )
+        assert result["checked"] == result["classified"] == 12
+        assert result["pages"] == 6 and batches == [12]
+        assert result["backlog_confirmed"] == 12
+    finally:
+        service.close()
+        env.close()
+
+
+def test_build_reselection_pauses_releases_and_resumes_without_skipping(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from photo_search.refresh.state import RefreshStatus
+
+    adapter = StubPinnedAdapter()
+    env = RefreshEnv.build(tmp_path, photos=6, adapter=adapter, manifest=MANIFEST)
+    service = env.factory()
+    original_activity = RefreshStatus.set_activity
+    releases = []
+    seen = []
+
+    class PauseProbe:
+        pending = False
+        waits = 0
+        def requested(self):
+            return self.pending
+        def checkpoint(self):
+            assert not service.catalog.connection.in_transaction
+            assert releases
+            self.pending = False
+            self.waits += 1
+
+    pause = PauseProbe()
+    def activity(status, **kwargs):
+        original_activity(status, **kwargs)
+        if kwargs.get("detail") == "rechecking_images" and kwargs["completed"] > 0:
+            seen.append(kwargs["completed"])
+            if pause.waits == 0:
+                pause.pending = True
+    monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 2)
+    monkeypatch.setattr(RefreshStatus, "set_activity", activity)
+    status = RefreshStatus(refresh_id="reselection-pause", source_ids=[1], batch_size=2, started_at_ms=0)
+    try:
+        result = pipeline._semantic_build_stage(
+            service.catalog, status, scopes=[1], content_delta=set(), delta_overflow=False,
+            encoder_factory=lambda: adapter, manifest_path=MANIFEST, device="auto",
+            device_policy="cpu_allowed", cancel_check=None,
+            encoder_release=lambda: releases.append(True), pause_control=pause,
+        )
+        assert pause.waits == 1 and seen[:2] == [2, 4]
+        assert result["backlog_confirmed"] == 6
+        assert len(adapter.image_calls) == 6
+    finally:
+        service.close()
         env.close()

@@ -10,6 +10,8 @@
 
 ## 2. 当前任务
 
+- **P4-BUILD-PERFORMANCE-PROGRESS-A — IMPLEMENTED / VALIDATION PENDING**：独立 Sol low 复核发现的编码前复选响应及投影标签问题已修复并复审通过；定向增量通过，用户浏览器验收待完成。Windows 离线锁曾间歇失败后复跑通过。[任务卡](tasks/P4-BUILD-PERFORMANCE-PROGRESS-A.md) · [报告](reports/P4-BUILD-PERFORMANCE-PROGRESS-A.md)。
+
 - **P4-PERSON-INBOX-PERF-A — IN PROGRESS / VALIDATION PENDING**：受控读取、索引查询、批量投影和首屏加载优化已实施；独立 Sol low 复核及修复完成；组合 86 项和最终 UI 12 项通过，2 万级合成对照有改善。历史多页重放仍存在，用户浏览器及实际争用/退出待验证。[任务卡](tasks/P4-PERSON-INBOX-PERF-A.md) · [报告](reports/P4-PERSON-INBOX-PERF-A.md)。
 
 - **P4-SEARCH-SESSION-RESUME-A — IMPLEMENTED / VALIDATION PENDING**：前进后退中快照保存失败时恢复无关结果的问题已修复，定向 59 项通过；用户反馈浏览器测试没问题（逐项覆盖未说明），独立 Sol / low 复核待完成。[任务卡](tasks/P4-SEARCH-SESSION-RESUME-A.md) · [报告](reports/P4-SEARCH-SESSION-RESUME-A.md)。

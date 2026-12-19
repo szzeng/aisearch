@@ -1771,7 +1771,6 @@
       return;
     }
     state.sourceBuildStatusError = null;
-    state.sourceBuildProgress = {};
     var version = state.sourcesRequestVersion, epoch = state.sourceBuildRevision;
     var paths = sourcePathsCoverSources() ? Promise.resolve() : loadSourcePaths(true);
     state.sourceBuildStatusBatch = paths.then(function () {
@@ -2205,8 +2204,12 @@
     preparing_scan: "准备扫描",
     listing_files: "检查照片文件",
     hashing_files: "确认照片内容",
-    preparing_index: "准备建立画面搜索索引",
+    preparing_index: "同步搜索索引",
+    processing_live_photos: "处理实况照片",
+    processing_video: "处理视频",
+    final_checks: "最终检查",
     classifying_images: "整理待建库照片",
+    rechecking_images: "复核待编码照片",
     loading_model: "加载模型",
     waiting_model: "等待模型资源",
     encoding_images: "图片编码",
@@ -2243,7 +2246,7 @@
       var fallback = [fallbackTitle, "最近进度：" + refreshAgeText(status)];
       if (status.pause_state !== "PAUSED" && status.pause_state !== "PAUSING" &&
           Number(status.progress_updated_at_ms) > 0 && Date.now() - Number(status.progress_updated_at_ms) >= 30000) {
-        fallback.push("长时间无进度，请检查（不能据此判断死锁）。");
+        fallback.push("暂未报告新的处理进度，请检查运行状态。");
       }
       return fallback;
     }
@@ -2258,7 +2261,25 @@
     var completed = Number(activity.completed);
     var total = Number(activity.total);
     if (isFinite(completed) && activity.completed !== null && activity.completed !== undefined) {
-      lines.push("已完成：" + completed + (isFinite(total) && total > 0 ? " / " + total : ""));
+      var countLabel = activity.metric === "visited" ? "已遍历资产：" :
+        (activity.detail === "preparing_index" ? "已处理索引队列：" :
+        (activity.detail === "processing_live_photos" ? "已检查位置：" :
+        ((activity.detail === "classifying_images" || activity.detail === "rechecking_images") ? "已检查：" :
+        (activity.detail === "encoding_images" ? "画面索引覆盖：" : "已完成："))));
+      lines.push(countLabel + completed + (isFinite(total) && total > 0 ? " / " + total : ""));
+      if (activity.detail === "classifying_images") {
+        if (activity.candidates != null) lines.push("待编码：" + Number(activity.candidates));
+        if (activity.excluded != null) lines.push("不支持或异常：" + Number(activity.excluded));
+      }
+    }
+    if (activity.detail === "encoding_images") {
+      if (activity.run_confirmed != null) lines.push("本轮目标已确认" + (activity.confirmed_incomplete ? "（统计不完整）" : "") + "：" + Number(activity.run_confirmed));
+      if (activity.processed != null) lines.push("本轮已处理任务：" + Number(activity.processed));
+      if (activity.current_task > 0) lines.push("正在处理本批第 " + Number(activity.current_task) + " 项" +
+        (activity.batch_total > 0 ? " / " + Number(activity.batch_total) : ""));
+      if (activity.work_state === "confirming") lines.push("正在写入和确认索引");
+      if (activity.pending != null) lines.push("待处理（最近统计）：" + Number(activity.pending));
+      if (activity.failed != null && Number(activity.failed) > 0) lines.push("失败或受阻（最近统计）：" + Number(activity.failed));
     }
     if (activity.phase === "scanning" && activity.source_id != null) {
       var currentSource = state.sources.find(function (source) { return String(source.source_id) === String(activity.source_id); });
@@ -2268,6 +2289,16 @@
     if (activity.source_index && activity.source_total) {
       lines.push("图库进度：" + activity.source_index + " / " + activity.source_total);
     }
+    var stageStart = Number(activity.started_at_ms);
+    if (isFinite(stageStart) && stageStart > 0) {
+      var stageSeconds = Math.max(0, Math.floor((Date.now() - stageStart) / 1000));
+      lines.push("阶段耗时：" + (stageSeconds >= 60 ? Math.floor(stageSeconds / 60) + " 分 " : "") + (stageSeconds % 60) + " 秒");
+    }
+    var rate = Number(activity.rate_per_second), rateAt = Number(activity.rate_at_ms);
+    if (!waiting && activity.work_state !== "confirming" && status.running && status.pause_state !== "PAUSED" && status.pause_state !== "PAUSING" &&
+        isFinite(rate) && rate > 0 && rateAt > 0 && Date.now() - rateAt < 30000) {
+      lines.push((activity.detail === "encoding_images" ? "任务处理速度：" : "速度：") + (rate < 10 ? rate.toFixed(1) : Math.round(rate)) + (activity.metric === "visited" || activity.detail === "encoding_images" ? " 项/秒" : (activity.detail === "processing_video" ? " 个/秒" : " 张/秒")));
+    }
     lines.push("最近进度：" + refreshAgeText(status));
     if (waiting) {
       lines.push("后台任务暂时让出资源，等待后继续。");
@@ -2276,7 +2307,7 @@
       Number(status.progress_updated_at_ms) > 0 &&
       Date.now() - Number(status.progress_updated_at_ms) >= 30000
     ) {
-      lines.push("长时间无进度，请检查（不能据此判断死锁）。");
+      lines.push("暂未报告新的处理进度，请检查运行状态。");
     }
     return lines;
   }

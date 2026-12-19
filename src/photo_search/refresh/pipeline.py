@@ -23,6 +23,7 @@ Two rules are structural rather than incidental:
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -146,6 +147,7 @@ def _semantic_task_slot(
     pause_control: Any | None,
     encoder_release: Callable[[], None] | None,
     on_wait: Callable[[], None],
+    waiting_callback: Callable[[bool], None] | None = None,
 ) -> Iterable[None]:
     """Flush committed outbox work before waiting, then acquire before claim."""
     from photo_search.runtime.background_slot import (
@@ -166,9 +168,17 @@ def _semantic_task_slot(
         if waiting:
             on_wait()
             release = (lambda: _release_encoder_under_slot(encoder_release)) if encoder_release else None
+            def notify_waiting(value: bool) -> None:
+                if waiting_callback is not None:
+                    try:
+                        waiting_callback(value)
+                    except Exception:  # noqa: BLE001 - status must not block model access
+                        logging.getLogger(__name__).exception("semantic waiting status update failed")
+            notify_waiting(True)
             resources.enter_context(_background_model_slot(
                 cancel_check, pause_control=pause_control, before_pause=release,
             ))
+            notify_waiting(False)
         yield
 
 
@@ -355,6 +365,7 @@ def refresh_library(
         [int(value) for value in requested] if requested else [None]
     )
 
+    status.set_activity(phase="enrichment", detail="processing_live_photos")
     # Discover derived Live Photo facts without creating ordinary video assets.
     from photo_search.refresh.live_photo import discover_apple_pairs, discover_google_jpegs
     # New and moved photos are examined immediately even if the rotating audit
@@ -373,12 +384,16 @@ def refresh_library(
                     return stopped
     live_photo = discover_google_jpegs(
         catalog, scopes=scopes, build=build, cancel_check=cancel_check, pause_control=pause_control,
+        progress_callback=lambda count: status.set_activity(
+            phase="enrichment", detail="processing_live_photos", completed=count, cycle="live:google"),
     )
     live_photo["failed"] += priority_failures
     if priority_failures:
         live_photo["state"] = STAGE_FAILED
     apple_live = discover_apple_pairs(
         catalog, scopes=scopes, build=build, cancel_check=cancel_check, pause_control=pause_control,
+        progress_callback=lambda count: status.set_activity(
+            phase="enrichment", detail="processing_live_photos", completed=count, cycle="live:apple"),
     )
     live_photo["apple"] = apple_live
     live_photo["failed"] += apple_live["failed"]
@@ -390,9 +405,11 @@ def refresh_library(
         return stopped
 
     # Prepare bounded MP4 facts/posters before the semantic selector sees them.
+    status.set_activity(phase="enrichment", detail="processing_video", completed=0)
     video = _video_stage(
         catalog, scopes=scopes, content_delta=content_delta, full=build or overflow,
         cancel_check=cancel_check, pause_control=pause_control,
+        status=status if build or overflow else None,
     )
     status.set_stage("video", video)
     stopped = cancelled()
@@ -401,17 +418,20 @@ def refresh_library(
 
     # ------------------------------------------------- B. search projection catch-up
     status.set_state("INDEXING")
+    projection_cycle = f"semantic-prepare:{uuid.uuid4().hex}"
     status.set_activity(
         phase="semantic",
         detail="preparing_index",
         completed=0,
         total=None,
-        cycle=f"semantic-prepare:{uuid.uuid4().hex}",
+        cycle=projection_cycle,
     )
     projection = _catch_up_projection(
         catalog,
         cancel_check=cancel_check,
         round_cap=BUILD_ROUND_CAP if build else PROJECTION_ROUND_CAP,
+        progress_callback=lambda count: status.set_activity(
+            phase="semantic", detail="preparing_index", completed=count, cycle=projection_cycle),
         **({"pause_control": pause_control} if pause_control is not None else {}),
     )
     status.set_stage("search_projection", projection)
@@ -525,6 +545,7 @@ def refresh_library(
     if stopped is not None:
         return stopped
 
+    status.set_activity(phase="enrichment", detail="final_checks")
     failures = [
         name
         for name, payload in {**semantic_as_stage(semantic), **enrichment}.items()
@@ -575,6 +596,7 @@ def semantic_as_stage(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def _video_stage(
     catalog: Any, *, scopes: Sequence[int | None], content_delta: set[int], full: bool,
     cancel_check: Callable[[], bool] | None, pause_control: Any | None,
+    status: RefreshStatus | None = None,
 ) -> dict[str, Any]:
     from photo_search.media.video import VideoProcessCancelled
     from photo_search.media.video_processing import prepare_asset
@@ -601,6 +623,10 @@ def _video_stage(
                     continue
                 return False
             counts[result] += 1
+            processed = sum(counts.values())
+            if status is not None and processed % 32 == 0:
+                status.set_activity(phase="enrichment", detail="processing_video",
+                                    completed=processed, rate_count=processed)
             return True
 
     if not full:
@@ -823,6 +849,7 @@ def _catch_up_projection(
     cancel_check: Callable[[], bool] | None,
     round_cap: int = PROJECTION_ROUND_CAP,
     pause_control: Any | None = None,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Derive the search documents of the queued assets until the durable queue is empty."""
     from photo_search.search import documents
@@ -844,6 +871,8 @@ def _catch_up_projection(
         written += int(result["written"])
         deferred += int(result["deferred_batches"])
         rounds += 1
+        if progress_callback is not None and int(result["processed"]) > 0:
+            progress_callback(processed)
         state = str(result["state"])
         if state == "SYNCED":
             break
@@ -918,13 +947,23 @@ def _semantic_stage(
     semantic_cycle = f"semantic:{space_id}"
     report = _content_report(catalog, space_id, content_delta, spec)
     required = report["required"]
+    status.set_activity(phase="semantic", detail="classifying_images", completed=0,
+                        cycle=semantic_cycle, rate_count=0)
     selection = semantic.semantic_selection(
         catalog,
         space_id=space_id,
         processor_id=str(spec.processor_id),
         limit=SEMANTIC_BATCH_LIMIT,
         retry_failed=False,
+        cancel_check=cancel_check,
+        progress_callback=lambda checked, candidates, excluded: status.set_activity(
+            phase="semantic", detail="classifying_images", completed=checked,
+            cycle=semantic_cycle, candidates=candidates, excluded=excluded, rate_count=checked,
+        ),
     )
+    if cancel_check is not None and cancel_check():
+        return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": 0,
+                "encoded": 0, "batches": 0, **report}
     targets = len(selection["targets"])
     if targets == 0 and bool(selection["coverage_complete"]):
         published = semantic.generation_published(
@@ -1004,6 +1043,10 @@ def _semantic_stage(
                 resources.callback(_release_encoder_under_slot, encoder_release, cancel_check)
             batches = 0
             encoded = 0
+            processed = 0
+            run_confirmed = 0
+            confirmed_incomplete = False
+            backlog = initial_backlog
             cursor = 0
             last: dict[str, Any] | None = None
             status.set_activity(
@@ -1012,9 +1055,33 @@ def _semantic_stage(
                 completed=semantic_completed,
                 total=semantic_total,
                 cycle=semantic_cycle,
+                processed=0, run_confirmed=0, rate_count=0,
+                pending=backlog["backlog_pending"], failed=backlog["backlog_failed"],
             )
             try:
                 while batches < SEMANTIC_BATCH_CAP:
+                    processed_before = processed
+                    batch_progress = {"done": 0, "total": 0}
+
+                    def on_encoding_progress(kind: str, count: int, batch_total: int) -> None:
+                        if kind == "processed":
+                            batch_progress["done"] = count
+                        batch_progress["total"] = batch_total
+                        done = processed_before + count - (1 if kind == "processing" else 0)
+                        status.set_activity(
+                            phase="semantic", detail="encoding_images",
+                            completed=semantic_completed, total=semantic_total, cycle=semantic_cycle,
+                            processed=done, run_confirmed=run_confirmed, rate_count=done,
+                            confirmed_incomplete=confirmed_incomplete,
+                            pending=backlog["backlog_pending"], failed=backlog["backlog_failed"],
+                            current_task=count if kind == "processing" else 0,
+                            batch_total=batch_total, work_state=kind,
+                            waiting_reason="MODEL_RESOURCE" if kind == "waiting" else None,
+                            mark_progress=kind == "processed",
+                        )
+
+                    status.set_activity(phase="semantic", detail="rechecking_images", completed=0,
+                                        cycle=semantic_cycle, mark_progress=False)
                     payload = semantic.build_index(
                         catalog,
                         encoder=encoder,
@@ -1026,9 +1093,26 @@ def _semantic_stage(
                         device_policy=device_policy,
                         worker_id="library-refresh",
                         after_asset_id=cursor,
-                        task_access=lambda flush: _semantic_task_slot(cancel_check, None, encoder_release, flush),
+                        task_access=lambda flush: _semantic_task_slot(
+                            cancel_check, None, encoder_release, flush,
+                            waiting_callback=lambda waiting: on_encoding_progress(
+                                "waiting" if waiting else "resumed",
+                                batch_progress["done"], batch_progress["total"],
+                            ),
+                        ),
                         task_encoder_factory=encoder_factory,
+                        progress_callback=on_encoding_progress,
+                        selection_cancel=cancel_check,
+                        selection_progress=lambda checked, candidates, excluded: status.set_activity(
+                            phase="semantic", detail="rechecking_images", completed=checked,
+                            candidates=candidates, excluded=excluded, cycle=semantic_cycle,
+                        ),
                     )
+                    processed += int(payload["run"]["steps"])
+                    if payload.get("confirmed_targets") is None:
+                        confirmed_incomplete = True
+                    else:
+                        run_confirmed += int(payload["confirmed_targets"])
                     cursor = int(payload["after_asset_id"])
                     batches += 1
                     encoded += int(payload["targets"])
@@ -1041,6 +1125,10 @@ def _semantic_stage(
                         completed=semantic_completed,
                         total=semantic_total,
                         cycle=semantic_cycle,
+                        processed=processed, run_confirmed=run_confirmed, rate_count=processed,
+                        confirmed_incomplete=confirmed_incomplete,
+                        pending=backlog["backlog_pending"], failed=backlog["backlog_failed"],
+                        work_state="batch_complete",
                     )
                     last = payload
                     if bool(payload["coverage_complete"]) or int(payload["targets"]) == 0:
@@ -1305,7 +1393,11 @@ def _semantic_build_stage_impl(
             **_content_report(catalog, space_id, content_delta, spec),
         }
     try:
+        status.set_activity(phase="semantic", detail="waiting_model", waiting_reason="MODEL_RESOURCE",
+                            cycle=semantic_cycle, mark_progress=False)
         with _background_model_slot(cancel_check, pause_control=pause_control):
+            status.set_activity(phase="semantic", detail="loading_model",
+                                cycle=semantic_cycle, mark_progress=False)
             preloaded_encoder = encoder_factory()
     except (_BackgroundModelSlotBusy, _BackgroundModelSlotCancelled) as error:
         detail = {**report, "targets": 0, "encoded": 0, "batches": 0,
@@ -1336,23 +1428,49 @@ def _semantic_build_stage_impl(
                 **_content_report(catalog, space_id, content_delta, spec)}
     if encoder_release is not None:
         preflight_resources.callback(_release_encoder_under_slot, encoder_release, cancel_check)
+        # The shared owner controls the lifetime; a local reference would keep the
+        # preflight worker alive even after the pause callback releases that owner.
+        del preloaded_encoder
 
     classified = 0
+    checked = 0
+    out_of_scope = 0
     pages = 0
     cancelled = False
+    classification_complete = True
+    # Retain the existing round budget in terms of the original outer batch.
+    selection_page = max(1, min(BUILD_PAGE_SIZE, semantic.SELECTION_PAGE_SIZE))
+    page_cap = BUILD_ROUND_CAP * max(1, (BUILD_PAGE_SIZE + selection_page - 1) // selection_page)
     status.set_activity(
         phase="semantic",
         detail="classifying_images",
         completed=0,
         total=None,
         cycle=semantic_cycle,
+        rate_count=0,
     )
     for scope in scopes:
         cursor = 0
-        while pages < BUILD_ROUND_CAP:
+        scope_complete = False
+        pending_targets: list[dict[str, Any]] = []
+        enqueue_limit = max(1, min(BUILD_PAGE_SIZE, 1024))
+
+        def flush_classified_targets() -> None:
+            if pending_targets:
+                semantic.enqueue_targets(
+                    catalog, pending_targets, space_id=space_id, processor_id=processor_id,
+                    now_ms=catalog.now_ms(), device=semantic.job_device(device), source_id=scope,
+                )
+                pending_targets.clear()
+
+        def classification_checkpoint() -> None:
             if pause_control is not None and pause_control.requested():
+                flush_classified_targets()
                 preflight_resources.close()
                 pause_control.checkpoint()
+
+        while pages < page_cap:
+            classification_checkpoint()
             if cancel_check is not None and cancel_check():
                 break
             selection = semantic.semantic_selection(
@@ -1361,30 +1479,33 @@ def _semantic_build_stage_impl(
                 processor_id=processor_id,
                 source_id=None if scope is None else int(scope),
                 after_asset_id=cursor,
-                limit=BUILD_PAGE_SIZE,
+                limit=selection_page,
+                scan_limit=selection_page,
+                cancel_check=cancel_check,
+                checkpoint=classification_checkpoint,
             )
             targets = list(selection["targets"])
-            if not targets:
-                break
-            semantic.enqueue_targets(
-                catalog,
-                targets,
-                space_id=space_id,
-                processor_id=processor_id,
-                now_ms=catalog.now_ms(),
-                device=semantic.job_device(device),
-                source_id=scope,
-            )
+            pending_targets.extend(targets)
+            if len(pending_targets) >= enqueue_limit:
+                flush_classified_targets()
+            checked += int(selection["checked"])
+            out_of_scope += int(selection["out_of_scope"]["count"])
             classified += len(targets)
             pages += 1
             status.set_activity(
                 phase="semantic",
                 detail="classifying_images",
-                completed=classified,
+                completed=checked,
                 total=None,
                 cycle=semantic_cycle,
+                candidates=classified,
+                excluded=out_of_scope,
+                rate_count=checked,
             )
-            last_asset = max(int(item["asset_id"]) for item in targets)
+            last_asset = int(selection["after_asset_id"])
+            if selection["coverage_complete"]:
+                scope_complete = True
+                break
             if last_asset <= cursor:
                 break
             cursor = last_asset
@@ -1393,12 +1514,22 @@ def _semantic_build_stage_impl(
         if cancel_check is not None and cancel_check():
             cancelled = True
             break
-    if not cancelled:
+        flush_classified_targets()
+        if not scope_complete:
+            classification_complete = False
+            break
+    if not cancelled and classification_complete:
         # The whole classification sweep finished: from now on "this scope has been looked at"
         # is a durable fact, which is what lets the card tell 未建库 from 已扫描但无可索引图片.
         _mark_scopes_built(catalog, scopes=scopes)
     report["classified"] = classified
+    report["checked"] = checked
+    report["classification_excluded"] = out_of_scope
     report["pages"] = pages
+    if cancelled or not classification_complete:
+        return {"state": STAGE_FAILED, "reason": "CANCELLED" if cancelled else "CLASSIFICATION_INCOMPLETE",
+                "targets": 0, "encoded": 0, "batches": 0, **report,
+                **_backlog_report(catalog, space_id, processor_id, scopes)}
     initial_backlog = _backlog_report(catalog, space_id, processor_id, scopes)
     semantic_total = int(initial_backlog["backlog_total"])
     semantic_completed = min(
@@ -1415,18 +1546,14 @@ def _semantic_build_stage_impl(
             mark_progress=False,
         )
         with ExitStack() as resources:
-            status.set_activity(
-                phase="semantic",
-                detail="loading_model",
-                completed=semantic_completed,
-                total=semantic_total,
-                cycle=semantic_cycle,
-                mark_progress=False,
-            )
             try:
                 with _background_model_slot(
                     cancel_check, pause_control=pause_control, before_pause=preflight_resources.close,
                 ):
+                    status.set_activity(
+                        phase="semantic", detail="loading_model", completed=semantic_completed,
+                        total=semantic_total, cycle=semantic_cycle, mark_progress=False,
+                    )
                     encoder = encoder_factory()
             except (_BackgroundModelSlotBusy, _BackgroundModelSlotCancelled):
                 raise
@@ -1476,6 +1603,10 @@ def _semantic_build_stage_impl(
                 resources.callback(_release_encoder_under_slot, encoder_release, cancel_check)
                 preflight_resources.pop_all()
             encoded = 0
+            processed = 0
+            run_confirmed = 0
+            confirmed_incomplete = False
+            backlog = initial_backlog
             batches = 0
             last: dict[str, Any] | None = None
             status.set_activity(
@@ -1484,6 +1615,8 @@ def _semantic_build_stage_impl(
                 completed=semantic_completed,
                 total=semantic_total,
                 cycle=semantic_cycle,
+                processed=0, run_confirmed=0, rate_count=0,
+                pending=backlog["backlog_pending"], failed=backlog["backlog_failed"],
             )
             try:
                 for scope in scopes:
@@ -1502,6 +1635,43 @@ def _semantic_build_stage_impl(
                                 raise RuntimeError("semantic encoder did not reload after pause")
                             if encoder_release is not None:
                                 resources.callback(_release_encoder_under_slot, encoder_release, cancel_check)
+                        processed_before = processed
+                        batch_progress = {"done": 0, "total": 0}
+
+                        def encoding_selection_checkpoint() -> None:
+                            nonlocal encoder
+                            if pause_control is not None and pause_control.requested():
+                                resources.close()
+                                encoder = None
+                                pause_control.checkpoint()
+                                if cancel_check is not None and cancel_check():
+                                    return
+                                with _background_model_slot(cancel_check, pause_control=pause_control):
+                                    encoder = encoder_factory()
+                                if encoder is None:
+                                    raise CatalogError(RUNTIME_CAPABILITY_UNAVAILABLE, "semantic encoder is unavailable")
+                                if encoder_release is not None:
+                                    resources.callback(_release_encoder_under_slot, encoder_release, cancel_check)
+
+                        def on_encoding_progress(kind: str, count: int, batch_total: int) -> None:
+                            if kind == "processed":
+                                batch_progress["done"] = count
+                            batch_progress["total"] = batch_total
+                            done = processed_before + count - (1 if kind == "processing" else 0)
+                            status.set_activity(
+                                phase="semantic", detail="encoding_images",
+                                completed=semantic_completed, total=semantic_total, cycle=semantic_cycle,
+                                processed=done, run_confirmed=run_confirmed, rate_count=done,
+                                confirmed_incomplete=confirmed_incomplete,
+                                pending=backlog["backlog_pending"], failed=backlog["backlog_failed"],
+                                current_task=count if kind == "processing" else 0,
+                                batch_total=batch_total, work_state=kind,
+                                waiting_reason="MODEL_RESOURCE" if kind == "waiting" else None,
+                                mark_progress=kind == "processed",
+                            )
+
+                        status.set_activity(phase="semantic", detail="rechecking_images", completed=0,
+                                            cycle=semantic_cycle, mark_progress=False)
                         payload = semantic.build_index(
                             catalog,
                             encoder=encoder,
@@ -1514,9 +1684,27 @@ def _semantic_build_stage_impl(
                             device_policy=device_policy,
                             worker_id="library-refresh",
                             after_asset_id=cursor,
-                            task_access=lambda flush: _semantic_task_slot(cancel_check, pause_control, encoder_release, flush),
+                            task_access=lambda flush: _semantic_task_slot(
+                                cancel_check, pause_control, encoder_release, flush,
+                                waiting_callback=lambda waiting: on_encoding_progress(
+                                    "waiting" if waiting else "resumed",
+                                    batch_progress["done"], batch_progress["total"],
+                                ),
+                            ),
                             task_encoder_factory=encoder_factory,
+                            progress_callback=on_encoding_progress,
+                            selection_cancel=cancel_check,
+                            selection_checkpoint=encoding_selection_checkpoint,
+                            selection_progress=lambda checked, candidates, excluded: status.set_activity(
+                                phase="semantic", detail="rechecking_images", completed=checked,
+                                candidates=candidates, excluded=excluded, cycle=semantic_cycle,
+                            ),
                         )
+                        processed += int(payload["run"]["steps"])
+                        if payload.get("confirmed_targets") is None:
+                            confirmed_incomplete = True
+                        else:
+                            run_confirmed += int(payload["confirmed_targets"])
                         cursor = int(payload["after_asset_id"])
                         batches += 1
                         encoded += int(payload["targets"])
@@ -1529,6 +1717,10 @@ def _semantic_build_stage_impl(
                             completed=semantic_completed,
                             total=semantic_total,
                             cycle=semantic_cycle,
+                            processed=processed, run_confirmed=run_confirmed, rate_count=processed,
+                            confirmed_incomplete=confirmed_incomplete,
+                            pending=backlog["backlog_pending"], failed=backlog["backlog_failed"],
+                            work_state="batch_complete",
                         )
                         last = payload
                         if pause_control is not None and pause_control.requested():
@@ -1966,6 +2158,12 @@ def _enrichment_stages(
             engine_cache=ocr_cache, status=status,
         ),
     }
+    def page_progress(name: str, detail: str) -> Callable[[int], None]:
+        return lambda count: _set_activity(
+            status, phase="enrichment", detail=detail, completed=count,
+            cycle=f"enrichment:{name}", metric="visited", rate_count=count,
+        )
+
     if mode == REFRESH_MODE_BUILD:
         scoped: dict[str, Callable[[], dict[str, Any]]] = {
             "thumbnail": lambda: _drain_scope(
@@ -1976,6 +2174,7 @@ def _enrichment_stages(
                     source_ids=scopes,
                 ),
                 cancel_check=cancel_check,
+                progress_callback=page_progress("thumbnail", "generating_thumbnails"),
                 **({"pause_control": pause_control} if pause_control is not None else {}),
             ),
             "taken_time": lambda: _drain_scope(
@@ -1983,6 +2182,7 @@ def _enrichment_stages(
                 scopes=scopes,
                 runner=lambda page: _taken_time_stage(catalog, page, stop_check=pause_aware_cancel),
                 cancel_check=cancel_check,
+                progress_callback=page_progress("taken_time", "organizing_taken_time"),
                 **({"pause_control": pause_control} if pause_control is not None else {}),
             ),
             "gps": lambda: _drain_scope(
@@ -1990,6 +2190,7 @@ def _enrichment_stages(
                 scopes=scopes,
                 runner=lambda page: _gps_stage(catalog, page, stop_check=pause_aware_cancel),
                 cancel_check=cancel_check,
+                progress_callback=page_progress("gps", "organizing_places"),
                 **({"pause_control": pause_control} if pause_control is not None else {}),
             ),
             "cn_admin": lambda: _cn_admin_stage(catalog, service.data_root, mode, pause_aware_cancel),
@@ -1998,6 +2199,7 @@ def _enrichment_stages(
                 scopes=scopes,
                 runner=lambda page: _resolver_stage(catalog, service.data_root, page, stop_check=pause_aware_cancel),
                 cancel_check=cancel_check,
+                progress_callback=page_progress("place_resolver", "organizing_places"),
                 **({"pause_control": pause_control} if pause_control is not None else {}),
             ),
             "face": lambda: _drain_scope(
@@ -2055,7 +2257,7 @@ def _enrichment_stages(
             phase=activity_phase,
             detail=activity_detail,
             completed=0,
-            total=len(content) or None,
+            total=(len(content) or None) if mode != REFRESH_MODE_BUILD else None,
             cycle=f"enrichment:{name}",
         )
         payload = _stage(status, name, runner)
@@ -2121,6 +2323,7 @@ def _drain_scope(
     cancel_check: Callable[[], bool] | None,
     pause_control: Any | None = None,
     before_pause: Callable[[], None] | None = None,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Run one stage over every in-scope asset in bounded pages, and merge the answers."""
     payloads: list[dict[str, Any]] = []
@@ -2155,6 +2358,8 @@ def _drain_scope(
                 cancelled = True
                 stop_stage = True
                 break
+            if state not in (STAGE_FAILED, STAGE_SKIPPED) and progress_callback is not None:
+                progress_callback(walked)
             if state in (STAGE_FAILED, STAGE_SKIPPED):
                 # A global cancellation or shared GPU contention applies to all scopes.
                 if str(payload.get("reason")) in ("CANCELLED", "BACKGROUND_MODEL_SLOT_BUSY"):
@@ -2410,9 +2615,7 @@ def _taken_time_stage(
     if not assets:
         return {"state": STAGE_SKIPPED_NO_TARGETS, "targets": 0, "queued": 0, "new_jobs": 0}
     targets = taken_time_service.taken_time_targets(catalog, asset_ids=sorted(assets))
-    before = taken_time_service.job_counts(catalog)
     enqueued = taken_time_service.enqueue_targets(catalog, targets, now_ms=catalog.now_ms())
-    after = taken_time_service.job_counts(catalog)
     run = taken_time_service.run_queue(
         catalog, worker_id="library-refresh",
         **({"stop_check": stop_check} if stop_check is not None else {}),
@@ -2421,7 +2624,7 @@ def _taken_time_stage(
         "state": STAGE_OK,
         "targets": len(targets),
         "queued": int(enqueued["queued"]),
-        "new_jobs": max(0, sum(after.values()) - sum(before.values())),
+        "new_jobs": int(enqueued["queued"]),
         "steps": int(run["steps"]),
         "pending_jobs": int(run["pending_jobs"]),
     }

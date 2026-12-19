@@ -85,6 +85,9 @@ Object.assign(ui.state,{sourcesLoaded:true,sources:[{source_id:1}],sourcePathsLo
  ui.loadSourceDetail(ui.state.sources[0],panel,ui.state.sourceDetailGeneration,false,true,true);
  calls[2].reject({message:'统计不可用'});await new Promise(setImmediate);
  assert.equal(ui.state.sourceBuildProgress['1'].stages.semantic.state,'BUILDING');assert.equal(build.hidden,false);
+ ui.retryBuildStatus();await Promise.resolve();assert.equal(ui.state.sourceBuildProgress['1'].stages.semantic.state,'BUILDING');
+ calls[3].reject({message:'暂时失败'});await new Promise(setImmediate);
+ assert.equal(ui.state.sourceBuildProgress['1'].stages.semantic.state,'BUILDING');assert.match(ui.state.sourceBuildStatusError,/暂时失败/);assert.equal(build.disabled,true);
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''
     result = subprocess.run([node, "-e", script], text=True, encoding="utf-8", capture_output=True, check=False)

@@ -115,10 +115,10 @@ text = ui.ocrProgressText({state:"IN_PROGRESS", pending:3});
 assert.match(text, /等待处理或执行/); assert.doesNotMatch(text, /正在识别/);
 let status = {running:true, worker_alive:true, progress_updated_at_ms:65000,
  activity:{phase:"semantic", detail:"encoding_images", completed:1, total:2}};
-assert.match(ui.refreshActivityText(status).join(" "), /长时间无进度，请检查/);
+assert.match(ui.refreshActivityText(status).join(" "), /暂未报告新的处理进度，请检查运行状态/);
 status.activity.waiting_reason="MODEL_RESOURCE";
 assert.match(ui.refreshActivityText(status).join(" "), /等待模型资源/);
-assert.doesNotMatch(ui.refreshActivityText(status).join(" "), /长时间无进度/);
+assert.doesNotMatch(ui.refreshActivityText(status).join(" "), /暂未报告新的处理进度/);
 status.worker_alive=false; assert.match(ui.refreshActivityText(status).join(" "), /后台线程已退出/);
 status.worker_alive=true; status.progress_updated_at_ms=null; status.updated_at_ms=65000;
 assert.match(ui.refreshActivityText(status).join(" "), /暂未报告/);

@@ -24,13 +24,14 @@ def discover_google_jpegs(
     catalog: Any, *, scopes: Sequence[int | None], build: bool,
     cancel_check: Callable[[], bool] | None, pause_control: Any | None,
     target_ids: Sequence[int] | None = None,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Scan only stale/unprocessed location rows, publishing each fact with CAS.
 
     This stage does not yet handle Apple or HEIF. Unavailable probes do not become
     negative cached results; failed work remains discoverable on a later refresh.
     """
-    processed = ready = failed = 0
+    processed = ready = failed = checked = 0
     for scope in scopes:
         key = f"live_google_cursor:{scope if scope is not None else 'all'}"
         saved = catalog.read_one("SELECT value FROM metadata WHERE key=?", (key,))
@@ -71,6 +72,7 @@ def discover_google_jpegs(
                     pause_control.checkpoint()
                 cursor = int(row["location_id"])
                 scope_processed += 1
+                checked += 1
                 if (row["saved_asset_id"] == row["asset_id"] and row["still_revision"] == row["sha256"]
                         and row["still_size"] == row["size"] and row["still_mtime_ns"] == row["mtime_ns"]
                         and row["parser_version"] == PARSER_VERSION and row["google_checked"] == 1):
@@ -156,6 +158,8 @@ def discover_google_jpegs(
                         pause_control.checkpoint()
                 except (ApiError, CatalogError, OSError, VideoProcessError):
                     failed += 1
+            if progress_callback is not None:
+                progress_callback(checked)
             if not build:
                 with catalog.write() as conn:
                     conn.execute("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(cursor)))
@@ -168,6 +172,7 @@ def discover_apple_pairs(
     catalog: Any, *, scopes: Sequence[int | None], build: bool,
     cancel_check: Callable[[], bool] | None, pause_control: Any | None,
     target_ids: Sequence[int] | None = None,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Audit same-directory, same-name MOV candidates in bounded location pages."""
     import hashlib
@@ -179,7 +184,7 @@ def discover_apple_pairs(
     from photo_search.media.live_photo import apple_still_identifier, probe_apple_motion_identifier
     from photo_search.media.video_processing import _is_local_path
 
-    processed = ready = failed = 0
+    processed = ready = failed = checked = 0
     for scope in scopes:
         key = f"live_apple_cursor:{scope if scope is not None else 'all'}"
         saved = catalog.read_one('SELECT value FROM metadata WHERE key=?', (key,))
@@ -221,6 +226,7 @@ def discover_apple_pairs(
                 cursor = int(row['location_id'])
                 processed += 1
                 scope_processed += 1
+                checked += 1
                 if row['pair_format'] in ('GOOGLE_1', 'GOOGLE_V1'):
                     continue
                 if str(row['relative_path']).lower().endswith('.heic'):
@@ -320,6 +326,8 @@ def discover_apple_pairs(
                         pause_control.checkpoint()
                 except (ApiError, CatalogError, OSError, VideoProcessError):
                     failed += 1
+            if progress_callback is not None:
+                progress_callback(checked)
             if not build:
                 with catalog.write() as conn:
                     conn.execute("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(cursor)))

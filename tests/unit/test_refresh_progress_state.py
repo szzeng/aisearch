@@ -120,3 +120,40 @@ def test_source_identity_is_replaced_and_cleared_between_stages() -> None:
     assert status.snapshot()["activity"]["source_id"] == 9
     status.set_activity(phase="enrichment", detail="processing_images")
     assert "source_id" not in status.snapshot()["activity"]
+
+
+def test_classification_rate_uses_actual_increment_and_resets_on_pause_and_stage_change() -> None:
+    moments = iter((1000, 3000, 4000, 9000, 11000, 13000))
+    status = RefreshStatus(refresh_id="rate", source_ids=[1], batch_size=2, started_at_ms=1,
+                           now_ms=lambda: next(moments))
+    def update(count: int, detail: str = "classifying_images") -> None:
+        status.set_activity(phase="semantic", detail=detail, completed=count,
+                            rate_count=count, cycle="build")
+    update(0)
+    update(4)
+    assert status.snapshot()["activity"]["rate_per_second"] == 2
+    assert status.snapshot()["activity"]["started_at_ms"] == 1000
+    status.reset_activity_rate()
+    assert "rate_per_second" not in status.snapshot()["activity"]
+    update(4)
+    update(6)
+    assert status.snapshot()["activity"]["rate_per_second"] == 0.4
+    update(10, detail="other")
+    assert "rate_per_second" not in status.snapshot()["activity"]
+    assert status.snapshot()["activity"]["started_at_ms"] == 11000
+
+
+def test_scope_progress_only_counts_finished_pages(monkeypatch) -> None:
+    from photo_search.refresh import pipeline
+
+    monkeypatch.setattr(pipeline, "BUILD_PAGE_SIZE", 2)
+    monkeypatch.setattr(pipeline, "_scoped_asset_page",
+                        lambda _catalog, *, source_id, after_asset_id, limit:
+                            [1, 2] if after_asset_id == 0 else [3])
+    observed = []
+    def runner(page):
+        return {"state": "FAILED" if 3 in page else "OK"}
+    result = pipeline._drain_scope(object(), scopes=[1], runner=runner, cancel_check=None,
+                                   progress_callback=observed.append)
+    assert observed == [2]
+    assert result["state"] == "FAILED"

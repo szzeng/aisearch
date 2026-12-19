@@ -29,9 +29,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import stat
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,8 @@ from photo_search.scheduler import engine as scheduler_engine
 from photo_search.scheduler.contracts import RuntimeCapabilities, canonical_json
 from photo_search.workers.query_encoder import pinned_embedding_spec
 
+logger = logging.getLogger(__name__)
+
 #: The frozen task/artifact spellings of the image-text embedding processor. They match what
 #: the P2/P4 capacity tooling published, so a library built by either path shares one logical
 #: key per (processor, input revision, kind, revision).
@@ -77,6 +80,7 @@ PROFILE_QUERY_PARSER_VERSION = "match-expression-v1"
 DEFAULT_BUILD_LIMIT = 5000
 #: Candidate rows are read in bounded SQL pages, including one row of lookahead.
 SELECTION_PAGE_SIZE = 256
+LOCATION_PROBE_PAGE_SIZE = 64
 DISPATCH_PAGE_SIZE = 100
 
 #: The location a build reads from. Only a ``PRESENT`` location is usable: encoding a
@@ -194,12 +198,30 @@ def image_eligibility(path: str | Path) -> tuple[bool, str]:
         return str(sniffed) in media_decode.supported_input_formats(), str(sniffed)
 
 
-def _present_locations(
-    catalog: Catalog, asset_id: int, revision: str, source_id: int | None
-) -> list[sqlite3.Row]:
+
+def _iter_present_locations(
+    catalog: Catalog, asset_id: int, revision: str, source_id: int | None,
+    *, cancel_check: Callable[[], bool] | None, checkpoint: Callable[[], None] | None,
+) -> Iterator[sqlite3.Row]:
+    """Read duplicate positions in bounded pages without holding a write transaction."""
     source_predicate = "AND l.source_id = ? " if source_id is not None else ""
-    parameters = (asset_id, revision) if source_id is None else (asset_id, revision, source_id)
-    return catalog.read_all(_PRESENT_SOURCE_SQL.format(source_predicate=source_predicate), parameters)
+    sql = _PRESENT_SOURCE_SQL.format(source_predicate=source_predicate).replace(
+        "ORDER BY l.location_id", "AND l.location_id > ? ORDER BY l.location_id LIMIT ?"
+    )
+    base = (asset_id, revision) if source_id is None else (asset_id, revision, source_id)
+    cursor = 0
+    while True:
+        if checkpoint is not None:
+            checkpoint()
+        if cancel_check is not None and cancel_check():
+            return
+        rows = catalog.read_all(sql, (*base, cursor, LOCATION_PROBE_PAGE_SIZE))
+        if not rows:
+            return
+        yield from rows
+        cursor = int(rows[-1]["location_id"])
+        if len(rows) < LOCATION_PROBE_PAGE_SIZE:
+            return
 
 
 def _location_matches_catalog(location: sqlite3.Row) -> bool:
@@ -235,6 +257,9 @@ def semantic_selection(
     limit: int | None = None,
     retry_failed: bool | None = None,
     scan_limit: int | None = None,
+    progress_callback: Callable[[int, int, int], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    checkpoint: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Split the pending assets into embeddable targets and out-of-scope files.
 
@@ -245,7 +270,8 @@ def semantic_selection(
     bounded memory instead of asking for every pending row at once (P4-02Y-I §2).
     Classification and explicit retries inspect all uncovered current inputs. Ordinary
     builds skip settled failures except for restored files and legacy adapter replacement.
-    ``scan_limit`` bounds file probes even when a page contains few usable targets.
+    ``scan_limit`` bounds candidate assets; duplicate positions use bounded pages and
+    checkpoints so one asset cannot hold unbounded memory or defer cancellation.
     """
     scoped = source_id is not None
     sql = _TARGET_SQL.format(
@@ -272,7 +298,12 @@ def semantic_selection(
     out_of_scope = 0
     checked = 0
     complete = False
+    progress_active = progress_callback is not None
     while True:
+        if checkpoint is not None:
+            checkpoint()
+        if cancel_check is not None and cancel_check():
+            break
         # The extra row distinguishes a full last page from a truncated answer without
         # opening/decode-checking a file outside the requested target budget.
         page_size = SELECTION_PAGE_SIZE
@@ -288,6 +319,7 @@ def semantic_selection(
         has_more = len(rows) > page_size
         reached_limit = False
         for row in page:
+            previous_cursor = cursor
             checked += 1
             cursor = int(row["asset_id"])
             path = Path(str(row["root_path"])) / str(row["relative_path"])
@@ -299,7 +331,10 @@ def semantic_selection(
             if label == "UNREADABLE" and row["job_state"] in REWINDABLE_STATES:
                 # A restored duplicate may be usable even while the first registered
                 # path is gone. An already-refused asset with no readable copy stays put.
-                for location in _present_locations(catalog, cursor, str(row["sha256"]), source_id):
+                for location in _iter_present_locations(
+                    catalog, cursor, str(row["sha256"]), source_id,
+                    cancel_check=cancel_check, checkpoint=checkpoint,
+                ):
                     alternate = Path(str(location["root_path"])) / str(location["relative_path"])
                     if alternate == path:
                         continue
@@ -315,9 +350,17 @@ def semantic_selection(
                 # reopening its existing failure, so unchanged failures stay settled.
                 if not any(
                     _location_matches_catalog(location)
-                    for location in _present_locations(catalog, cursor, str(row["sha256"]), source_id)
+                    for location in _iter_present_locations(
+                        catalog, cursor, str(row["sha256"]), source_id,
+                        cancel_check=cancel_check, checkpoint=checkpoint,
+                    )
                 ):
                     eligible, label = False, INPUT_UNSTABLE
+            if cancel_check is not None and cancel_check():
+                # This asset may have an unchecked usable copy: retry it on resume.
+                checked -= 1
+                cursor = previous_cursor
+                break
             if eligible:
                 if wanted is None or len(targets) < wanted:
                     targets.append(
@@ -331,6 +374,14 @@ def semantic_selection(
             labels[label] = labels.get(label, 0) + 1
             if len(sample) < 20:
                 sample.append({"asset_id": cursor, "label": label})
+        if page and progress_active and progress_callback is not None:
+            try:
+                progress_callback(checked, len(targets), out_of_scope)
+            except Exception:  # noqa: BLE001 - status display cannot abort classification
+                progress_active = False
+                logger.exception("semantic selection progress callback failed; further updates disabled")
+        if cancel_check is not None and cancel_check():
+            break
         if reached_limit or not has_more or checked == scan_budget:
             complete = not has_more and (not page or cursor == int(page[-1]["asset_id"]))
             break
@@ -659,7 +710,10 @@ def semantic_executor(
         }
         asset_id = int(request["subject_id"])
         try:
-            locations = _present_locations(catalog, asset_id, str(request["input_revision"]), source_id)
+            locations = _iter_present_locations(
+                catalog, asset_id, str(request["input_revision"]), source_id,
+                cancel_check=None, checkpoint=None,
+            )
             changed = False
             for source in locations:
                 path = Path(str(source["root_path"])) / str(source["relative_path"])
@@ -834,6 +888,10 @@ def build_index(
     yield_to_foreground: Callable[[], bool] | None = None,
     task_access: Callable[[Callable[[], None]], Any] | None = None,
     task_encoder_factory: Callable[[], Any] | None = None,
+    progress_callback: Callable[[str, int, int], None] | None = None,
+    selection_progress: Callable[[int, int, int], None] | None = None,
+    selection_cancel: Callable[[], bool] | None = None,
+    selection_checkpoint: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Build (or extend) the semantic index of one catalog with the pinned model.
 
@@ -908,7 +966,12 @@ def build_index(
         retry_failed=retry_failed,
         after_asset_id=after_asset_id,
         scan_limit=scan_limit,
+        progress_callback=selection_progress,
+        cancel_check=selection_cancel,
+        checkpoint=selection_checkpoint,
     )
+    if selection_cancel is not None and selection_cancel():
+        raise CatalogError("CANCELLED", "semantic selection was cancelled")
     targets = list(selection["targets"])
     enqueued, job_ids = enqueue_targets(
         catalog,
@@ -929,9 +992,20 @@ def build_index(
         source_id=source_id,
     )
     retry_wait = False
+    progress_active = progress_callback is not None
+
+    def notify_progress(kind: str, count: int, total: int) -> None:
+        nonlocal progress_active
+        if progress_active and progress_callback is not None:
+            try:
+                progress_callback(kind, count, total)
+            except Exception:  # noqa: BLE001 - presentation must never change job execution
+                progress_active = False
+                logger.exception("semantic progress callback failed; further updates disabled")
 
     def executor(request: dict[str, Any]) -> dict[str, Any]:
         nonlocal retry_wait
+        notify_progress("processing", steps + 1, len(job_ids))
         result = encode(request)
         retry_wait = result["state"] == "RETRY_WAIT"
         return result
@@ -948,6 +1022,7 @@ def build_index(
         nonlocal pending_drain
         if not pending_drain:
             return
+        notify_progress("confirming", steps, len(job_ids))
         result = drain_semantic_outbox(catalog, limit=max(0, len(targets)) + 16, batch_size=batch_size)
         for key in ("applied", "confirmed_delta", "batches", "duration_ms"):
             drained[key] += result.get(key, 0)
@@ -992,6 +1067,7 @@ def build_index(
                 if not ran:
                     break
                 steps += 1
+                notify_progress("processed", steps, len(job_ids))
                 pending_drain = True
                 if retry_wait:
                     break
@@ -1005,8 +1081,29 @@ def build_index(
         # Preserve the default path, including draining previously pending events.
         pending_drain = True
         flush()
+    confirmed_targets = 0
+    if progress_callback is not None and targets:
+        # Targets were not confirmed at selection time. Count only current-revision,
+        # in-scope targets that are confirmed after the existing outbox drain.
+        source_filter = "AND l.source_id = ? " if source_id is not None else ""
+        parameters = (json.dumps(targets),) + (() if source_id is None else (int(source_id),))
+        try:
+            row = catalog.read_one(
+                "SELECT COUNT(*) AS n FROM json_each(?) t "
+                "JOIN assets a ON a.asset_id=json_extract(t.value, '$.asset_id') "
+                "AND a.sha256=json_extract(t.value, '$.input_revision') "
+                "WHERE EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id "
+                f"AND l.availability='PRESENT' {source_filter}) AND EXISTS ({_CURRENT_VECTOR})",
+                (*parameters, space_id, generation_id_for(space_id, str(spec.processor_id))),
+            )
+            confirmed_targets = int(row["n"])
+        except sqlite3.Error:
+            # This optional display statistic must not turn a successful build into a failure.
+            logger.warning("unable to read current batch confirmation count", exc_info=True)
+            confirmed_targets = None
     return {
         "status": "ok",
+        **({"confirmed_targets": confirmed_targets} if progress_callback is not None else {}),
         "model": {
             "processor_id": str(spec.processor_id),
             "space_id": space_id,

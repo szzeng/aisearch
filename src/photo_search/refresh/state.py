@@ -76,6 +76,7 @@ class RefreshStatus:
     ) -> None:
         self._lock = threading.Lock()
         self._now_ms = now_ms
+        self._rate_sample: tuple[tuple[Any, ...], int, int] | None = None
         self._data: dict[str, Any] = {
             "refresh_id": str(refresh_id),
             "state": "SCANNING",
@@ -137,6 +138,18 @@ class RefreshStatus:
         source_id: int | None = None,
         cycle: str | None = None,
         mark_progress: bool = True,
+        candidates: int | None = None,
+        excluded: int | None = None,
+        rate_count: int | None = None,
+        metric: str | None = None,
+        run_confirmed: int | None = None,
+        processed: int | None = None,
+        current_task: int | None = None,
+        batch_total: int | None = None,
+        pending: int | None = None,
+        failed: int | None = None,
+        work_state: str | None = None,
+        confirmed_incomplete: bool | None = None,
     ) -> None:
         """Publish the current in-memory activity without creating durable progress rows."""
         observed = (
@@ -171,6 +184,45 @@ class RefreshStatus:
                 "total": total,
                 "waiting_reason": None if waiting_reason is None else str(waiting_reason),
             }
+            activity_key = (str(phase), str(detail), cycle, source_index, source_id, waiting_reason)
+            previous_key = (previous.get("phase"), previous.get("detail"), previous.get("cycle"),
+                            previous.get("source_index"), previous.get("source_id"),
+                            previous.get("waiting_reason"))
+            activity["started_at_ms"] = (previous.get("started_at_ms", observed)
+                                         if activity_key == previous_key else observed)
+            if rate_count is not None and waiting_reason is None:
+                count = max(0, int(rate_count))
+                sample = self._rate_sample
+                if sample is not None and sample[0] == activity_key:
+                    elapsed = observed - sample[1]
+                    delta = count - sample[2]
+                    if elapsed > 0 and delta > 0:
+                        activity["rate_per_second"] = delta * 1000.0 / elapsed
+                        activity["rate_at_ms"] = observed
+                    if delta == 0 and elapsed >= 0:
+                        activity["rate_per_second"] = previous.get("rate_per_second")
+                        activity["rate_at_ms"] = previous.get("rate_at_ms")
+                    if delta != 0 or elapsed < 0:
+                        self._rate_sample = (activity_key, observed, count)
+                else:
+                    self._rate_sample = (activity_key, observed, count)
+            else:
+                self._rate_sample = None
+            for key, value in (("run_confirmed", run_confirmed), ("processed", processed),
+                               ("current_task", current_task), ("batch_total", batch_total),
+                               ("pending", pending), ("failed", failed)):
+                if value is not None:
+                    activity[key] = max(0, int(value))
+            if confirmed_incomplete is not None:
+                activity["confirmed_incomplete"] = bool(confirmed_incomplete)
+            if work_state is not None:
+                activity["work_state"] = str(work_state)
+            if metric is not None:
+                activity["metric"] = str(metric)
+            if candidates is not None:
+                activity["candidates"] = max(0, int(candidates))
+            if excluded is not None:
+                activity["excluded"] = max(0, int(excluded))
             if source_index is not None:
                 activity["source_index"] = max(1, int(source_index))
             if source_total is not None:
@@ -181,12 +233,22 @@ class RefreshStatus:
                 activity["cycle"] = str(cycle)
             self._data["activity"] = activity
             progressed = any(previous.get(key) != activity.get(key) for key in (
-                "phase", "detail", "completed", "total", "source_index", "source_id", "cycle"
+                "phase", "detail", "completed", "total", "source_index", "source_id", "cycle",
+                "processed", "run_confirmed"
             ))
             if mark_progress and progressed:
                 self._data["progress_updated_at_ms"] = observed
             if self._now_ms is not None:
                 self._data["updated_at_ms"] = observed
+
+    def reset_activity_rate(self) -> None:
+        """Discard throughput across pause/resume without changing actual progress time."""
+        with self._lock:
+            self._rate_sample = None
+            activity = self._data.get("activity")
+            if isinstance(activity, dict):
+                activity.pop("rate_per_second", None)
+                activity.pop("rate_at_ms", None)
 
     def add_counters(self, **values: int) -> None:
         with self._lock:

@@ -250,6 +250,12 @@ assert.match(changed, /真正新内容 1 个/);
 assert.match(changed, /重新关联已有内容 2 个/);
 assert.doesNotMatch(changed, /移动 2/);
 
+const indexActivity = render({state:"INDEXING",running:true,mode:"build",
+  activity:{phase:"semantic",detail:"preparing_index",completed:7,total:null},counters:{}}, []);
+assert.match(indexActivity, /已处理索引队列：7/);
+const recheckActivity = render({state:"INDEXING",running:true,mode:"build",
+  activity:{phase:"semantic",detail:"rechecking_images",completed:3,total:null},counters:{}}, []);
+assert.match(recheckActivity, /复核待编码照片/);assert.match(recheckActivity, /已检查：3/);
 const semanticActivity = render({state:"INDEXING",running:true,mode:"build",source_ids:[1],
   activity:{phase:"semantic",detail:"encoding_images",completed:1200,total:5000,
     waiting_reason:null},progress_updated_at_ms:65000,
@@ -272,9 +278,29 @@ assert.match(shared, /建库范围：图库 A、图库 B/);
 assert.doesNotMatch(shared, /当前扫描图库/);
 assert.match(semanticActivity, /正在建立画面搜索索引/);
 assert.match(semanticActivity, /当前阶段：图片编码/);
-assert.match(semanticActivity, /已完成：1200 \/ 5000/);
+assert.match(semanticActivity, /画面索引覆盖：1200 \/ 5000/);
+const encodingDetail = render({state:"INDEXING",running:true,mode:"build",source_ids:[1],
+  activity:{phase:"semantic",detail:"encoding_images",completed:10,total:20,run_confirmed:2,processed:3,
+    current_task:4,batch_total:10,pending:8,failed:2,work_state:"processing"},
+  progress_updated_at_ms:99000,counters:{}}, [{source_id:1,display_name:"图库 A"}]);
+assert.match(encodingDetail, /画面索引覆盖：10 \/ 20/);
+assert.match(encodingDetail, /本轮目标已确认：2/);
+assert.match(encodingDetail, /本轮已处理任务：3/);
+assert.match(encodingDetail, /正在处理本批第 4 项 \/ 10/);
+assert.match(encodingDetail, /待处理（最近统计）：8/);
+assert.match(encodingDetail, /失败或受阻（最近统计）：2/);
+
+const classificationActivity = render({state:"INDEXING",running:true,mode:"build",source_ids:[1],
+  activity:{phase:"semantic",detail:"classifying_images",completed:256,total:null,candidates:230,excluded:26,started_at_ms:40000,rate_per_second:2,rate_at_ms:99000},
+  progress_updated_at_ms:99000,counters:{}}, [{source_id:1,display_name:"图库 A"}]);
+assert.match(classificationActivity, /已检查：256/);
+assert.match(classificationActivity, /待编码：230/);
+assert.match(classificationActivity, /不支持或异常：26/);
+assert.match(classificationActivity, /速度：2.0 张\/秒/);
+assert.match(classificationActivity, /阶段耗时：1 分 0 秒/);
+assert.doesNotMatch(classificationActivity, /画面索引覆盖/);
 assert.match(semanticActivity, /最近进度：35 秒前/);
-assert.match(semanticActivity, /长时间无进度，请检查/);
+assert.match(semanticActivity, /暂未报告新的处理进度，请检查运行状态/);
 
 const waitingActivity = render({state:"ENRICHING",running:true,mode:"build",
   activity:{phase:"ocr",detail:"waiting_model",completed:18,total:40,
@@ -284,7 +310,7 @@ const waitingActivity = render({state:"ENRICHING",running:true,mode:"build",
 assert.match(waitingActivity, /正在等待模型资源/);
 assert.match(waitingActivity, /后台任务暂时让出资源，等待后继续/);
 assert.match(waitingActivity, /最近进度：10 秒前/);
-assert.doesNotMatch(waitingActivity, /长时间无进度，请检查/);
+assert.doesNotMatch(waitingActivity, /暂未报告新的处理进度，请检查运行状态/);
 
 const legacyActivity = render({state:"SCANNING",running:true,mode:"refresh",source_ids:[1],
   counters:{sources_requested:1,sources_scanned:0,sources_failed:0}},
@@ -591,7 +617,8 @@ def test_refresher_status_exposes_live_activity_counts_and_waiting() -> None:
         refresher.start([1], mode="build")
         assert entered.wait(5)
         live = refresher.status()
-        assert live["activity"] == {
+        assert live["activity"]["started_at_ms"] > 0
+        assert {key: value for key, value in live["activity"].items() if key != "started_at_ms"} == {
             "phase": "face",
             "detail": "waiting_model",
             "completed": 3,

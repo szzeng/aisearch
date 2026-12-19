@@ -165,6 +165,8 @@ class LibraryRefresher:
                     or active.get("source_ids") != [int(source_id)]
                     or active.get("state") in ("COMPLETE", "PARTIAL_FAILED", "FAILED")):
                 raise ValueError("no active single-source build matches this source")
+            if self._status is not None:
+                self._status.reset_activity_rate()
             if paused:
                 self._pause.pause()
             else:

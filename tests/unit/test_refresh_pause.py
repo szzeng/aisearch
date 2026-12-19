@@ -736,3 +736,20 @@ def test_cancelled_encoder_release_does_not_swallow_close_failure(monkeypatch):
     thread.start()
     thread.join(timeout=2)
     assert not thread.is_alive() and acquired == [True]
+
+
+def test_semantic_task_slot_reports_wait_and_resume_without_losing_flush():
+    from photo_search.refresh import pipeline
+
+    class Pause:
+        pending = True
+        def requested(self):
+            return self.pending
+        def checkpoint(self):
+            self.pending = False
+
+    events = []
+    with pipeline._semantic_task_slot(None, Pause(), None, lambda: events.append("flushed"),
+                                      waiting_callback=lambda value: events.append(value)):
+        events.append("acquired")
+    assert events == ["flushed", True, False, "acquired"]

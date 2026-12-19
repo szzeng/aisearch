@@ -609,3 +609,197 @@ def test_the_dry_run_listing_needs_no_model_and_marks_targets(tmp_path: Path) ->
         assert "build" in report.COMMANDS
     finally:
         library.close()
+
+
+def test_progress_counts_targets_only_after_confirm_and_recovers_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = build_library(tmp_path, (PHOTOS[0],))
+    adapter = StubPinnedAdapter()
+    events = []
+    confirmation_queries = []
+    original_read = library.catalog.read_one
+    def read(sql: str, parameters: tuple = ()) -> Any:
+        if "FROM json_each(?) t" in sql:
+            confirmation_queries.append(1)
+        return original_read(sql, parameters)
+    monkeypatch.setattr(library.catalog, "read_one", read)
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(semantic, "drain_semantic_outbox", lambda *_args, **_kwargs: {})
+            first = semantic.build_index(
+                library.catalog, encoder=adapter, manifest_path=MANIFEST,
+                progress_callback=lambda *event: events.append(event),
+            )
+        assert ("processing", 1, 1) in events and ("processed", 1, 1) in events
+        assert ("confirming", 1, 1) in events
+        assert first["confirmed_targets"] == 0
+        assert first["generation"]["entries"] == {"PENDING_REPAIR": 1}
+        resumed = semantic.build_index(
+            library.catalog, encoder=adapter, manifest_path=MANIFEST, retry_failed=True,
+            progress_callback=lambda *event: events.append(event),
+        )
+        assert resumed["confirmed_targets"] == 1
+        assert len(confirmation_queries) == 2  # one bounded query per nonempty batch
+        assert resumed["run"]["steps"] == 0 and len(adapter.paths) == 1
+    finally:
+        library.close()
+
+
+def test_progress_read_failure_or_callback_exception_does_not_break_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    library = build_library(tmp_path, (PHOTOS[0],))
+    adapter = StubPinnedAdapter()
+    original_read = library.catalog.read_one
+    def read(sql: str, parameters: tuple = ()) -> Any:
+        if "FROM json_each(?) t" in sql:
+            raise sqlite3.OperationalError("injected temporary busy")
+        return original_read(sql, parameters)
+    def callback(*_args: Any) -> None:
+        raise RuntimeError("injected presentation failure")
+    monkeypatch.setattr(library.catalog, "read_one", read)
+    try:
+        result = semantic.build_index(library.catalog, encoder=adapter, manifest_path=MANIFEST,
+                                      progress_callback=callback)
+        assert result["confirmed_targets"] is None
+        assert result["generation"]["entries"] == {"CONFIRMED": 1}
+        assert len(adapter.paths) == 1
+    finally:
+        library.close()
+
+
+def test_progress_confirmation_requires_current_present_location(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = build_library(tmp_path, (PHOTOS[0],))
+    adapter = StubPinnedAdapter()
+    original_drain = semantic.drain_semantic_outbox
+    def drain(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        result = original_drain(*args, **kwargs)
+        with library.catalog.write() as connection:
+            connection.execute("UPDATE file_locations SET availability='MISSING'")
+        return result
+    monkeypatch.setattr(semantic, "drain_semantic_outbox", drain)
+    try:
+        result = semantic.build_index(library.catalog, encoder=adapter, manifest_path=MANIFEST,
+                                      progress_callback=lambda *_args: None)
+        assert result["generation"]["entries"] == {"CONFIRMED": 1}
+        assert result["confirmed_targets"] == 0
+    finally:
+        library.close()
+
+
+def test_build_progress_comparison_preserves_work_and_adds_one_bounded_count_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same synthetic inputs, unchanged confirmation; optional progress adds one read."""
+    import time
+
+    original_eligibility = semantic.image_eligibility
+    observations = []
+    for enabled in (False, True):
+        root = tmp_path / ("with-progress" if enabled else "baseline")
+        root.mkdir()
+        library = build_library(root, PHOTOS)
+        adapter = StubPinnedAdapter()
+        probes = []
+        queries = []
+        def eligible(path: Path) -> tuple[bool, str]:
+            probes.append(path.name)
+            return original_eligibility(path)
+        def trace(sql: str) -> None:
+            if "FROM json_each(" in sql:
+                queries.append(sql)
+        monkeypatch.setattr(semantic, "image_eligibility", eligible)
+        library.catalog.connection.set_trace_callback(trace)
+        try:
+            options = {"progress_callback": lambda *_args: None} if enabled else {}
+            started = time.perf_counter()
+            result = semantic.build_index(library.catalog, encoder=adapter, manifest_path=MANIFEST,
+                                          limit=3, **options)
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            observations.append((len(probes), len(adapter.paths), len(queries),
+                                 result["generation"]["entries"], elapsed_ms))
+            if enabled:
+                assert result["confirmed_targets"] == 3
+            else:
+                assert "confirmed_targets" not in result
+        finally:
+            library.catalog.connection.set_trace_callback(None)
+            library.close()
+    assert observations[0][:4] == (3, 3, 0, {"CONFIRMED": 3})
+    assert observations[1][:4] == (3, 3, 1, {"CONFIRMED": 3})
+    print(f"baseline/progress: probes 3/3, encoding 3/3, confirmation reads 0/1, "
+          f"elapsed_ms {observations[0][4]:.3f}/{observations[1][4]:.3f} (one synthetic sample)")
+
+
+def test_executor_pages_duplicate_locations_until_valid_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = build_library(tmp_path, (PHOTOS[0],))
+    adapter = StubPinnedAdapter()
+    try:
+        asset_id = library.assets[PHOTOS[0]]
+        original = library.root / PHOTOS[0]
+        content = original.read_bytes()
+        original.unlink()
+        valid = library.root / "last-valid.jpg"
+        valid.write_bytes(content)
+        stamp(valid)
+        stat = valid.stat()
+        with library.catalog.write() as connection:
+            for index in range(8):
+                name = "last-valid.jpg" if index == 7 else f"missing-{index}.jpg"
+                connection.execute(
+                    "INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) "
+                    "VALUES(?,?,?,?,?,?,'PRESENT')",
+                    (library.source_id, name, name, asset_id, stat.st_size, stat.st_mtime_ns),
+                )
+        monkeypatch.setattr(semantic, "LOCATION_PROBE_PAGE_SIZE", 3)
+        original_read = library.catalog.read_all
+        sizes = []
+        def read(sql: str, parameters: tuple = ()) -> list:
+            rows = original_read(sql, parameters)
+            if "AND l.location_id > ? ORDER BY l.location_id LIMIT ?" in sql:
+                sizes.append(len(rows))
+            return rows
+        monkeypatch.setattr(library.catalog, "read_all", read)
+        result = semantic.build_index(library.catalog, encoder=adapter, manifest_path=MANIFEST)
+        assert result["generation"]["entries"] == {"CONFIRMED": 1}
+        assert adapter.paths == [str(valid)]
+        assert len(sizes) == 3 and max(sizes) <= 3
+    finally:
+        library.close()
+
+
+def test_build_selection_cancel_stops_before_enqueue_and_can_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = build_library(tmp_path, PHOTOS)
+    adapter = StubPinnedAdapter()
+    checked = []
+    original = semantic.image_eligibility
+    def eligible(path: Path) -> tuple[bool, str]:
+        if path.name in PHOTOS[:2]:
+            return False, "UNSUPPORTED"
+        return original(path)
+    monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 1)
+    monkeypatch.setattr(semantic, "image_eligibility", eligible)
+    try:
+        with pytest.raises(CatalogError) as error:
+            semantic.build_index(
+                library.catalog, encoder=adapter, manifest_path=MANIFEST,
+                selection_progress=lambda count, _candidates, _excluded: checked.append(count),
+                selection_cancel=lambda: bool(checked),
+            )
+        assert error.value.code == "CANCELLED" and checked == [1]
+        assert library.catalog.read_one("SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding'")["n"] == 0
+        assert adapter.paths == []
+        resumed = semantic.build_index(library.catalog, encoder=adapter, manifest_path=MANIFEST)
+        assert resumed["generation"]["entries"] == {"CONFIRMED": 1}
+        assert len(adapter.paths) == 1
+    finally:
+        library.close()
