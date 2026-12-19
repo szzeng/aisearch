@@ -2,9 +2,9 @@
 
 ## 1. 当前项目基线
 
-- 源码发布准备：工作区应用和包版本已改为 **0.8.5**，尚未提交或发布；Catalog Schema **51**，API **v1**。全量基线为 `c05228b`；当前 HEAD `cf021f2` 与本地 `origin/master` 一致，之后增加的地图修复使用独立定向证据。
-- 发布状态：CHANGELOG 中最近版本为 0.8.0 个人源码测试版；没有证据表明当前源码已通过新的 Windows 正式包验收。0.8.0 发布报告记载 GitHub Release 页面待确认，详见[报告](reports/P4-RELEASE-080.md)。
-- 完整回归：2026-12-18 首轮 **4443 passed、102 failed、52 skipped**；后续按基线加增量处理，仍有两项冻结契约失败，详见[发布报告](reports/P4-RELEASE-085.md)。
+- 源码发布准备：应用和包版本已改为 **0.8.5**，发布准备已提交并推送、尚未发布；Catalog Schema **51**，API **v1**。此前完整回归基线为 `c05228b`；其后多项改动已合入主分支，截至本次核对 HEAD 为 `2ad6603`，最新代码完整回归已按用户要求中止，最终验证由用户自行执行。
+- 发布状态：CHANGELOG 已准备 0.8.5 个人源码测试版，源码预发布尚未创建；没有证据表明当前源码已通过新的 Windows 正式包验收。0.8.0 发布报告记载 GitHub Release 页面待确认，详见[报告](reports/P4-RELEASE-080.md)。
+- 完整回归：2026-12-18 首轮 **4443 passed、102 failed、52 skipped**；后续基线加增量已复测关闭所有首轮失败，契约修订已有独立受影响面审查，指定审查门禁待完成，详见[发布报告](reports/P4-RELEASE-085.md)。
 - 最近交接证据：时间轴定向组合 105/105，后续增量 5/5 和 6/6；更宽组合仍有 6 项未修改搜索测试桩失败，详见[时间轴报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 - 主要验收边界：未验证真实图库、30 万容量、真实 GPU/最低配置或干净 Windows 主机；按任务范围验收，不视为发布资格。
 
@@ -16,16 +16,17 @@
 
 - **P4-PERSON-INBOX-PERF-A — IN PROGRESS / VALIDATION PENDING**：受控读取、索引查询、批量投影和首屏加载优化已实施；独立 Sol low 复核及修复完成；组合 86 项和最终 UI 12 项通过，2 万级合成对照有改善。历史多页重放仍存在，用户浏览器及实际争用/退出待验证。[任务卡](tasks/P4-PERSON-INBOX-PERF-A.md) · [报告](reports/P4-PERSON-INBOX-PERF-A.md)。
 
-- **P4-SEARCH-SESSION-RESUME-A — IMPLEMENTED / VALIDATION PENDING**：前进后退中快照保存失败时恢复无关结果的问题已修复，定向 59 项通过；用户反馈浏览器测试没问题（逐项覆盖未说明），独立 Sol / low 复核待完成。[任务卡](tasks/P4-SEARCH-SESSION-RESUME-A.md) · [报告](reports/P4-SEARCH-SESSION-RESUME-A.md)。
-
 - **P4-MAP-REVERSE-GEOCODE-LITE-A — IMPLEMENTED / VALIDATION PENDING**：百度详细位置成功后替换行政区并移除前缀，地图位置文字允许换行；相关 25 项通过，用户反馈浏览器测试没问题（覆盖未逐项说明）。[任务卡](tasks/P4-MAP-REVERSE-GEOCODE-LITE-A.md) · [报告](reports/P4-MAP-REVERSE-GEOCODE-LITE-A.md)。
+
+
+- **P4-SEARCH-SESSION-RESUME-A — IMPLEMENTED / VALIDATION PENDING**：前进后退中快照保存失败时恢复无关结果的问题已修复，定向 59 项通过；用户反馈浏览器测试没问题（逐项覆盖未说明），独立 Sol / low 复核待完成。[任务卡](tasks/P4-SEARCH-SESSION-RESUME-A.md) · [报告](reports/P4-SEARCH-SESSION-RESUME-A.md)。
 
 - **P4-VIEWER-MAP-INTERACTION-A — IMPLEMENTED / VALIDATION PENDING**：查看器地图交互和相册定位联动已实施，定向 101 项及后续增量 36 项通过；独立 Sol low 发现问题已修，最终复看及异步行为测试缺口、浏览器验收待完成。[任务卡](tasks/P4-VIEWER-MAP-INTERACTION-A.md) · [报告](reports/P4-VIEWER-MAP-INTERACTION-A.md)。
 
 - **P4-SOURCE-STATISTICS-PERSISTENCE-A — IMPLEMENTED / VALIDATION PENDING**：后端快照、失效及有限重试已实施，独立 Sol / low 复核问题已修并复看；修复后定向 150 项、71 项通过，其他组合证据及中间失败见报告。浏览器和真实退出验收待完成。[任务卡](tasks/P4-SOURCE-STATISTICS-PERSISTENCE-A.md) · [报告](reports/P4-SOURCE-STATISTICS-PERSISTENCE-A.md)。
 
 
-- **P4-RELEASE-085 — RELEASE BLOCKED**：首轮 102 个失败中 98 个同节点已通过、2 个改名后的测试通过；剩余两项均为 1000/5000 搜索上限的冻结契约矛盾。核心验收 149/149，所改测试组合 636 passed、1 failed、11 skipped；高风险独立 DS-H 审查及契约裁决待完成。Windows 实包由用户负责。[任务卡](tasks/P4-RELEASE-085.md) · [报告](reports/P4-RELEASE-085.md)。
+- **P4-RELEASE-085 — CONTRACT REVIEW PENDING / RELEASE BLOCKED**：用户确认保留 5000 上限，历史 1000 companion 已保留并验证唯一差异；搜索及冻结契约 282/282、个人纯筛选 keyset 27/27。首轮 102 项失败均有针对性通过证据（含 2 项更名及 2 项契约修订），基线加增量证据需独立审查；已有契约完整受影响面独立只读复核，未发现阻断问题；使用当前模型，指定审查门禁仍须核对。最新主分支完整回归按用户要求中止，最终验证由用户执行；此前核心验收 149/149。Windows 实包由用户负责。[任务卡](tasks/P4-RELEASE-085.md) · [报告](reports/P4-RELEASE-085.md)。
 
 - **P4-SEARCH-UX-SIMPLIFY-A-F1 — IMPLEMENTED / VALIDATION PENDING**：取消独立高级筛选并合并时间、图库和视频选择器；独立 Sol low 受影响面复核发现的三处状态问题已复现、修复并复审，最终 CLI 131 项通过；浏览器验收由用户负责，尚未确认。[任务卡](tasks/P4-SEARCH-UX-SIMPLIFY-A-F1.md) · [原任务报告](reports/P4-SEARCH-UX-SIMPLIFY-A.md)。
 
@@ -46,7 +47,7 @@
 | 搜索与自适应页面 | 搜索意图浏览器验收仍待完成；响应式页面极端深滚动及修复后浏览器观察仍待完成。[搜索](reports/P4-SEARCH-INTENT-ROBUSTNESS-A.md) · [布局](reports/P4-UI-RESPONSIVE-LAYOUT-A.md) |
 | 图库维护与清理 | 个人相册管理 C 仍有浏览器/触发原因及符号链接权限边界待核实；清理兼容任务中的地点与人物关联范围未完成，人工保护仍优先。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md) · [清理任务卡](tasks/P4-LIBRARY-RETENTION-UX-COMPAT-A.md) |
 | 人脸索引与旧历史数据 | 旧人工保留细节脸可能持续待处理；撤销精简后的真实旧撤销数据兼容及历史引用保护仍未证实，浏览器验收待完成。[人脸索引报告](reports/P4-FACE-INDEX-STATUS-RECOVERY-A.md) · [撤销历史报告](reports/P4-UNDO-SIMPLIFY-A.md) |
-| 历史回归失败 | 本次完整基线与增量结果见发布报告；剩余两项冻结契约失败待裁决。 |
+| 历史回归失败 | 本次完整基线与增量结果见发布报告；冻结契约修订已按用户确认完成定向复测，独立审查及终审待完成。 |
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务

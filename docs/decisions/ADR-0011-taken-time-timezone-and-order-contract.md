@@ -1,5 +1,7 @@
 # ADR-0011: 拍摄时间的来源、时区、回退与 `capture_desc` 排序契约
 
+> 2026-12-19：本 ADR 冻结时的 P3 人物搜索 companion 已作为历史字节保留；后续仅权威候选上限的拟议替代见 [ADR-0021](ADR-0021-search-authority-session-limit.md)，待独立审查与终审。
+
 - 状态：Accepted（2026-09-22，P4-00A：DS-H 契约草拟/修复，C2 / GPT-5.6 Sol / high 聚焦终审冻结）
 - 日期：2026-09-22
 - 适用实现：P4-00B

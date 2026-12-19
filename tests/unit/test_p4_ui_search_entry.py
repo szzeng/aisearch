@@ -128,7 +128,8 @@ class Element { constructor(){this.value="";this.textContent="";this.hidden=fals
 }
 const stored=new Map(),els=new Map(),get=id=>{if(!els.has(id))els.set(id,new Element());return els.get(id);};
 const location={href:"",search:"",pathname:"/search",hash:""};
-const context={URLSearchParams,encodeURIComponent,isFinite,console,setTimeout(){return 1;},clearTimeout(){},URL:{revokeObjectURL(){}},
+let scheduled=null;
+const context={URLSearchParams,encodeURIComponent,isFinite,console,setTimeout(fn){scheduled=fn;return 1;},clearTimeout(){scheduled=null;},URL:{revokeObjectURL(){}},
  document:{readyState:"loading",cookie:"",addEventListener(){},getElementById:get,createElement:()=>new Element()},
  window:{addEventListener(){},crypto:{randomUUID:()=>"12345678-1234-1234-1234-123456789012"},location,
   history:{state:null,replaceState(_state,_title,url){location.search=url.includes("?")?url.slice(url.indexOf("?"),url.indexOf("#")<0?undefined:url.indexOf("#")):"";}},
@@ -150,7 +151,7 @@ assert.deepEqual(JSON.parse(stored.get(key)),{version:2,scope:current,query:"",e
 
 const code=fs.readFileSync("src/photo_search/web/search.js","utf8").replace(
  '  if (document.readyState === "loading")',
- '  globalThis.ui={restoreOrStartSearch,renderIntentChips,setEls(value){els=value;},setSubmit(fn){submitSearch=fn;},getState(){return state;}};\n  if (document.readyState === "loading")');
+ '  globalThis.ui={restoreOrStartSearch,renderIntentChips,setEls(value){els=value;},setSubmit(fn){submitSearch=fn;},setSend(fn){sendSearch=fn;},getState(){return state;}};\n  if (document.readyState === "loading")');
 vm.runInContext(code,context);const ui=context.ui;
 const searchEls={queryText:new Element(),querySource:new Element(),searchSubmit:new Element(),resultIntentScope:new Element(),queryStatus:new Element(),queryFavoritesOnly:new Element()};
 ui.setEls(searchEls);let calls=0;ui.setSubmit(()=>{calls++;});
@@ -173,7 +174,8 @@ assert.equal(searchEls.queryFavoritesOnly.checked,true);
 const cancelEls={queryText:new Element(),querySource:new Element(),searchSubmit:new Element(),queryStatus:new Element(),
  queryCaptureFrom:new Element(),queryCaptureTo:new Element(),queryAvailability:new Element(),queryPageSize:new Element(),queryPersonMatch:new Element(),resultIntentScope:new Element(),resultPlaceScope:new Element(),resultGrid:new Element(),loadMore:new Element(),
  queryActions:new Element(),candidateTimeToggle:new Element(),resultNotices:new Element()};
-ui.setEls(cancelEls);let cancelSearches=0;ui.setSubmit(()=>cancelSearches++);
+ui.setEls(cancelEls);let cancelSearches=0;const automaticRequests=[];ui.setSubmit(()=>cancelSearches++);
+ui.setSend((continuation,automatic)=>automaticRequests.push({continuation,automatic,query:cancelEls.queryText.value,scope:ui.getState().search.selectedScope,place:ui.getState().search.placeAware.place_kind}));
 const search=ui.getState().search;search.favoritesOnly=false;search.selectedScope={kind:"place",place_kind:"city",place_key:"geo:tokyo",name:"东京"};
 search.placeAware={place_kind:"city",place_key:"geo:tokyo",content_query:""};
 search.intentPlan={place_kind:"city",place_key:"geo:tokyo",original_query:"",content_query:""};
@@ -185,8 +187,12 @@ assert.equal(search.placeAware.place_kind,undefined);assert.equal(search.placeAw
 assert.equal(search.intentPlan.place_kind,null,"cancel removes the same place echoed in the intent plan");
 assert.equal(cancelEls.resultIntentScope.hidden,true,"no place chip remains after cancelling its matching fixed scope");
 assert.equal(cancelEls.searchSubmit.textContent,"全库搜索");assert.equal(search.hits.length,0);assert.equal(search.sessionId,null);
-assert.equal(search.requestGeneration,11);assert.equal(cancelSearches,0,"cancelling scope does not trigger an unscoped search");
+assert.equal(search.requestGeneration,11);assert.equal(cancelSearches,0,"scope change does not invoke explicit submit");
 assert.match(cancelEls.queryStatus.textContent,/正在更新筛选/);
+assert.equal(typeof scheduled,"function","scope change schedules an automatic update");
+const runScheduled=scheduled;scheduled=null;runScheduled();
+assert.equal(automaticRequests.length,1,"scope change executes exactly one automatic update");
+assert.deepEqual(automaticRequests[0],{continuation:false,automatic:true,query:"",scope:null,place:undefined});
 
 search.selectedScope={kind:"person",person_id:8,name:"阿姨"};
 search.intentPlan={person_ids:[4,8,9],person_names:["叔叔","阿姨","表姐"],person_match:"all",

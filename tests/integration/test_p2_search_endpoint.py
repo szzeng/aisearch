@@ -416,7 +416,10 @@ def test_paging_walks_one_frozen_order_without_repeats_or_gaps(search_env: Searc
     assert second["total_candidates"] == first["total_candidates"]
 
 
-@pytest.mark.parametrize("matching_count,expected_count,truncated", [(4319, 4319, False), (5005, 5000, True)])
+@pytest.mark.parametrize("matching_count,expected_count,truncated", [
+    (1000, 1000, False), (4319, 4319, False), (5000, 5000, False),
+    (5001, 5000, True), (5005, 5000, True),
+])
 def test_filter_only_search_pages_through_session_bound_without_gaps(
     search_env: SearchEnv, matching_count: int, expected_count: int, truncated: bool
 ) -> None:

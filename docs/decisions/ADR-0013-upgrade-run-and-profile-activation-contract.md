@@ -1,5 +1,7 @@
 # ADR-0013 — UpgradeRun、目标集、预算、暂停恢复与 profile 原子激活契约
 
+> 2026-12-19：本 ADR 冻结时的 P3 人物搜索 companion 已作为历史字节保留；后续仅权威候选上限的拟议替代见 [ADR-0021](ADR-0021-search-authority-session-limit.md)，待独立审查与终审。
+
 - 状态：**Accepted**（2026-09-27，P4-03A 阶段 B 第四轮聚焦短审通过；第一轮及修订历史见 §15，最终证据见阶段 B 报告 §8）
 - 日期：2026-09-27
 - 适用实现：**P4-03B**（`0017` 迁移 + `src/photo_search/upgrade/**` + API/UI + 六项 D 级注入）

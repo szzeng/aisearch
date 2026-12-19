@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 from frozen_contract_fixtures import P2_HISTORICAL_SHA256, assert_p2_approved_extension
+from p3_limit_contract_fixtures import P3_HISTORICAL_SHA256, assert_p3_approved_limit_revision
 from PIL import Image
 
 from photo_search.api.errors import INVALID_CURSOR, ApiError
@@ -718,6 +719,10 @@ def test_adr_records_the_companion_hash_and_every_frozen_companion_is_byte_ident
         if name == "p2-contracts.v1.json":
             assert expected == P2_HISTORICAL_SHA256
             assert_p2_approved_extension(payload)
+            continue
+        if name == "p3-person-search-contracts.v1.json":
+            assert expected == P3_HISTORICAL_SHA256
+            assert_p3_approved_limit_revision(CONTRACTS, payload)
             continue
         assert hashlib.sha256(payload).hexdigest() == expected, name
     raw = SCHEMA_PATH.read_bytes().replace(b"\r\n", b"\n")
