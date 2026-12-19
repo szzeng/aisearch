@@ -10,6 +10,8 @@
 
 ## 2. 当前任务
 
+- **P4-PERSON-INBOX-PERF-A — IN PROGRESS / VALIDATION PENDING**：受控读取、索引查询、批量投影和首屏加载优化已实施；独立 Sol low 复核及修复完成；组合 86 项和最终 UI 12 项通过，2 万级合成对照有改善。历史多页重放仍存在，用户浏览器及实际争用/退出待验证。[任务卡](tasks/P4-PERSON-INBOX-PERF-A.md) · [报告](reports/P4-PERSON-INBOX-PERF-A.md)。
+
 - **P4-SEARCH-SESSION-RESUME-A — IMPLEMENTED / VALIDATION PENDING**：前进后退中快照保存失败时恢复无关结果的问题已修复，定向 59 项通过；用户反馈浏览器测试没问题（逐项覆盖未说明），独立 Sol / low 复核待完成。[任务卡](tasks/P4-SEARCH-SESSION-RESUME-A.md) · [报告](reports/P4-SEARCH-SESSION-RESUME-A.md)。
 
 - **P4-MAP-REVERSE-GEOCODE-LITE-A — IMPLEMENTED / VALIDATION PENDING**：本地行政区批量展示与百度停留查询已实施；按用户反馈移除卡片浮动位置提示，相关 11 项通过；此前 Sol low 复核问题已修，用户确认该复核足够；浏览器验收待完成。[任务卡](tasks/P4-MAP-REVERSE-GEOCODE-LITE-A.md) · [报告](reports/P4-MAP-REVERSE-GEOCODE-LITE-A.md)。

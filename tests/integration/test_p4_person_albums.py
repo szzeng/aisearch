@@ -248,7 +248,7 @@ def test_inbox_representative_face_projection_is_batched_and_explainable(api_env
     assert len(page["cards"]) == 30
     representative_queries = [
         statement for statement in statements
-        if statement.upper().startswith("SELECT F.FACE_ID") and "F.FACE_ID IN (" in statement.upper()
+        if statement.upper().startswith("SELECT F.FACE_ID, F.ASSET_ID") and "F.FACE_ID IN (" in statement.upper()
     ]
     assert len(representative_queries) == 1
     plan = catalog.read_all("EXPLAIN QUERY PLAN " + representative_queries[0])
@@ -1530,3 +1530,251 @@ def test_missing_avatars_use_own_effective_face_and_shared_photo_identifies_each
         assert page["person"]["thumbnail_url"] is None
 
     api_env.scenario(scenario)
+
+
+def test_inbox_batch_projection_matches_legacy_for_mixed_faces(api_env: ApiEnv) -> None:
+    from photo_search.persons import albums
+
+    data = seed(api_env)
+    catalog = api_env.service.catalog
+    pending = data["pending"]
+    other = add_person(catalog, name="另一个候选")
+    add_link(catalog, pending, other, decision="SUGGESTED", confidence=0.8)
+    with catalog.write() as connection:
+        connection.execute(
+            "INSERT INTO face_inbox_hidden(face_id,ignore_state) VALUES (?, 'EXCLUDED')",
+            (data["removed"],),
+        )
+    rows = catalog.read_all(albums._SELECT_FACES + "ORDER BY f.face_id")
+    before = [albums._face_view(catalog, row) for row in rows]
+    after = albums._inbox_face_views(catalog, rows)
+    assert after == before
+
+
+def test_inbox_long_read_does_not_block_event_loop(api_env: ApiEnv, monkeypatch) -> None:
+    import threading
+
+    from photo_search.persons import albums
+
+    started = threading.Event()
+    release = threading.Event()
+    original = albums.inbox_summary
+
+    def slow(catalog, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return original(catalog, **kwargs)
+
+    monkeypatch.setattr(albums, "inbox_summary", slow)
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        task = asyncio.create_task(client.get("/api/v1/faces/inbox/summary"))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            health = await asyncio.wait_for(client.get("/api/v1/health"), 2)
+            assert health.status_code == 200
+        finally:
+            release.set()
+        assert (await task).status_code == 200
+
+    api_env.scenario(scenario)
+
+
+def test_group_prefilter_preserves_candidate_competition(api_env: ApiEnv) -> None:
+    from photo_search.persons import albums
+
+    photos = seed_library(api_env, {f"candidate-{i}.jpg": [(20, 20, 90, 90)] for i in range(4)})
+    catalog = api_env.service.catalog
+    first = add_person(catalog, name="甲")
+    second = add_person(catalog, name="乙")
+    faces = [item["faces"][0] for item in photos.values()]
+    for face_id in faces:
+        add_link(catalog, face_id, first, decision="SUGGESTED", confidence=0.8)
+    add_link(catalog, faces[0], second, decision="SUGGESTED", confidence=0.9)
+    add_link(catalog, faces[1], second, decision="SUGGESTED", confidence=0.8)
+    for hidden in (False, True):
+        if hidden:
+            with catalog.write() as connection:
+                connection.executemany(
+                    "INSERT INTO face_inbox_hidden(face_id,ignore_state) VALUES (?, 'TEMPORARY')",
+                    [(face_id,) for face_id in faces],
+                )
+        for person_id in (first, second):
+            for kind in ("all", "suggested", "quality", "pending"):
+                full, full_params = albums._inbox_group_cte(kind, hidden=hidden)
+                reduced, reduced_params = albums._inbox_group_cte(
+                    kind, hidden=hidden, candidate_person_id=person_id
+                )
+                query = ("SELECT e.face_id FROM eligible AS e JOIN group_counts AS g "
+                         "ON g.candidate_person_id=e.candidate_person_id "
+                         "WHERE e.candidate_person_id=? ORDER BY e.face_id")
+                expected = [row[0] for row in catalog.read_all(full + query, full_params + (person_id,))]
+                actual = [row[0] for row in catalog.read_all(reduced + query, reduced_params + (person_id,))]
+                assert actual == expected
+
+
+def test_inbox_disconnect_cancels_worker_request(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from photo_search.api import routes
+
+    async def scenario():
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def fake_read(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        class Request:
+            async def receive(self):
+                await started.wait()
+                return {"type": "http.disconnect"}
+
+        monkeypatch.setattr(routes, "service_of", lambda request: SimpleNamespace(catalog=object()))
+        monkeypatch.setattr(routes, "run_catalog_read", fake_read)
+        response = await routes._inbox_disconnectable_read(Request(), object())
+        assert response.status_code == 499
+        assert cancelled.is_set()
+
+    asyncio.run(scenario())
+
+
+def test_inbox_read_uses_one_snapshot_during_concurrent_write(api_env: ApiEnv) -> None:
+    import threading
+
+    from photo_search.api.catalog_reads import run_catalog_read
+    from photo_search.api.routes import _inbox_snapshot
+
+    observed = threading.Event()
+    proceed = threading.Event()
+
+    def read_twice(catalog):
+        first = catalog.read_one("SELECT COUNT(*) AS n FROM persons")["n"]
+        observed.set()
+        assert proceed.wait(5)
+        second = catalog.read_one("SELECT COUNT(*) AS n FROM persons")["n"]
+        return first, second
+
+    async def scenario():
+        task = asyncio.create_task(run_catalog_read(api_env.service.catalog, _inbox_snapshot, read_twice))
+        try:
+            assert await asyncio.to_thread(observed.wait, 3)
+            add_person(api_env.service.catalog, name="并发新人物")
+        finally:
+            proceed.set()
+        first, second = await task
+        assert first == second
+        assert api_env.service.catalog.read_one("SELECT COUNT(*) AS n FROM persons")["n"] == first + 1
+
+    asyncio.run(scenario())
+
+
+def test_inbox_index_reason_respects_generation_and_entry_state(api_env: ApiEnv) -> None:
+    from photo_search.face.contract import FACE_SPEC_REVISION
+    from photo_search.persons import albums
+
+    photos = seed_library(api_env, {f"index-{i}.jpg": [(20, 20, 90, 90)] for i in range(3)})
+    ids = [item["faces"][0] for item in photos.values()]
+    catalog = api_env.service.catalog
+    with catalog.write() as connection:
+        connection.executemany(
+            "INSERT INTO face_index_generations(generation_id,space_id,processor_id,spec_revision,dimension,metric,normalization,state,is_active,created_at,updated_at) "
+            "VALUES (?, 'space', 'processor', ?, 512, 'cosine', 'L2', ?, 0, 1, 1)",
+            [("ready", FACE_SPEC_REVISION, "READY"), ("pending", FACE_SPEC_REVISION, "PENDING")],
+        )
+        connection.executemany(
+            "INSERT INTO face_index_entries(generation_id,face_id,artifact_id,confirmation_revision,confirmed_at,state) VALUES (?,?,'artifact',1,?,?)",
+            [("ready", ids[0], 1, "CONFIRMED"), ("ready", ids[1], None, "PENDING_REPAIR"),
+             ("pending", ids[2], 1, "CONFIRMED")],
+        )
+    result = albums.inbox_page(catalog, limit=30, cursor=None)
+    reasons = {face["face_id"]: face["organization_reason"] for face in result["faces"]}
+    assert reasons == {ids[0]: "NO_MATCH", ids[1]: "WAITING_INDEX", ids[2]: "WAITING_INDEX"}
+    summary = albums.inbox_summary(catalog)
+    assert summary["reasons"]["NO_MATCH"] == 1
+    assert summary["reasons"]["WAITING_INDEX"] == 2
+
+
+def test_inbox_snapshot_during_synthetic_scan(api_env: ApiEnv, monkeypatch) -> None:
+    import threading
+
+    from photo_search.persons import albums
+
+    seed_library(api_env, {"before.jpg": [(20, 20, 90, 90)]})
+    source_id = int(api_env.service.catalog.read_one("SELECT source_id FROM source_roots")[0])
+    api_env.add_photo("during.jpg", noise=12345)
+    started = threading.Event()
+    release = threading.Event()
+    original = albums.inbox_group_page
+
+    def slow(reader, **kwargs):
+        before = reader.read_one("SELECT COUNT(*) FROM assets")[0]
+        started.set()
+        assert release.wait(10)
+        assert reader.read_one("SELECT COUNT(*) FROM assets")[0] == before
+        return original(reader, **kwargs)
+
+    monkeypatch.setattr(albums, "inbox_group_page", slow)
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        task = asyncio.create_task(client.get("/api/v1/faces/inbox/groups"))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            api_env.scan(source_id)
+        finally:
+            release.set()
+        response = await task
+        assert response.status_code == 200
+        assert len(response.json()["cards"]) == 1
+        assert api_env.service.catalog.read_one("SELECT COUNT(*) FROM assets")[0] == 2
+
+    api_env.scenario(scenario)
+
+
+def test_inbox_valid_cover_avoids_sorting_large_person_and_fallback_matches(api_env: ApiEnv) -> None:
+    from photo_search.persons import albums
+
+    data = seed(api_env)
+    catalog = api_env.service.catalog
+    person_id = data["mom"]
+    template_id = data["neighbour"]
+    ids = [f"{i + 1000000:064x}" for i in range(5000)]
+    with catalog.write() as connection:
+        connection.executemany(
+            "INSERT INTO faces(face_id,asset_id,spec_revision,detector_id,ordinal,input_revision,location_id,bbox_json,landmarks_json,det_score,face_pixels,blur_variance,quality_state,quality_reason,artifact_id,face_revision,created_at,updated_at) "
+            "SELECT ?,asset_id,spec_revision,detector_id,?,input_revision,location_id,bbox_json,landmarks_json,det_score,face_pixels,blur_variance,quality_state,quality_reason,artifact_id,face_revision,created_at,updated_at FROM faces WHERE face_id=?",
+            [(face_id, i + 100, template_id) for i, face_id in enumerate(ids)],
+        )
+        connection.executemany(
+            "INSERT INTO face_person_links(face_id,person_id,assignment_kind,decision,confidence,reason,revision,created_at,updated_at) VALUES (?,?,'AUTO','CONFIRMED',0.9,NULL,1,1,1)",
+            [(face_id, person_id) for face_id in ids],
+        )
+    rows = catalog.read_all(albums._SELECT_FACES + "WHERE f.face_id=?", (data["pending"],))
+    expected = albums._face_view(catalog, rows[0])
+    statements = []
+    catalog.connection.set_trace_callback(statements.append)
+    try:
+        actual = albums._inbox_face_views(catalog, rows)[0]
+    finally:
+        catalog.connection.set_trace_callback(None)
+    assert actual == expected
+    assert actual["suggestions"][0]["avatar_face_id"] == template_id
+    assert not any("ROW_NUMBER() OVER (PARTITION BY page.person_id" in statement for statement in statements)
+
+    with catalog.write() as connection:
+        connection.execute("UPDATE persons SET avatar_face_id=NULL WHERE person_id=?", (person_id,))
+    expected = albums._face_view(catalog, rows[0])
+    statements.clear()
+    catalog.connection.set_trace_callback(statements.append)
+    try:
+        actual = albums._inbox_face_views(catalog, rows)[0]
+    finally:
+        catalog.connection.set_trace_callback(None)
+    assert actual == expected
+    assert any("ROW_NUMBER() OVER (PARTITION BY page.person_id" in statement for statement in statements)

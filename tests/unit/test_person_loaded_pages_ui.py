@@ -39,7 +39,7 @@ if (!Element.prototype.replaceChild) Element.prototype.replaceChild=function(nex
 if (!Element.prototype.remove) Element.prototype.remove=function(){if(this.parentNode){this.parentNode.children=this.parentNode.children.filter(x=>x!==this);this.parentNode=null;}};
 const elements=new Map(),get=id=>{if(!id.startsWith('pa-'))id='pa-'+id;if(!elements.has(id))elements.set(id,new Element('div'));return elements.get(id);};
 let collectionOffset=0;
-const calls=[];let revision=1,memberRevision=1,memberGate=null,memberActive=0,maxMemberActive=0,memberInitialFail=false,uuid=0,failSecond=false,delayed=null,summaryGate=null,releaseSummary=null,photoFixture=false;
+const calls=[];let revision=1,memberRevision=1,memberGate=null,memberActive=0,maxMemberActive=0,memberInitialFail=false,uuid=0,failSecond=false,delayed=null,summaryGate=null,releaseSummary=null,inboxGate=null,firstInboxGate=null,groupGate=null,failInboxFirst=false,failInboxSecond=false,photoFixture=false;
 const photos=Array.from({length:125},(_,i)=>({asset_id:5000+i,taken_time:null}));
 const collections=Array.from({length:45},(_,i)=>({collection_id:i+1,name:'合集'+i,member_count:1,photo_count:2,instance_token:'token'+i}));
 let people=[1,2,3,4].map(id=>{const face=(id).toString(16).padStart(64,'0');return {person_id:id,name:null,revision:1,asset_count:5,avatar_face_id:face,thumbnail_url:`/api/v1/faces/${face}/thumbnail`};});
@@ -52,7 +52,7 @@ function page(items,params,key,cap=1){let index=0;
  if(params.has('cursor')){const [v,n]=params.get('cursor').split(':');assert.equal(Number(v),revision,'never reuse pre-write cursors');index=Number(n);}
  const has_more=index+cap<items.length;return {[key]:items.slice(index,index+cap),total:items.length,has_more,
   next_cursor:has_more?revision+':'+(index+cap):null};}
-const context={URLSearchParams,URL,crypto:{randomUUID:()=>String(++uuid)},setTimeout:()=>1,clearTimeout(){},
+const context={URLSearchParams,URL,AbortController,crypto:{randomUUID:()=>String(++uuid)},setTimeout:()=>1,clearTimeout(){},
  window:{AIPhotoTime:{showCachedVersion:()=>false,versionLabel:()=>"test",format:value=>String(value||"")},scrollY:0,scrollBy(x,y){this.scrollY+=y;},scrollTo(x,y){this.scrollY=y;},addEventListener(){},removeEventListener(){},confirm:()=>true,
   location:{href:'http://local/persons',search:''},localStorage:{getItem:()=>null,setItem(){}}},
  document:{readyState:'loading',cookie:'ps_csrf=test',addEventListener(){},getElementById:get,createElement:t=>new Element(t)},
@@ -66,10 +66,11 @@ const context={URLSearchParams,URL,crypto:{randomUUID:()=>String(++uuid)},setTim
    return ok(page(u.searchParams.get('q')?people.slice(0,1):people,u.searchParams,'persons'));
   }
   if(url.includes('/faces/inbox/groups/candidate%3A')){
-   const id=Number(decodeURIComponent(u.pathname).split('candidate:')[1]);return ok(page(groupFaces.get(id),u.searchParams,'faces',2));
+   const id=Number(decodeURIComponent(u.pathname).split('candidate:')[1]);const response=ok(page(groupFaces.get(id),u.searchParams,'faces',2));return groupGate?groupGate.then(()=>response):response;
   }
-  if(url.includes('/faces/inbox/groups?'))return ok(page(groups.map(id=>({type:'candidate_group',group_key:'candidate:'+id,
+  if(url.includes('/faces/inbox/groups?')){if(failInboxFirst&&!u.searchParams.has('cursor'))return {ok:false,status:503,json:async()=>({code:'TEMPORARY'})};if(failInboxSecond&&u.searchParams.has('cursor'))return {ok:false,status:503,json:async()=>({code:'TEMPORARY'})};const response=ok(page(groups.map(id=>({type:'candidate_group',group_key:'candidate:'+id,
    candidate_name:'候选'+id,photo_count:groupFaces.get(id).length,face:groupFaces.get(id)[0]})),u.searchParams,'cards'));
+   return firstInboxGate&&!u.searchParams.has('cursor')?firstInboxGate.then(()=>response):inboxGate&&u.searchParams.has('cursor')?inboxGate.then(()=>response):response;}
   if(url.includes('/faces/inbox/summary?'))return summaryGate||ok({total:20,reasons:{},held:0});
   if(url.includes('/persons/collections/')&&url.endsWith('/members'))return ok({changed:1});
   if(url.includes('/faces/inbox?'))return ok(page(groupFaces.get(22),u.searchParams,'faces',2));
@@ -83,7 +84,7 @@ let code=fs.readFileSync('src/photo_search/web/persons-albums.js','utf8');
 context.document.createElementNS ||= (_ns,tag)=>new Element(tag);
 Element.prototype.appendChild ||= function(child){this.append(child);return child;};
 vm.createContext(context);vm.runInContext(fs.readFileSync('src/photo_search/web/scroll-pager.js','utf8'),context);
-code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,loadPeople,loadInbox,loadInboxSummary,loadCollections,loadCollectionPeople,ensureAllCollectionsLoaded,refreshPeopleViews,refreshChangedPeople,refreshAfterWrite,backToLibrary,setView,renderPeopleManagement,addSelectionToCollection,openCollection,loadPhotos,loadDetailBatch,boot,reconcilePeopleCards,collectionFaceCard};\n  if (document.readyState === "loading")');
+code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,loadLibraryView,loadPeople,loadInbox,loadInboxSummary,loadCollections,loadCollectionPeople,ensureAllCollectionsLoaded,refreshPeopleViews,refreshChangedPeople,refreshAfterWrite,backToLibrary,setView,renderPeopleManagement,addSelectionToCollection,openCollection,loadPhotos,loadDetailBatch,boot,reconcilePeopleCards,collectionFaceCard};\n  if (document.readyState === "loading")');
 if (!context.window) context.window={location:{search:"",hash:"",href:"http://local/persons"},scrollY:0,addEventListener(){},localStorage:{getItem(){return null;},setItem(){}}};
 vm.runInContext(code,context);const ui=context.ui;
 const ids=()=>get('cards').children.map(c=>c.personId),keys=()=>get('inbox-cards').children.map(c=>c.groupKey);
@@ -115,8 +116,38 @@ const ids=()=>get('cards').children.map(c=>c.personId),keys=()=>get('inbox-cards
  ui.state.batchMode=false;ui.renderPeopleManagement();
  ui.state.organize=true;get('inbox-kind').value='all';
  await ui.loadPeople(false);await ui.loadPeople(true);await ui.loadPeople(true);
- await ui.loadInbox(false);await ui.loadInbox(true);await ui.loadInbox(true);
+ await ui.loadInbox(false);const previousInboxSignal=ui.state.inboxReadController.signal;await ui.loadInbox(true);
+ assert(previousInboxSignal.aborted,"superseded inbox read is aborted");await ui.loadInbox(true);
  assert.deepEqual(ids(),[1,2,3]);assert.equal(ui.state.peoplePages,3);assert.equal(ui.state.inboxPages,3);
+ let releaseInbox;inboxGate=new Promise(resolve=>{releaseInbox=resolve;});
+ const summaryBefore=calls.filter(c=>c.url.includes('/faces/inbox/summary?')).length;
+ const batchBefore=calls.filter(c=>c.url.includes('/faces/source-detail-batches/active')).length;
+ ui.state.libraryView='faces';const restoring=ui.loadLibraryView();await flush();await flush();
+ assert.equal(get('inbox-cards').children.length,1,'first restored page is usable before later pages return');
+ assert(calls.filter(c=>c.url.includes('/faces/inbox/summary?')).length>summaryBefore,'summary starts after the first restored page');
+ assert(calls.filter(c=>c.url.includes('/faces/source-detail-batches/active')).length>batchBefore,'active rematch status starts before later pages finish');
+ releaseInbox();await restoring;inboxGate=null;ui.state.libraryView='unnamed';
+ assert.equal(get('inbox-cards').children.length,3,'remaining loaded pages are restored');
+ const oldOpen=get('inbox-cards').children[0];oldOpen.open=true;oldOpen.fire('toggle');await flush();
+ failInboxSecond=true;await ui.loadInbox(false);
+ assert.equal(get('inbox-cards').children.length,1,'first refreshed page survives later-page failure');
+ failInboxSecond=false;await ui.loadInbox(false);
+ assert.equal(get('inbox-cards').children.length,3,'retry restores the original page target');
+ assert.equal(get('inbox-cards').children[0].open,true,'retry restores previously expanded groups');
+ ui.state.selectedInboxFaces.clear();let releaseFirst,releaseStaleGroup;
+ firstInboxGate=new Promise(resolve=>{releaseFirst=resolve;});groupGate=new Promise(resolve=>{releaseStaleGroup=resolve;});
+ const refreshing=ui.loadInbox(false);await flush();
+ const oldGroup=get('inbox-cards').children[0];const staleSelection=oldGroup.querySelector('.pa-inbox-group-select').fire('click');await flush();
+ const staleSignal=calls.filter(c=>c.url.includes('/faces/inbox/groups/candidate%3A')).at(-1).options.signal;
+ assert.equal(staleSignal.aborted,false,'old cards remain usable until first page replaces them');
+ releaseFirst();firstInboxGate=null;await flush();await flush();
+ assert.equal(staleSignal.aborted,true,'replacing old cards cancels their group request');
+ releaseStaleGroup();groupGate=null;await staleSelection;await refreshing;
+ assert.equal(ui.state.selectedInboxFaces.size,0,'old group selection cannot leak into the new list');
+ const batchBeforeFailure=calls.filter(c=>c.url.includes('/faces/source-detail-batches/active')).length;
+ ui.state.libraryView='faces';failInboxFirst=true;await ui.loadLibraryView();await flush();
+ assert(calls.filter(c=>c.url.includes('/faces/source-detail-batches/active')).length>batchBeforeFailure,'list failure still loads running rematch status');
+ failInboxFirst=false;ui.state.libraryView='unnamed';await ui.loadInbox(false);
  for(const g of get('inbox-cards').children.slice(1)){g.open=true;g.fire('toggle');await flush();await g.querySelector('.pa-inbox-group-more').fire('click');}
  const group22=get('inbox-cards').children[1],group33=get('inbox-cards').children[2];
  assert.equal(group22.querySelector('.pa-inbox-group-faces').children.length,4);assert.equal(group33.querySelector('.pa-inbox-group-faces').children.length,4);
@@ -183,6 +214,12 @@ const ids=()=>get('cards').children.map(c=>c.personId),keys=()=>get('inbox-cards
  assert.equal(ui.state.inboxPages,2);revision++;await ui.loadInbox(false);
  assert.equal(get('inbox-cards').children.length,4,'flat reason lists retain loaded pages too');
  get('inbox-kind').value='all';await ui.loadInbox(false);assert.equal(ui.state.inboxPages,1);
+ let releaseGroup;groupGate=new Promise(resolve=>{releaseGroup=resolve;});
+ const pendingGroup=get('inbox-cards').children[0];pendingGroup.open=true;pendingGroup.fire('toggle');await flush();
+ const groupSignal=calls.filter(c=>c.url.includes('/faces/inbox/groups/candidate%3A')).at(-1).options.signal;
+ await ui.loadInbox(true);assert.equal(groupSignal.aborted,false,'outer pagination leaves the group read active');
+ releaseGroup();groupGate=null;await flush();await flush();
+ assert(pendingGroup.querySelector('.pa-inbox-group-faces').children.length>0,'group renders after outer pagination');
  // A failed later page must leave the complete previously rendered list intact.
   await ui.loadPeople(false);await ui.loadPeople(true);const oldCards=get('cards').children.slice();failSecond=true;revision++;
  await ui.loadPeople(false);assert.equal(get('cards').children.length,2);assert.equal(get('cards').children[0],oldCards[0]);

@@ -85,7 +85,8 @@ def _album_summary(connection: Any, row: Any) -> dict[str, Any]:
 
 
 def _album_summaries(
-    connection: Any, rows: list[Any], *, reuse_asset_counts: bool = False, quality_view: str = "all"
+    connection: Any, rows: list[Any], *, reuse_asset_counts: bool = False, quality_view: str = "all",
+    fast_stored_avatars: bool = False,
 ) -> list[dict[str, Any]]:
     """Project one bounded people page with constant-count member/cover reads."""
     if not rows:
@@ -126,21 +127,37 @@ def _album_summaries(
         )
         for member in members
     }
-    avatars = connection.execute(
-        page
-        + "SELECT person_id, face_id FROM (SELECT page.person_id, f.face_id, "
-        "ROW_NUMBER() OVER (PARTITION BY page.person_id ORDER BY "
-        "(f.face_id = page.stored_avatar) DESC, "
-        + (qualifies_sql("f") + " DESC, " if quality_view == "clean" else "")
-        + "(f.quality_state = 'OK') DESC, (f.spec_revision = ?) DESC, f.face_pixels DESC, f.face_id) AS position "
-        "FROM page JOIN face_person_links AS l ON l.person_id = page.person_id "
-        "JOIN faces AS f ON f.face_id = l.face_id JOIN assets AS a ON a.asset_id = f.asset_id "
-        "WHERE a.state = 'ACTIVE' AND "
-        + MEMBER_PREDICATE
-        + ") WHERE position = 1",
-        (*parameters, FACE_SPEC_REVISION),
-    ).fetchall()
-    avatar_ids = {int(avatar["person_id"]): str(avatar["face_id"]) for avatar in avatars}
+    avatar_ids: dict[int, str] = {}
+    missing_rows = rows
+    if fast_stored_avatars:
+        stored = connection.execute(
+            page
+            + "SELECT page.person_id, f.face_id FROM page JOIN faces AS f ON f.face_id=page.stored_avatar "
+            "JOIN face_person_links AS l ON l.face_id=f.face_id AND l.person_id=page.person_id "
+            "JOIN assets AS a ON a.asset_id=f.asset_id WHERE a.state='ACTIVE' AND "
+            + MEMBER_PREDICATE,
+            parameters,
+        ).fetchall()
+        avatar_ids = {int(avatar["person_id"]): str(avatar["face_id"]) for avatar in stored}
+        missing_rows = [row for row in rows if int(row["person_id"]) not in avatar_ids]
+    if missing_rows:
+        avatar_values = ", ".join("(?, ?)" for _ in missing_rows)
+        avatar_params = tuple(value for row in missing_rows for value in (int(row["person_id"]), row["avatar_face_id"] or ""))
+        avatars = connection.execute(
+            f"WITH page(person_id, stored_avatar) AS (VALUES {avatar_values}) "
+            + "SELECT person_id, face_id FROM (SELECT page.person_id, f.face_id, "
+            "ROW_NUMBER() OVER (PARTITION BY page.person_id ORDER BY "
+            "(f.face_id = page.stored_avatar) DESC, "
+            + (qualifies_sql("f") + " DESC, " if quality_view == "clean" else "")
+            + "(f.quality_state = 'OK') DESC, (f.spec_revision = ?) DESC, f.face_pixels DESC, f.face_id) AS position "
+            "FROM page JOIN face_person_links AS l ON l.person_id = page.person_id "
+            "JOIN faces AS f ON f.face_id = l.face_id JOIN assets AS a ON a.asset_id = f.asset_id "
+            "WHERE a.state = 'ACTIVE' AND "
+            + MEMBER_PREDICATE
+            + ") WHERE position = 1",
+            (*avatar_params, FACE_SPEC_REVISION),
+        ).fetchall()
+        avatar_ids.update({int(avatar["person_id"]): str(avatar["face_id"]) for avatar in avatars})
     summaries = []
     for row in rows:
         person_id = int(row["person_id"])
@@ -692,17 +709,17 @@ CASE
     AND NOT EXISTS (SELECT 1 FROM face_exclusions AS e
      WHERE e.face_id = l.face_id AND e.person_id = l.person_id AND e.active = 1)
    ORDER BY l.confidence DESC, l.person_id LIMIT 1),
-  CASE WHEN EXISTS (SELECT 1 FROM face_index_entries AS i
-    JOIN face_index_generations AS g ON g.generation_id = i.generation_id
-    WHERE i.face_id = f.face_id AND i.artifact_id = f.artifact_id
+  CASE WHEN EXISTS (SELECT 1 FROM face_index_generations AS g
+    CROSS JOIN face_index_entries AS i
+    WHERE i.generation_id = g.generation_id AND i.face_id = f.face_id AND i.artifact_id = f.artifact_id
      AND i.state = 'CONFIRMED' AND g.state = 'READY' AND g.spec_revision = f.spec_revision)
    THEN 'NO_MATCH'
   WHEN f.spec_revision = '{FACE_DETAIL_SPEC_REVISION}' AND NOT EXISTS (
     SELECT 1 FROM face_detail_auto_assets AS d WHERE d.asset_id = f.asset_id
      AND d.input_revision = f.input_revision AND d.artifact_id = f.artifact_id
-  ) AND NOT EXISTS (SELECT 1 FROM face_index_entries AS i
-    JOIN face_index_generations AS g ON g.generation_id = i.generation_id
-    WHERE i.face_id = f.face_id AND i.artifact_id = f.artifact_id
+  ) AND NOT EXISTS (SELECT 1 FROM face_index_generations AS g
+    CROSS JOIN face_index_entries AS i
+    WHERE i.generation_id = g.generation_id AND i.face_id = f.face_id AND i.artifact_id = f.artifact_id
       AND g.spec_revision = f.spec_revision)
   THEN 'MANUAL_DETAIL' ELSE 'WAITING_INDEX' END)
 END
@@ -735,7 +752,9 @@ _NO_MEMBER = (
 )
 
 
-def _prefetch_asset_face_views(catalog: Any, rows: list[Any]) -> dict[str, Any]:
+def _prefetch_asset_face_views(
+    catalog: Any, rows: list[Any], *, include_write_eligibility: bool = True
+) -> dict[str, Any]:
     """Load the per-face projection for one bounded photo page with a fixed query count."""
     face_ids = [str(row["face_id"]) for row in rows]
     if not face_ids:
@@ -762,9 +781,10 @@ def _prefetch_asset_face_views(catalog: Any, rows: list[Any]) -> dict[str, Any]:
         "ORDER BY l.confidence DESC, l.person_id) AS position FROM face_person_links AS l "
         "JOIN persons AS p ON p.person_id=l.person_id WHERE l.face_id IN (" + slots + ") "
         "AND l.decision='SUGGESTED' AND p.merged_into IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM face_inbox_hidden AS ignored WHERE ignored.face_id=l.face_id AND ignored.ignore_state='EXCLUDED') "
         "AND NOT EXISTS (SELECT 1 FROM person_hidden AS h WHERE h.person_id=p.person_id AND h.ignore_state='EXCLUDED') "
         "AND NOT EXISTS (SELECT 1 FROM face_exclusions AS e WHERE e.face_id=l.face_id AND e.person_id=l.person_id AND e.active=1)) "
-        "SELECT face_id, person_id FROM ranked WHERE position<=3",
+        "SELECT face_id, person_id FROM ranked WHERE position<=3 ORDER BY face_id, position",
         tuple(face_ids),
     )
     for row in suggestion_rows:
@@ -784,7 +804,7 @@ def _prefetch_asset_face_views(catalog: Any, rows: list[Any]) -> dict[str, Any]:
             f"SELECT f.face_id FROM faces AS f WHERE f.face_id IN ({slots}) AND {_NOT_HELD}",
             tuple(face_ids),
         )
-    }
+    } if include_write_eligibility else set()
     referenced = {int(row["person_id"]) for row in effective.values()}
     referenced.update(int(row["person_id"]) for values in suggested.values() for row in values)
     canonical_rows: dict[int, Any] = {}
@@ -814,7 +834,9 @@ def _prefetch_asset_face_views(catalog: Any, rows: list[Any]) -> dict[str, Any]:
             }
         for source_id, canonical_id in list(canonical_for.items()):
             canonical_for[source_id] = canonical_id
-        summaries = _album_summaries(connection, list(canonical_rows.values())) if canonical_rows else []
+        summaries = _album_summaries(
+            connection, list(canonical_rows.values()), fast_stored_avatars=not include_write_eligibility
+        ) if canonical_rows else []
         summary_by_id = {int(summary["person_id"]): summary for summary in summaries}
     else:
         summary_by_id = {}
@@ -838,6 +860,23 @@ def _prefetch_asset_face_views(catalog: Any, rows: list[Any]) -> dict[str, Any]:
         "automatic_detail": automatic_detail,
         "write_eligible": write_eligible,
     }
+
+
+def _inbox_face_views(catalog: Any, rows: list[Any]) -> list[dict[str, Any]]:
+    """Batch inbox associations while preserving its legacy projection contract."""
+    if not rows:
+        return []
+    prefetched = _prefetch_asset_face_views(catalog, rows, include_write_eligibility=False)
+    views = [_face_view(catalog, row, prefetched) for row in rows]
+    for view in views:
+        # Inbox historically does not expose asset-page eligibility or assigned
+        # person statistics. The backend still validates every write separately.
+        view["write_eligible"] = None
+        view["assigned_person_avatar_face_id"] = None
+        view["assigned_person_asset_count"] = 0
+    return views
+
+
 _HIDDEN_INBOX_WHERE = _NO_MEMBER
 _INBOX_ELIGIBLE_WHERE = _VISIBLE + " AND " + _NO_MEMBER + " AND " + _NOT_HELD
 _INBOX_WHERE = _INBOX_ELIGIBLE_WHERE + " AND NOT EXISTS (SELECT 1 FROM face_inbox_hidden AS h WHERE h.face_id = f.face_id)"
@@ -940,7 +979,7 @@ def inbox_page(
     has_more = len(rows) > limit
     rows = rows[:limit]
     return {
-        "faces": [_face_view(catalog, row) for row in rows],
+        "faces": _inbox_face_views(catalog, rows),
         "has_more": has_more,
         "next_cursor": _encode(binding, str(rows[-1]["face_id"])) if has_more else None,
     }
@@ -969,7 +1008,7 @@ def inbox_hidden_page(
     has_more = len(rows) > limit
     rows = rows[:limit]
     return {
-        "faces": [_face_view(catalog, row) for row in rows],
+        "faces": _inbox_face_views(catalog, rows),
         "has_more": has_more,
         "next_cursor": _encode(binding, str(rows[-1]["face_id"])) if has_more else None,
     }
@@ -1024,7 +1063,8 @@ def set_inbox_visibility(
 
 
 def _inbox_group_cte(
-    kind: str, *, hidden: bool = False, quality_view: str = "all", ignore_state: str | None = None
+    kind: str, *, hidden: bool = False, quality_view: str = "all", ignore_state: str | None = None,
+    candidate_person_id: int | None = None,
 ) -> tuple[str, tuple[Any, ...]]:
     if kind not in _INBOX_KINDS:
         raise ApiError(VALIDATION_ERROR, "invalid face organization filter", status=422)
@@ -1038,6 +1078,14 @@ def _inbox_group_cte(
     else:
         eligible_source = _SELECT_FACES + "WHERE " + _inbox_where(quality_view, kind)
         parameters = _VISIBILITY_PARAMETERS
+    if candidate_person_id is not None:
+        # Prefilter only faces that could choose this person; the winner query
+        # still considers every candidate and retains the existing tie rules.
+        eligible_source += (
+            " AND f.face_id IN (SELECT target.face_id FROM face_person_links AS target "
+            "WHERE target.person_id=? AND target.decision='SUGGESTED')"
+        )
+        parameters += (candidate_person_id,)
     eligible = (
         "SELECT inbox.*, (SELECT p.person_id FROM face_person_links AS l "
         "JOIN persons AS p ON p.person_id = l.person_id WHERE l.face_id = inbox.face_id "
@@ -1098,6 +1146,7 @@ def inbox_group_page(
             (*representative_ids, *_VISIBILITY_PARAMETERS),
         )
         representative_faces = {str(face["face_id"]): face for face in face_rows}
+    projected_faces = dict(zip(representative_faces, _inbox_face_views(catalog, list(representative_faces.values())), strict=True))
     cards: list[dict[str, Any]] = []
     for row in rows:
         if row["card_type"] == "candidate_group":
@@ -1107,11 +1156,11 @@ def inbox_group_page(
                 "group_key": f"candidate:{int(row['candidate_person_id'])}",
                 "candidate_name": row["candidate_name"],
                 "photo_count": int(row["photo_count"]),
-                "face": _face_view(catalog, face),
+                "face": projected_faces[str(face["face_id"])],
             })
         else:
             face = representative_faces.get(str(row["face_id"]))
-            cards.append({"type": "single_face", "photo_count": 1, "face": _face_view(catalog, face)})
+            cards.append({"type": "single_face", "photo_count": 1, "face": projected_faces[str(face["face_id"])]})
     return {
         "cards": cards,
         "has_more": has_more,
@@ -1126,7 +1175,7 @@ def inbox_group_faces(
     if not group_key.startswith("candidate:") or not group_key[10:].isdigit():
         raise ApiError(VALIDATION_ERROR, "invalid candidate group", status=422)
     person_id = int(group_key[10:])
-    cte, visibility_parameters = _inbox_group_cte(kind, quality_view=quality_view)
+    cte, visibility_parameters = _inbox_group_cte(kind, quality_view=quality_view, candidate_person_id=person_id)
     binding = ["faceinboxgroupfaces1", read_filter_revision(catalog.connection), kind, person_id]
     if quality_view != "all":
         binding.extend([quality_view, POLICY_REVISION])
@@ -1143,7 +1192,7 @@ def inbox_group_faces(
     rows = rows[:limit]
     return {
         "group_key": group_key,
-        "faces": [_face_view(catalog, row) for row in rows],
+        "faces": _inbox_face_views(catalog, rows),
         "has_more": has_more,
         "next_cursor": _encode(binding, str(rows[-1]["face_id"])) if has_more else None,
     }
@@ -1189,6 +1238,7 @@ def inbox_hidden_group_page(
             (*representative_ids, *((ignore_state,) if ignore_state is not None else ())),
         )
         faces_by_id = {str(face["face_id"]): face for face in face_rows}
+    projected_faces = dict(zip(faces_by_id, _inbox_face_views(catalog, list(faces_by_id.values())), strict=True))
     cards: list[dict[str, Any]] = []
     for row, face_id in zip(rows, representative_ids, strict=True):
         face = faces_by_id.get(face_id)
@@ -1198,10 +1248,10 @@ def inbox_hidden_group_page(
                 "group_key": f"candidate:{int(row['candidate_person_id'])}",
                 "candidate_name": row["candidate_name"],
                 "photo_count": int(row["photo_count"]),
-                "face": _face_view(catalog, face),
+                "face": projected_faces[str(face["face_id"])],
             })
         else:
-            cards.append({"type": "single_face", "photo_count": 1, "face": _face_view(catalog, face)})
+            cards.append({"type": "single_face", "photo_count": 1, "face": projected_faces[str(face["face_id"])]})
     return {
         "cards": cards,
         "has_more": has_more,
@@ -1220,7 +1270,7 @@ def inbox_hidden_group_faces(
     if not group_key.startswith("candidate:") or not group_key[10:].isdigit():
         raise ApiError(VALIDATION_ERROR, "invalid candidate group", status=422)
     person_id = int(group_key[10:])
-    cte, parameters = _inbox_group_cte("all", hidden=True, ignore_state=ignore_state)
+    cte, parameters = _inbox_group_cte("all", hidden=True, ignore_state=ignore_state, candidate_person_id=person_id)
     binding = [
         "faceinboxhiddengroupfaces1", read_filter_revision(catalog.connection), person_id
     ]
@@ -1241,7 +1291,7 @@ def inbox_hidden_group_faces(
     rows = rows[:limit]
     return {
         "group_key": group_key,
-        "faces": [_face_view(catalog, row) for row in rows],
+        "faces": _inbox_face_views(catalog, rows),
         "has_more": has_more,
         "next_cursor": _encode(binding, str(rows[-1]["face_id"])) if has_more else None,
     }

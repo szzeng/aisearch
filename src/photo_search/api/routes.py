@@ -3532,6 +3532,36 @@ async def put_person_cover(
     )
 
 
+def _inbox_snapshot(catalog: Any, query: Any, **kwargs: Any) -> Any:
+    """Keep the cursor revision, membership and projection in one read snapshot."""
+    catalog.connection.execute("BEGIN")
+    try:
+        return query(catalog, **kwargs)
+    finally:
+        catalog.connection.rollback()
+
+
+async def _inbox_disconnectable_read(request: Request, query: Any, **kwargs: Any) -> Any:
+    async def wait_for_disconnect() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    work = asyncio.create_task(run_catalog_read(
+        service_of(request).catalog, _inbox_snapshot, query, **kwargs
+    ))
+    disconnected = asyncio.create_task(wait_for_disconnect())
+    try:
+        await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        if work.done():
+            return work.result()
+        disconnected.result()
+        return Response(status_code=499)
+    finally:
+        disconnected.cancel()
+        work.cancel()
+        await asyncio.gather(disconnected, work, return_exceptions=True)
+
+
 @router.get("/faces/inbox", summary="Detected faces still needing personal organization")
 async def face_inbox(
     request: Request,
@@ -3540,8 +3570,8 @@ async def face_inbox(
     kind: Literal["all", "suggested", "quality", "manual", "pending"] = "all",
     quality_view: Literal["all", "clean"] = "all",
 ) -> dict[str, Any]:
-    return person_albums.inbox_page(
-        service_of(request).catalog, limit=clamp_person_limit(limit), cursor=cursor, kind=kind, quality_view=quality_view
+    return await _inbox_disconnectable_read(
+        request, person_albums.inbox_page, limit=clamp_person_limit(limit), cursor=cursor, kind=kind, quality_view=quality_view
     )
 
 
@@ -3550,8 +3580,8 @@ async def face_inbox_hidden(
     request: Request, limit: int | None = None, cursor: str | None = None,
     ignore_state: Literal["TEMPORARY", "EXCLUDED"] | None = None,
 ) -> dict[str, Any]:
-    return person_albums.inbox_hidden_page(
-        service_of(request).catalog, limit=clamp_person_limit(limit), cursor=cursor, ignore_state=ignore_state
+    return await _inbox_disconnectable_read(
+        request, person_albums.inbox_hidden_page, limit=clamp_person_limit(limit), cursor=cursor, ignore_state=ignore_state
     )
 
 
@@ -3560,8 +3590,8 @@ async def face_inbox_hidden_groups(
     request: Request, limit: int | None = None, cursor: str | None = None,
     ignore_state: Literal["TEMPORARY", "EXCLUDED"] | None = None,
 ) -> dict[str, Any]:
-    return person_albums.inbox_hidden_group_page(
-        service_of(request).catalog, limit=min(clamp_person_limit(limit), 30), cursor=cursor,
+    return await _inbox_disconnectable_read(
+        request, person_albums.inbox_hidden_group_page, limit=min(clamp_person_limit(limit), 30), cursor=cursor,
         ignore_state=ignore_state,
     )
 
@@ -3574,8 +3604,8 @@ async def face_inbox_hidden_group_faces(
     request: Request, group_key: str, limit: int | None = None, cursor: str | None = None,
     ignore_state: Literal["TEMPORARY", "EXCLUDED"] | None = None,
 ) -> dict[str, Any]:
-    return person_albums.inbox_hidden_group_faces(
-        service_of(request).catalog,
+    return await _inbox_disconnectable_read(
+        request, person_albums.inbox_hidden_group_faces,
         group_key=group_key,
         limit=min(clamp_person_limit(limit), 30),
         cursor=cursor,
@@ -3605,8 +3635,8 @@ async def face_inbox_groups(
     kind: Literal["all", "suggested", "quality", "manual", "pending"] = "all",
     quality_view: Literal["all", "clean"] = "all",
 ) -> dict[str, Any]:
-    return person_albums.inbox_group_page(
-        service_of(request).catalog, limit=min(clamp_person_limit(limit), 30), cursor=cursor, kind=kind, quality_view=quality_view
+    return await _inbox_disconnectable_read(
+        request, person_albums.inbox_group_page, limit=min(clamp_person_limit(limit), 30), cursor=cursor, kind=kind, quality_view=quality_view
     )
 
 
@@ -3619,8 +3649,8 @@ async def face_inbox_group_faces(
     kind: Literal["all", "suggested", "quality", "manual", "pending"] = "all",
     quality_view: Literal["all", "clean"] = "all",
 ) -> dict[str, Any]:
-    return person_albums.inbox_group_faces(
-        service_of(request).catalog,
+    return await _inbox_disconnectable_read(
+        request, person_albums.inbox_group_faces,
         group_key=group_key,
         limit=min(clamp_person_limit(limit), 30),
         cursor=cursor,
@@ -3633,7 +3663,7 @@ async def face_inbox_group_faces(
 async def face_inbox_summary(
     request: Request, quality_view: Literal["all", "clean"] = "all"
 ) -> dict[str, Any]:
-    return person_albums.inbox_summary(service_of(request).catalog, quality_view=quality_view)
+    return await _inbox_disconnectable_read(request, person_albums.inbox_summary, quality_view=quality_view)
 
 
 @router.post("/faces/rematch", summary="Reconsider one batch of unassigned stored faces")
