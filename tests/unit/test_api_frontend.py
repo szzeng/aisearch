@@ -799,9 +799,19 @@ def test_the_persons_page_has_no_external_reference_credential_or_html_sink() ->
     assert 'window.localStorage.setItem("aisearch.persons.changed", state.peopleChangeToken)' in script
     # The cross-tab marker contains no identity, query, credential or photo data.
     assert 'state.peopleChangeToken = requestId();' in script
+    # The person-album context handoff stores its window and search context under
+    # an ephemeral session key. Keep the old no-session-storage rule elsewhere.
+    context_start = script.index("  function readContextPersonWindow(")
+    context_end = script.index("  async function restoreContextPersonWindow(", context_start)
+    context_handoff = script[context_start:context_end]
+    assert context_handoff.count("window.sessionStorage.getItem(") == 1
+    assert context_handoff.count("window.sessionStorage.setItem(") == 1
+    assert context_handoff.count("window.sessionStorage.removeItem(") == 1
+    assert context_handoff.count("sessionStorage") == 3
+    assert "sessionStorage" not in script[:context_start] + script[context_end:]
     for forbidden in ('localStorage.setItem("csrf', 'localStorage.setItem("token',
-                      "sessionStorage", "console.", "innerHTML", "insertAdjacentHTML",
-                      "token=", "csrf_token"):
+                      'sessionStorage.setItem("csrf', 'sessionStorage.setItem("token',
+                      "console.", "innerHTML", "insertAdjacentHTML", "token=", "csrf_token"):
         assert forbidden not in script
     assert 'item.textContent = value' in script
     assert 'const e = new Error(); e.status = response.status;' in script

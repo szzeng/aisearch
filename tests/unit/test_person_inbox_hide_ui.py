@@ -197,6 +197,13 @@ const ui=context.ui,flush=()=>new Promise(resolve=>setImmediate(resolve));
   const excludedRequest=requests.filter(r=>r.url.startsWith("/api/v1/faces/inbox/hidden?")).at(-1);
   assert(excludedRequest.url.includes("ignore_state=EXCLUDED"),"status switch reloads the flat excluded page");
   assert.equal(get("pa-ignored-excluded").attributes["aria-pressed"],"true","selected status stays in sync with the filtered page");
+  // A snapshot belonging to TEMPORARY must be used even after the previous DOM showed EXCLUDED.
+  const savedAnchor="candidate:17";
+  ui.state.inboxRestorePosition={y:0,anchors:[{key:savedAnchor,top:0}]};
+  ui.state.ignoreState="TEMPORARY";ui.state.hiddenBinding="EXCLUDED";
+  await ui.loadHiddenFaces(false);await flush();
+  const restoredRequest=requests.filter(r=>r.url.startsWith("/api/v1/faces/inbox/hidden/groups?")).at(-1);
+  assert.equal(new URL("http://local"+restoredRequest.url).searchParams.get("anchor"),savedAnchor,"saved state-specific anchor survives a different prior binding");
   // A delayed group reopen cannot overwrite the newly selected ignore filter.
   restored=false;ui.state.ignoreState="TEMPORARY";let releaseOld;const originalFetch=context.fetch;
   context.fetch=async(url,options)=>{
@@ -204,7 +211,9 @@ const ui=context.ui,flush=()=>new Promise(resolve=>setImmediate(resolve));
       return await new Promise((_resolve,reject)=>{releaseOld=()=>reject(Object.assign(new Error("aborted"),{name:"AbortError"}));});
     return originalFetch(url,options);
   };
-  const oldRefresh=ui.loadHiddenFaces(false,["candidate:17"]);await flush();assert(releaseOld);
+  await ui.loadHiddenFaces(false,["candidate:17"]);await flush();
+  const oldGroup=get("pa-inbox-hidden-cards").children[0];
+  const oldRefresh=oldGroup.openGroup();await flush();assert(releaseOld);
   await ui.setIgnoreState("EXCLUDED");await flush();
   ui.state.hiddenConfirmationsPending=true;const latestCursor=ui.state.inboxHiddenCursor, latestHidden=get("pa-inbox-hidden-more").hidden;
   releaseOld();await oldRefresh;assert.equal(ui.state.inboxHiddenCursor,latestCursor);

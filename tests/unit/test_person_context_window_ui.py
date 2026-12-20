@@ -24,6 +24,10 @@ assert.equal(context.readContextPersonWindow(3),null);
 const saved=context.readContextPersonWindow(2);assert.equal(saved.assetId,'9');assert.equal(saved.page.search_session_id,'session');
 context.restoreContextPersonWindow(saved).then(()=>{assert.equal(calls.length,1);assert.equal(calls[0].pid,2);assert.equal(calls[0].window,saved.window);assert.equal(scrolled,true);
  delete data[history.state.__contextPersonWindow.key];assert.equal(context.readContextPersonWindow(2).mode,'invalid');
+ const badKey='aisearch.person-context-window.wrong';history.state.__contextPersonWindow={key:badKey,personId:2};
+ data[badKey]=JSON.stringify({personId:3,window:savedWindow});assert.equal(context.readContextPersonWindow(2).mode,'invalid');
+ sessionStorage.setItem=()=>{throw Error('storage unavailable')};
+ assert.equal(context.saveContextPersonWindow(owner,9),false,'storage failures do not claim a saved context');
 }).catch(e=>{console.error(e);process.exitCode=1});
 """
     node = shutil.which("node")

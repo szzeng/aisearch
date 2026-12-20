@@ -1795,3 +1795,22 @@ def test_inbox_valid_cover_avoids_sorting_large_person_and_fallback_matches(api_
         catalog.connection.set_trace_callback(None)
     assert actual == expected
     assert any("ROW_NUMBER() OVER (PARTITION BY page.person_id" in statement for statement in statements)
+
+
+def test_inbox_anchor_query_contract(api_env: ApiEnv) -> None:
+    photos = seed_library(api_env, {f"anchor-{i}.jpg": [(20, 20, 90, 90)] for i in range(4)})
+    ids = sorted(item["faces"][0] for item in photos.values())
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        response = await client.get("/api/v1/faces/inbox", params={"limit": 2, "anchor": ids[2]})
+        assert response.status_code == 200
+        page = response.json()
+        assert page["anchor_found"] and len(page["faces"]) == 2 and page["previous_cursor"]
+        previous = await client.get("/api/v1/faces/inbox", params={"limit": 2, "before_cursor": page["previous_cursor"]})
+        assert previous.status_code == 200
+        assert not ({face["face_id"] for face in previous.json()["faces"]} & {face["face_id"] for face in page["faces"]})
+        invalid = await client.get("/api/v1/faces/inbox", params={"anchor": ids[0], "cursor": page["previous_cursor"]})
+        assert invalid.status_code == 422
+
+    api_env.scenario(scenario)

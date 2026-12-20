@@ -121,6 +121,8 @@ const hasCheckIcon=e=>descendants(e).some(n=>n.tag==='svg'&&n.children.some(use=
  const groups=get('inbox-cards').children.slice();
  for(const g of groups){g.open=true;g.fire('toggle');}await flush();
  const first=groups[0].querySelector('.pa-inbox-group-faces').children[0],second=groups[0].querySelector('.pa-inbox-group-faces').children[1];
+ const previousGroup=groups[0].querySelector('.pa-inbox-group-previous');previousGroup.hidden=false;previousGroup.dataset.cursor='old';
+ const previousOuter=get('inbox-previous');previousOuter.hidden=false;ui.state.inboxPreviousCursor='old';
  const baseline=calls.length;delay=true;const saving=first.confirmButton.fire('click');await flush();
  assert.equal(first.confirmButton.disabled,true);assert(!first.confirmButton.textContent.includes('✓'));
  await first.confirmButton.fire('click');assert.equal(writes().length,1,'inflight clicks cannot submit twice');
@@ -130,16 +132,14 @@ const hasCheckIcon=e=>descendants(e).some(n=>n.tag==='svg'&&n.children.some(use=
  assert.equal(groups[0].querySelector('.pa-inbox-group-faces').children[0],first);assert.equal(calls.length,baseline+1,'confirmation triggers no list GETs');
  assert.equal(storage.has('aisearch.persons.changed'),true);assert.equal('undoTimer' in ui.state,false);
  assert.equal(get('inbox-more').disabled,true,'outer stale cursor waits for collapse');
+ assert(previousGroup.hidden && !previousGroup.dataset.cursor,'confirmation invalidates backward group cursor');
+ assert(previousOuter.hidden && !ui.state.inboxPreviousCursor,'confirmation invalidates backward outer cursor');
  await ui.loadInbox(true);assert.equal(calls.length,baseline+1);
  const request=writes()[0],body=JSON.parse(request.options.body);
  assert.equal(request.options.method,'PUT');assert.equal(request.options.headers['X-CSRF-Token'],'test');
  assert.equal(body.target_person_id,17);assert.equal(body.expected_revision,4);assert.equal(body.action,'assign');
  assert.equal(body.contract_version,'p3-face-correction-contracts.v1');
  await first.confirmButton.fire('click');assert.equal(writes().length,1,'confirmed card cannot submit twice');
- // Restart invalidated paging without discarding ticks or duplicating retained cards.
- await groups[0].querySelector('.pa-inbox-group-more').fire('click');
- assert(!calls.at(-1).url.includes('cursor='));assert.equal(groups[0].querySelector('.pa-inbox-group-faces').children.length,2);
- assert.equal(groups[0].querySelector('.pa-inbox-group-faces').children[0],first);
  fail='conflict';await second.confirmButton.fire('click');
  assert.equal(second.confirmButton.disabled,false);assert.equal(second.confirmButton.textContent,'确认是妈妈');
  assert.equal(second.confirmButton.attributes['aria-pressed'],'false');assert(!second.confirmed);
@@ -148,6 +148,9 @@ const hasCheckIcon=e=>descendants(e).some(n=>n.tag==='svg'&&n.children.some(use=
  fail=null;await ui.state.pendingWrite.retry();
  assert.equal(JSON.parse(writes().at(-1).options.body).request_id,retryId,'unknown result reuses its write intent');
  assert.equal(second.confirmButton.textContent,'已确认是妈妈');assert(hasCheckIcon(second.confirmButton));assert.equal(groups[0].querySelector('.pa-inbox-group-faces').children.length,2);
+ // Paging after confirmation repositions this group using current authority, not the stale cursor.
+ await groups[0].querySelector('.pa-inbox-group-more').fire('click');
+ assert(!calls.at(-1).url.includes('cursor='));assert.equal(groups[0].querySelector('.pa-inbox-group-faces').children.length,0);
  await groups[1].querySelector('.pa-inbox-group-faces').children[0].confirmButton.fire('click');
  const beforeClose=calls.length;groups[0].open=false;groups[0].fire('toggle');await flush();
  assert.equal(calls.length,beforeClose,'another open confirmed group is not interrupted');

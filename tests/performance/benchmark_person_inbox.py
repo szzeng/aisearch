@@ -91,7 +91,28 @@ def test_mixed_inbox_timing(api_env, size):
             ))
             repeat = measure(label, "repeat", lambda: module.inbox_group_page(cat, limit=30, cursor=None))
             outputs[label] = (first, summary, next_page, expanded, repeat)
-        assert outputs["baseline"] == outputs["current"]
+        for old, new in zip(outputs["baseline"], outputs["current"], strict=True):
+            assert all(new[key] == value for key, value in old.items())
+
+        def replay_ten():
+            cursor = None
+            cards = []
+            for _ in range(10):
+                page = baseline.inbox_group_page(cat, limit=30, cursor=cursor)
+                cards.extend(page["cards"])
+                cursor = page["next_cursor"]
+                if not cursor:
+                    break
+            return cards
+
+        historical = measure("baseline", "replay_ten", replay_ten)
+        last = historical[-1]
+        anchor = last["group_key"] if last["type"] == "candidate_group" else "face:" + last["face"]["face_id"]
+        recovered = measure("current", "anchor_window", lambda: albums.inbox_group_page(
+            cat, limit=30, cursor=None, anchor=anchor
+        ))
+        assert len(recovered["cards"]) <= 30 and recovered["anchor_found"]
+        assert last in recovered["cards"]
     api_times = {}
     if os.environ.get("INBOX_BENCH_API") == "1":
         async def scenario(client):

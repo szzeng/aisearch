@@ -6,6 +6,8 @@
   const inboxSelectedFaceGroups = new Map();
   const backdropBoundDialogs = new WeakSet();
   let contextReturnEpoch = 0;
+  let positionInputEpoch = 0;
+  ["wheel", "touchmove", "pointerdown", "keydown"].forEach(type => window.addEventListener(type, () => { positionInputEpoch++; }, { passive: true }));
   let setSearchScopeAction = function () {};
   const state = { libraryView: "people", lastOrganizeView: "unnamed", ignoredObject: "faces", libraryNavigationReady: false, directorySnapshots: new Map(), peopleRestore: null, organize: false, qualityView: "clean", hiddenView: false, ignoreState: "TEMPORARY", batchMode: false, inboxBatchMode: false, hiddenBatchMode: false, collectionPeopleManage: false, collectionFacesManage: false, collectionPeopleBusy: false, collectionActionBusy: false, collectionRemoveUnknown: false, collectionPeopleStale: false, collectionFacesStale: false, selectedCollectionFaces: new Set(), collectionFaceLoadedIds: [], collectionFaceCursor: null, collectionFaceHasMore: false, selectedPeople: new Set(), selectedPeopleSnapshots: new Map(), pendingWrite: null, collectionSelectedPeople: new Set(), collectionById: new Map(), selectedInboxFaces: new Set(), selectedHiddenFaces: new Set(), selectAnchors: new Map(), visibilityBusy: false, faceVisibilityBusy: false, inboxHiddenVisible: false, inboxHiddenCursor: null, person: null, collection: null, albumHistoryEntryId: null, collectionMode: "photos", collectionCursor: null, collectionPeopleCursor: null, collectionListCursor: null, collectionListSeq: 0, collectionSeq: 0, listCursor: null, inboxCursor: null,
     photoCursor: null, photoHasMore: false, photoPager: null, photoWindow: null, photoWindowViewerTile: null, photoIds: [], photoListSeq: 0, previewAssetId: null, previewListSeq: 0, previewHandle: null, previewUI: null,
@@ -169,7 +171,7 @@
   }
   function libraryItems() {
     if (!state.libraryNavigationReady) return [...$("cards").children, ...$("inbox-cards").children];
-    return Array.from($(state.libraryView === "collections" ? "collections" : state.libraryView === "faces" ? "inbox-cards" : "cards").children);
+    return Array.from($(state.libraryView === "collections" ? "collections" : state.libraryView === "faces" ? "inbox-cards" : state.libraryView === "ignored" && state.ignoredObject === "faces" ? "inbox-hidden-cards" : "cards").children);
   }
   function itemKey(item) { return (item.dataset && item.dataset.collectionId ? "collection:" + item.dataset.collectionId : null) || item.groupKey || (item.personId ? "person:" + item.personId : item.faceId ? "face:" + item.faceId : null); }
   function captureLibraryPosition() {
@@ -180,21 +182,33 @@
       const rect = item.getBoundingClientRect();
       if (rect.bottom > 0 && position.anchors.length < 4) position.anchors.push({ key: itemKey(item), top: rect.top });
     });
+    if (state.libraryView === "faces" || (state.libraryView === "ignored" && state.ignoredObject === "faces")) {
+      const host = $(state.libraryView === "faces" ? "inbox-cards" : "inbox-hidden-cards");
+      const candidates = Array.from(host.children).filter(item => item.groupKey && item.open && item.getBoundingClientRect);
+      const visible = candidates.find(item => { const rect = item.getBoundingClientRect(); return rect.top < window.innerHeight && rect.bottom > 0; });
+      if (visible) {
+        const list = visible.querySelector(".pa-inbox-group-faces");
+        const faces = Array.from(list?.children || []).filter(item => item.faceId && item.getBoundingClientRect && item.getBoundingClientRect().bottom > 0 && item.getBoundingClientRect().top < window.innerHeight).slice(0, 4);
+        position.group = { key: visible.groupKey, anchors: faces.map(item => ({ key: "face:" + item.faceId, top: item.getBoundingClientRect().top })) };
+      }
+    }
     return position;
   }
   function restoreLibraryPosition(position) {
     if (!position || $("library").hidden) return;
-    for (const anchor of position.anchors) {
-      const item = libraryItems().find((entry) => itemKey(entry) === anchor.key);
+    for (const anchor of [...(position.group?.anchors || []), ...position.anchors]) {
+      const items = libraryItems();
+      const item = items.find((entry) => itemKey(entry) === anchor.key) || items.flatMap(entry => Array.from(entry.querySelector?.(".pa-inbox-group-faces")?.children || [])).find(entry => itemKey(entry) === anchor.key);
       if (item && item.getBoundingClientRect && window.scrollBy) {
         window.scrollBy(0, item.getBoundingClientRect().top - anchor.top); return;
       }
     }
-    if (window.scrollTo) window.scrollTo(0, position.y);
+    if (window.scrollTo) window.scrollTo(0, state.libraryView === "faces" || (state.libraryView === "ignored" && state.ignoredObject === "faces") ? 0 : position.y);
   }
   async function refreshPeopleViews(position) {
     // DOM events pass an Event, whereas returning from an album passes a saved position.
     position = position && position.anchors ? position : captureLibraryPosition();
+    const initialInputEpoch = positionInputEpoch;
     state.peopleRefreshPending = true;
     // A write/explicit refresh takes precedence over a request started before it.
     if (state.peopleLoadPromise) {
@@ -220,7 +234,7 @@
     if ($("edit").open && state.edit && state.edit.mode !== "name") loads.push(loadChoices(false));
     const listSeq = state.listSeq, inboxSeq = state.inboxSeq;
     await Promise.all(loads);
-    if (listSeq === state.listSeq && inboxSeq === state.inboxSeq) restoreLibraryPosition(position);
+    if (listSeq === state.listSeq && inboxSeq === state.inboxSeq && positionInputEpoch === initialInputEpoch) restoreLibraryPosition(position);
     return { hiddenRefreshed: await hiddenLoad, inboxRefreshed: await inboxLoad };
   }
   function invalidateCollectionDirectory() {
@@ -315,7 +329,7 @@
   }
   function rememberDirectoryView() {
     if (!state.libraryNavigationReady || $("library").hidden) return;
-    const snapshotKey = state.libraryView === "ignored" ? "ignored:" + state.ignoredObject : state.libraryView;
+    const snapshotKey = state.libraryView === "ignored" ? "ignored:" + state.ignoredObject + ":" + state.ignoreState : state.libraryView;
     state.directorySnapshots.set(snapshotKey, {
       query: $("query").value, collectionState: $("collection-state").checked,
       hiddenView: state.hiddenView, ignoreState: state.ignoreState, ignoredObject: state.ignoredObject,
@@ -349,7 +363,7 @@
       return false;
     }
     if (view === state.libraryView && !options.force) return true;
-    rememberDirectoryView();
+    if (!options.skipRemember) rememberDirectoryView();
     state.inboxEntryAuxPending = false;
     state.inboxReadController?.abort(); state.inboxSummaryController?.abort(); state.hiddenReadController?.abort();
     state.inboxGroupController?.abort(); state.hiddenGroupController?.abort();
@@ -369,7 +383,8 @@
     state.libraryNavigationReady = true; state.libraryView = view;
     state.organize = view === "unnamed" || view === "faces" || view === "ignored";
     if (view === "unnamed" || view === "faces") state.lastOrganizeView = view;
-    const snapshot = state.directorySnapshots.get(view === "ignored" ? "ignored:" + state.ignoredObject : view);
+    if (view === "ignored" && options.resetIgnoredState) state.ignoreState = "TEMPORARY";
+    const snapshot = state.directorySnapshots.get(view === "ignored" ? "ignored:" + state.ignoredObject + ":" + state.ignoreState : view);
     if (view === "faces" || (view === "ignored" && state.ignoredObject === "faces")) state.inboxRestorePosition = snapshot ? snapshot.position : null;
     if (peopleDirectoryActive()) {
       $("query").value = snapshot ? snapshot.query : "";
@@ -993,10 +1008,20 @@
     if (state.collection) state.selectAnchors.delete("collection:" + state.collection.collection_id + ":" + state.collection.instance_token);
     state.collectionPeopleManage = false; state.collectionSelectedPeople.clear(); updateCollectionSelection(); return true;
   }
+  function cancelInboxReadsForAlbum() {
+    state.inboxReadController?.abort(); state.hiddenReadController?.abort(); state.inboxSummaryController?.abort(); state.inboxSummarySeq++;
+    state.inboxGroupController?.abort(); state.hiddenGroupController?.abort();
+    if (state.libraryView === "faces" || (state.libraryView === "ignored" && state.ignoredObject === "faces")) state.peopleRefreshPending = true;
+    state.inboxSeq++; state.hiddenFaceSeq++;
+    state.inboxGroupSeq = (state.inboxGroupSeq || 0) + 1; state.hiddenGroupSeq = (state.hiddenGroupSeq || 0) + 1;
+    state.busy.delete("inbox"); state.busy.delete("hidden-faces");
+    $("inbox-more").disabled = false; $("inbox-previous").disabled = false;
+    $("inbox-hidden-more").disabled = false; $("inbox-hidden-previous").disabled = false;
+  }
   function openCollection(collection) {
     if (state.writing || state.pendingWrite || state.collectionActionBusy || state.collectionPeopleBusy) return;
     state.albumViewSeq = (state.albumViewSeq || 0) + 1;
-    if (!$('library').hidden) state.libraryPosition = captureLibraryPosition();
+    if (!$('library').hidden) { state.libraryPosition = captureLibraryPosition(); cancelInboxReadsForAlbum(); }
     resetCollectionFaces();
     state.returnCollection = null; state.collectionSeq++; state.busy.delete("collectionPeopleLoad");
     state.collection = collection; state.person = null; state.collectionMode = "photos"; state.collectionPeopleCursor = null; state.collectionSelectedPeople.clear(); state.collectionPeopleManage = false; state.collectionRemoveUnknown = false; state.collectionPeopleStale = false;
@@ -1680,10 +1705,11 @@
       notifyPeopleChanged();
       if (card.hiddenFace) {
         state.hiddenConfirmationsPending = true;
-        $("inbox-hidden-more").disabled = true;
+        $("inbox-hidden-more").disabled = true; state.hiddenPreviousCursor = null; $("inbox-hidden-previous").hidden = true;
         Array.from($("inbox-hidden-cards").children).filter(item => item.groupKey).forEach(item => {
           item.confirmationVersion = (item.confirmationVersion || 0) + 1;
-          item.querySelector(".pa-inbox-group-more").dataset.cursor = "";
+          item.querySelector(".pa-inbox-group-more").dataset.cursor = ""; item.retryGroup = true; item.restoreAnchors = null;
+          const previous = item.querySelector(".pa-inbox-group-previous"); previous.dataset.cursor = ""; previous.hidden = true;
         });
         if (groupDetails) groupDetails.confirmationDirty = true;
         else {
@@ -1692,11 +1718,12 @@
         }
       } else {
         state.inboxConfirmationsPending = true;
-        $("inbox-more").disabled = true;
+        $("inbox-more").disabled = true; state.inboxPreviousCursor = null; $("inbox-previous").hidden = true;
         // Every group cursor shares the catalog revision changed by this confirmation.
         Array.from($("inbox-cards").children).filter((item) => item.groupKey).forEach((item) => {
           item.confirmationVersion = (item.confirmationVersion || 0) + 1;
-          item.querySelector(".pa-inbox-group-more").dataset.cursor = "";
+          item.querySelector(".pa-inbox-group-more").dataset.cursor = ""; item.retryGroup = true; item.restoreAnchors = null;
+          const previous = item.querySelector(".pa-inbox-group-previous"); previous.dataset.cursor = ""; previous.hidden = true;
         });
         if (groupDetails) groupDetails.confirmationDirty = true;
         else {
@@ -1724,10 +1751,19 @@
       if (groupDetails && !groupDetails.open) flushInboxConfirmations(false, Boolean(card.hiddenFace));
     }
   }
-  async function loadInboxGroup(details, groupKey, kind, cursor, hiddenFace) {
+  async function loadInboxGroup(details, groupKey, kind, cursor, hiddenFace, backwards = false) {
     const list = details.querySelector(".pa-inbox-group-faces");
     const more = details.querySelector(".pa-inbox-group-more");
-    more.disabled = true;
+    const previous = details.querySelector(".pa-inbox-group-previous");
+    if (more.disabled) return false;
+    const position = captureLibraryPosition();
+    const retrying = Boolean(details.retryGroup);
+    const initialInputEpoch = positionInputEpoch;
+    if (details.retryGroup && !details.restoreAnchors?.length) {
+      const visible = position?.group?.key === groupKey ? (position.group.anchors || []).map(item => item.key.slice(5)) : [];
+      details.restoreAnchors = visible.length ? visible : Array.from(list.children).map(card => card.faceId).filter(Boolean).slice(0, 4);
+    }
+    more.disabled = true; previous.disabled = true;
     const filterSeq = state.inboxFilterSeq;
     const listSeq = hiddenFace ? state.hiddenGroupSeq : state.inboxGroupSeq;
     const current = () => hiddenFace ? listSeq === state.hiddenGroupSeq : listSeq === state.inboxGroupSeq && filterSeq === state.inboxFilterSeq;
@@ -1735,22 +1771,50 @@
     try {
       const values = { limit: 30, kind, quality_view: state.qualityView };
       if (hiddenFace) values.ignore_state = state.ignoreState;
-      if (cursor) values.cursor = cursor;
+      if (cursor) { if (backwards) values.before_cursor = cursor; else values.cursor = cursor; }
+      else if (details.restoreAnchors?.length) values.anchor = details.restoreAnchors.length === 1 ? details.restoreAnchors[0] : JSON.stringify(details.restoreAnchors);
       const route = hiddenFace ? "/faces/inbox/hidden/groups/" : "/faces/inbox/groups/";
       const page = await readLoadedPages(route + encodeURIComponent(groupKey), values, "faces",
-        cursor ? 1 : Math.max(1, details.loadedPages || 0), current,
+        1, current,
         (hiddenFace ? state.hiddenGroupController : state.inboxGroupController)?.signal);
       if (!page) return false;
+      if (confirmationVersion !== (details.confirmationVersion || 0)) {
+        const visible = position?.group?.key === groupKey ? (position.group.anchors || []).map(item => item.key.slice(5)) : [];
+        if (visible.length) details.restoreAnchors = visible;
+        details.retryGroup = true;
+        more.dataset.cursor = ""; more.hidden = false; more.textContent = "重试加载";
+        previous.dataset.cursor = ""; previous.hidden = true;
+        return false;
+      }
+      if (details.retryGroup) {
+        list.replaceChildren(); details.retryGroup = false;
+        if (!hiddenFace && state.inboxReplay?.position?.group?.key === groupKey) state.inboxReplay = null;
+      }
+      more.textContent = hiddenFace ? "再看一些已忽略人脸" : "再看一些";
       const shown = new Set(Array.from(list.children).map((card) => card.faceId));
+      const target = backwards ? node("div") : list;
       page.faces.forEach((face) => {
-        if (!shown.has(String(face.face_id))) { renderInboxFace(list, face, Boolean(hiddenFace), details); shown.add(String(face.face_id)); }
+        if (!shown.has(String(face.face_id))) { renderInboxFace(target, face, Boolean(hiddenFace), details); shown.add(String(face.face_id)); }
       });
-      more.hidden = !page.has_more;
+      if (backwards) list.prepend(...Array.from(target.children));
+      if (!backwards) more.hidden = !page.has_more;
+      if (!cursor || backwards) { previous.dataset.cursor = page.previous_cursor || ""; previous.hidden = !page.previous_cursor; }
+      if ((backwards || retrying) && position && positionInputEpoch === initialInputEpoch) restoreLibraryPosition(position);
       details.loadedPages = cursor ? (details.loadedPages || 0) + page.loadedPages : Math.max(details.loadedPages || 0, page.loadedPages);
-      more.dataset.cursor = confirmationVersion === (details.confirmationVersion || 0) ? page.next_cursor || "" : "";
+      if (!backwards) more.dataset.cursor = confirmationVersion === (details.confirmationVersion || 0) ? page.next_cursor || "" : "";
       return true;
-    } catch (error) { if (error.name !== "AbortError") message(errorText(error)); return false; }
-    finally { more.disabled = false; }
+    } catch (error) {
+      if (error.name !== "AbortError" && current()) {
+        const visible = position?.group?.key === groupKey ? (position.group.anchors || []).map(item => item.key.slice(5)) : [];
+        if (cursor && visible.length) details.restoreAnchors = visible;
+        else if (!details.restoreAnchors?.length) details.restoreAnchors = visible.length ? visible : Array.from(list.children).map(card => card.faceId).filter(Boolean).slice(0, 4);
+        details.retryGroup = true;
+        more.dataset.cursor = ""; more.hidden = false; more.textContent = "重试加载"; previous.hidden = true;
+        message(errorText(error));
+      }
+      return false;
+    }
+    finally { more.disabled = false; previous.disabled = false; }
   }
   async function selectInboxCandidateGroup(groupKey, kind, hiddenFace, candidateName, control) {
     const match = /^candidate:[1-9]\d*$/.test(String(groupKey || ""));
@@ -1811,6 +1875,8 @@
     const selectGroup = button("选择本组全部人脸", () => selectInboxCandidateGroup(group.group_key, kind, hiddenFace, group.candidate_name, selectGroup), "pa-inbox-group-select");
     selectGroup.hidden = !/^candidate:[1-9]\d*$/.test(String(group.group_key || ""));
     const list = node("div", undefined, "pa-people-grid pa-inbox-group-faces");
+    const previous = button("查看前面的人脸", () => loadInboxGroup(details, group.group_key, kind, previous.dataset.cursor || null, hiddenFace, true));
+    previous.className += " pa-inbox-group-previous"; previous.hidden = true;
     const more = button(hiddenFace ? "再看一些已忽略人脸" : "再看一些", () =>
       loadInboxGroup(details, group.group_key, kind, more.dataset.cursor || null, hiddenFace));
     more.className += " pa-inbox-group-more"; more.hidden = true;
@@ -1835,7 +1901,7 @@
         if (details.confirmationDirty) flushInboxConfirmations(false, Boolean(hiddenFace));
       }
     });
-    details.append(summary, selectGroup, list, more);
+    details.append(summary, selectGroup, previous, list, more);
     return details;
   }
   async function loadInboxSummary() {
@@ -1867,11 +1933,12 @@
     state.inboxReadController?.abort();
     if (!more) { state.inboxSummaryController?.abort(); state.inboxSummarySeq++; }
     const controller = state.inboxReadController = readController();
-    const seq = ++state.inboxSeq; state.busy.add("inbox"); $("inbox-more").disabled = true;
+    const seq = ++state.inboxSeq; state.busy.add("inbox"); $("inbox-more").disabled = true; $("inbox-previous").disabled = true;
     const values = { limit: 30, kind: $("inbox-kind").value || "all", quality_view: state.qualityView };
     const grouped = values.kind === "all" || values.kind === "suggested";
     const binding = JSON.stringify(values), sameView = binding === state.inboxBinding;
-    const append = Boolean(more && state.inboxCursor && sameView);
+    const backwards = more === "before";
+    const append = Boolean(more && (backwards ? state.inboxPreviousCursor : state.inboxCursor) && sameView);
     if (!append) state.selectAnchors.forEach((_, key) => { if (key.startsWith("faces:inbox:")) state.selectAnchors.delete(key); });
     if (!append && !sameView) {
       state.inboxGroupController?.abort();
@@ -1882,7 +1949,7 @@
     if (!append && !state.inboxReplay) {
       const oldGroups = new Map(Array.from($("inbox-cards").children).filter((item) => item.groupKey).map((item) => [item.groupKey, item]));
       state.inboxReplay = {
-        binding, target: sameView ? Math.max(1, state.inboxPages) : 1, oldGroups,
+        binding, target: 1, oldGroups,
         position: state.inboxRestorePosition || (sameView ? captureLibraryPosition() : null),
         expanded: sameView ? reopenGroups || Array.from(oldGroups.values()).filter((item) => item.open).map((item) => item.groupKey) : [],
       };
@@ -1890,11 +1957,18 @@
     const replay = state.inboxReplay;
     const pageCount = append ? 1 : replay.target;
     const position = append ? captureLibraryPosition() : replay.position;
+    const initialInputEpoch = positionInputEpoch;
     const oldGroups = append ? new Map() : replay.oldGroups;
     const expanded = append ? [] : replay.expanded;
     if (!more) state.inboxRestorePosition = null;
-    if (more && state.inboxCursor) values.cursor = state.inboxCursor;
-    if (!sameView) { delete values.cursor; $("inbox-cards").replaceChildren(); state.inboxCursor = null; }
+    if (append) { if (backwards) values.before_cursor = state.inboxPreviousCursor; else values.cursor = state.inboxCursor; }
+    if (!append && sameView && position) {
+      const outerKeys = (position.anchors || []).map(item => item.key).filter(key => key !== position.group?.key);
+      const keys = (position.group ? [position.group.key, ...(position.group.anchors || []).slice(0, 2).map(item => item.key), ...outerKeys] : outerKeys).filter(key => key && (grouped ? key.startsWith("candidate:") || key.startsWith("face:") : key.startsWith("face:")));
+      const anchors = Array.from(new Set(keys)).slice(0, 4).map(key => grouped ? key : key.slice(5));
+      if (anchors.length) values.anchor = anchors.length === 1 ? anchors[0] : JSON.stringify(anchors);
+    }
+    if (!sameView) { delete values.cursor; $("inbox-cards").replaceChildren(); state.inboxCursor = null; state.inboxPreviousCursor = null; $("inbox-previous").hidden = true; }
     $("inbox-load-note").textContent = "正在加载待整理人脸……";
     $("inbox-retry").hidden = true;
     try {
@@ -1912,12 +1986,16 @@
           }
           state.inboxBinding = binding;
           state.inboxPages = append ? priorPages + index + 1 : index + 1;
-          if (grouped) part.cards.forEach((card) => $("inbox-cards").append(
+          const target = backwards ? node("div") : $("inbox-cards");
+          if (grouped) part.cards.forEach((card) => target.append(
             card.type === "candidate_group" ? renderInboxGroup(card, values.kind) : (() => {
               const wrapper = node("div", undefined, "pa-inbox-single"); wrapper.faceId = String(card.face.face_id); renderInboxFace(wrapper, card.face, false); return wrapper;
             })()));
-          else part.faces.forEach((face) => renderInboxFace($("inbox-cards"), face, false));
-          state.inboxCursor = part.next_cursor; $("inbox-more").hidden = !part.has_more;
+          else part.faces.forEach((face) => renderInboxFace(target, face, false));
+          if (backwards) $("inbox-cards").prepend(...Array.from(target.children));
+          if (!backwards) { state.inboxCursor = part.next_cursor; $("inbox-more").hidden = !part.has_more; }
+          if (!append || backwards) state.inboxPreviousCursor = part.previous_cursor || null;
+          $("inbox-previous").hidden = !state.inboxPreviousCursor;
           $("inbox-load-note").textContent = "";
           if (!append && index === 0) {
             loadInboxSummary();
@@ -1926,26 +2004,26 @@
         });
       if (!page || seq !== state.inboxSeq) return false;
       const groupLoads = [];
-      if (!append && expanded.length) Array.from($("inbox-cards").children).forEach((item) => {
-        if (item.groupKey && expanded.includes(item.groupKey)) {
-          item.loadedPages = oldGroups.get(item.groupKey)?.loadedPages || 0;
+      if (!append && position?.group) Array.from($("inbox-cards").children).forEach((item) => {
+        if (item.groupKey === position.group.key && expanded.includes(item.groupKey)) {
+          item.restoreAnchors = (position.group.anchors || []).map(anchor => anchor.key.slice(5)).slice(0, 4);
           item.open = true; groupLoads.push(item.openGroup());
         }
       });
-      state.inboxCursor = page.next_cursor; $("inbox-more").hidden = !page.has_more;
+      if (!backwards) { state.inboxCursor = page.next_cursor; $("inbox-more").hidden = !page.has_more; }
       $("inbox-more").textContent = "再看一些";
       if (!$("inbox-cards").children.length) $("inbox-cards").append(node("p", "暂时没有待归组的人脸。", "hint"));
       const groupResults = await Promise.all(groupLoads);
       if (seq === state.inboxSeq) {
-        if (!append && state.inboxReplay === replay) state.inboxReplay = null;
-        restoreLibraryPosition(position);
+        if (!append && groupResults.every(Boolean) && state.inboxReplay === replay) state.inboxReplay = null;
+        if (positionInputEpoch === initialInputEpoch) restoreLibraryPosition(position);
       }
       return groupResults.every(Boolean);
     } catch (error) { if (seq === state.inboxSeq) {
       loadInboxEntryAux();
       $("inbox-load-note").textContent = "待整理人脸加载失败：" + errorText(error); $("inbox-retry").hidden = false;
     } return false; }
-    finally { if (seq === state.inboxSeq) { state.busy.delete("inbox"); $("inbox-more").disabled = false; } }
+    finally { if (seq === state.inboxSeq) { state.busy.delete("inbox"); $("inbox-more").disabled = false; $("inbox-previous").disabled = false; } }
   }
   async function loadHiddenFaces(more, reopenGroups) {
     if (!inboxDirectoryActive()) return false;
@@ -1959,40 +2037,70 @@
     const controller = state.hiddenReadController = readController();
     const seq = (state.hiddenFaceSeq || 0) + 1; state.hiddenFaceSeq = seq;
     const ignoreState = state.ignoreState;
-    state.busy.add("hidden-faces"); $("inbox-hidden-more").disabled = true;
+    const backwards = more === "before";
+    const savedPosition = !more ? state.inboxRestorePosition : null;
+    const sameView = state.hiddenBinding === ignoreState;
+    const position = savedPosition || (sameView ? captureLibraryPosition() : null);
+    if (!more) state.inboxRestorePosition = null;
+    const initialInputEpoch = positionInputEpoch;
+    const restorePosition = Boolean(savedPosition || sameView);
+    state.busy.add("hidden-faces"); $("inbox-hidden-more").disabled = true; $("inbox-hidden-previous").disabled = true;
     const values = { limit: 30, ignore_state: ignoreState };
-    if (more && state.inboxHiddenCursor) values.cursor = state.inboxHiddenCursor;
-    if (!more) { state.selectAnchors.forEach((_, key) => { if (key.startsWith("faces:hidden:")) state.selectAnchors.delete(key); }); $("inbox-hidden-cards").replaceChildren(); state.inboxHiddenCursor = null; }
+    if (more) { if (backwards) values.before_cursor = state.hiddenPreviousCursor; else if (state.inboxHiddenCursor) values.cursor = state.inboxHiddenCursor; }
+    if (!more && restorePosition && position) {
+      const grouped = ignoreState === "TEMPORARY";
+      const outerKeys = (position.anchors || []).map(item => item.key).filter(key => key !== position.group?.key);
+      const keys = (position.group ? [position.group.key, ...(position.group.anchors || []).slice(0, 2).map(item => item.key), ...outerKeys] : outerKeys).filter(key => key && (grouped ? key.startsWith("candidate:") || key.startsWith("face:") : key.startsWith("face:")));
+      const anchors = Array.from(new Set(keys)).slice(0, 4).map(key => grouped ? key : key.slice(5));
+      if (anchors.length) values.anchor = anchors.length === 1 ? anchors[0] : JSON.stringify(anchors);
+    }
+    if (!more) {
+      state.selectAnchors.forEach((_, key) => { if (key.startsWith("faces:hidden:")) state.selectAnchors.delete(key); });
+      if (!sameView) { state.hiddenPreviousCursor = null; state.inboxHiddenCursor = null; $("inbox-hidden-previous").hidden = true; $("inbox-hidden-cards").replaceChildren(node("p", "正在加载已忽略人脸……", "hint")); }
+    }
     try {
       const grouped = ignoreState === "TEMPORARY";
       const page = await api((grouped ? "/faces/inbox/hidden/groups" : "/faces/inbox/hidden") + params(values), undefined, undefined, controller.signal);
       if (seq !== state.hiddenFaceSeq || ignoreState !== state.ignoreState) return true;
+      if (!more) $("inbox-hidden-cards").replaceChildren();
+      state.hiddenBinding = ignoreState;
       const cards = grouped ? page.cards.map((card) => card.type === "candidate_group" ? card : ({ type: "single_face", face: card.face }))
         : page.faces.map((face) => ({ type: "single_face", face }));
-      cards.forEach((card) => $("inbox-hidden-cards").append(
+      const target = backwards ? node("div") : $("inbox-hidden-cards");
+      cards.forEach((card) => target.append(
         card.type === "candidate_group" ? renderInboxGroup(card, "all", true) : (() => {
-          const wrapper = node("div", undefined, "pa-inbox-single");
+          const wrapper = node("div", undefined, "pa-inbox-single"); wrapper.faceId = String(card.face.face_id);
           renderInboxFace(wrapper, card.face, true); return wrapper;
         })()));
+      if (backwards) $("inbox-hidden-cards").prepend(...Array.from(target.children));
       const groupLoads = [];
-      if (grouped && reopenGroups && reopenGroups.length) Array.from($("inbox-hidden-cards").children).forEach((item) => {
-        if (item.groupKey && reopenGroups.includes(item.groupKey)) {
+      if (!more && grouped && position?.group) Array.from($("inbox-hidden-cards").children).forEach((item) => {
+        if (item.groupKey === position.group.key && (!reopenGroups || reopenGroups.includes(item.groupKey))) {
+          item.restoreAnchors = (position.group.anchors || []).map(anchor => anchor.key.slice(5)).slice(0, 4);
           item.open = true; groupLoads.push(item.openGroup());
         }
       });
+      if (!backwards) { state.inboxHiddenCursor = page.next_cursor; $("inbox-hidden-more").hidden = !page.has_more; }
+      if (!more || backwards) state.hiddenPreviousCursor = page.previous_cursor || null;
+      $("inbox-hidden-previous").hidden = !state.hiddenPreviousCursor;
       const groupResults = await Promise.all(groupLoads);
       if (seq !== state.hiddenFaceSeq || ignoreState !== state.ignoreState) return true;
       if (!groupResults.every(Boolean)) return false;
-      if (!more) state.hiddenConfirmationsPending = false;
-      state.inboxHiddenCursor = page.next_cursor; $("inbox-hidden-more").hidden = !page.has_more;
+      if (!more) { state.hiddenConfirmationsPending = false; state.hiddenReadFailed = false; }
+      if (restorePosition && position && positionInputEpoch === initialInputEpoch) restoreLibraryPosition(position);
       $("inbox-hidden-more").textContent = "再看一些已忽略的人脸";
       if (!$("inbox-hidden-cards").children.length) $("inbox-hidden-cards").append(node("p", ignoreState === "EXCLUDED" ? "没有明确排除的人脸。" : "没有暂时忽略的人脸。", "hint"));
       return true;
     } catch (error) {
-      if (seq === state.hiddenFaceSeq) { message(errorText(error)); return false; }
+      if (seq === state.hiddenFaceSeq) {
+        state.hiddenReadFailed = true;
+        if (!sameView) $("inbox-hidden-cards").replaceChildren(node("p", "已忽略人脸加载失败，请重试。", "hint"));
+        $("inbox-hidden-more").hidden = false; $("inbox-hidden-more").textContent = "重试加载";
+        message(errorText(error)); return false;
+      }
       return true;
     }
-    finally { if (seq === state.hiddenFaceSeq) { state.busy.delete("hidden-faces"); $("inbox-hidden-more").disabled = false; } }
+    finally { if (seq === state.hiddenFaceSeq) { state.busy.delete("hidden-faces"); $("inbox-hidden-more").disabled = false; $("inbox-hidden-previous").disabled = false; } }
   }
   async function rematchFaces(restart) {
     if (state.writing || state.busy.has("rematch")) return;
@@ -2157,6 +2265,8 @@
     state.hiddenReadController?.abort(); state.hiddenGroupController?.abort();
     state.hiddenGroupSeq = (state.hiddenGroupSeq || 0) + 1;
     rememberDirectoryView(); state.ignoredObject = object; state.hiddenView = object === "people";
+    const saved = state.directorySnapshots.get("ignored:" + object + ":" + state.ignoreState);
+    if (object === "faces") state.inboxRestorePosition = saved ? saved.position : null;
     state.selectedPeople.clear(); state.selectedPeopleSnapshots.clear(); state.selectedHiddenFaces.clear();
     state.selectAnchors.clear(); state.listSeq++; state.hiddenFaceSeq++; state.listCursor = null; state.inboxHiddenCursor = null;
     state.peoplePages = 0; $("cards").replaceChildren(); $("inbox-hidden-cards").replaceChildren();
@@ -2166,9 +2276,10 @@
   }
   function enterIgnored(object) {
     if (directoryNavigationBusy()) return setLibraryView("ignored");
+    rememberDirectoryView();
     state.ignoredObject = object === "people" ? "people" : "faces";
     state.ignoreState = "TEMPORARY";
-    return setLibraryView("ignored", { force: true, resetIgnoredState: true });
+    return setLibraryView("ignored", { force: true, resetIgnoredState: true, skipRemember: true });
   }
   function setView(organize) {
     return setLibraryView(organize ? state.lastOrganizeView : "people");
@@ -2224,7 +2335,7 @@
       state.albumHistoryEntryId = null;
     }
     state.albumViewSeq = (state.albumViewSeq || 0) + 1;
-    if (!$("library").hidden) state.libraryPosition = captureLibraryPosition();
+    if (!$("library").hidden) { state.libraryPosition = captureLibraryPosition(); cancelInboxReadsForAlbum(); }
     if (typeof window !== "undefined" && window.AIPersonTools) window.AIPersonTools.hideFaces();
     resetCollectionFaces(); $("collection-face-section").hidden = true;
     state.collection = null; state.collectionSeq++; state.busy.delete("collectionPeopleLoad"); state.person = person; state.coverMode = false; $("library").hidden = true; $("album").hidden = false;
@@ -3345,6 +3456,8 @@
       loadPeople(false);
     });
     $("refresh").addEventListener("click", refreshPeopleViews);
+    $("inbox-previous").addEventListener("click", () => loadInbox("before"));
+    $("inbox-hidden-previous").addEventListener("click", () => loadHiddenFaces("before"));
     try { state.peopleChangeToken = window.localStorage.getItem("aisearch.persons.changed"); }
     catch (error) { /* Browser storage is optional. */ }
     window.addEventListener("focus", refreshChangedPeople);
@@ -3377,7 +3490,7 @@
     $("inbox-unassign").addEventListener("click", () => editSelectedInbox("unassign"));
     $("inbox-auto").addEventListener("click", () => editSelectedInbox("restore_auto"));
     $("inbox-restore-submit").addEventListener("click", () => submitInboxVisibility(false));
-    $("inbox-hidden-more").addEventListener("click", () => state.hiddenConfirmationsPending ? flushInboxConfirmations(true, true) : loadHiddenFaces(true));
+    $("inbox-hidden-more").addEventListener("click", () => state.hiddenConfirmationsPending ? flushInboxConfirmations(true, true) : loadHiddenFaces(state.hiddenReadFailed ? false : true));
     $("rematch").addEventListener("click", () => rematchFaces(false));
     $("rematch-restart").addEventListener("click", () => rematchFaces(true));
     $("detail-batch").addEventListener("click", startDetailBatch);

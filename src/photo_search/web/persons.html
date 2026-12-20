@@ -22,7 +22,7 @@
     <script src="/web/persons.js?v=p4-ui2-person-batch-ux-fix-a-1-personal-album-b-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
-    <script src="/web/persons-albums.js?v=p4-video-viewer-startup-a-1-browse-consistency-2-browse-simplify-a-1-closeout-a-1-search-history-a1-personal-album-b-1-p4-ui-flat-icon-theme-a-1-person-inbox-perf-a-1-organize-latency-a-1-context-folder-a-1" defer></script>
+    <script src="/web/persons-albums.js?v=p4-video-viewer-startup-a-1-browse-consistency-2-browse-simplify-a-1-closeout-a-1-search-history-a1-personal-album-b-1-p4-ui-flat-icon-theme-a-1-person-inbox-perf-a-1-organize-latency-a-1-context-folder-a-1-inbox-replay-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
   <body class="app-shell browse-directory-page">
@@ -161,6 +161,7 @@
             <button id="pa-inbox-unassign" type="button" hidden disabled>从人物移出</button>
             <button id="pa-inbox-auto" type="button" hidden disabled>恢复自动判断（保留排除）</button>
           </div>
+          <button id="pa-inbox-previous" type="button" hidden>查看前面的人脸</button>
           <div id="pa-inbox-cards" class="pa-people-grid"></div>
           <button id="pa-inbox-more" type="button" hidden>再整理一些</button>
           </div>
@@ -180,6 +181,7 @@
             <span id="pa-inbox-hidden-selection-count" class="hint" role="status" aria-live="polite" hidden></span><button id="pa-inbox-hidden-clear" type="button" hidden>清空选择</button>
             <button id="pa-inbox-restore-submit" type="button" hidden disabled>恢复所选人脸</button>
           </div>
+          <button id="pa-inbox-hidden-previous" type="button" hidden>查看前面的人脸</button>
           <div id="pa-inbox-hidden-cards" class="pa-people-grid"></div>
           <button id="pa-inbox-hidden-more" type="button" hidden>再看一些已忽略的人脸</button>
         </section>

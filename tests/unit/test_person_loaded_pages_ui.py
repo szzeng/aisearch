@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 
-def test_people_and_inbox_refresh_preserve_loaded_extent_and_position() -> None:
+def test_people_and_inbox_refresh_preserve_loaded_extent_and_position(tmp_path) -> None:
     node = shutil.which("node")
     assert node, "Node is required for the personal-page behavior check"
     web = Path(__file__).resolve().parents[2] / "src/photo_search/web"
@@ -23,6 +23,7 @@ class Element {
   this.events={};this.attributes={};this.dataset={};this.open=false;this.classList={add(){}};}
  set textContent(v){this.text=String(v);this.children=new HTMLCollectionMock();}get textContent(){return this.text+this.children.map(c=>c.textContent).join('');}
  append(...items){items.forEach(c=>{if(c.parent)c.parent.children=c.parent.children.filter(x=>x!==c);c.parent=this;this.children.push(c);});}
+ prepend(...items){items.reverse().forEach(c=>{if(c.parent)c.parent.children=c.parent.children.filter(x=>x!==c);c.parent=this;this.children.unshift(c);});}
  replaceChildren(...items){this.children.forEach(c=>c.parent=null);this.children=new HTMLCollectionMock();this.text='';this.append(...items);}
  replaceChild(next,old){const index=this.children.indexOf(old);if(index<0)throw Error('missing child');old.parent=null;if(next.parent)next.parent.children=next.parent.children.filter(x=>x!==next);next.parent=this;this.children[index]=next;return old;}
  remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null;}
@@ -39,7 +40,7 @@ if (!Element.prototype.replaceChild) Element.prototype.replaceChild=function(nex
 if (!Element.prototype.remove) Element.prototype.remove=function(){if(this.parentNode){this.parentNode.children=this.parentNode.children.filter(x=>x!==this);this.parentNode=null;}};
 const elements=new Map(),get=id=>{if(!id.startsWith('pa-'))id='pa-'+id;if(!elements.has(id))elements.set(id,new Element('div'));return elements.get(id);};
 let collectionOffset=0;
-const calls=[];let revision=1,memberRevision=1,memberGate=null,memberActive=0,maxMemberActive=0,memberInitialFail=false,uuid=0,failSecond=false,delayed=null,summaryGate=null,releaseSummary=null,inboxGate=null,firstInboxGate=null,groupGate=null,failInboxFirst=false,failInboxSecond=false,photoFixture=false;
+const calls=[];let revision=1,memberRevision=1,memberGate=null,memberActive=0,maxMemberActive=0,memberInitialFail=false,uuid=0,failSecond=false,delayed=null,summaryGate=null,releaseSummary=null,inboxGate=null,firstInboxGate=null,groupGate=null,failGroup=false,failInboxFirst=false,failInboxSecond=false,photoFixture=false;
 const photos=Array.from({length:125},(_,i)=>({asset_id:5000+i,taken_time:null}));
 const collections=Array.from({length:45},(_,i)=>({collection_id:i+1,name:'合集'+i,member_count:1,photo_count:2,instance_token:'token'+i}));
 let people=[1,2,3,4].map(id=>{const face=(id).toString(16).padStart(64,'0');return {person_id:id,name:null,revision:1,asset_count:5,avatar_face_id:face,thumbnail_url:`/api/v1/faces/${face}/thumbnail`};});
@@ -50,10 +51,12 @@ let groups=[11,22,33,44];const groupFaces=new Map(groups.map(id=>[id,Array.from(
 const ok=v=>({ok:true,json:async()=>v}),flush=()=>new Promise(setImmediate);
 function page(items,params,key,cap=1){let index=0;
  if(params.has('cursor')){const [v,n]=params.get('cursor').split(':');assert.equal(Number(v),revision,'never reuse pre-write cursors');index=Number(n);}
+ if(params.has('before_cursor')){const [v,n]=params.get('before_cursor').split(':');assert.equal(Number(v),revision);index=Math.max(0,Number(n)-cap);}
+ if(params.has('anchor')){const raw=params.get('anchor');const anchors=raw.startsWith('[')?JSON.parse(raw):[raw];const found=anchors.map(anchor=>items.findIndex(item=>(item.group_key||item.face_id)===anchor)).find(index=>index>=0);if(found!==undefined)index=found;}
  const has_more=index+cap<items.length;return {[key]:items.slice(index,index+cap),total:items.length,has_more,
-  next_cursor:has_more?revision+':'+(index+cap):null};}
+  previous_cursor:index?revision+':'+index:null,next_cursor:has_more?revision+':'+(index+cap):null};}
 const context={URLSearchParams,URL,AbortController,crypto:{randomUUID:()=>String(++uuid)},setTimeout:()=>1,clearTimeout(){},
- window:{AIPhotoTime:{showCachedVersion:()=>false,versionLabel:()=>"test",format:value=>String(value||"")},scrollY:0,scrollBy(x,y){this.scrollY+=y;},scrollTo(x,y){this.scrollY=y;},addEventListener(){},removeEventListener(){},confirm:()=>true,
+ window:{listeners:{},AIPhotoTime:{showCachedVersion:()=>false,versionLabel:()=>"test",format:value=>String(value||"")},scrollY:0,scrollBy(x,y){this.scrollY+=y;},scrollTo(x,y){this.scrollY=y;},addEventListener(type,fn){(this.listeners[type] ||= []).push(fn);},removeEventListener(){},confirm:()=>true,
   location:{href:'http://local/persons',search:''},localStorage:{getItem:()=>null,setItem(){}}},
  document:{readyState:'loading',cookie:'ps_csrf=test',addEventListener(){},getElementById:get,createElement:t=>new Element(t)},
  fetch:async(url,options={})=>{calls.push({url,options});const u=new URL(url,'http://local');
@@ -66,6 +69,7 @@ const context={URLSearchParams,URL,AbortController,crypto:{randomUUID:()=>String
    return ok(page(u.searchParams.get('q')?people.slice(0,1):people,u.searchParams,'persons'));
   }
   if(url.includes('/faces/inbox/groups/candidate%3A')){
+   if(failGroup)return {ok:false,status:503,json:async()=>({code:'TEMPORARY'})};
    const id=Number(decodeURIComponent(u.pathname).split('candidate:')[1]);const response=ok(page(groupFaces.get(id),u.searchParams,'faces',2));return groupGate?groupGate.then(()=>response):response;
   }
   if(url.includes('/faces/inbox/groups?')){if(failInboxFirst&&!u.searchParams.has('cursor'))return {ok:false,status:503,json:async()=>({code:'TEMPORARY'})};if(failInboxSecond&&u.searchParams.has('cursor'))return {ok:false,status:503,json:async()=>({code:'TEMPORARY'})};const response=ok(page(groups.map(id=>({type:'candidate_group',group_key:'candidate:'+id,
@@ -127,13 +131,14 @@ const ids=()=>get('cards').children.map(c=>c.personId),keys=()=>get('inbox-cards
  assert(calls.filter(c=>c.url.includes('/faces/inbox/summary?')).length>summaryBefore,'summary starts after the first restored page');
  assert(calls.filter(c=>c.url.includes('/faces/source-detail-batches/active')).length>batchBefore,'active rematch status starts before later pages finish');
  releaseInbox();await restoring;inboxGate=null;ui.state.libraryView='unnamed';
- assert.equal(get('inbox-cards').children.length,3,'remaining loaded pages are restored');
+ assert.equal(get('inbox-cards').children.length,1,'refresh does not replay prior pages');
+ await ui.loadInbox(true);await ui.loadInbox(true);
  const oldOpen=get('inbox-cards').children[0];oldOpen.open=true;oldOpen.fire('toggle');await flush();
  failInboxSecond=true;await ui.loadInbox(false);
  assert.equal(get('inbox-cards').children.length,1,'first refreshed page survives later-page failure');
  failInboxSecond=false;await ui.loadInbox(false);
- assert.equal(get('inbox-cards').children.length,3,'retry restores the original page target');
- assert.equal(get('inbox-cards').children[0].open,true,'retry restores previously expanded groups');
+ assert.equal(get('inbox-cards').children.length,1,'refresh remains bounded');
+ await ui.loadInbox(true);await ui.loadInbox(true);
  ui.state.selectedInboxFaces.clear();let releaseFirst,releaseStaleGroup;
  firstInboxGate=new Promise(resolve=>{releaseFirst=resolve;});groupGate=new Promise(resolve=>{releaseStaleGroup=resolve;});
  const refreshing=ui.loadInbox(false);await flush();
@@ -147,9 +152,9 @@ const ids=()=>get('cards').children.map(c=>c.personId),keys=()=>get('inbox-cards
  const batchBeforeFailure=calls.filter(c=>c.url.includes('/faces/source-detail-batches/active')).length;
  ui.state.libraryView='faces';failInboxFirst=true;await ui.loadLibraryView();await flush();
  assert(calls.filter(c=>c.url.includes('/faces/source-detail-batches/active')).length>batchBeforeFailure,'list failure still loads running rematch status');
- failInboxFirst=false;ui.state.libraryView='unnamed';await ui.loadInbox(false);
+ failInboxFirst=false;ui.state.libraryView='unnamed';await ui.loadInbox(false);await ui.loadInbox(true);await ui.loadInbox(true);
  for(const g of get('inbox-cards').children.slice(1)){g.open=true;g.fire('toggle');await flush();await g.querySelector('.pa-inbox-group-more').fire('click');}
- const group22=get('inbox-cards').children[1],group33=get('inbox-cards').children[2];
+ const group22=get('inbox-cards').children[1];let group33=get('inbox-cards').children[2];
  assert.equal(group22.querySelector('.pa-inbox-group-faces').children.length,4);assert.equal(group33.querySelector('.pa-inbox-group-faces').children.length,4);
  // Refresh reconciles cards by person id and keeps the loaded image object.
  const originalCard=get('cards').children[0],originalImage=originalCard.avatarImage;
@@ -179,17 +184,17 @@ const ids=()=>get('cards').children.map(c=>c.personId),keys=()=>get('inbox-cards
  await ui.setView(true);assert.equal(get('query').value,queryBeforeRepeat);assert(ui.state.selectedPeople.has(1));
  assert.equal(calls.filter(c=>c.url.includes('/persons/browse?')).length,browseBeforeMode,'same mode click preserves state and does not reload');
  ui.state.selectedPeople.clear();people=[people[1],people[0],...people.slice(2)];await ui.loadPeople(false);
+ ui.state.libraryNavigationReady=false;await ui.loadInbox(true);await ui.loadInbox(true);
+ group33=get('inbox-cards').children[2];group33.open=true;group33.fire('toggle');await flush();
  context.window.scrollY=1900;const atConfirm=calls.length;
  ui.state.selectAnchors.set('faces:inbox:list',group33.querySelector('.pa-inbox-group-faces').children[0].faceId);
  await group33.querySelector('.pa-inbox-group-faces').children[0].confirmButton.fire('click');assert.equal(calls.length,atConfirm+1);
  groups=groups.filter(id=>id!==11);group33.open=false;group33.fire('toggle');
  assert.equal(ui.state.selectAnchors.has('faces:inbox:list'),false,'collapse clears a nested face anchor through native HTMLCollection children');
  await flush();await flush();await flush();
- assert.deepEqual(keys(),['candidate:22','candidate:33','candidate:44'],'collapse restores all three loaded outer pages');
+ assert.equal(keys().length,1,'collapse refresh loads one bounded window');
  assert.deepEqual(ids(),[1,2,3]);assert.equal(context.window.scrollY,1800,'surviving visible card stays at the same viewport offset');
- const reopened=get('inbox-cards').children[0];assert.equal(reopened.open,true);
- assert.equal(reopened.querySelector('.pa-inbox-group-faces').children.length,4,'other expanded group retains both loaded face pages');
- assert.equal(ui.state.inboxCursor,null);assert.equal(ui.state.listCursor,revision+':3');
+ assert.equal(ui.state.listCursor,revision+':3');
  await ui.loadPeople(true);assert.deepEqual(ids(),[1,2,3,4],'load more continues with refreshed cursors');
  // Naming from a later unnamed card refreshes its loaded extent and preserves album return scroll.
  context.window.scrollY=1850;get('cards').children[2].fire('click');await flush();
@@ -212,7 +217,7 @@ const ids=()=>get('cards').children.map(c=>c.personId),keys=()=>get('inbox-cards
  ui.state.qualityView='all';await ui.loadPeople(false);assert.equal(ui.state.peoplePages,1);
  get('inbox-kind').value='quality';await ui.loadInbox(false);await ui.loadInbox(true);
  assert.equal(ui.state.inboxPages,2);revision++;await ui.loadInbox(false);
- assert.equal(get('inbox-cards').children.length,4,'flat reason lists retain loaded pages too');
+ assert.equal(get('inbox-cards').children.length,2,'flat refresh requests one bounded page');
  get('inbox-kind').value='all';await ui.loadInbox(false);assert.equal(ui.state.inboxPages,1);
  let releaseGroup;groupGate=new Promise(resolve=>{releaseGroup=resolve;});
  const pendingGroup=get('inbox-cards').children[0];pendingGroup.open=true;pendingGroup.fire('toggle');await flush();
@@ -298,11 +303,63 @@ const ids=()=>get('cards').children.map(c=>c.personId),keys=()=>get('inbox-cards
  assert.equal(ui.state.libraryPosition,collectionPosition,'an album-side collection entry preserves the original directory anchor');
  ui.backToLibrary();await flush();await flush();
  assert.equal(context.window.scrollY,2050,'return keeps the same collection card at the same viewport offset after layout changes');
+ // The number of automatic list reads is independent of the previously loaded depth.
+ for(let id=100;id<114;id++) { groups.push(id);groupFaces.set(id,groupFaces.get(22).map(face=>({...face}))); }
+ ui.state.libraryNavigationReady=false;ui.state.libraryView='faces';get('library').hidden=false;
+ get('inbox-kind').value='all';await ui.loadInbox(false);
+ const listCalls=()=>calls.filter(c=>c.url.includes('/faces/inbox/groups?')).length;
+ let before=listCalls();await ui.loadInbox(false);assert.equal(listCalls()-before,1,'one-page refresh performs one list request');
+ for(let i=0;i<9;i++)await ui.loadInbox(true);
+ assert.equal(ui.state.inboxPages,10);
+ const expanded=get('inbox-cards').children.slice(0,3);
+ for(const item of expanded){item.open=true;item.fire('toggle');await flush();await item.querySelector('.pa-inbox-group-more').fire('click');}
+ const groupCalls=()=>calls.filter(c=>c.url.includes('/faces/inbox/groups/candidate%3A')).length;
+ before=listCalls();const beforeGroups=groupCalls();await ui.loadInbox(false);
+ assert.equal(listCalls()-before,1,'ten-page refresh performs one list request');
+ assert(groupCalls()-beforeGroups<=1,'other expanded groups are not replayed');
+ // Resume in the middle and page backward without overwriting the forward cursor.
+ for(let i=0;i<5;i++)await ui.loadInbox(true);
+ context.window.scrollY=2100;await ui.loadInbox(false);
+ assert(ui.state.inboxPreviousCursor,'deep window exposes a previous cursor');
+ const tail=ui.state.inboxCursor;const existing=keys()[0];await ui.loadInbox('before');
+ assert.equal(keys().length,2);assert.equal(keys()[1],existing);assert.equal(ui.state.inboxCursor,tail);
+ // A visible open group restores one member window around its visible face.
+ context.window.innerHeight=600;context.window.scrollY=0;
+ const active=get('inbox-cards').children[1];
+ get('inbox-cards').children[0].getBoundingClientRect=()=>({top:1000,bottom:1100});
+ active.getBoundingClientRect=()=>({top:0,bottom:600});active.open=true;await active.openGroup();
+ const activeFaces=active.querySelector('.pa-inbox-group-faces').children;
+ activeFaces.forEach((face,index)=>{face.getBoundingClientRect=()=>({top:index*100,bottom:index*100+100});});
+ const oldGroupRequests=groupCalls();await ui.loadInbox(false);
+ const requests=calls.filter(c=>c.url.includes('/faces/inbox/groups/candidate%3A')).slice(oldGroupRequests);
+ assert.equal(requests.length,1,'only the visible open group is restored');
+ assert(new URL(requests[0].url,'http://local').searchParams.has('anchor'),'group read uses a visible face anchor');
+ const targetGroup=get('inbox-cards').children[0];targetGroup.open=true;
+ const savedFace=targetGroup.querySelector('.pa-inbox-group-faces').children[0].faceId;
+ ui.state.inboxReplay={binding:ui.state.inboxBinding,target:1,oldGroups:new Map(),position:{y:0,anchors:[{key:targetGroup.groupKey,top:0}],group:{key:targetGroup.groupKey,anchors:[{key:'face:'+savedFace,top:0}]}},expanded:[targetGroup.groupKey]};
+ failGroup=true;await ui.loadInbox(false);let retryGroup=get('inbox-cards').children[0];
+ assert.equal(retryGroup.restoreAnchors[0],savedFace,'failed initial recovery keeps deep face anchor');
+ failGroup=false;await retryGroup.querySelector('.pa-inbox-group-more').fire('click');
+ assert(new URL(calls.at(-1).url,'http://local').searchParams.get('anchor').includes(savedFace),'retry requests the original anchor');
+ const restoredGroup=retryGroup,groupMore=restoredGroup.querySelector('.pa-inbox-group-more');
+ failGroup=true;await groupMore.fire('click');assert.equal(groupMore.hidden,false);assert.equal(groupMore.textContent,'重试加载');
+ failGroup=false;await groupMore.fire('click');assert.notEqual(groupMore.textContent,'重试加载');
+ assert(restoredGroup.querySelector('.pa-inbox-group-faces').children.length>0,'group retry restores a bounded window');
+ // Browser scroll clamping is not user input; actual wheel input cancels restoration.
+ context.window.innerHeight=600;context.window.scrollY=1800;
+ let releaseClamp;firstInboxGate=new Promise(resolve=>{releaseClamp=resolve;});
+ let pendingClamp=ui.loadInbox(false);await flush();context.window.scrollY=0;releaseClamp();await pendingClamp;firstInboxGate=null;
+ assert(context.window.scrollY>0,'DOM scroll clamp still restores the anchor');
+ let releaseWheel;firstInboxGate=new Promise(resolve=>{releaseWheel=resolve;});
+ pendingClamp=ui.loadInbox(false);await flush();context.window.listeners.wheel.forEach(fn=>fn());context.window.scrollY=321;releaseWheel();await pendingClamp;firstInboxGate=null;
+ assert.equal(context.window.scrollY,321,'user scrolling cancels pending restoration');
 
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
+    script_path = tmp_path / "person-loaded-pages.js"
+    script_path.write_text(script, encoding="utf-8")
     result = subprocess.run(
-        [node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+        [node, str(script_path)], cwd=Path(__file__).resolve().parents[2],
         capture_output=True, text=True, encoding="utf-8", timeout=15,
     )
     assert result.returncode == 0, result.stdout + result.stderr

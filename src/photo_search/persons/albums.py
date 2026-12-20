@@ -953,65 +953,119 @@ def inbox_summary(catalog: Any, *, quality_view: str = "all") -> dict[str, Any]:
     }
 
 
+
+
+def _anchor_list(anchor: str | None) -> list[str]:
+    if anchor is None:
+        return []
+    try:
+        value = json.loads(anchor) if anchor.startswith("[") else [anchor]
+    except (ValueError, TypeError) as error:
+        raise ApiError(VALIDATION_ERROR, "invalid anchors", status=422) from error
+    if not isinstance(value, list) or not 1 <= len(value) <= 4 or any(not isinstance(item, str) for item in value):
+        raise ApiError(VALIDATION_ERROR, "invalid anchors", status=422)
+    return value
+
+def _valid_face_id(value: str) -> bool:
+    return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+def _face_window_rows(
+    catalog: Any, *, source: str, parameters: tuple[Any, ...], binding: list[Any],
+    limit: int, cursor: str | None, before_cursor: str | None, anchor: str | None,
+) -> tuple[list[Any], bool, str | None, str | None, bool]:
+    """Read a bounded face-ID window; caller holds the authoritative snapshot."""
+    if sum(value is not None for value in (cursor, before_cursor, anchor)) > 1:
+        raise ApiError(VALIDATION_ERROR, "only one face position may be supplied", status=422)
+    anchors = _anchor_list(anchor)
+    if any(not _valid_face_id(item) for item in anchors):
+        raise ApiError(VALIDATION_ERROR, "invalid face anchor", status=422)
+    position = _position(before_cursor or cursor, binding, "") if anchor is None else ""
+    if not isinstance(position, str) or (position and not _valid_face_id(position)):
+        raise ApiError(INVALID_CURSOR, "invalid face position", status=422)
+    # Anchor identity must still belong to the current filtered list.
+    found = False
+    if anchors:
+        placeholders = ",".join("?" for _ in anchors)
+        ordering = " ".join(f"WHEN ? THEN {index}" for index in range(len(anchors)))
+        match = catalog.read_one(
+            "SELECT face_id FROM (" + source + ") AS eligible WHERE face_id IN (" + placeholders
+            + ") ORDER BY CASE face_id " + ordering + " END LIMIT 1",
+            (*parameters, *anchors, *anchors),
+        )
+        if match:
+            position, found = str(match["face_id"]), True
+    if before_cursor:
+        rows = catalog.read_all(
+            "SELECT * FROM (" + source + ") AS eligible WHERE face_id < ? ORDER BY face_id DESC LIMIT ?",
+            (*parameters, position, limit + 1),
+        )
+        more_before = len(rows) > limit
+        rows = list(reversed(rows[:limit]))
+        more_after = bool(rows)
+    elif found:
+        before = catalog.read_all(
+            "SELECT * FROM (" + source + ") AS eligible WHERE face_id < ? ORDER BY face_id DESC LIMIT ?",
+            (*parameters, position, limit // 2 + 1),
+        )
+        before_count = min(len(before), limit // 2)
+        after = catalog.read_all(
+            "SELECT * FROM (" + source + ") AS eligible WHERE face_id >= ? ORDER BY face_id LIMIT ?",
+            (*parameters, position, limit - before_count + 1),
+        )
+        more_before = len(before) > before_count
+        more_after = len(after) > limit - before_count
+        rows = list(reversed(before[:before_count])) + after[:limit - before_count]
+    else:
+        rows = catalog.read_all(
+            "SELECT * FROM (" + source + ") AS eligible WHERE face_id > ? ORDER BY face_id LIMIT ?",
+            (*parameters, position, limit + 1),
+        )
+        more_after = len(rows) > limit
+        rows = rows[:limit]
+        more_before = bool(cursor and rows)
+    previous = _encode(binding, str(rows[0]["face_id"])) if rows and more_before else None
+    following = _encode(binding, str(rows[-1]["face_id"])) if rows and more_after else None
+    return rows, more_after, following, previous, found
+
 def inbox_page(
-    catalog: Any, *, limit: int, cursor: str | None, kind: str = "all", quality_view: str = "all"
+    catalog: Any, *, limit: int, cursor: str | None, kind: str = "all", quality_view: str = "all",
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     if kind not in _INBOX_KINDS or quality_view not in ("all", "clean"):
         raise ApiError(VALIDATION_ERROR, "invalid face organization filter", status=422)
     binding = ["faceinbox2", read_filter_revision(catalog.connection), kind]
     if quality_view != "all":
         binding.extend([quality_view, POLICY_REVISION])
-    after = _position(cursor, binding, "")
-    if not isinstance(after, str) or (
-        after and (len(after) != 64 or any(c not in "0123456789abcdef" for c in after))
-    ):
-        raise ApiError(INVALID_CURSOR, "invalid face position", status=422)
-    rows = catalog.read_all(
-        "SELECT * FROM ("
-        + _SELECT_FACES
-        + "WHERE f.face_id > ? AND "
-        + _inbox_where(quality_view, kind)
-        + ") WHERE "
-        + _INBOX_KINDS[kind]
-        + " ORDER BY face_id LIMIT ?",
-        (after, *_VISIBILITY_PARAMETERS, limit + 1),
+    source = ("SELECT * FROM (" + _SELECT_FACES + "WHERE " + _inbox_where(quality_view, kind)
+              + ") WHERE " + _INBOX_KINDS[kind])
+    rows, has_more, next_cursor, previous_cursor, found = _face_window_rows(
+        catalog, source=source, parameters=_VISIBILITY_PARAMETERS, binding=binding, limit=limit,
+        cursor=cursor, before_cursor=before_cursor, anchor=anchor,
     )
-    has_more = len(rows) > limit
-    rows = rows[:limit]
-    return {
-        "faces": _inbox_face_views(catalog, rows),
-        "has_more": has_more,
-        "next_cursor": _encode(binding, str(rows[-1]["face_id"])) if has_more else None,
-    }
+    return {"faces": _inbox_face_views(catalog, rows), "has_more": has_more,
+            "next_cursor": next_cursor, "previous_cursor": previous_cursor, "anchor_found": found}
+
 
 
 def inbox_hidden_page(
-    catalog: Any, *, limit: int, cursor: str | None, ignore_state: str | None = None
+    catalog: Any, *, limit: int, cursor: str | None, ignore_state: str | None = None,
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     if ignore_state not in (None, "TEMPORARY", "EXCLUDED"):
         raise ApiError(VALIDATION_ERROR, "ignore_state must be TEMPORARY or EXCLUDED", status=422)
     binding = ["faceinboxhidden1"]
     if ignore_state is not None:
         binding.extend([read_filter_revision(catalog.connection), "ignore-state1", ignore_state])
-    after = _position(cursor, binding, "")
-    if not isinstance(after, str) or (
-        after and (len(after) != 64 or any(c not in "0123456789abcdef" for c in after))
-    ):
-        raise ApiError(INVALID_CURSOR, "invalid face position", status=422)
-    rows = catalog.read_all(
-        _SELECT_FACES
-        + "JOIN face_inbox_hidden AS h ON h.face_id=f.face_id WHERE f.face_id>? AND "
-        + _HIDDEN_INBOX_WHERE + (" AND h.ignore_state=?" if ignore_state is not None else "") + " "
-        + "ORDER BY f.face_id LIMIT ?",
-        ((after, ignore_state, limit + 1) if ignore_state is not None else (after, limit + 1)),
+    source = (_SELECT_FACES + "JOIN face_inbox_hidden AS h ON h.face_id=f.face_id WHERE "
+              + _HIDDEN_INBOX_WHERE + (" AND h.ignore_state=?" if ignore_state is not None else ""))
+    parameters = (ignore_state,) if ignore_state is not None else ()
+    rows, has_more, next_cursor, previous_cursor, found = _face_window_rows(
+        catalog, source=source, parameters=parameters, binding=binding, limit=limit,
+        cursor=cursor, before_cursor=before_cursor, anchor=anchor,
     )
-    has_more = len(rows) > limit
-    rows = rows[:limit]
-    return {
-        "faces": _inbox_face_views(catalog, rows),
-        "has_more": has_more,
-        "next_cursor": _encode(binding, str(rows[-1]["face_id"])) if has_more else None,
-    }
+    return {"faces": _inbox_face_views(catalog, rows), "has_more": has_more,
+            "next_cursor": next_cursor, "previous_cursor": previous_cursor, "anchor_found": found}
+
 
 
 def set_inbox_visibility(
@@ -1120,8 +1174,75 @@ def _inbox_group_cte(
         "WHERE e.candidate_person_id IS NULL OR g.candidate_person_id IS NULL) ", parameters
 
 
+
+def _card_window_rows(
+    catalog: Any, *, cte: str, parameters: tuple[Any, ...], binding: list[Any],
+    limit: int, cursor: str | None, before_cursor: str | None, anchor: str | None,
+) -> tuple[list[Any], bool, str | None, str | None, bool]:
+    """Locate a current card and its bounded neighborhood in one aggregation."""
+    if sum(value is not None for value in (cursor, before_cursor, anchor)) > 1:
+        raise ApiError(VALIDATION_ERROR, "only one card position may be supplied", status=422)
+    position = _position(before_cursor or cursor, binding, None)
+    if before_cursor is not None and position is None:
+        raise ApiError(INVALID_CURSOR, "invalid inbox group position", status=422)
+    if position is not None and (not isinstance(position, list) or len(position) != 2
+        or not isinstance(position[0], int) or position[0] < 1
+        or not isinstance(position[1], str) or len(position[1]) > 100):
+        raise ApiError(INVALID_CURSOR, "invalid inbox group position", status=422)
+    if anchor is None and before_cursor is None:
+        predicate = "" if position is None else "WHERE photo_count < ? OR (photo_count = ? AND stable_key > ?)"
+        args = () if position is None else (position[0], position[0], position[1])
+        rows = catalog.read_all(cte + "SELECT * FROM cards " + predicate
+                                + " ORDER BY photo_count DESC, stable_key ASC LIMIT ?",
+                                parameters + args + (limit + 1,))
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        previous = _encode(binding, [int(rows[0]["photo_count"]), str(rows[0]["stable_key"])]) if rows and cursor else None
+        following = _encode(binding, [int(rows[-1]["photo_count"]), str(rows[-1]["stable_key"])]) if rows and has_more else None
+        return rows, has_more, following, previous, False
+    if anchor is not None:
+        stable_keys = []
+        for item in _anchor_list(anchor):
+            if item.startswith("candidate:") and item[10:].isascii() and item[10:].isdigit() and len(item[10:]) <= 19 and int(item[10:]) > 0:
+                stable_keys.append("g:" + item[10:].zfill(20))
+            elif item.startswith("face:") and _valid_face_id(item[5:]):
+                stable_keys.append("f:" + item[5:])
+            else:
+                raise ApiError(VALIDATION_ERROR, "invalid card anchor", status=422)
+        placeholders = ",".join("?" for _ in stable_keys)
+        ordering = " ".join(f"WHEN ? THEN {index}" for index in range(len(stable_keys)))
+        target = "SELECT rn FROM ranked WHERE stable_key IN (" + placeholders + ") ORDER BY CASE stable_key " + ordering + " END LIMIT 1"
+        args = (*stable_keys, *stable_keys)
+        start = "MAX(1, COALESCE((SELECT rn FROM target), 1) - CASE WHEN EXISTS (SELECT 1 FROM target) THEN ? ELSE 0 END)"
+        start_args = (limit // 2,)
+    elif before_cursor:
+        target = "SELECT COALESCE(MAX(rn), 0) AS rn FROM ranked WHERE photo_count > ? OR (photo_count = ? AND stable_key < ?)"
+        args = (position[0], position[0], position[1])
+        start = "MAX(1, (SELECT rn FROM target) - ? + 1)"
+        start_args = (limit,)
+    elif cursor:
+        target = "SELECT COALESCE(MIN(rn), (SELECT COUNT(*)+1 FROM ranked)) AS rn FROM ranked WHERE photo_count < ? OR (photo_count = ? AND stable_key > ?)"
+        args = (position[0], position[0], position[1])
+        start = "(SELECT rn FROM target)"
+        start_args = ()
+    else:
+        target = "SELECT 1 AS rn"
+        args, start, start_args = (), "1", ()
+    sql = (cte + ", ranked AS MATERIALIZED (SELECT cards.*, ROW_NUMBER() OVER (ORDER BY photo_count DESC, stable_key ASC) AS rn, "
+           "COUNT(*) OVER () AS total FROM cards), target AS (" + target + "), "
+           "bounds AS (SELECT " + start + " AS first) "
+           "SELECT ranked.*, (SELECT COUNT(*) FROM target) AS target_found FROM ranked, bounds "
+           "WHERE ranked.rn >= bounds.first " + ("AND ranked.rn <= (SELECT rn FROM target) " if before_cursor else "")
+           + "ORDER BY ranked.rn LIMIT ?")
+    rows = catalog.read_all(sql, parameters + args + start_args + (limit,))
+    found = bool(anchor and rows and rows[0]["target_found"])
+    previous = _encode(binding, [int(rows[0]["photo_count"]), str(rows[0]["stable_key"])]) if rows and rows[0]["rn"] > 1 else None
+    following = _encode(binding, [int(rows[-1]["photo_count"]), str(rows[-1]["stable_key"])]) if rows and rows[-1]["rn"] < rows[-1]["total"] else None
+    return rows, bool(following), following, previous, found
+
 def inbox_group_page(
-    catalog: Any, *, limit: int, cursor: str | None, kind: str = "all", quality_view: str = "all"
+    catalog: Any, *, limit: int, cursor: str | None, kind: str = "all", quality_view: str = "all",
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     if quality_view not in ("all", "clean"):
         raise ApiError(VALIDATION_ERROR, "invalid quality view", status=422)
@@ -1129,21 +1250,10 @@ def inbox_group_page(
     binding = ["faceinboxgroups1", read_filter_revision(catalog.connection), kind]
     if quality_view != "all":
         binding.extend([quality_view, POLICY_REVISION])
-    after = _position(cursor, binding, None)
-    if after is not None and (
-        not isinstance(after, list) or len(after) != 2
-        or not isinstance(after[0], int) or after[0] < 1
-        or not isinstance(after[1], str) or len(after[1]) > 100
-    ):
-        raise ApiError(INVALID_CURSOR, "invalid inbox group position", status=422)
-    predicate = "" if after is None else "WHERE photo_count < ? OR (photo_count = ? AND stable_key > ?)"
-    params = visibility_parameters + (() if after is None else (after[0], after[0], after[1])) + (limit + 1,)
-    rows = catalog.read_all(
-        cte + "SELECT * FROM cards " + predicate + " ORDER BY photo_count DESC, stable_key ASC LIMIT ?",
-        params,
+    rows, has_more, next_cursor, previous_cursor, found = _card_window_rows(
+        catalog, cte=cte, parameters=visibility_parameters, binding=binding, limit=limit,
+        cursor=cursor, before_cursor=before_cursor, anchor=anchor,
     )
-    has_more = len(rows) > limit
-    rows = rows[:limit]
     representative_ids = [
         str(row["representative_face_id"] if row["card_type"] == "candidate_group" else row["face_id"])
         for row in rows
@@ -1174,8 +1284,7 @@ def inbox_group_page(
     return {
         "cards": cards,
         "has_more": has_more,
-        "next_cursor": _encode(binding, [int(rows[-1]["photo_count"]), str(rows[-1]["stable_key"])])
-        if has_more else None,
+        "next_cursor": next_cursor, "previous_cursor": previous_cursor, "anchor_found": found,
     }
 
 
@@ -1220,8 +1329,52 @@ def inbox_group_selection(
     ]}
 
 
+
+def _group_face_window(
+    catalog: Any, *, cte: str, parameters: tuple[Any, ...], person_id: int,
+    binding: list[Any], limit: int, cursor: str | None, before_cursor: str | None, anchor: str | None,
+) -> tuple[list[Any], bool, str | None, str | None, bool]:
+    if sum(value is not None for value in (cursor, before_cursor, anchor)) > 1:
+        raise ApiError(VALIDATION_ERROR, "only one face position may be supplied", status=422)
+    anchors = _anchor_list(anchor)
+    if any(not _valid_face_id(item) for item in anchors):
+        raise ApiError(VALIDATION_ERROR, "invalid face anchor", status=422)
+    value = "" if anchor is not None else _position(before_cursor or cursor, binding, "")
+    if not isinstance(value, str) or (value and not _valid_face_id(value)):
+        raise ApiError(INVALID_CURSOR, "invalid candidate group position", status=422)
+    source = ("SELECT e.* FROM eligible AS e JOIN group_counts AS g "
+              "ON g.candidate_person_id=e.candidate_person_id WHERE e.candidate_person_id=?")
+    if anchor is None and before_cursor is None:
+        rows = catalog.read_all(cte + source + " AND e.face_id>? ORDER BY e.face_id LIMIT ?",
+                                parameters + (person_id, value, limit + 1))
+        more = len(rows) > limit
+        rows = rows[:limit]
+        prev = _encode(binding, str(rows[0]["face_id"])) if cursor and rows else None
+        nxt = _encode(binding, str(rows[-1]["face_id"])) if more and rows else None
+        return rows, more, nxt, prev, False
+    if anchors:
+        placeholders = ",".join("?" for _ in anchors)
+        ordering = " ".join(f"WHEN ? THEN {index}" for index in range(len(anchors)))
+        target = "SELECT rn FROM ranked WHERE face_id IN (" + placeholders + ") ORDER BY CASE face_id " + ordering + " END LIMIT 1"
+        target_args = (*anchors, *anchors)
+    else:
+        target = "SELECT COALESCE(MAX(rn), 0) AS rn FROM ranked WHERE face_id<?"
+        target_args = (value,)
+    first = "MAX(1, COALESCE((SELECT rn FROM target),1) - CASE WHEN EXISTS(SELECT 1 FROM target) THEN ? ELSE 0 END)" if anchor else "MAX(1, (SELECT rn FROM target)-?+1)"
+    sql = (cte + ", members AS MATERIALIZED (" + source + "), ranked AS MATERIALIZED ("
+           "SELECT members.*, ROW_NUMBER() OVER (ORDER BY face_id) AS rn, COUNT(*) OVER () AS total FROM members), "
+           "target AS (" + target + "), bounds AS (SELECT " + first + " AS first) "
+           "SELECT ranked.*, (SELECT COUNT(*) FROM target) AS target_found FROM ranked, bounds "
+           "WHERE ranked.rn>=bounds.first " + ("AND ranked.rn <= (SELECT rn FROM target) " if before_cursor else "")
+           + "ORDER BY ranked.rn LIMIT ?")
+    rows = catalog.read_all(sql, parameters + (person_id, *target_args, limit // 2 if anchor else limit, limit))
+    prev = _encode(binding, str(rows[0]["face_id"])) if rows and rows[0]["rn"] > 1 else None
+    nxt = _encode(binding, str(rows[-1]["face_id"])) if rows and rows[-1]["rn"] < rows[-1]["total"] else None
+    return rows, bool(nxt), nxt, prev, bool(anchor and rows and rows[0]["target_found"])
+
 def inbox_group_faces(
-    catalog: Any, *, group_key: str, limit: int, cursor: str | None, kind: str = "all", quality_view: str = "all"
+    catalog: Any, *, group_key: str, limit: int, cursor: str | None, kind: str = "all", quality_view: str = "all",
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     if not group_key.startswith("candidate:") or not group_key[10:].isdigit():
         raise ApiError(VALIDATION_ERROR, "invalid candidate group", status=422)
@@ -1230,27 +1383,18 @@ def inbox_group_faces(
     binding = ["faceinboxgroupfaces1", read_filter_revision(catalog.connection), kind, person_id]
     if quality_view != "all":
         binding.extend([quality_view, POLICY_REVISION])
-    after = _position(cursor, binding, "")
-    if not isinstance(after, str) or (after and (len(after) != 64 or any(c not in "0123456789abcdef" for c in after))):
-        raise ApiError(INVALID_CURSOR, "invalid candidate group position", status=422)
-    rows = catalog.read_all(
-        cte + "SELECT e.* FROM eligible AS e JOIN group_counts AS g "
-        "ON g.candidate_person_id=e.candidate_person_id WHERE e.candidate_person_id=? AND e.face_id>? "
-        "ORDER BY e.face_id LIMIT ?",
-        visibility_parameters + (person_id, after, limit + 1),
+    rows, has_more, next_cursor, previous_cursor, found = _group_face_window(
+        catalog, cte=cte, parameters=visibility_parameters, person_id=person_id, binding=binding, limit=limit,
+        cursor=cursor, before_cursor=before_cursor, anchor=anchor,
     )
-    has_more = len(rows) > limit
-    rows = rows[:limit]
-    return {
-        "group_key": group_key,
-        "faces": _inbox_face_views(catalog, rows),
-        "has_more": has_more,
-        "next_cursor": _encode(binding, str(rows[-1]["face_id"])) if has_more else None,
-    }
+    return {"group_key": group_key, "faces": _inbox_face_views(catalog, rows),
+            "has_more": has_more, "next_cursor": next_cursor, "previous_cursor": previous_cursor,
+            "anchor_found": found}
 
 
 def inbox_hidden_group_page(
-    catalog: Any, *, limit: int, cursor: str | None, ignore_state: str | None = None
+    catalog: Any, *, limit: int, cursor: str | None, ignore_state: str | None = None,
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     if ignore_state not in (None, "TEMPORARY", "EXCLUDED"):
         raise ApiError(VALIDATION_ERROR, "ignore_state must be TEMPORARY or EXCLUDED", status=422)
@@ -1260,21 +1404,10 @@ def inbox_hidden_group_page(
     binding = ["faceinboxhiddengroups1", read_filter_revision(catalog.connection)]
     if ignore_state is not None:
         binding.extend(["ignore-state1", ignore_state])
-    after = _position(cursor, binding, None)
-    if after is not None and (
-        not isinstance(after, list) or len(after) != 2
-        or not isinstance(after[0], int) or after[0] < 1
-        or not isinstance(after[1], str) or len(after[1]) > 100
-    ):
-        raise ApiError(INVALID_CURSOR, "invalid hidden face group position", status=422)
-    predicate = "" if after is None else "WHERE photo_count < ? OR (photo_count = ? AND stable_key > ?)"
-    params = parameters + (() if after is None else (after[0], after[0], after[1])) + (limit + 1,)
-    rows = catalog.read_all(
-        cte + "SELECT * FROM cards " + predicate + " ORDER BY photo_count DESC, stable_key ASC LIMIT ?",
-        params,
+    rows, has_more, next_cursor, previous_cursor, found = _card_window_rows(
+        catalog, cte=cte, parameters=parameters, binding=binding, limit=limit,
+        cursor=cursor, before_cursor=before_cursor, anchor=anchor,
     )
-    has_more = len(rows) > limit
-    rows = rows[:limit]
     representative_ids = [
         str(row["representative_face_id"] if row["card_type"] == "candidate_group" else row["face_id"])
         for row in rows
@@ -1306,13 +1439,13 @@ def inbox_hidden_group_page(
     return {
         "cards": cards,
         "has_more": has_more,
-        "next_cursor": _encode(binding, [int(rows[-1]["photo_count"]), str(rows[-1]["stable_key"])])
-        if has_more else None,
+        "next_cursor": next_cursor, "previous_cursor": previous_cursor, "anchor_found": found,
     }
 
 
 def inbox_hidden_group_faces(
-    catalog: Any, *, group_key: str, limit: int, cursor: str | None, ignore_state: str | None = None
+    catalog: Any, *, group_key: str, limit: int, cursor: str | None, ignore_state: str | None = None,
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     if ignore_state not in (None, "TEMPORARY", "EXCLUDED"):
         raise ApiError(VALIDATION_ERROR, "ignore_state must be TEMPORARY or EXCLUDED", status=422)
@@ -1327,25 +1460,13 @@ def inbox_hidden_group_faces(
     ]
     if ignore_state is not None:
         binding.extend(["ignore-state1", ignore_state])
-    after = _position(cursor, binding, "")
-    if not isinstance(after, str) or (
-        after and (len(after) != 64 or any(char not in "0123456789abcdef" for char in after))
-    ):
-        raise ApiError(INVALID_CURSOR, "invalid hidden candidate group position", status=422)
-    rows = catalog.read_all(
-        cte + "SELECT e.* FROM eligible AS e JOIN group_counts AS g "
-        "ON g.candidate_person_id=e.candidate_person_id "
-        "WHERE e.candidate_person_id=? AND e.face_id>? ORDER BY e.face_id LIMIT ?",
-        parameters + (person_id, after, limit + 1),
+    rows, has_more, next_cursor, previous_cursor, found = _group_face_window(
+        catalog, cte=cte, parameters=parameters, person_id=person_id, binding=binding, limit=limit,
+        cursor=cursor, before_cursor=before_cursor, anchor=anchor,
     )
-    has_more = len(rows) > limit
-    rows = rows[:limit]
-    return {
-        "group_key": group_key,
-        "faces": _inbox_face_views(catalog, rows),
-        "has_more": has_more,
-        "next_cursor": _encode(binding, str(rows[-1]["face_id"])) if has_more else None,
-    }
+    return {"group_key": group_key, "faces": _inbox_face_views(catalog, rows),
+            "has_more": has_more, "next_cursor": next_cursor, "previous_cursor": previous_cursor,
+            "anchor_found": found}
 
 
 def asset_faces(catalog: Any, asset_id: int) -> dict[str, Any]:

@@ -3827,9 +3827,10 @@ async def face_inbox(
     cursor: str | None = None,
     kind: Literal["all", "suggested", "quality", "manual", "pending"] = "all",
     quality_view: Literal["all", "clean"] = "all",
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     return await _inbox_disconnectable_read(
-        request, person_albums.inbox_page, limit=clamp_person_limit(limit), cursor=cursor, kind=kind, quality_view=quality_view
+        request, person_albums.inbox_page, limit=clamp_person_limit(limit), cursor=cursor, kind=kind, quality_view=quality_view, before_cursor=before_cursor, anchor=anchor
     )
 
 
@@ -3837,9 +3838,10 @@ async def face_inbox(
 async def face_inbox_hidden(
     request: Request, limit: int | None = None, cursor: str | None = None,
     ignore_state: Literal["TEMPORARY", "EXCLUDED"] | None = None,
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     return await _inbox_disconnectable_read(
-        request, person_albums.inbox_hidden_page, limit=clamp_person_limit(limit), cursor=cursor, ignore_state=ignore_state
+        request, person_albums.inbox_hidden_page, limit=clamp_person_limit(limit), cursor=cursor, ignore_state=ignore_state, before_cursor=before_cursor, anchor=anchor
     )
 
 
@@ -3847,10 +3849,12 @@ async def face_inbox_hidden(
 async def face_inbox_hidden_groups(
     request: Request, limit: int | None = None, cursor: str | None = None,
     ignore_state: Literal["TEMPORARY", "EXCLUDED"] | None = None,
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     return await _inbox_disconnectable_read(
         request, person_albums.inbox_hidden_group_page, limit=min(clamp_person_limit(limit), 30), cursor=cursor,
         ignore_state=ignore_state,
+        before_cursor=before_cursor, anchor=anchor,
     )
 
 
@@ -3861,6 +3865,7 @@ async def face_inbox_hidden_groups(
 async def face_inbox_hidden_group_faces(
     request: Request, group_key: str, limit: int | None = None, cursor: str | None = None,
     ignore_state: Literal["TEMPORARY", "EXCLUDED"] | None = None,
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     return await _inbox_disconnectable_read(
         request, person_albums.inbox_hidden_group_faces,
@@ -3868,6 +3873,7 @@ async def face_inbox_hidden_group_faces(
         limit=min(clamp_person_limit(limit), 30),
         cursor=cursor,
         ignore_state=ignore_state,
+        before_cursor=before_cursor, anchor=anchor,
     )
 
 
@@ -3902,9 +3908,11 @@ async def face_inbox_groups(
     cursor: str | None = None,
     kind: Literal["all", "suggested", "quality", "manual", "pending"] = "all",
     quality_view: Literal["all", "clean"] = "all",
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     return await _inbox_disconnectable_read(
-        request, person_albums.inbox_group_page, limit=min(clamp_person_limit(limit), 30), cursor=cursor, kind=kind, quality_view=quality_view
+        request, person_albums.inbox_group_page, limit=min(clamp_person_limit(limit), 30), cursor=cursor, kind=kind, quality_view=quality_view,
+        before_cursor=before_cursor, anchor=anchor,
     )
 
 
@@ -3916,6 +3924,7 @@ async def face_inbox_group_faces(
     cursor: str | None = None,
     kind: Literal["all", "suggested", "quality", "manual", "pending"] = "all",
     quality_view: Literal["all", "clean"] = "all",
+    before_cursor: str | None = None, anchor: str | None = None,
 ) -> dict[str, Any]:
     return await _inbox_disconnectable_read(
         request, person_albums.inbox_group_faces,
@@ -3924,6 +3933,7 @@ async def face_inbox_group_faces(
         cursor=cursor,
         kind=kind,
         quality_view=quality_view,
+        before_cursor=before_cursor, anchor=anchor,
     )
 
 
