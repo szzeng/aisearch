@@ -1064,7 +1064,7 @@ def set_inbox_visibility(
 
 def _inbox_group_cte(
     kind: str, *, hidden: bool = False, quality_view: str = "all", ignore_state: str | None = None,
-    candidate_person_id: int | None = None,
+    candidate_person_id: int | None = None, selection_only: bool = False,
 ) -> tuple[str, tuple[Any, ...]]:
     if kind not in _INBOX_KINDS:
         raise ApiError(VALIDATION_ERROR, "invalid face organization filter", status=422)
@@ -1081,10 +1081,18 @@ def _inbox_group_cte(
     if candidate_person_id is not None:
         # Prefilter only faces that could choose this person; the winner query
         # still considers every candidate and retains the existing tie rules.
-        eligible_source += (
-            " AND f.face_id IN (SELECT target.face_id FROM face_person_links AS target "
-            "WHERE target.person_id=? AND target.decision='SUGGESTED')"
-        )
+        if selection_only:
+            # Drive from the target's indexed suggestions and stop after 501
+            # eligible rows, without materializing all suggestions for the person.
+            eligible_source = eligible_source.replace(
+                "FROM faces AS f", "FROM face_person_links AS target INDEXED BY idx_face_person_links_person CROSS JOIN faces AS f", 1
+            )
+            eligible_source += " AND target.face_id=f.face_id AND target.person_id=? AND target.decision='SUGGESTED'"
+        else:
+            eligible_source += (
+                " AND f.face_id IN (SELECT target.face_id FROM face_person_links AS target "
+                "WHERE target.person_id=? AND target.decision='SUGGESTED')"
+            )
         parameters += (candidate_person_id,)
     eligible = (
         "SELECT inbox.*, (SELECT p.person_id FROM face_person_links AS l "
@@ -1098,6 +1106,8 @@ def _inbox_group_cte(
         "ORDER BY l.confidence DESC, p.person_id ASC LIMIT 1) AS candidate_person_id "
         "FROM (" + eligible_source + ") AS inbox WHERE " + _INBOX_KINDS[kind]
     )
+    if selection_only:
+        return "WITH eligible AS (" + eligible + ") ", parameters
     return "WITH eligible AS (" + eligible + "), group_counts AS (" \
         "SELECT candidate_person_id, COUNT(DISTINCT asset_id) AS photo_count, " \
         "MIN(face_id) AS representative_face_id FROM eligible WHERE candidate_person_id IS NOT NULL " \
@@ -1167,6 +1177,47 @@ def inbox_group_page(
         "next_cursor": _encode(binding, [int(rows[-1]["photo_count"]), str(rows[-1]["stable_key"])])
         if has_more else None,
     }
+
+
+def inbox_group_selection(
+    catalog: Any, *, group_key: str, kind: str = "all", quality_view: str = "all",
+    hidden: bool = False, ignore_state: str | None = None,
+) -> dict[str, Any]:
+    """Return a bounded selection snapshot, retaining the browse qualification rules."""
+    if not group_key.startswith("candidate:") or not group_key[10:].isdigit():
+        raise ApiError(VALIDATION_ERROR, "invalid candidate group", status=422)
+    if hidden and ignore_state not in (None, "TEMPORARY"):
+        raise ApiError(VALIDATION_ERROR, "invalid hidden candidate group filter", status=422)
+    if quality_view not in ("all", "clean"):
+        raise ApiError(VALIDATION_ERROR, "invalid quality view", status=422)
+    person_id = int(group_key[10:])
+    cte, parameters = _inbox_group_cte(
+        kind, hidden=hidden, quality_view=quality_view, ignore_state=ignore_state,
+        candidate_person_id=person_id, selection_only=True,
+    )
+    rows = catalog.read_all(
+        cte + "SELECT DISTINCT e.face_id, e.asset_id, e.control_revision FROM eligible AS e "
+        "WHERE e.candidate_person_id=? LIMIT 501", parameters + (person_id,),
+    )
+    overflow = len(rows) > 500
+    if overflow and len({row["asset_id"] for row in rows}) == 1:
+        # A group requires two distinct photos.  If the first 501 faces all
+        # belong to one photo, distinguish a vanished group from a valid one.
+        other = catalog.read_one(
+            cte + "SELECT 1 FROM eligible AS e WHERE e.candidate_person_id=? "
+            "AND e.asset_id<>? LIMIT 1", parameters + (person_id, rows[0]["asset_id"]),
+        )
+        if other is None:
+            rows = []
+            overflow = False
+    if not overflow and len({row["asset_id"] for row in rows}) < 2:
+        rows = []
+    if not overflow:
+        rows = sorted(rows, key=lambda row: str(row["face_id"]))
+    return {"group_key": group_key, "overflow": overflow, "faces": [] if overflow else [
+        {"face_id": str(row["face_id"]), "control_revision": int(row["control_revision"] or 0)}
+        for row in rows
+    ]}
 
 
 def inbox_group_faces(

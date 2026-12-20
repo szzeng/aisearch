@@ -40,7 +40,7 @@ const context={URLSearchParams,URL,crypto:{randomUUID:()=>String(++uuid)},setTim
    saved.add(url.split('/')[4]);return ok({changed:true,operation_id:'op-'+uuid,operation_revision:1});
   }
   if(url.includes('/person-operations/')){saved.clear();return ok({changed:true});}
-  if(hiddenGroupRefreshFail&&url.includes('/faces/inbox/hidden/groups/candidate%3A'))return {ok:false,status:503,json:async()=>({code:'TEMPORARY'})};
+  if(hiddenGroupRefreshFail&&url.includes('/faces/inbox/hidden/groups?'))return {ok:false,status:503,json:async()=>({code:'TEMPORARY'})};
   if(url.includes('/faces/inbox/groups/candidate%3A')){
    const id=url.includes('candidate%3A17')?17:18;
    return ok({faces:faces.filter(f=>f.suggestions[0].person_id===id&&!saved.has(f.face_id)),has_more:id===17,next_cursor:'next'});
@@ -53,7 +53,7 @@ const context={URLSearchParams,URL,crypto:{randomUUID:()=>String(++uuid)},setTim
   return ok({faces:[],cards:[],has_more:false});
  }};
 let code=fs.readFileSync('src/photo_search/web/persons-albums.js','utf8');
-code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,renderInboxFace,renderInboxGroup,renderFaceManagement,loadInbox,submitEdit,setOpenAlbum(fn){openAlbum=fn;}};\n  if (document.readyState === "loading")');
+code=code.replace('  if (document.readyState === "loading")','  globalThis.ui={state,renderInboxFace,renderInboxGroup,renderFaceManagement,loadInbox,loadHiddenFaces,refreshPeopleViews,flushInboxConfirmations,submitEdit,setOpenAlbum(fn){openAlbum=fn;}};\n  if (document.readyState === "loading")');
 vm.createContext(context);vm.runInContext(code,context);const ui=context.ui;
 const writes=()=>calls.filter(c=>c.url.endsWith('/assignment'));
 const descendants=e=>[e,...e.children.flatMap(descendants)];
@@ -144,7 +144,8 @@ const hasCheckIcon=e=>descendants(e).some(n=>n.tag==='svg'&&n.children.some(use=
  assert.equal(second.confirmButton.disabled,false);assert.equal(second.confirmButton.textContent,'确认是妈妈');
  assert.equal(second.confirmButton.attributes['aria-pressed'],'false');assert(!second.confirmed);
  fail='network';await second.confirmButton.fire('click');const retryId=JSON.parse(writes().at(-1).options.body).request_id;
- fail=null;await second.confirmButton.fire('click');
+ assert(ui.state.pendingWrite);assert.equal(second.confirmButton.disabled,true);
+ fail=null;await ui.state.pendingWrite.retry();
  assert.equal(JSON.parse(writes().at(-1).options.body).request_id,retryId,'unknown result reuses its write intent');
  assert.equal(second.confirmButton.textContent,'已确认是妈妈');assert(hasCheckIcon(second.confirmButton));assert.equal(groups[0].querySelector('.pa-inbox-group-faces').children.length,2);
  await groups[1].querySelector('.pa-inbox-group-faces').children[0].confirmButton.fire('click');
@@ -172,17 +173,18 @@ const hasCheckIcon=e=>descendants(e).some(n=>n.tag==='svg'&&n.children.some(use=
  ui.state.inboxHiddenVisible=true;hiddenGroupRefreshFail=true;
  const expanded=ui.renderInboxGroup(group(candidate,faces[0]),'all',true);expanded.open=true;
  get('inbox-hidden-cards').replaceChildren(expanded);
- const hiddenHost=new Element('div');ui.renderInboxFace(hiddenHost,faces[1],true);
- const hidden=hiddenHost.children[0],hiddenBefore=calls.length;await hidden.confirmButton.fire('click');await flush();await flush();
+ const hiddenHost=expanded.querySelector('.pa-inbox-group-faces');ui.renderInboxFace(hiddenHost,faces[1],true,expanded);
+ const hidden=hiddenHost.children[0],hiddenBefore=calls.length;await hidden.confirmButton.fire('click');await flush();
  assert.equal(hidden.confirmButton.textContent,'已确认是妈妈');assert(hasCheckIcon(hidden.confirmButton));
+ assert.equal(calls.length,hiddenBefore+1,'ignored confirmation retains its group without refreshing');
+ expanded.open=false;expanded.fire('toggle');await flush();await flush();
  assert(get('status').textContent.includes('归属已保存')&&get('status').textContent.includes('不要重复确认'),'refresh failure is distinct from the successful assignment');
  assert(calls.slice(hiddenBefore).some(c=>c.url.includes('/faces/inbox/hidden/groups?')),'ignored confirmation refreshes its candidate list');
- assert(calls.slice(hiddenBefore).some(c=>c.url.includes('/faces/inbox/hidden/groups/candidate%3A')),'refresh waits for expanded ignored group details');
- assert.equal(ui.state.inboxConfirmationsPending,false,'ignored confirmation does not block the visible inbox cursor');
- const refreshedGroup=get('inbox-hidden-cards').children[0];
- const groupReadsBefore=calls.filter(c=>c.url.includes('/faces/inbox/hidden/groups/candidate%3A')).length;
- refreshedGroup.open=false;refreshedGroup.fire('toggle');refreshedGroup.open=true;refreshedGroup.fire('toggle');await flush();
- assert(calls.filter(c=>c.url.includes('/faces/inbox/hidden/groups/candidate%3A')).length>groupReadsBefore,'failed expanded group can retry on reopen');
+ assert.equal(ui.state.hiddenConfirmationsPending,true,'failed refresh retains the retry action');
+ ui.state.inboxConfirmationsPending=true;
+ hiddenGroupRefreshFail=false;await ui.refreshPeopleViews();
+ assert.equal(ui.state.hiddenConfirmationsPending,false,'successful global refresh clears the hidden pending refresh');
+ assert.equal(ui.state.inboxConfirmationsPending,true,'hidden refresh does not clear the independent inbox pending state');
  const manualHost=new Element('div');ui.renderInboxFace(manualHost,{...faces[0],face_id:'d'.repeat(64),suggestions:[]},true);
  await manualHost.children[0].choosePersonButton.fire('click');await flush();
  const choice=get('choices').children.find(e=>String(e.className||'').includes('pa-choice'));

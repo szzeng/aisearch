@@ -3647,6 +3647,16 @@ async def face_inbox_hidden_group_faces(
     )
 
 
+@router.get("/faces/inbox/hidden/groups/{group_key}/selection", summary="Read bounded ignored group selection")
+async def face_inbox_hidden_group_selection(
+    request: Request, group_key: str, ignore_state: Literal["TEMPORARY", "EXCLUDED"] | None = None,
+) -> dict[str, Any]:
+    return await _inbox_disconnectable_read(
+        request, person_albums.inbox_group_selection, group_key=group_key,
+        hidden=True, ignore_state=ignore_state,
+    )
+
+
 @router.post(
     "/faces/inbox/visibility",
     response_model=FaceInboxVisibilityResponse,
@@ -3690,6 +3700,18 @@ async def face_inbox_group_faces(
         cursor=cursor,
         kind=kind,
         quality_view=quality_view,
+    )
+
+
+@router.get("/faces/inbox/groups/{group_key}/selection", summary="Read bounded inbox group selection")
+async def face_inbox_group_selection(
+    request: Request, group_key: str,
+    kind: Literal["all", "suggested", "quality", "manual", "pending"] = "all",
+    quality_view: Literal["all", "clean"] = "all",
+) -> dict[str, Any]:
+    return await _inbox_disconnectable_read(
+        request, person_albums.inbox_group_selection, group_key=group_key,
+        kind=kind, quality_view=quality_view,
     )
 
 

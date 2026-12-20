@@ -13,7 +13,7 @@
     detailBusyAssets: new Set(),
     messageTimer: null, detailBatchTimer: null, detailBatchSeq: 0,
     detailBatch: null, detailControlsLoaded: false, detailControlsPromise: null, writing: false, createPersonIntent: null, coverMode: false, searching: false, searchBody: null, returnCollection: null,
-    deepLinked: false, linkSeq: 0, peopleChangeToken: null, inboxConfirmationsPending: false,
+    deepLinked: false, linkSeq: 0, peopleChangeToken: null, inboxConfirmationsPending: false, hiddenConfirmationsPending: false,
     peoplePages: 0, peopleBinding: null, peopleLastLoadedAt: 0, peopleRefreshPending: true,
     peopleLoadPromise: null, peopleLoadBinding: null, inboxPages: 0, inboxBinding: null, inboxSummarySeq: 0,
     collectionListLoaded: false, collectionListDirty: false, collectionListPromise: null, libraryPosition: null, timeline: null, timelineScopeKey: "",
@@ -205,9 +205,9 @@
       if (!$("collections-panel").hidden || state.collectionListLoaded) loads.push(reloadCollections());
     }
     const openGroups = (host) => Array.from(host.children).filter((item) => item.groupKey && item.open).map((item) => item.groupKey);
-    if (state.organize && state.libraryView !== "ignored" && inboxDirectoryActive()) {
-      loads.push(loadInbox(false, openGroups($("inbox-cards"))));
-    }
+    const inboxLoad = state.organize && state.libraryView !== "ignored" && inboxDirectoryActive()
+      ? loadInbox(false, openGroups($("inbox-cards"))) : Promise.resolve(true);
+    loads.push(inboxLoad);
     const hiddenLoad = state.inboxHiddenVisible && inboxDirectoryActive()
       ? loadHiddenFaces(false, openGroups($("inbox-hidden-cards"))) : Promise.resolve(true);
     if (state.inboxHiddenVisible && inboxDirectoryActive()) loads.push(hiddenLoad);
@@ -220,7 +220,7 @@
     const listSeq = state.listSeq, inboxSeq = state.inboxSeq;
     await Promise.all(loads);
     if (listSeq === state.listSeq && inboxSeq === state.inboxSeq) restoreLibraryPosition(position);
-    return { hiddenRefreshed: await hiddenLoad };
+    return { hiddenRefreshed: await hiddenLoad, inboxRefreshed: await inboxLoad };
   }
   function invalidateCollectionDirectory() {
     // Membership and distinct photo counts can change while another category is
@@ -359,7 +359,7 @@
     state.busy.delete("people"); state.busy.delete("inbox"); state.busy.delete("hidden-faces");
     state.selectedPeople.clear(); state.selectedPeopleSnapshots.clear();
     state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); inboxSelectedFaceGroups.clear(); state.selectedHiddenFaces.clear();
-    state.inboxConfirmationsPending = false;
+    state.inboxConfirmationsPending = false; state.hiddenConfirmationsPending = false;
     state.selectAnchors.clear(); state.batchMode = false; state.inboxBatchMode = false; state.hiddenBatchMode = false;
     if (!state.detailBatch || !["QUEUED", "RUNNING", "PAUSED", "PARTIAL_FAILED"].includes(state.detailBatch.state)) {
       state.detailBatchSeq++;
@@ -607,9 +607,9 @@
         const managing = item.hiddenFace ? state.hiddenBatchMode : state.inboxBatchMode;
         item.selectionButton.hidden = !managing;
         item.selectionButton.checked = selected;
-        item.selectionButton.disabled = !managing || state.writing || state.pendingWrite || state.faceVisibilityBusy;
+        item.selectionButton.disabled = !managing || state.writing || state.pendingWrite || state.faceVisibilityBusy || Boolean(state.groupSelectionPending);
         [item.confirmButton, item.otherPersonButton, item.choosePersonButton].filter(Boolean).forEach((action) => {
-          action.hidden = managing; action.disabled = managing || state.writing || Boolean(state.pendingWrite);
+          action.hidden = managing; action.disabled = Boolean(item.confirmed) || managing || state.writing || Boolean(state.pendingWrite) || Boolean(state.groupSelectionPending);
         });
         item.setAttribute("data-selected", String(selected));
       }
@@ -626,7 +626,7 @@
     else inboxSelectedFaceGroups.delete(faceId);
   }
   function selectedCandidateGroup() {
-    if (!state.inboxBatchMode || state.libraryView !== "faces" || state.hiddenBatchMode || state.writing || state.pendingWrite || state.faceVisibilityBusy || !state.selectedInboxFaces.size || state.selectedInboxFaces.size > 500) return null;
+    if (!state.inboxBatchMode || state.libraryView !== "faces" || state.hiddenBatchMode || state.writing || state.pendingWrite || state.faceVisibilityBusy || state.groupSelectionPending || !state.selectedInboxFaces.size || state.selectedInboxFaces.size > 500) return null;
     let group = null;
     for (const id of state.selectedInboxFaces) {
       const entry = inboxSelectedFaceGroups.get(id), face = inboxFaceSnapshots.get(id);
@@ -647,7 +647,10 @@
   }
   function renderFaceManagement() {
     const openingCollectionChoice = (state.inboxBatchMode || state.hiddenBatchMode) && $("inbox-collection-choice").hidden;
-    const busy = state.faceVisibilityBusy || state.writing || Boolean(state.pendingWrite);
+    const actualBusy = state.faceVisibilityBusy || state.writing || Boolean(state.pendingWrite);
+    const busy = actualBusy || Boolean(state.groupSelectionPending);
+    $("quality-toggle").disabled = actualBusy;
+    $("inbox-kind").disabled = actualBusy;
     const selected = state.selectedInboxFaces.size;
     const candidate = selectedCandidateGroup();
     $("inbox-confirm-candidate").hidden = !candidate;
@@ -655,11 +658,11 @@
     const selectedForCollection = new Set([...state.selectedInboxFaces, ...state.selectedHiddenFaces]).size;
     $("inbox-batch-toggle").setAttribute("aria-pressed", String(state.inboxBatchMode));
     $("inbox-batch-toggle").textContent = state.inboxBatchMode ? "完成整理" : "批量整理";
-    $("inbox-batch-toggle").disabled = busy;
+    $("inbox-batch-toggle").disabled = actualBusy;
     $("inbox-hidden-batch-toggle").setAttribute("aria-pressed", String(state.hiddenBatchMode));
     $("inbox-hidden-batch-toggle").textContent = state.hiddenBatchMode ? "完成管理" : "管理已忽略人脸";
     $("inbox-hidden-batch-toggle").hidden = !state.inboxHiddenVisible;
-    $("inbox-hidden-batch-toggle").disabled = busy;
+    $("inbox-hidden-batch-toggle").disabled = actualBusy;
     $("inbox-selection-count").hidden = !state.inboxBatchMode;
     $("inbox-selection-count").textContent = "已选 " + selected + " / 500 张脸";
     ["inbox-hide-temporary", "inbox-hide-excluded"].forEach(id => {
@@ -677,8 +680,8 @@
     $("inbox-restore-submit").disabled = busy || state.selectedHiddenFaces.size === 0 || state.selectedHiddenFaces.size > 500;
     $("inbox-hidden-selection-count").hidden = !state.hiddenBatchMode || !state.inboxHiddenVisible;
     $("inbox-hidden-selection-count").textContent = "已选 " + state.selectedHiddenFaces.size + " 张已忽略人脸";
-    $("inbox-clear").hidden = !state.inboxBatchMode; $("inbox-clear").disabled = busy;
-    $("inbox-hidden-clear").hidden = !state.hiddenBatchMode || !state.inboxHiddenVisible; $("inbox-hidden-clear").disabled = busy;
+    $("inbox-clear").hidden = !state.inboxBatchMode; $("inbox-clear").disabled = actualBusy;
+    $("inbox-hidden-clear").hidden = !state.hiddenBatchMode || !state.inboxHiddenVisible; $("inbox-hidden-clear").disabled = actualBusy;
     ["inbox-assign", "inbox-unassign", "inbox-auto"].forEach(id => {
       $(id).hidden = !state.inboxBatchMode;
       $(id).disabled = busy || !selected || selected > 500;
@@ -687,7 +690,7 @@
     if (openingCollectionChoice) loadCollectionChoices();
   }
   function toggleInboxFace(faceId, hidden, face, group) {
-    if (!(hidden ? state.hiddenBatchMode : state.inboxBatchMode) || state.writing || state.pendingWrite || state.faceVisibilityBusy) { renderFaceManagement(); return; }
+    if (!(hidden ? state.hiddenBatchMode : state.inboxBatchMode) || state.writing || state.pendingWrite || state.faceVisibilityBusy || state.groupSelectionPending) { renderFaceManagement(); return; }
     const selected = hidden ? state.selectedHiddenFaces : state.selectedInboxFaces;
     state.selectAnchors.set("faces:" + (hidden ? "hidden:list" : "inbox:list"), faceId);
     if (selected.has(faceId)) { selected.delete(faceId); if (!hidden) { inboxFaceSnapshots.delete(faceId); inboxSelectedFaceGroups.delete(faceId); } }
@@ -706,7 +709,7 @@
     Array.from(root.children || []).forEach(walk); return found;
   }
   function selectInboxRange(card, event) {
-    if (!event.shiftKey || !(card.hiddenFace ? state.hiddenBatchMode : state.inboxBatchMode) || state.writing || state.pendingWrite || state.faceVisibilityBusy) return false;
+    if (!event.shiftKey || !(card.hiddenFace ? state.hiddenBatchMode : state.inboxBatchMode) || state.writing || state.pendingWrite || state.faceVisibilityBusy || state.groupSelectionPending) return false;
     const hidden = card.hiddenFace, set = hidden ? state.selectedHiddenFaces : state.selectedInboxFaces;
     const cards = loadedInboxCards(hidden);
     const key = "faces:" + (hidden ? "hidden:list" : "inbox:list"), from = cards.findIndex((item) => item.faceId === state.selectAnchors.get(key)), to = cards.indexOf(card);
@@ -718,6 +721,7 @@
   function clearInboxSelection() {
     const hidden = Boolean(arguments[0]);
     if (!(hidden ? state.hiddenBatchMode : state.inboxBatchMode) || state.writing || state.pendingWrite || state.faceVisibilityBusy) return;
+    state.groupSelectionEpoch = (state.groupSelectionEpoch || 0) + 1;
     const selected = hidden ? state.selectedHiddenFaces : state.selectedInboxFaces;
     if (!hidden) { selected.forEach((id) => inboxFaceSnapshots.delete(id)); inboxSelectedFaceGroups.clear(); } selected.clear();
     state.selectAnchors.delete("faces:" + (hidden ? "hidden:list" : "inbox:list")); renderFaceManagement();
@@ -1419,18 +1423,27 @@
   async function addSelectionToCollection(fromFaces) {
     const personIds = Array.from(state.selectedPeople);
     const faceIds = Array.from(new Set([...state.selectedInboxFaces, ...state.selectedHiddenFaces]));
-    if ((!personIds.length && !faceIds.length) || state.visibilityBusy || state.faceVisibilityBusy) return;
+    if ((!personIds.length && !faceIds.length) || state.visibilityBusy || state.faceVisibilityBusy || state.groupSelectionPending) return;
+    const selectionStillCurrent = () => !state.groupSelectionPending && !state.writing && !state.pendingWrite && !state.visibilityBusy && !state.faceVisibilityBusy &&
+      JSON.stringify(personIds.slice().sort()) === JSON.stringify(Array.from(state.selectedPeople).sort()) &&
+      JSON.stringify(faceIds.slice().sort()) === JSON.stringify(Array.from(new Set([...state.selectedInboxFaces, ...state.selectedHiddenFaces])).sort());
     if (personIds.length > 500 || faceIds.length > 500) { message("人物和人脸分别最多提交 500 项，请分批处理。"); return; }
     if (!(await ensureAllCollectionsLoaded())) {
       $("list-note").textContent = "合集选项暂不可用，请先重试合集列表。";
       return;
     }
+    if (!selectionStillCurrent()) { message("选择已变化，请重新加入合集。"); return; }
     const selected = fromFaces ? $("inbox-collection-choice").value : $("collection-choice").value;
     let collection = selected ? state.collectionById.get(selected) : null;
     if (!selected) {
-      collection = await createCollection(); if (!collection) return;
+      state.visibilityBusy = true; state.faceVisibilityBusy = true;
+      renderPeopleManagement(); renderFaceManagement();
+      try { collection = await createCollection(); }
+      finally { state.visibilityBusy = false; state.faceVisibilityBusy = false; renderPeopleManagement(); renderFaceManagement(); }
+      if (!collection) return;
       state.collectionById.set(String(collection.collection_id), collection);
     }
+    if (!selectionStillCurrent()) { message("选择已变化，请重新加入合集。"); return; }
     if (!collection) { message("合集已变化，请刷新后重试。"); return; }
     const hideAfterAdd = fromFaces ? $("inbox-collection-hide").checked : $("collection-hide").checked;
     const detail = (personIds.length ? personIds.length + " 个人物" : "") + (personIds.length && faceIds.length ? " + " : "") + (faceIds.length ? faceIds.length + " 张脸" : "");
@@ -1561,7 +1574,7 @@
       }
     });
     selection.addEventListener("change", () => {
-      if (!(card.hiddenFace ? state.hiddenBatchMode : state.inboxBatchMode) || state.writing || state.pendingWrite || state.faceVisibilityBusy) { renderFaceManagement(); return; }
+      if (!(card.hiddenFace ? state.hiddenBatchMode : state.inboxBatchMode) || state.writing || state.pendingWrite || state.faceVisibilityBusy || state.groupSelectionPending) { renderFaceManagement(); return; }
       const set = card.hiddenFace ? state.selectedHiddenFaces : state.selectedInboxFaces;
       if (selection.checked) {
         if (!set.has(card.faceId) && set.size >= 500) { message("一次最多选择 500 张脸，请先提交当前选择。"); renderFaceManagement(); return; }
@@ -1624,30 +1637,57 @@
     });
     container.append(card);
   }
-  function flushInboxConfirmations() {
-    if (!state.inboxConfirmationsPending || state.writing) return;
-    const openConfirmed = Array.from($("inbox-cards").children).some((item) => item.open && item.confirmationDirty);
-    if (!openConfirmed) { state.inboxConfirmationsPending = false; refreshPeopleViews(); }
+  function flushInboxConfirmations(force, hidden) {
+    const pendingKey = hidden ? "hiddenConfirmationsPending" : "inboxConfirmationsPending";
+    if (!state[pendingKey] || state.writing || state.pendingWrite) return;
+    const host = $(hidden ? "inbox-hidden-cards" : "inbox-cards");
+    const openConfirmed = Array.from(host.children).some((item) => item.open && item.confirmationDirty);
+    if (!openConfirmed || force === true) {
+      state[pendingKey] = false;
+      refreshPeopleViews().then(result => {
+        if ((hidden ? result.hiddenRefreshed : result.inboxRefreshed) === false) {
+          state[pendingKey] = true;
+          const more = $(hidden ? "inbox-hidden-more" : "inbox-more");
+          more.hidden = false; more.disabled = false;
+          more.textContent = hidden ? "刷新已忽略人脸列表" : "刷新待整理人脸列表";
+          message("归属已保存，但列表刷新失败。请点“刷新”重试查看，不要重复确认。");
+        }
+      }).catch(() => {
+        state[pendingKey] = true;
+        const more = $(hidden ? "inbox-hidden-more" : "inbox-more");
+        more.hidden = false; more.disabled = false; more.textContent = "刷新人脸列表";
+        message("归属已保存，但列表刷新失败。请点“刷新”重试查看，不要重复确认。");
+      });
+    }
   }
-  async function confirmSuggestion(face, person, card, groupDetails) {
+  async function confirmSuggestion(face, person, card, groupDetails, originalBody) {
     if (state.pendingWrite) { message(errorText({code:"PENDING_WRITE"})); return; }
-    if (state.writing || card.confirmed) return;
+    if (state.writing || state.groupSelectionPending || card.confirmed) return;
     state.writing = true;
     const confirm = card.confirmButton, label = "确认是" + name(person);
     confirm.disabled = true; confirm.textContent = "正在确认……"; card.otherPersonButton.disabled = true;
     card.confirmRequestId = card.confirmRequestId || requestId();
+    const path = "/faces/" + encodeURIComponent(face.face_id) + "/assignment";
+    const body = originalBody || { contract_version: "p3-face-correction-contracts.v1", request_id: card.confirmRequestId,
+      action: "assign", target_person_id: person.person_id, expected_revision: face.control_revision };
+    const waitNotice = setTimeout(() => { confirm.textContent = "保存耗时较长，请稍候……"; }, 3000);
     try {
-      await api("/faces/" + encodeURIComponent(face.face_id) + "/assignment", {
-        contract_version: "p3-face-correction-contracts.v1", request_id: card.confirmRequestId,
-        action: "assign", target_person_id: person.person_id,
-        expected_revision: face.control_revision,
-      }, "PUT");
+      await api(path, body, "PUT");
+      clearTimeout(waitNotice);
+      $("write-retry").hidden = true;
       card.confirmed = true; confirm.replaceChildren(svgIcon("check", "pa-inline-icon"), node("span", "已确认是" + name(person))); confirm.setAttribute("aria-pressed", "true");
       notifyPeopleChanged();
       if (card.hiddenFace) {
-        const refreshed = await refreshPeopleViews().catch(() => ({ hiddenRefreshed: false }));
-        if (refreshed.hiddenRefreshed === false) {
-          message("归属已保存，但已忽略列表刷新失败。请点“刷新”重试查看，不要重复确认。");
+        state.hiddenConfirmationsPending = true;
+        $("inbox-hidden-more").disabled = true;
+        Array.from($("inbox-hidden-cards").children).filter(item => item.groupKey).forEach(item => {
+          item.confirmationVersion = (item.confirmationVersion || 0) + 1;
+          item.querySelector(".pa-inbox-group-more").dataset.cursor = "";
+        });
+        if (groupDetails) groupDetails.confirmationDirty = true;
+        else {
+          $("inbox-hidden-more").hidden = false; $("inbox-hidden-more").disabled = false;
+          $("inbox-hidden-more").textContent = "刷新已忽略人脸列表";
         }
       } else {
         state.inboxConfirmationsPending = true;
@@ -1658,15 +1698,29 @@
           item.querySelector(".pa-inbox-group-more").dataset.cursor = "";
         });
         if (groupDetails) groupDetails.confirmationDirty = true;
+        else {
+          $("inbox-more").hidden = false; $("inbox-more").disabled = false;
+          $("inbox-more").textContent = "刷新待整理人脸列表";
+        }
       }
     } catch (error) {
-      if (error.status && error.status < 500) card.confirmRequestId = null;
-      confirm.textContent = label; message(errorText(error));
+      if (error.status >= 400 && error.status < 500) {
+        card.confirmRequestId = null; $("write-retry").hidden = true; confirm.textContent = label; message(errorText(error));
+      } else {
+        const payload = { ...body }; delete payload.request_id;
+        state.pendingWrite = { key: JSON.stringify([path, "PUT", payload]), path, method: "PUT", label: "已确认人脸", body,
+          retry: () => { state.pendingWrite = null; return confirmSuggestion(face, person, card, groupDetails, body); } };
+        $("write-retry").hidden = false;
+        confirm.textContent = "保存结果尚未确认";
+        message("保存结果尚未确认，请重试上次保存以读取实际结果。");
+      }
     }
     finally {
-      state.writing = false; confirm.disabled = Boolean(card.confirmed); card.otherPersonButton.disabled = Boolean(card.confirmed);
+      clearTimeout(waitNotice);
+      state.writing = false; confirm.disabled = Boolean(card.confirmed || state.pendingWrite); card.otherPersonButton.disabled = Boolean(card.confirmed || state.pendingWrite);
+      renderFaceManagement();
       // Closing while the request is in flight also waits for the saved result.
-      if (!card.hiddenFace && groupDetails && !groupDetails.open) flushInboxConfirmations();
+      if (groupDetails && !groupDetails.open) flushInboxConfirmations(false, Boolean(card.hiddenFace));
     }
   }
   async function loadInboxGroup(details, groupKey, kind, cursor, hiddenFace) {
@@ -1697,26 +1751,28 @@
     } catch (error) { if (error.name !== "AbortError") message(errorText(error)); return false; }
     finally { more.disabled = false; }
   }
-  async function selectInboxCandidateGroup(groupKey, kind, hiddenFace, candidateName) {
+  async function selectInboxCandidateGroup(groupKey, kind, hiddenFace, candidateName, control) {
     const match = /^candidate:[1-9]\d*$/.test(String(groupKey || ""));
-    if (!match || state.faceVisibilityBusy || state.writing || state.pendingWrite) return;
+    if (!match || state.faceVisibilityBusy || state.writing || state.pendingWrite || state.groupSelectionPending) return;
     const selected = hiddenFace ? state.selectedHiddenFaces : state.selectedInboxFaces;
     const seq = hiddenFace ? state.hiddenGroupSeq : state.inboxGroupSeq;
     const signal = (hiddenFace ? state.hiddenGroupController : state.inboxGroupController)?.signal;
     const route = hiddenFace ? "/faces/inbox/hidden/groups/" : "/faces/inbox/groups/";
-    const values = hiddenFace ? { limit: 30, ignore_state: state.ignoreState } : { limit: 30, kind, quality_view: state.qualityView };
-    const faces = []; const faceSnapshots = new Map(); let cursor = null;
+    const values = hiddenFace ? { ignore_state: state.ignoreState } : { kind, quality_view: state.qualityView };
+    const epoch = state.groupSelectionEpoch || 0, filterSeq = state.inboxFilterSeq, albumSeq = state.albumViewSeq;
+    const initialSelection = Array.from(selected).sort().join(",");
+    const initialMode = hiddenFace ? state.hiddenBatchMode : state.inboxBatchMode;
+    state.groupSelectionPending = true;
+    if (control) { control.disabled = true; control.textContent = "正在选择……"; }
+    renderFaceManagement();
     try {
-      do {
-        const pageValues = cursor ? { ...values, cursor } : values;
-        const page = await api(route + encodeURIComponent(groupKey) + params(pageValues), undefined, undefined, signal);
-        if ((hiddenFace ? seq !== state.hiddenGroupSeq : seq !== state.inboxGroupSeq)) throw new Error("待整理列表已变化，请刷新后重新选择。");
-        if (!hiddenFace && page.group_key !== groupKey) throw new Error("候选组身份不一致，请刷新后重试。");
-        (page.faces || []).forEach((face) => { const id = String(face.face_id || ""); if (id && !faces.includes(id)) { faces.push(id); if (!hiddenFace) faceSnapshots.set(id, { ...face }); } });
-        if (faces.length > 500) throw new Error("本组超过 500 张脸，请在组内分页逐批选择。");
-        cursor = page.has_more ? page.next_cursor : null;
-        if (page.has_more && !cursor) throw new Error("候选组分页已失效，请刷新后重试。");
-      } while (cursor);
+      const page = await api(route + encodeURIComponent(groupKey) + "/selection" + params(values), undefined, undefined, signal);
+      if ((state.groupSelectionEpoch || 0) !== epoch || albumSeq !== state.albumViewSeq || (hiddenFace ? seq !== state.hiddenGroupSeq : seq !== state.inboxGroupSeq || filterSeq !== state.inboxFilterSeq) || initialMode !== (hiddenFace ? state.hiddenBatchMode : state.inboxBatchMode) || initialSelection !== Array.from(selected).sort().join(",")) return;
+      if (page.group_key !== groupKey) throw new Error("候选组身份不一致，请刷新后重试。");
+      if (page.overflow) throw new Error("本组超过 500 张脸，请在组内分页逐批选择。");
+      const faceSnapshots = new Map((page.faces || []).map(face => [String(face.face_id), face]));
+      const faces = Array.from(faceSnapshots.keys());
+      if (faces.length > 500 || faces.some(id => !/^[a-f0-9]{64}$/.test(id) || !Number.isInteger(faceSnapshots.get(id).control_revision))) throw new Error("候选组数据无效，请刷新后重试。");
       const additions = faces.filter((id) => !selected.has(id));
       if (selected.size + additions.length > 500) { message("加入本组会超过 500 张脸，未更改已有选择。"); return; }
       if (!faces.length) return;
@@ -1725,6 +1781,11 @@
       renderFaceManagement();
       message("已选择本组 " + faces.length + " 张脸；可加入合集或继续逐脸整理。", true);
     } catch (error) { if (error.name !== "AbortError") message("选择候选组失败：" + errorText(error)); }
+    finally {
+      state.groupSelectionPending = false;
+      if (control) { control.disabled = false; control.textContent = "选择本组全部人脸"; }
+      renderFaceManagement();
+    }
   }
   function renderInboxGroup(group, kind, hiddenFace) {
     const details = node("details", undefined, "pa-inbox-group");
@@ -1746,7 +1807,7 @@
     summary.append(comparison,
       node("strong", "可能是" + (group.candidate_name || "未命名的人")),
       node("span", group.photo_count + (hiddenFace ? " 张已忽略照片" : " 张待确认照片"), "hint"));
-    const selectGroup = button("选择本组全部人脸", () => selectInboxCandidateGroup(group.group_key, kind, hiddenFace, group.candidate_name), "pa-inbox-group-select");
+    const selectGroup = button("选择本组全部人脸", () => selectInboxCandidateGroup(group.group_key, kind, hiddenFace, group.candidate_name, selectGroup), "pa-inbox-group-select");
     selectGroup.hidden = !/^candidate:[1-9]\d*$/.test(String(group.group_key || ""));
     const list = node("div", undefined, "pa-people-grid pa-inbox-group-faces");
     const more = button(hiddenFace ? "再看一些已忽略人脸" : "再看一些", () =>
@@ -1770,7 +1831,7 @@
         const containsAnchor = (item) => String(item.faceId || "") === String(anchorFaceId || "") ||
           Array.from(item.children || []).some(containsAnchor);
         if (anchorFaceId && containsAnchor(details)) state.selectAnchors.delete(anchorKey);
-        if (details.confirmationDirty) flushInboxConfirmations();
+        if (details.confirmationDirty) flushInboxConfirmations(false, Boolean(hiddenFace));
       }
     });
     details.append(summary, selectGroup, list, more);
@@ -1862,7 +1923,7 @@
             loadInboxEntryAux();
           }
         });
-      if (!page || seq !== state.inboxSeq) return;
+      if (!page || seq !== state.inboxSeq) return false;
       const groupLoads = [];
       if (!append && expanded.length) Array.from($("inbox-cards").children).forEach((item) => {
         if (item.groupKey && expanded.includes(item.groupKey)) {
@@ -1871,16 +1932,18 @@
         }
       });
       state.inboxCursor = page.next_cursor; $("inbox-more").hidden = !page.has_more;
+      $("inbox-more").textContent = "再看一些";
       if (!$("inbox-cards").children.length) $("inbox-cards").append(node("p", "暂时没有待归组的人脸。", "hint"));
-      await Promise.all(groupLoads);
+      const groupResults = await Promise.all(groupLoads);
       if (seq === state.inboxSeq) {
         if (!append && state.inboxReplay === replay) state.inboxReplay = null;
         restoreLibraryPosition(position);
       }
+      return groupResults.every(Boolean);
     } catch (error) { if (seq === state.inboxSeq) {
       loadInboxEntryAux();
       $("inbox-load-note").textContent = "待整理人脸加载失败：" + errorText(error); $("inbox-retry").hidden = false;
-    } }
+    } return false; }
     finally { if (seq === state.inboxSeq) { state.busy.delete("inbox"); $("inbox-more").disabled = false; } }
   }
   async function loadHiddenFaces(more, reopenGroups) {
@@ -1916,8 +1979,12 @@
           item.open = true; groupLoads.push(item.openGroup());
         }
       });
-      if (!(await Promise.all(groupLoads)).every(Boolean)) return false;
+      const groupResults = await Promise.all(groupLoads);
+      if (seq !== state.hiddenFaceSeq || ignoreState !== state.ignoreState) return true;
+      if (!groupResults.every(Boolean)) return false;
+      if (!more) state.hiddenConfirmationsPending = false;
       state.inboxHiddenCursor = page.next_cursor; $("inbox-hidden-more").hidden = !page.has_more;
+      $("inbox-hidden-more").textContent = "再看一些已忽略的人脸";
       if (!$("inbox-hidden-cards").children.length) $("inbox-hidden-cards").append(node("p", ignoreState === "EXCLUDED" ? "没有明确排除的人脸。" : "没有暂时忽略的人脸。", "hint"));
       return true;
     } catch (error) {
@@ -2055,6 +2122,10 @@
   }
   function setQualityView(view) {
     if (!state.organize || !["clean", "all"].includes(view)) return Promise.resolve();
+    if (state.faceVisibilityBusy || state.writing || state.pendingWrite) {
+      $("quality-toggle").checked = state.qualityView === "all";
+      return Promise.resolve();
+    }
     if (state.qualityView === view) return Promise.resolve();
     const cleared = state.selectedPeople.size + state.selectedInboxFaces.size;
     state.qualityView = view;
@@ -3106,7 +3177,7 @@
     $("write-retry").addEventListener("click", async () => {
       if (!state.pendingWrite || state.writing) return;
       const intent = state.pendingWrite;
-      try { await mutate(intent.path, intent.body, intent.method, intent.label); }
+      try { if (intent.retry) await intent.retry(); else await mutate(intent.path, intent.body, intent.method, intent.label); }
       catch (error) { message(errorText(error)); }
     });
     $("people").addEventListener("click", () => setView(false)); $("organize").addEventListener("click", () => setView(true));
@@ -3152,11 +3223,13 @@
     });
     $("inbox-batch-toggle").addEventListener("click", () => {
       if (state.writing || state.pendingWrite || state.faceVisibilityBusy) return;
+      state.groupSelectionEpoch = (state.groupSelectionEpoch || 0) + 1;
       if (state.inboxBatchMode) clearInboxSelection(false);
       state.inboxBatchMode = !state.inboxBatchMode; renderFaceManagement();
     });
     $("inbox-hidden-batch-toggle").addEventListener("click", () => {
       if (state.writing || state.pendingWrite || state.faceVisibilityBusy) return;
+      state.groupSelectionEpoch = (state.groupSelectionEpoch || 0) + 1;
       if (state.hiddenBatchMode) clearInboxSelection(true);
       state.hiddenBatchMode = !state.hiddenBatchMode; renderFaceManagement();
     });
@@ -3196,8 +3269,13 @@
     window.addEventListener("storage", (event) => {
       if (event.key === "aisearch.persons.changed") refreshChangedPeople();
     });
-    if (!state.peoplePager) $("more").addEventListener("click", () => loadPeople(true)); $("inbox-more").addEventListener("click", () => loadInbox(true));
+    if (!state.peoplePager) $("more").addEventListener("click", () => loadPeople(true)); $("inbox-more").addEventListener("click", () => state.inboxConfirmationsPending ? flushInboxConfirmations(true) : loadInbox(true));
     $("inbox-kind").addEventListener("change", () => {
+      if (state.faceVisibilityBusy || state.writing || state.pendingWrite) {
+        $("inbox-kind").value = state.inboxKind || "all";
+        return;
+      }
+      state.inboxKind = $("inbox-kind").value || "all";
       const cleared = state.selectedInboxFaces.size;
       state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); inboxSelectedFaceGroups.clear(); state.inboxCursor = null;
       state.selectAnchors.delete("faces:inbox:list");
@@ -3216,7 +3294,7 @@
     $("inbox-unassign").addEventListener("click", () => editSelectedInbox("unassign"));
     $("inbox-auto").addEventListener("click", () => editSelectedInbox("restore_auto"));
     $("inbox-restore-submit").addEventListener("click", () => submitInboxVisibility(false));
-    $("inbox-hidden-more").addEventListener("click", () => loadHiddenFaces(true));
+    $("inbox-hidden-more").addEventListener("click", () => state.hiddenConfirmationsPending ? flushInboxConfirmations(true, true) : loadHiddenFaces(true));
     $("rematch").addEventListener("click", () => rematchFaces(false));
     $("rematch-restart").addEventListener("click", () => rematchFaces(true));
     $("detail-batch").addEventListener("click", startDetailBatch);
@@ -3352,6 +3430,7 @@
     $("edit").addEventListener("close", () => { state.editSeq++; state.choiceSeq++; });
     $("create-person").addEventListener("click", createPersonFromFace);
     if (typeof window !== "undefined") window.addEventListener("pagehide", () => {
+      state.groupSelectionEpoch = (state.groupSelectionEpoch || 0) + 1;
       state.selectedPeople.clear(); state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); inboxSelectedFaceGroups.clear(); state.selectedHiddenFaces.clear();
       [state.peoplePager, state.collectionPager, state.collectionPeoplePager, state.photoPager].forEach((pager) => { if (pager) pager.setEnabled(false); });
     });

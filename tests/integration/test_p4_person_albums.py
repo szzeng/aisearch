@@ -1119,6 +1119,13 @@ def test_hidden_inbox_ignore_state_filters_and_cursor_bindings(api_env: ApiEnv) 
         )
         assert temp_detail_next.status_code == 200
         assert temp_detail_next.json()["faces"][0]["face_id"] != temp_detail["faces"][0]["face_id"]
+        selected = await client.get(
+            f"/api/v1/faces/inbox/hidden/groups/{temp_groups['cards'][0]['group_key']}/selection",
+            params={"ignore_state": "TEMPORARY"},
+        )
+        assert selected.status_code == 200 and not selected.json()["overflow"]
+        selected_ids = {face["face_id"] for face in selected.json()["faces"]}
+        assert {temp_detail["faces"][0]["face_id"], temp_detail_next.json()["faces"][0]["face_id"]} <= selected_ids
         group_cross_cursor = await client.get(
             f"/api/v1/faces/inbox/hidden/groups/{temp_groups['cards'][0]['group_key']}",
             params={"limit": 1, "cursor": temp_detail["next_cursor"]},
@@ -1202,6 +1209,16 @@ def test_inbox_candidate_groups_sort_distinct_photos_and_page_consistently(api_e
         all_faces = expanded["faces"] + expanded2["faces"]
         assert len(all_faces) == 10
         assert len({face["asset_id"] for face in all_faces}) == 9
+        selection_response = await client.get(
+            f"/api/v1/faces/inbox/groups/{first['cards'][0]['group_key']}/selection"
+        )
+        assert selection_response.status_code == 200
+        selection = selection_response.json()
+        assert not selection["overflow"]
+        assert sorted(selection["faces"], key=lambda face: face["face_id"]) == sorted([
+            {"face_id": face["face_id"], "control_revision": face["control_revision"]}
+            for face in all_faces
+        ], key=lambda face: face["face_id"])
         assert (await client.get(
             f"/api/v1/faces/inbox/groups/{first['cards'][0]['group_key']}",
             params={"kind": "suggested", "cursor": expanded["next_cursor"]},

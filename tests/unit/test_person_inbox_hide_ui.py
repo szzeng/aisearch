@@ -46,7 +46,11 @@ const context={
     getElementById:get,createElement:tag=>new Element(tag)},
   fetch:async(url,options)=>{
     requests.push({url,options}); let value={};
-    if(url.startsWith("/api/v1/faces/inbox/groups/candidate%3A")) {
+    if(url.startsWith("/api/v1/faces/inbox/hidden/groups/candidate%3A") && url.includes("/selection?")) {
+      value={group_key:"candidate:17",overflow:false,faces:[hiddenA,hiddenB].map(face=>({...face,control_revision:0}))};
+    } else if(url.startsWith("/api/v1/faces/inbox/groups/candidate%3A") && url.includes("/selection?")) {
+      value={group_key:"candidate:17",overflow:false,faces:[faceA,faceB]};
+    } else if(url.startsWith("/api/v1/faces/inbox/groups/candidate%3A")) {
       groupPage++;
       const cursor=new URL("http://local"+url).searchParams.get("cursor");
       value=cursor ? {faces:[faceB],has_more:false,next_cursor:null}
@@ -137,7 +141,7 @@ const ui=context.ui,flush=()=>new Promise(resolve=>setImmediate(resolve));
   assert.equal(ui.state.selectedHiddenFaces.size,0);
   hiddenGroup.children[1].fire("click"); await flush();
   const hiddenGroupSelection=requests.filter(r=>r.url.startsWith("/api/v1/faces/inbox/hidden/groups/candidate%3A"));
-  assert(hiddenGroupSelection.length>=2&&hiddenGroupSelection.every(r=>r.url.includes("ignore_state=TEMPORARY")),"bulk-selecting a hidden candidate group is scoped to the visible ignore state on every page");
+  assert(hiddenGroupSelection.length===1&&hiddenGroupSelection[0].url.includes("/selection?")&&hiddenGroupSelection[0].url.includes("ignore_state=TEMPORARY"),"bulk-selecting a hidden candidate group uses one request scoped to the visible ignore state");
   assert.deepEqual(Array.from(ui.state.selectedHiddenFaces),[hiddenA.face_id,hiddenB.face_id]);
   ui.state.selectedHiddenFaces.clear();
   hiddenGroup.open=true;hiddenGroup.fire("toggle");await flush();
@@ -193,6 +197,18 @@ const ui=context.ui,flush=()=>new Promise(resolve=>setImmediate(resolve));
   const excludedRequest=requests.filter(r=>r.url.startsWith("/api/v1/faces/inbox/hidden?")).at(-1);
   assert(excludedRequest.url.includes("ignore_state=EXCLUDED"),"status switch reloads the flat excluded page");
   assert.equal(get("pa-ignored-excluded").attributes["aria-pressed"],"true","selected status stays in sync with the filtered page");
+  // A delayed group reopen cannot overwrite the newly selected ignore filter.
+  restored=false;ui.state.ignoreState="TEMPORARY";let releaseOld;const originalFetch=context.fetch;
+  context.fetch=async(url,options)=>{
+    if(url.startsWith("/api/v1/faces/inbox/hidden/groups/candidate%3A")&&!url.includes("/selection?"))
+      return await new Promise((_resolve,reject)=>{releaseOld=()=>reject(Object.assign(new Error("aborted"),{name:"AbortError"}));});
+    return originalFetch(url,options);
+  };
+  const oldRefresh=ui.loadHiddenFaces(false,["candidate:17"]);await flush();assert(releaseOld);
+  await ui.setIgnoreState("EXCLUDED");await flush();
+  ui.state.hiddenConfirmationsPending=true;const latestCursor=ui.state.inboxHiddenCursor, latestHidden=get("pa-inbox-hidden-more").hidden;
+  releaseOld();await oldRefresh;assert.equal(ui.state.inboxHiddenCursor,latestCursor);
+  assert.equal(get("pa-inbox-hidden-more").hidden,latestHidden);assert.equal(ui.state.hiddenConfirmationsPending,true);
 })().finally(disposeTimers).catch(error=>{console.error(error);process.exitCode=1;});
 """
     result = subprocess.run(
