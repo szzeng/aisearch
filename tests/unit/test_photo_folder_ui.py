@@ -46,7 +46,10 @@ const history={state:{},length:2,back(){},replaceState(value){this.state=value;s
 const context={state,els:{browseSource:{}},window:{sessionStorage:storage,history,location:{href:'https://example.test/?context_browse=1&context_token=abc',origin:'https://example.test'},AIPhotoInfo:{contextBounds:(time,kind)=>{assert.equal(time,intent.capture_time);return {capture_from:'2024-02-29T21:50:00',capture_to_exclusive:'2024-03-01T01:50:00'}}}},location:{search:'?context_browse=1&context_token=abc'},document:{referrer:'https://example.test/search',getElementById:id=>nodes[id]},URL,Date,Object,URLSearchParams,JSON,String,Number,Boolean,showView(){state.currentView="browse"}};
 vm.runInNewContext(code,context); context.consumeContextBrowse();
 assert.equal(calls.length,1);assert.equal(calls[0].id,'42');assert.equal(calls[0].scope.kind,'all');
+assert.equal(context.formatContextTime('2026-11-09T00:00:00.000'),'2026-11-09 00:00:00');
+assert.match(nodes['context-browse-range'].textContent,/2024-02-29 23:20:00 至 2024-03-01 00:20:00/);
 buttons[1].onclick();assert.equal(calls.length,2);assert.equal(calls[1].scope.capture_from,'2024-02-29T21:50:00');
+assert.match(nodes['context-browse-range'].textContent,/2024-02-29 21:50:00 至 2024-03-01 01:50:00/);
 state.browse.sourceId='9';nodes['browse-media-type'].value='photo';context.saveContextBrowse();
 assert.equal(stored.activeSourceId,'9');assert.equal(stored.mediaType,'photo');
 storage.getItem=()=>JSON.stringify({...intent,assetId:'99',handoffToken:'new'});

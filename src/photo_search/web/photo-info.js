@@ -1129,15 +1129,16 @@
     var cleanupButton = node("button", "清理此失效记录"); cleanupButton.type = "button"; cleanupButton.hidden = true;
     headingActions.append(cleanupButton);
     headingActions.append(liveButton);
-    headingActions.append(similarSearch);
     var contextMenu = node("details", undefined, "photo-viewer-context");
     var contextSummary = node("summary", "关联浏览"); contextMenu.append(contextSummary);
+    var contextActions = node("div", undefined, "photo-viewer-context-actions"); contextMenu.append(contextActions);
     var contextMessage = node("p", "正在读取照片信息…"); contextMessage.setAttribute("role", "status");
-    var contextTimes = [["30m", "拍摄前后 30 分钟"], ["2h", "拍摄前后 2 小时"], ["day", "当天拍摄的全部照片"]].map(function (entry) {
-      var button = node("button", entry[1]); button.type = "button"; button.disabled = true; button.dataset.contextKind = entry[0]; contextMenu.append(button); return button;
+    var contextTimes = [["30m", "前后各 30 分钟"], ["2h", "前后各 2 小时"], ["day", "当天拍摄"]].map(function (entry) {
+      var button = node("button", entry[1]); button.type = "button"; button.disabled = true; button.dataset.contextKind = entry[0]; contextActions.append(button); return button;
     });
-    var contextFolder = node("button", "同一文件夹中的照片"); contextFolder.type = "button"; contextMenu.append(contextFolder, contextMessage);
+    var contextFolder = node("button", "同一文件夹"); contextFolder.type = "button"; contextActions.append(contextFolder, contextMessage);
     headingActions.append(contextMenu);
+    headingActions.append(similarSearch);
     headingActions.append(favoriteButton);
     headingActions.append(photoCollectionButton);
     headingActions.append(fullDetails);

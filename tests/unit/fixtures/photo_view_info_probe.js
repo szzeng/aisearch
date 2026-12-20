@@ -868,8 +868,9 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   const contextViewer=context.window.AIPhotoInfo.open(960,{history:false,contextFolder:{sourceId:2,path:"乙"},onContextBrowse:id=>{contextOriginAsset=id;}});
   await flush(); await flush();
   const contextControls=all(contextViewer.dialog,n=>n.className==="photo-viewer-context")[0];
-  assert.equal(contextControls.children.filter(x=>x.dataset.contextKind).every(x=>x.disabled),true,"file time cannot enable capture choices");
-  const contextFolderButton=contextControls.children.find(x=>x.textContent==="同一文件夹中的照片");
+  const contextActions=all(contextControls,n=>n.className==="photo-viewer-context-actions")[0];
+  assert.equal(contextActions.children.filter(x=>x.dataset.contextKind).every(x=>x.disabled),true,"file time cannot enable capture choices");
+  const contextFolderButton=contextActions.children.find(x=>x.textContent==="同一文件夹");
   contextFolderButton.fire("click"); await flush();
   contextViewer.setAsset(961); await flush(); await flush(); releaseContextFolder(); await flush(); await flush();
   assert.equal(contextOriginAsset,null,"late response cannot navigate for a previously viewed asset");

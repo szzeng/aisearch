@@ -3234,8 +3234,9 @@
       var wholeDays = (!from || /T00:00:00$/.test(from)) && (!to || /T00:00:00$/.test(to));
       if (wholeDays) {
         var inclusive = "不限";
-        if (to) { var date = new Date(to + "Z"); date.setUTCDate(date.getUTCDate() - 1); inclusive = date.toISOString().slice(0, 10); }
-        parts.push("拍摄 " + (from ? from.slice(0, 10) : "不限") + " 至 " + inclusive + "（含当天）");
+        if (to) { var date = new Date(to + "Z"); if (Number.isFinite(date.getTime())) { date.setUTCDate(date.getUTCDate() - 1); inclusive = date.toISOString().slice(0, 10); } else inclusive = null; }
+        if (inclusive === null) parts.push("拍摄日期范围无效");
+        else parts.push("拍摄 " + (from ? from.slice(0, 10) : "不限") + " 至 " + inclusive + "（含当天）");
       } else parts.push("拍摄 " + (from || "不限") + " 至 " + (to || "不限") + "（不含结束）");
     }
     if (a.video_codec) parts.push(a.video_codec === "hevc" ? "H.265" : "H.264");
@@ -3394,6 +3395,10 @@
     } catch (_) { return false; }
   }
 
+  function formatContextTime(value) {
+    return String(value || "").replace("T", " ").replace(/\.\d+(?=$)/, "");
+  }
+
   function consumeContextBrowse() {
     var query = new URLSearchParams(location.search), token = query.get("context_token");
     if (query.get("context_browse") !== "1" || !token || !/^[a-z0-9-]{1,128}$/.test(token)) return;
@@ -3412,7 +3417,7 @@
     document.getElementById("browse-media-type").value = ["all","photo","video"].indexOf(intent.mediaType) >= 0 ? intent.mediaType : "all";
     var toolbar = document.getElementById("context-browse-toolbar"); toolbar.hidden = false;
     document.getElementById("context-browse-range").textContent = intent.kind === "folder" ? "同一文件夹" :
-      "关联时间：" + String(intent.capture_from || "") + " 至 " + String(intent.capture_to_exclusive || "");
+      "关联时间：" + formatContextTime(intent.capture_from) + " 至 " + formatContextTime(intent.capture_to_exclusive);
     var backAvailable = validContextBack(intent);
     persistContextIntent(intent);
     var returnButton = document.getElementById("context-browse-return");
@@ -3431,7 +3436,7 @@
         if (!bounds) return;
         intent.kind = button.dataset.contextRange; intent.capture_from = bounds.capture_from; intent.capture_to_exclusive = bounds.capture_to_exclusive;
         state.browse.captureFrom = bounds.capture_from || ""; state.browse.captureTo = bounds.capture_to_exclusive || "";
-        document.getElementById("context-browse-range").textContent = "关联时间：" + state.browse.captureFrom + " 至 " + state.browse.captureTo + (backAvailable ? "" : " · 原浏览页面不可安全恢复，请手动返回。");
+        document.getElementById("context-browse-range").textContent = "关联时间：" + formatContextTime(state.browse.captureFrom) + " 至 " + formatContextTime(state.browse.captureTo) + (backAvailable ? "" : " · 原浏览页面不可安全恢复，请手动返回。");
         persistContextIntent(intent);
         locateContextBrowse();
       };
