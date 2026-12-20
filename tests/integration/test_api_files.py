@@ -160,6 +160,35 @@ def test_browse_cached_thumbnail_does_not_probe_original(api_env, monkeypatch) -
     api_env.scenario(scenario)
 
 
+def test_cached_thumbnail_head_and_304_do_not_read_artifact(api_env, monkeypatch) -> None:
+    api_env.add_photo("head-cache.jpg")
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+    api_env.service.generate_thumbnail(asset_ids=[asset_id])
+    cache = api_env.service.media_cache()
+    from photo_search.media.contract import THUMBNAIL_SPEC
+    artifact = cache.artifact_path(spec=THUMBNAIL_SPEC, sha256=_asset_sha(api_env, asset_id))
+    size = artifact.stat().st_size
+    original_read = Path.read_bytes
+    reads = []
+
+    def counted(path):
+        if path == artifact:
+            reads.append(path)
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", counted)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        url = f"/api/v1/assets/{asset_id}/thumbnail?verify_original=0"
+        head = await client.head(url)
+        assert head.status_code == 200 and int(head.headers["content-length"]) == size
+        conditional = await client.get(url, headers={"If-None-Match": head.headers["etag"]})
+        assert conditional.status_code == 304
+        assert not reads
+    api_env.scenario(scenario)
+
+
 def test_thumbnail_cached_and_preview_serves_original(api_env) -> None:
     api_env.add_photo("big.jpg", size=(2400, 1800), color=(30, 120, 200))
     api_env.scan(api_env.register_source()["source_id"])

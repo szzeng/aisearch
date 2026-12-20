@@ -1687,7 +1687,8 @@
       var id = String(item.asset_id), thumb = node("button", undefined, "photo-viewer-thumb");
       thumb.dataset.assetId = id; thumb.type = "button"; thumb.setAttribute("aria-label", "查看照片 " + id);
       var img = node("img"); img.alt = ""; img.loading = "lazy"; img.decoding = "async";
-      img.src = item.thumbnail_url || API + "/assets/" + encodeURIComponent(id) + "/thumbnail";
+      var stripUrl = item.thumbnail_url || API + "/assets/" + encodeURIComponent(id) + "/thumbnail";
+      img.src = stripUrl + (stripUrl.indexOf("?") < 0 ? "?" : "&") + "verify_original=0";
       thumb.append(img);
       if (item.media_type === "video") {
         var mark = node("span", null, "photo-viewer-thumb-media"); mark.appendChild(svgIcon("play", "media-mark-icon")); mark.setAttribute("aria-label", "视频"); thumb.append(mark);

@@ -3019,7 +3019,8 @@
         text(els.assetQueryFilename, body.asset_query.filename || ("资产 #" + body.asset_query.asset_id));
         text(els.assetQueryScope, "搜索范围：全部图库");
         if (body.asset_query.thumbnail_url) {
-          els.assetQueryImage.src = body.asset_query.thumbnail_url;
+          var queryThumb = body.asset_query.thumbnail_url;
+          els.assetQueryImage.src = queryThumb + (queryThumb.indexOf("?") < 0 ? "?" : "&") + "verify_original=0";
           els.assetQueryImage.hidden = false;
         } else {
           els.assetQueryImage.removeAttribute("src");

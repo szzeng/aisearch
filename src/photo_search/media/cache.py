@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import stat
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -135,7 +136,8 @@ class MediaCache:
         """True when a complete artifact exists at its final name."""
         candidate = Path(path)
         try:
-            return candidate.is_file() and candidate.stat().st_size > 0
+            metadata = candidate.stat()
+            return stat.S_ISREG(metadata.st_mode) and metadata.st_size > 0
         except OSError:
             return False
 

@@ -2357,8 +2357,13 @@ async def live_photo_states(request: Request, asset_ids: str = Query(...)) -> di
             raise ValueError
     except ValueError as error:
         raise ApiError("VALIDATION_ERROR", "Provide up to 100 valid asset IDs", status=422) from error
+    rows = await run_catalog_read(service_of(request).catalog, _live_badge_rows, ids)
+    return {"asset_ids": await asyncio.to_thread(_validated_live_badges, rows, PARSER_VERSION)}
+
+
+def _live_badge_rows(catalog: Any, ids: list[int]) -> list[Any]:
     marks = ",".join("?" for _ in ids)
-    rows = service_of(request).catalog.read_all(
+    rows = catalog.read_all(
         "SELECT l.location_id,l.asset_id,l.source_id,l.relative_path,l.size,l.mtime_ns,s.root_path,"
         "s.status AS source_status,a.sha256,p.still_asset_id,p.still_revision,p.still_size,p.still_mtime_ns,"
         "p.status AS pair_status,p.parser_version,p.pair_format,p.motion_source_id,p.motion_relative_path,"
@@ -2369,16 +2374,33 @@ async def live_photo_states(request: Request, asset_ids: str = Query(...)) -> di
         f"WHERE l.asset_id IN ({marks}) AND l.availability='PRESENT' ORDER BY l.asset_id,l.location_id",
         tuple(ids),
     )
-    return {"asset_ids": await asyncio.to_thread(_validated_live_badges, rows, PARSER_VERSION)}
+    return rows
+
+
+def _live_badge_candidate(row: Any, parser_version: int) -> bool:
+    """Use database facts only; actual locations are still checked separately."""
+    if (row["source_status"] != "ONLINE" or row["pair_status"] != "READY"
+            or row["still_asset_id"] != int(row["asset_id"]) or row["still_revision"] != row["sha256"]
+            or row["still_size"] != row["size"] or row["still_mtime_ns"] != row["mtime_ns"]
+            or row["parser_version"] != parser_version or row["motion_source_id"] != row["source_id"]):
+        return False
+    if row["pair_format"] == "APPLE":
+        return True
+    return (row["pair_format"] in ("GOOGLE_1", "GOOGLE_V1")
+            and row["motion_relative_path"] == row["relative_path"]
+            and row["motion_size"] == row["size"] and row["motion_mtime_ns"] == row["mtime_ns"])
 
 
 def _validated_live_badges(rows: list[Any], parser_version: int) -> list[int]:
     """Match the viewer's first actually readable location for each requested asset."""
     result = []
+    # Keep every location for a candidate asset: the first readable copy still wins.
+    candidates = {int(row["asset_id"]) for row in rows
+                  if _live_badge_candidate(row, parser_version)}
     selected: set[int] = set()
     for row in rows:
         asset_id = int(row["asset_id"])
-        if asset_id in selected:
+        if asset_id not in candidates or asset_id in selected:
             continue
         observed = {"location_id": row["location_id"], "source_id": row["source_id"],
                     "relative_path": row["relative_path"], "root_path": row["root_path"],
@@ -2388,10 +2410,7 @@ def _validated_live_badges(rows: list[Any], parser_version: int) -> list[int]:
         except (ApiError, CatalogError, OSError):
             continue
         selected.add(asset_id)
-        if (row["source_status"] != "ONLINE" or row["pair_status"] != "READY"
-                or row["still_asset_id"] != asset_id or row["still_revision"] != row["sha256"]
-                or row["still_size"] != row["size"] or row["still_mtime_ns"] != row["mtime_ns"]
-                or row["parser_version"] != parser_version or row["motion_source_id"] != row["source_id"]):
+        if not _live_badge_candidate(row, parser_version):
             continue
         try:
             if row["pair_format"] == "APPLE":
@@ -2756,16 +2775,20 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
         headers = {"ETag": etag, "Cache-Control": ARTIFACT_CACHE_CONTROL}
         if _not_modified(request, etag):
             return Response(status_code=304, headers=headers)
+        if request.method.upper() == "HEAD":
+            headers["Content-Length"] = str((await asyncio.to_thread(poster.stat)).st_size)
+            return Response(content=b"", headers=headers, media_type="image/jpeg")
         payload = await asyncio.to_thread(poster.read_bytes)
         headers["Content-Length"] = str(len(payload))
-        return Response(content=b"" if request.method.upper() == "HEAD" else payload,
-                        headers=headers, media_type="image/jpeg")
+        return Response(content=payload, headers=headers, media_type="image/jpeg")
     if kind == PREVIEW:
         return await _photo_preview_response(request, asset_id)
-    state = media_state(service.catalog, cache, asset_id, kind)
     spec = spec_for(kind)
     row = service.catalog.read_one("SELECT sha256 FROM assets WHERE asset_id = ?", (asset_id,))
+    if row is None:
+        raise ApiError("ASSET_NOT_FOUND", f"asset {asset_id} does not exist", details={"asset_id": asset_id})
     sha256 = str(row["sha256"])
+    state = media_state(service.catalog, cache, asset_id, kind, sha256=sha256, is_video=False)
     etag = artifact_etag(spec.processor_id, sha256)
     if state["state"] in (MEDIA_STATE_FAILED, MEDIA_STATE_UNSUPPORTED):
         # The recorded failure is a deterministic property of the content bytes; report it
@@ -2817,10 +2840,11 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
         headers["X-Original-Available"] = "true" if available else "false"
     if _not_modified(request, etag):
         return Response(status_code=304, headers=headers)
+    if request.method.upper() == "HEAD":
+        headers["Content-Length"] = str((await asyncio.to_thread(path.stat)).st_size)
+        return Response(status_code=200, headers=headers, media_type="image/jpeg")
     payload = await asyncio.to_thread(path.read_bytes)
     headers["Content-Length"] = str(len(payload))
-    if request.method.upper() == "HEAD":
-        return Response(status_code=200, headers=headers, media_type="image/jpeg")
     return Response(content=payload, status_code=200, headers=headers, media_type="image/jpeg")
 
 
@@ -4152,10 +4176,11 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
         cache.publish(path, payload)
     if _not_modified(request, etag):
         return Response(status_code=304, headers=headers)
+    if request.method.upper() == "HEAD":
+        headers["Content-Length"] = str((await asyncio.to_thread(path.stat)).st_size)
+        return Response(status_code=200, headers=headers, media_type="image/jpeg")
     payload = await asyncio.to_thread(path.read_bytes)
     headers["Content-Length"] = str(len(payload))
-    if request.method.upper() == "HEAD":
-        return Response(status_code=200, headers=headers, media_type="image/jpeg")
     return Response(content=payload, status_code=200, headers=headers, media_type="image/jpeg")
 
 

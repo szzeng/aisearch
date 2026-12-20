@@ -1100,17 +1100,22 @@ def _record_message(record: Any, redactor: Any) -> str | None:
     return redactor.text(message) if redactor is not None else str(message)
 
 
-def media_state(catalog: Any, cache: MediaCache, asset_id: int, kind: str) -> dict[str, Any]:
+def media_state(
+    catalog: Any, cache: MediaCache, asset_id: int, kind: str, *,
+    sha256: str | None = None, is_video: bool | None = None,
+) -> dict[str, Any]:
     """The recorded per-kind state, used to explain a refused media request."""
-    row = catalog.read_one("SELECT sha256 FROM assets WHERE asset_id = ?", (int(asset_id),))
-    if row is None:
-        raise ApiError(
-            ASSET_NOT_FOUND,
-            f"asset {int(asset_id)} does not exist",
-            details={"asset_id": int(asset_id)},
-        )
+    if sha256 is None:
+        row = catalog.read_one("SELECT sha256 FROM assets WHERE asset_id = ?", (int(asset_id),))
+        if row is None:
+            raise ApiError(
+                ASSET_NOT_FOUND,
+                f"asset {int(asset_id)} does not exist",
+                details={"asset_id": int(asset_id)},
+            )
+        sha256 = str(row["sha256"])
     states = asset_media_states(
-        catalog, cache, asset_id=int(asset_id), sha256=str(row["sha256"]), kinds=(kind,)
+        catalog, cache, asset_id=int(asset_id), sha256=sha256, kinds=(kind,), is_video=is_video
     )
     return states[kind]
 

@@ -76,6 +76,40 @@ def test_mp4_original_range_head_and_placeholder(api_env):
     api_env.scenario(scenario)
 
 
+def test_published_poster_head_and_304_do_not_read_bytes(api_env, monkeypatch):
+    from photo_search.media.video_processing import POSTER_SPEC
+
+    (api_env.library / "movie.mp4").write_bytes(b"synthetic video")
+    api_env.scan(api_env.register_source()["source_id"])
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT l.*,a.sha256 FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id")
+    with catalog.write() as db:
+        assert publish_video_facts(
+            db, asset_id=int(row["asset_id"]), location_id=int(row["location_id"]),
+            input_revision=str(row["sha256"]), observed_size=int(row["size"]),
+            observed_mtime_ns=int(row["mtime_ns"]), poster_time_ms=1000, now_ms=api_env.clock(),
+            facts=parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}]}),
+        )
+    cache = api_env.service.media_cache()
+    poster = cache.artifact_path(spec=POSTER_SPEC, sha256=str(row["sha256"]))
+    cache.publish(poster, b"synthetic poster")
+    original_read = Path.read_bytes
+    reads = []
+    def counted(path):
+        if path == poster:
+            reads.append(path)
+        return original_read(path)
+    monkeypatch.setattr(Path, "read_bytes", counted)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        url = f"/api/v1/assets/{row['asset_id']}/thumbnail"
+        head = await client.head(url)
+        assert head.status_code == 200 and int(head.headers["content-length"]) == len(b"synthetic poster")
+        response = await client.get(url, headers={"If-None-Match": head.headers["etag"]})
+        assert response.status_code == 304 and not reads
+    api_env.scenario(scenario)
+
+
 def test_video_capture_time_timeline_pagination_and_revision(api_env):
     for number in range(3):
         (api_env.library / f"video-{number}.mp4").write_bytes(f"movie-{number}".encode())

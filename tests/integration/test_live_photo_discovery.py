@@ -484,3 +484,21 @@ def test_old_negative_cache_is_reparsed_and_gap_video_serves_logical_range(api_e
         assert response.status_code == 206 and response.content == b'2345'
         assert response.headers['content-range'] == 'bytes 2-5/10'
     api_env.scenario(scenario)
+
+
+def test_badge_skips_assets_without_current_candidate(monkeypatch):
+    from photo_search.api import routes
+
+    calls = []
+    monkeypatch.setattr(routes, "resolve_observed_location_row", lambda row: calls.append(row))
+    base = dict(asset_id=1, location_id=1, source_id=1, relative_path="a.jpg", root_path="root",
+                size=10, mtime_ns=20, source_status="ONLINE", sha256="digest",
+                still_asset_id=1, still_revision="digest", still_size=10, still_mtime_ns=20,
+                pair_status="READY", parser_version=1, pair_format="GOOGLE_1", motion_source_id=1,
+                motion_relative_path="a.jpg", motion_size=10, motion_mtime_ns=20)
+    assert routes._validated_live_badges([base], 2) == []
+    assert calls == []
+    valid = dict(base, parser_version=2, location_id=2)
+    first = dict(base, pair_status=None)
+    assert routes._validated_live_badges([first, valid], 2) == []
+    assert [row["location_id"] for row in calls] == [1]
