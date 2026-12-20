@@ -119,6 +119,7 @@
       favoritesRevision: null, favoritesWindow: null, favoritesViewerTile: null,
       favoritesOrder: "recent",
       sourceId: "",
+      folder: {path:"", recursive:false, cursor:null, generation:0},
       captureFrom: "",
       captureTo: "",
       advanced: {},
@@ -585,6 +586,7 @@
         renderSources();
         restoreSourceStatistics(requestVersion);
         renderSourceOptions();
+        if (state.currentView === "browse" && state.browse.mode === "folder" && !state.browse.sourceId) renderFolders(false);
         updateSearchScopeAction();
         if (!els.views.sources.hidden && !sourcePathsCoverSources()) loadSourcePaths(true);
         if (state.browse.timelineEmptyParams) showTimelineEmptyMessage(state.browse.timelineEmptyParams);
@@ -3354,12 +3356,187 @@
     });
   }
 
+  function leaveContextBrowse() {
+    if (!state.browse.contextIntent) return;
+    var intent = state.browse.contextIntent; state.browse.contextIntent = null;
+    if (intent.kind !== "folder") { state.browse.captureFrom = ""; state.browse.captureTo = ""; }
+    if (state.browse.folder) state.browse.folder.generation += 1;
+    var toolbar = document.getElementById("context-browse-toolbar");
+    if (toolbar) toolbar.hidden = true;
+    try {
+      var current = Object.assign({}, window.history.state || {}, {contextBrowseClosed:true});
+      window.history.replaceState(current, "", window.location.href);
+    } catch (_) {}
+  }
+
+  function validContextBack(intent) {
+    try {
+      var historyState = window.history.state || {};
+      if (!intent.handoffToken || historyState.contextBrowseClosed || window.history.length < 2) return false;
+      if (historyState.contextBrowseToken === intent.handoffToken) return true;
+      var source = new URL(intent.returnUrl, window.location.origin), referrer = new URL(document.referrer);
+      if (source.origin !== window.location.origin || referrer.origin !== source.origin ||
+          referrer.pathname !== source.pathname || referrer.search !== source.search ||
+          !Number.isFinite(Number(intent.issuedAt)) || Date.now() - Number(intent.issuedAt) > 60000 || Number(intent.issuedAt) > Date.now()) return false;
+      historyState = Object.assign({}, historyState, {contextBrowseToken:intent.handoffToken});
+      window.history.replaceState(historyState, "", window.location.href);
+      return true;
+    } catch (_) { return false; }
+  }
+
+  function consumeContextBrowse() {
+    var query = new URLSearchParams(location.search), token = query.get("context_token");
+    if (query.get("context_browse") !== "1" || !token || !/^[a-z0-9-]{1,128}$/.test(token)) return;
+    var intent;
+    try {
+      var savedState = window.history.state || {};
+      intent = savedState.contextBrowseIntent || JSON.parse(window.sessionStorage.getItem("aisearch.context-browse.v1") || "null");
+      if (!intent || intent.handoffToken !== token) return;
+    }
+    catch (_) { return; }
+    if ((window.history.state || {}).contextBrowseClosed || !intent || !/^\d+$/.test(String(intent.assetId || "")) ||
+        ["folder", "30m", "2h", "day"].indexOf(intent.kind) < 0) return;
+    state.browse.contextIntent = intent;
+    state.browse.scope = "all"; state.browse.advanced = {};
+    state.browse.sourceId = String(intent.activeSourceId || ""); els.browseSource.value = state.browse.sourceId;
+    document.getElementById("browse-media-type").value = ["all","photo","video"].indexOf(intent.mediaType) >= 0 ? intent.mediaType : "all";
+    var toolbar = document.getElementById("context-browse-toolbar"); toolbar.hidden = false;
+    document.getElementById("context-browse-range").textContent = intent.kind === "folder" ? "同一文件夹" :
+      "关联时间：" + String(intent.capture_from || "") + " 至 " + String(intent.capture_to_exclusive || "");
+    var backAvailable = validContextBack(intent);
+    persistContextIntent(intent);
+    var returnButton = document.getElementById("context-browse-return");
+    returnButton.disabled = !backAvailable;
+    if (!backAvailable) {
+      returnButton.title = "原浏览页面不可安全恢复，请手动返回。";
+      document.getElementById("context-browse-range").textContent += " · 原浏览页面不可安全恢复，请手动返回。";
+    }
+    returnButton.onclick = function () { if (backAvailable) window.history.back(); };
+    toolbar.querySelectorAll("[data-context-range]").forEach(function (button) {
+      button.hidden = intent.kind === "folder";
+      button.onclick = function () {
+        if (state.browse.contextIntent !== intent || state.browse.mode !== "timeline" || !window.AIPhotoInfo || !window.AIPhotoInfo.contextBounds) return;
+        var bounds = window.AIPhotoInfo.contextBounds(intent.capture_time, button.dataset.contextRange);
+        if (!bounds) return;
+        intent.kind = button.dataset.contextRange; intent.capture_from = bounds.capture_from; intent.capture_to_exclusive = bounds.capture_to_exclusive;
+        state.browse.captureFrom = bounds.capture_from || ""; state.browse.captureTo = bounds.capture_to_exclusive || "";
+        document.getElementById("context-browse-range").textContent = "关联时间：" + state.browse.captureFrom + " 至 " + state.browse.captureTo + (backAvailable ? "" : " · 原浏览页面不可安全恢复，请手动返回。");
+        persistContextIntent(intent);
+        locateContextBrowse();
+      };
+    });
+    state.browse.contextStarting = true;
+    if (intent.kind === "folder") {
+      var savedSource = intent.activeSourceId || intent.sourceId, savedPath = intent.currentPath === undefined ? intent.path : intent.currentPath, savedRecursive = Boolean(intent.recursive);
+      showView("browse"); window.openPhotoFolderBrowse(savedSource, savedPath, intent.assetId, savedRecursive);
+    } else {
+      state.browse.captureFrom = String(intent.capture_from || ""); state.browse.captureTo = String(intent.capture_to_exclusive || "");
+      state.browse.mode = "timeline"; showView("browse");
+      locateContextBrowse();
+    }
+    state.browse.contextStarting = false;
+    return true;
+  }
+
+  function persistContextIntent(intent) {
+    try {
+      var current = Object.assign({}, window.history.state || {}, {contextBrowseIntent:intent});
+      window.history.replaceState(current, "", window.location.href);
+    } catch (_) { /* The current page remains usable; refresh recovery is unavailable. */ }
+  }
+
+  function saveContextBrowse() {
+    var intent = state.browse.contextIntent;
+    if (!intent) return;
+    intent.activeSourceId = state.browse.sourceId;
+    intent.mediaType = document.getElementById("browse-media-type").value;
+    if (intent.kind === "folder" && state.browse.mode === "folder") { intent.currentPath = state.browse.folder.path; intent.recursive = state.browse.folder.recursive; }
+    persistContextIntent(intent);
+  }
+
+  function locateContextBrowse() {
+    var intent = state.browse.contextIntent, mount = state.browse.timelineMount;
+    if (!intent || state.currentView !== "browse" || !mount || !mount.locateScope ||
+        (intent.kind === "folder" ? state.browse.mode !== "folder" : state.browse.mode !== "timeline")) return;
+    var scope;
+    if (intent.kind === "folder") {
+      if (!state.browse.sourceId) return;
+      scope = folderScope();
+    } else {
+      scope = state.browse.sourceId ? {kind:"source", source_id:Number(state.browse.sourceId)} : {kind:"all"};
+      scope.media_type = document.getElementById("browse-media-type").value;
+      if (state.browse.captureFrom) scope.capture_from = state.browse.captureFrom;
+      if (state.browse.captureTo) scope.capture_to_exclusive = state.browse.captureTo;
+    }
+    state.browse.timelineScope = JSON.stringify(scope);
+    return mount.locateScope(scope, intent.assetId);
+  }
+
+  function folderScope() {
+    return {kind:"source", source_id:Number(state.browse.sourceId), directory_path:state.browse.folder.path,
+      include_descendants:state.browse.folder.recursive, media_type:document.getElementById("browse-media-type").value};
+  }
+  function renderFolders(append) {
+    var folder = state.browse.folder, host = document.getElementById("browse-folder-children");
+    var status = document.getElementById("browse-folder-status"), more = document.getElementById("browse-folder-more");
+    var path = document.getElementById("browse-folder-path"), source = state.browse.sourceId;
+    var generation = ++folder.generation;
+    if (!append) { host.replaceChildren(); folder.cursor = null; }
+    path.replaceChildren();
+    var parts = folder.path ? folder.path.split("\\") : [];
+    ["图库根目录"].concat(parts).forEach(function (label, index) {
+      var button = document.createElement("button"); button.type = "button"; button.textContent = label;
+      button.addEventListener("click", function () { folder.path = parts.slice(0, index).join("\\"); showBrowseMode("folder"); });
+      path.appendChild(button);
+    });
+    document.getElementById("browse-folder-up").disabled = !source || !parts.length;
+    more.hidden = true;
+    if (!source) {
+      status.textContent = "请选择图库";
+      state.sources.forEach(function (item) {
+        var button = document.createElement("button"); button.type = "button"; button.textContent = item.display_name;
+        button.addEventListener("click", function () { state.browse.sourceId = String(item.source_id); els.browseSource.value = state.browse.sourceId; folder.path = ""; showBrowseMode("folder"); });
+        host.appendChild(button);
+      });
+      return;
+    }
+    status.textContent = "正在读取文件夹…";
+    var params = new URLSearchParams({source_id:source, path:folder.path, limit:"50"});
+    if (append && folder.cursor) params.set("cursor", folder.cursor);
+    request("/folders?" + params.toString()).then(function (result) {
+      if (generation !== folder.generation || state.browse.mode !== "folder") return;
+      var body = result.body || {}; folder.cursor = body.next_cursor || null;
+      (body.folders || []).forEach(function (entry) {
+        var button = document.createElement("button"); button.type = "button"; button.textContent = "📁 " + entry.name;
+        button.addEventListener("click", function () { folder.path = entry.path; showBrowseMode("folder"); });
+        host.appendChild(button);
+      });
+      status.textContent = ""; more.hidden = !folder.cursor;
+    }).catch(function (error) {
+      if (generation !== folder.generation || state.browse.mode !== "folder") return;
+      if (error && error.status === 409) { folder.cursor = null; host.replaceChildren(); }
+      status.textContent = "读取文件夹失败：" + describe(error); more.hidden = false; more.textContent = "重试";
+    });
+  }
+  // The viewer handoff can use this entry after restoring its own origin state.
+  window.openPhotoFolderBrowse = function (sourceId, path, assetId, recursive) {
+    state.browse.scope = "all"; state.browse.sourceId = String(sourceId); els.browseSource.value = String(sourceId);
+    state.browse.folder.path = String(path || ""); state.browse.folder.recursive = Boolean(recursive);
+    document.getElementById("browse-folder-recursive").checked = Boolean(recursive);
+    showBrowseMode("folder");
+    if (assetId && state.browse.timelineMount && state.browse.timelineMount.locateScope)
+      return state.browse.timelineMount.locateScope(folderScope(), assetId);
+    return Promise.resolve(null);
+  };
+
   function showBrowseMode(mode) {
     cancelAdvancedFilterTimer();
     if (state.browse.scope === "favorites") mode = "list";
-    else if (mode !== "random") mode = "timeline";
+    else if (mode !== "random" && mode !== "folder") mode = "timeline";
     var previousMode = state.browse.mode;
-    var useTimeline = mode === "timeline";
+    if (state.browse.contextIntent && !state.browse.contextStarting && previousMode !== mode) leaveContextBrowse();
+    var useFolder = mode === "folder";
+    var useTimeline = mode === "timeline" || useFolder;
     var useRandom = mode === "random";
     if (useRandom) { els.assetGrid.classList.add("grid"); els.assetGrid.classList.remove("photo-window-list"); }
     if (previousMode !== mode && state.browse.photoSelection) state.browse.photoSelection.reset();
@@ -3372,17 +3549,21 @@
       persistRandomBrowse();
     }
     state.browse.mode = mode;
+    var folderPanel = document.getElementById("browse-folder"); if (folderPanel) folderPanel.hidden = !useFolder;
+    var folderButton = document.getElementById("browse-show-folder"); if (folderButton) { folderButton.hidden = state.browse.scope === "favorites"; folderButton.setAttribute("aria-pressed", String(useFolder)); }
+    if (useFolder) renderFolders(false); else if (state.browse.folder) state.browse.folder.generation += 1;
+    if (state.browse.contextIntent) saveContextBrowse();
     if (els.browseStatus) els.browseStatus.hidden = useRandom;
     if (els.browseIntro) els.browseIntro.hidden = state.browse.scope !== "favorites";
     if (els.browseTimePolicy) els.browseTimePolicy.hidden = useRandom || state.browse.scope === "favorites";
     if (els.assetGrid) els.assetGrid.setAttribute("aria-label", useRandom ? "随机照片" : "按加入时间排列的图片");
-    els.browseTimeline.hidden = !useTimeline;
+    els.browseTimeline.hidden = !useTimeline || (useFolder && !state.browse.sourceId);
     els.browseListView.hidden = useTimeline;
     els.browseShowTimeline.hidden = state.browse.scope === "favorites";
     els.browseShowRandom.hidden = state.browse.scope === "favorites";
-    els.browseShowTimeline.setAttribute("aria-pressed", useTimeline ? "true" : "false");
+    els.browseShowTimeline.setAttribute("aria-pressed", mode === "timeline" ? "true" : "false");
     els.browseShowRandom.setAttribute("aria-pressed", useRandom ? "true" : "false");
-    els.browseListFilters.hidden = !useTimeline || state.browse.scope === "favorites";
+    els.browseListFilters.hidden = mode !== "timeline" || state.browse.scope === "favorites";
     els.browseRandomControls.hidden = !useRandom;
     els.browseRandomState.hidden = !useRandom;
     if (els.photoSelectionWrap) els.photoSelectionWrap.hidden = state.browse.scope !== "favorites" && useRandom;
@@ -3398,6 +3579,7 @@
       return;
     }
     if (state.browse.pager) state.browse.pager.setEnabled(false);
+    if (useFolder && !state.browse.sourceId) { if (state.browse.timelineMount) state.browse.timelineMount.suspend(); return; }
     if (!window.PhotoTimeline) {
       els.browseListView.hidden = false; els.browseStatus.hidden = false;
       document.getElementById("browse-timeline-retry").hidden = false;
@@ -3410,13 +3592,15 @@
       ? { kind: "source", source_id: Number(state.browse.sourceId) }
       : { kind: "all" };
     scope.media_type = document.getElementById("browse-media-type").value;
-    Object.assign(scope, state.browse.advanced);
-    if (state.browse.captureFrom) scope.capture_from = state.browse.captureFrom;
-    if (state.browse.captureTo) scope.capture_to_exclusive = state.browse.captureTo;
-    if (state.browse.memoryRange && state.browse.captureFrom && state.browse.captureTo) scope.memory_range = true;
+    if (useFolder) scope = folderScope();
+    else Object.assign(scope, state.browse.advanced);
+    if (!useFolder && state.browse.captureFrom) scope.capture_from = state.browse.captureFrom;
+    if (!useFolder && state.browse.captureTo) scope.capture_to_exclusive = state.browse.captureTo;
+    if (!useFolder && state.browse.memoryRange && state.browse.captureFrom && state.browse.captureTo) scope.memory_range = true;
     if (!state.browse.timelineMount) {
       state.browse.timelineMount = window.PhotoTimeline.mount({
         host: els.browseTimeline,
+        deferInitialLoad: Boolean(state.browse.contextStarting),
         timeHelp: els.browseTimePolicy,
         scope: scope,
         restoreView: state.browse.returnPending && state.browse.returnContext ? state.browse.returnContext.timelineView : null,
@@ -3456,7 +3640,7 @@
       state.browse.timelineScope = JSON.stringify(scope);
       var restoreAnchor = state.browse.returnPending ? state.browse.timelineReturnAnchor : null;
       var restoreAssetId = state.browse.returnPending ? state.browse.returnAssetId : null;
-      state.browse.timelineMount.setScope(scope, restoreAnchor, restoreAssetId);
+      if (!state.browse.contextStarting) state.browse.timelineMount.setScope(scope, restoreAnchor, restoreAssetId);
     } else if (state.browse.returnPending && state.browse.timelineReturnAnchor) {
       state.browse.timelineMount.setReturnAnchor(state.browse.returnAssetId, state.browse.timelineReturnAnchor);
     }
@@ -3615,18 +3799,19 @@
       count: state.browse.count,
       savedAt: Date.now(),
       mode: state.browse.mode,
+      folder: state.browse.mode === "folder" ? {path:state.browse.folder.path, recursive:state.browse.folder.recursive} : null,
       timelineReturnAnchor: state.browse.timelineReturnAnchor,
-      timelineView: state.browse.mode === "timeline" && state.browse.timelineMount && state.browse.timelineMount.snapshot
+      timelineView: (state.browse.mode === "timeline" || state.browse.mode === "folder") && state.browse.timelineMount && state.browse.timelineMount.snapshot
         ? state.browse.timelineMount.snapshot() : null,
       random: state.browse.mode === "random" ? readRandomBrowse() : null,
     };
     state.browse.returnContext = snapshot;
     try { window.sessionStorage.setItem(BROWSE_RETURN_KEY, JSON.stringify(snapshot)); } catch (_error) {}
+    return snapshot;
   }
 
-  function restoreBrowseReturn(assetId) {
-    var snapshot = null;
-    try { snapshot = JSON.parse(window.sessionStorage.getItem(BROWSE_RETURN_KEY) || "null"); } catch (_error) {}
+  function restoreBrowseReturn(assetId, snapshot) {
+    if (!snapshot) try { snapshot = JSON.parse(window.sessionStorage.getItem(BROWSE_RETURN_KEY) || "null"); } catch (_error) {}
     if (!snapshot || String(snapshot.assetId) !== String(assetId)) return false;
     setBrowseScope(snapshot.scope === "favorites" ? "favorites" : "all");
     state.browse.sourceId = String(snapshot.sourceId || "");
@@ -3645,8 +3830,12 @@
       }
     }
     state.browse.dateDraftDirty = false;
-    state.browse.mode = snapshot.mode === "random" ? "random" : (state.browse.scope === "favorites" ? "list" : "timeline");
-    state.browse.timelineReturnAnchor = snapshot.mode === "timeline" ? String(snapshot.timelineReturnAnchor || "") : "";
+    state.browse.mode = snapshot.mode === "random" ? "random" : (state.browse.scope === "favorites" ? "list" : (snapshot.mode === "folder" ? "folder" : "timeline"));
+    if (snapshot.mode === "folder" && snapshot.folder) {
+      state.browse.folder.path = String(snapshot.folder.path || ""); state.browse.folder.recursive = Boolean(snapshot.folder.recursive);
+      document.getElementById("browse-folder-recursive").checked = state.browse.folder.recursive;
+    }
+    state.browse.timelineReturnAnchor = snapshot.mode === "timeline" || snapshot.mode === "folder" ? String(snapshot.timelineReturnAnchor || "") : "";
     state.browse.returnScrollY = Math.max(0, Number(snapshot.scrollY) || 0);
     state.browse.returnAssetId = String(snapshot.returnAssetId || assetId);
     state.browse.returnAssetTop = Number.isFinite(Number(snapshot.returnAssetTop)) ? Number(snapshot.returnAssetTop) : null;
@@ -3674,6 +3863,29 @@
   function clearBrowseReturn() {
     state.browse.returnContext = null;
     try { window.sessionStorage.removeItem(BROWSE_RETURN_KEY); } catch (_error) {}
+  }
+
+  function restoreHomeContextOrigin() {
+    var snapshot = window.history && window.history.state && window.history.state.contextHomeOrigin;
+    if (!snapshot || !snapshot.assetId) return false;
+    state.browse.contextStarting = true;
+    try {
+      if (!restoreBrowseReturn(snapshot.assetId, snapshot)) return false;
+      showView("browse"); showBrowseMode(state.browse.mode);
+      if ((state.browse.mode === "timeline" || state.browse.mode === "folder") && state.browse.timelineMount) {
+        var scope = state.browse.mode === "folder" ? folderScope() :
+          (state.browse.sourceId ? {kind:"source", source_id:Number(state.browse.sourceId)} : {kind:"all"});
+        if (state.browse.mode !== "folder") {
+          scope.media_type = document.getElementById("browse-media-type").value;
+          Object.assign(scope, state.browse.advanced);
+          if (state.browse.captureFrom) scope.capture_from = state.browse.captureFrom;
+          if (state.browse.captureTo) scope.capture_to_exclusive = state.browse.captureTo;
+        }
+        state.browse.timelineScope = JSON.stringify(scope);
+        state.browse.timelineMount.locateScope(scope, snapshot.assetId, snapshot.timelineView);
+      } else restoreBrowsePosition();
+      return true;
+    } finally { state.browse.contextStarting = false; }
   }
 
   function restoreBrowsePosition() {
@@ -3873,11 +4085,11 @@
       state.browse.random.scrollY = Math.max(0, Number(window.scrollY || window.pageYOffset) || 0);
       persistRandomBrowse();
     }
-    var returnTile = (state.browse.mode === "timeline" ? els.browseTimeline : els.assetGrid)
+    var returnTile = (state.browse.mode === "timeline" || state.browse.mode === "folder" ? els.browseTimeline : els.assetGrid)
       .querySelector('[data-asset-id="' + String(assetId) + '"]');
     if (!window.AIPhotoInfo) { location.hash = "#/asset/" + encodeURIComponent(assetId); return; }
     if (state.detailViewer && state.detailViewer.dialog.open) state.detailViewer.close();
-    var timelineMount = timelineItem && state.browse.mode === "timeline" ? state.browse.timelineMount : null;
+    var timelineMount = timelineItem && (state.browse.mode === "timeline" || state.browse.mode === "folder") ? state.browse.timelineMount : null;
     var randomState = state.browse.random, randomBatch = state.browse.mode === "random" ? randomState.batchIds : null;
     var randomNavigation = randomBatch && randomState.assets.some(function (item) { return String(item.asset_id) === String(assetId); })
       ? loadedViewerNavigation(function () { return randomState.assets; }, function () { return state.browse.mode === "random" && randomState.batchIds === randomBatch; },
@@ -3894,6 +4106,7 @@
       state.browse.returnAssetId = String(item.asset_id);
     }) : null;
     state.detailViewer = window.AIPhotoInfo.open(assetId, {
+      contextFolder: state.browse.mode === "folder" && !state.browse.folder.recursive ? {sourceId: state.browse.sourceId, path: state.browse.folder.path} : null,
       mediaType: (timelineItem && timelineItem.media_type) || (returnTile && returnTile.dataset.mediaType),
       navigation: timelineNavigation || randomNavigation || favoritesNavigation || undefined,
       onAssetChange: function (id, viewer) { if (randomNavigation) randomNavigation.changed(id, viewer);
@@ -3906,6 +4119,16 @@
           if (frame) return frame;
         }
         return returnTile && returnTile.querySelector("button");
+      },
+      onContextBrowse: function (id) {
+        var current = timelineNavigation && timelineNavigation.current && timelineNavigation.current();
+        if (current && current.anchor) state.browse.timelineReturnAnchor = current.anchor;
+        state.browse.returnScrollY = Math.max(0, Number(window.scrollY || window.pageYOffset) || 0);
+        state.browse.returnAssetId = String(id);
+        state.browse.returnAssetTop = returnTile ? returnTile.getBoundingClientRect().top : null;
+        var snapshot = saveBrowseReturn(id);
+        var historyState = Object.assign({}, window.history.state || {}, {contextHomeOrigin:snapshot});
+        window.history.replaceState(historyState, "", window.location.href);
       },
       onOpenFullDetails: function (id) {
         state.browse.returnScrollY = Math.max(0, Number(window.scrollY || window.pageYOffset) || 0);
@@ -3970,13 +4193,13 @@
         }
         if (favoritesOwner) favoritesOwner.schedule();
         if (timelineStillValid && lastTimelineItem && timelineMoved &&
-            state.browse.timelineMount === timelineMount && state.browse.mode === "timeline") {
+            state.browse.timelineMount === timelineMount && (state.browse.mode === "timeline" || state.browse.mode === "folder")) {
           var returnResult = (timelineMount.restoreViewerAsset || timelineMount.setReturnAnchor)(lastTimelineItem.asset_id, lastTimelineItem.anchor);
           var returnCheckSeq = ++photoReturnCheckSeq;
           var returnGeneration = null;
           recheckPhotoReturn(timelineMount, traceId, returnResult, function () {
             if (state.detailViewer || state.browse.timelineMount !== timelineMount ||
-                state.browse.mode !== "timeline" || photoReturnCheckSeq !== returnCheckSeq) return false;
+                (state.browse.mode !== "timeline" && state.browse.mode !== "folder") || photoReturnCheckSeq !== returnCheckSeq) return false;
             return returnGeneration === null || !timelineMount.snapshot ||
               timelineMount.snapshot().generation === returnGeneration;
           });
@@ -4275,6 +4498,7 @@
 
   function showView(name) {
     var previousView = state.currentView;
+    if (previousView === "browse" && name !== "browse" && name !== "detail") leaveContextBrowse();
     if (previousView === "browse" && name !== "browse") cancelAdvancedFilterTimer();
     if (name !== "browse" && name !== "detail" && state.browse.timelineMount) state.browse.timelineMount.suspend();
     if (previousView === "detail" && name !== "detail") {
@@ -6780,6 +7004,12 @@
     els.browseShowTimeline.addEventListener("click", function () { showBrowseMode("timeline"); });
     document.getElementById("browse-timeline-retry").addEventListener("click", function () { window.location.reload(); });
     els.browseShowRandom.addEventListener("click", function () { showBrowseMode("random"); });
+    document.getElementById("browse-show-folder").addEventListener("click", function () { showBrowseMode("folder"); });
+    document.getElementById("browse-folder-up").addEventListener("click", function () {
+      var parts = state.browse.folder.path.split("\\"); parts.pop(); state.browse.folder.path = parts.join("\\"); showBrowseMode("folder");
+    });
+    document.getElementById("browse-folder-more").addEventListener("click", function () { renderFolders(Boolean(state.browse.folder.cursor)); });
+    document.getElementById("browse-folder-recursive").addEventListener("change", function () { state.browse.folder.recursive = this.checked; showBrowseMode("folder"); });
     els.browseRandomSize.addEventListener("change", function () {
       var size = Math.floor(Number(els.browseRandomSize.value));
       if (!Number.isFinite(size)) size = 300;
@@ -6793,9 +7023,10 @@
       cancelAdvancedFilterTimer();
       if (state.browse.photoSelection) state.browse.photoSelection.reset();
       state.browse.sourceId = els.browseSource.value;
+      if (state.browse.mode === "folder") state.browse.folder.path = "";
       updateAdvancedSummary();
       updateSearchScopeAction();
-      if (state.browse.mode === "timeline") showBrowseMode("timeline");
+      if (state.browse.mode === "timeline" || state.browse.mode === "folder") { showBrowseMode(state.browse.mode); locateContextBrowse(); }
       else if (state.browse.mode === "random") {
         resetRandomForSource();
         startRandomBatch(false);
@@ -6809,7 +7040,7 @@
       els.browseSource.value = "";
       updateAdvancedSummary();
       updateSearchScopeAction();
-      if (state.browse.mode === "timeline") showBrowseMode("timeline");
+      if (state.browse.mode === "timeline" || state.browse.mode === "folder") showBrowseMode(state.browse.mode);
       else if (state.browse.mode === "random") {
         resetRandomForSource();
         startRandomBatch(false);
@@ -6836,7 +7067,7 @@
         state.browse.timelineMount = null;
         state.browse.timelineScope = "";
       }
-      if (state.browse.mode === "timeline") showBrowseMode("timeline");
+      if (state.browse.mode === "timeline" || state.browse.mode === "folder") { showBrowseMode(state.browse.mode); locateContextBrowse(); }
       else if (state.browse.mode === "random") startRandomBatch(false);
       else loadBrowse(true);
     });
@@ -6952,6 +7183,7 @@
     window.addEventListener("hashchange", handleHash);
     window.addEventListener("pageshow", function (event) {
       if (event.persisted && state.currentView === "sources") renderSources();
+      if (event.persisted) restoreHomeContextOrigin();
     });
     window.addEventListener("pagehide", function () {
       pruneSourceDetailConsumers(++state.sourceDetailGeneration);
@@ -6972,7 +7204,8 @@
     });
 
     state.observer = buildObserver();
-    handleHash();
+    if (!consumeContextBrowse()) handleHash();
+    restoreHomeContextOrigin();
     loadSources().then(probeCapabilities);
     pollRefresh();
     window.addEventListener("resize", function () {

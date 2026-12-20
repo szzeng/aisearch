@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-CONTEXT-FOLDER-BROWSE-A — IN PROGRESS / VALIDATION PENDING**：关联时间及目录浏览实施中；用户确认同一图库扫描时暂停文件夹浏览；隔离真实扫描和定向组合通过，独立 Sol low 复核问题已修并复看；用户已接受同步中断时暂停该图库目录的限制，浏览器与真实图库验收由用户进行、尚未反馈。[任务卡](tasks/P4-PHOTO-CONTEXT-FOLDER-BROWSE-A.md) · [报告](reports/P4-PHOTO-CONTEXT-FOLDER-BROWSE-A.md)。
+
 - **P4-API-RESPONSIVENESS-A — IMPLEMENTED / VALIDATION PENDING**：扫描及建库轮询、只读取消、详情尺寸和地点候选分阶段读取已实施；201 项受影响组合及独立复核完成，剩余同步路径和超载边界见报告，用户浏览器/实际退出待验。[任务卡](tasks/P4-API-RESPONSIVENESS-A.md) · [报告](reports/P4-API-RESPONSIVENESS-A.md)。
 
 - **P4-MEDIA-READ-PERFORMANCE-A — IMPLEMENTED / VALIDATION PENDING**：公共媒体读取与 Live Photo 无候选探测优化已实施；受影响组合及独立 Sol low 复核完成，用户浏览器、实际退出及真实环境体验待验；部分原有媒体同步操作保留。[任务卡](tasks/P4-MEDIA-READ-PERFORMANCE-A.md) · [报告](reports/P4-MEDIA-READ-PERFORMANCE-A.md)。

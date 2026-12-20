@@ -780,6 +780,21 @@ def run_smoke(
             asset_id = assets["assets"][0]["asset_id"]
             checks["availability"] = assets["assets"][0]["availability"]
 
+            folder_response = client.get(f"/api/v1/assets/{asset_id}/folders")
+            folder_options = folder_response.json().get("folders", []) if folder_response.status_code == 200 else []
+            folder = folder_options[0] if folder_options else None
+            folder_page = client.get("/api/v1/folders", params={"source_id": source_id, "path": ""})
+            target_page = client.get("/api/v1/timeline/assets", params={
+                "kind": "source", "source_id": folder["source_id"], "directory_path": folder["path"],
+                "target_asset_id": asset_id,
+            }) if folder else None
+            target_body = target_page.json() if target_page is not None and target_page.status_code == 200 else {}
+            checks["folder_browse_contract"] = bool(
+                folder_response.status_code == 200 and folder_page.status_code == 200 and
+                isinstance(folder_page.json().get("folders"), list) and target_body.get("target_status") == "found" and
+                any(item.get("asset_id") == asset_id for item in target_body.get("assets", []))
+            )
+
             # P4-02Y: the frozen build has to carry the one-click "刷新图库" entry and answer
             # it with the documented shape: ``202`` without waiting, a process-local status
             # that keeps the same refresh id, and a terminal state inside the frozen
@@ -1469,6 +1484,8 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("source statistics persistence")
     if checks.get("asset_count") != 5:
         problems.append("asset listing")
+    if checks.get("folder_browse_contract") is not True:
+        problems.append("folder browse and target positioning")
     from photo_search.refresh.state import REFRESH_STATES
 
     terminal_refresh_states = set(REFRESH_STATES) - {"IDLE", "SCANNING", "INDEXING", "ENRICHING"}

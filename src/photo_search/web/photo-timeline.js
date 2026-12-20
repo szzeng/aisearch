@@ -86,7 +86,7 @@
       expectedRestoreRevision: restore.catalogFilterRevision === null || restore.catalogFilterRevision === undefined
         ? null : String(restore.catalogFilterRevision),
       restoreMessage: "",
-      cursor: null, hasMore: true, pageNumber: 0, pages: [],
+      cursor: null, hasMore: true, previousCursor: null, locateEpoch: 0, pageNumber: 0, earliestPageNumber: 1, pages: [],
       active: [], detailCache: [], anchorCache: [],
       basis: options.timeBasis || restore.timeBasis || preferences.timeBasis,
       group: options.groupBy || restore.groupBy || preferences.groupBy,
@@ -134,6 +134,7 @@
     var summaryStatus = element("p", "photo-timeline__summary-status");
     summaryStatus.setAttribute("role", "status"); summaryStatus.setAttribute("aria-live", "polite");
     var status = element("p", "photo-timeline__status"); status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
+    var previous = element("button", "photo-timeline__previous", "加载前面的照片"); previous.type = "button"; previous.hidden = true;
     var groups = element("div", "photo-timeline__groups"); groups.setAttribute("aria-live", "polite");
     var sentinel = element("div", "photo-timeline__sentinel"); sentinel.setAttribute("aria-hidden", "true");
     var retry = element("button", "photo-timeline__retry", "重试加载"); retry.type = "button"; retry.hidden = true;
@@ -141,13 +142,13 @@
     controls.append(basis);
     if (options.timeHelp) controls.append(options.timeHelp);
     controls.append(grouping, year, month, filter, jump, summaryRetry);
-    host.replaceChildren(controls, bucketGroup, summaryStatus, status, groups, sentinel, retry, next);
+    host.replaceChildren(controls, bucketGroup, summaryStatus, status, previous, groups, sentinel, retry, next);
     if (options.simple) { controls.hidden = true; bucketGroup.hidden = true; summaryStatus.hidden = true; controls.style.display = "none"; bucketGroup.style.display = "none"; }
 
     function scopeParams() {
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis,
         group_by: state.group, bucket: state.bucket, limit: String(PAGE_SIZE) });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (state.year !== null) params.set("year", String(state.year));
@@ -167,7 +168,7 @@
       return JSON.stringify([value.kind || "all", value.source_id || "", value.person_id || "", value.collection_id || "",
         value.photo_collection_id || "", value.photo_collection_instance || "", value.photo_collection_revision || "",
         value.place_kind || "", value.place_key || "", value.media_type || "all",
-        value.memory_range || "", value.capture_from || "", value.capture_to_exclusive || "", value.video_codec || "all",
+        value.memory_range || "", value.capture_from || "", value.capture_to_exclusive || "", value.directory_path == null ? null : value.directory_path, Boolean(value.include_descendants), value.video_codec || "all",
         value.duration_min_ms == null ? "" : value.duration_min_ms,
         value.duration_max_ms == null ? "" : value.duration_max_ms, value.resolution || "all"]);
     }
@@ -277,7 +278,7 @@
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       state.periodsController = controller;
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (selectedYear) params.set("year", String(selectedYear));
@@ -547,7 +548,13 @@
         return page;
       }).catch(function (error) {
         if (state.disposed || generation !== state.generation || (error && error.name === "AbortError")) return null;
-        if (error && error.code === "CATALOG_FILTER_REVISION_STALE") {
+        if (state.scope.directory_path != null && error &&
+            (error.code === "FOLDER_SCAN_IN_PROGRESS" || error.code === "INVALID_CURSOR")) {
+          state.cursor = null; state.hasMore = false; state.previousCursor = null; previous.hidden = true;
+          state.stalePaused = true; state.staleAnchor = null; state.failed = false;
+          next.hidden = true; retry.hidden = false; retry.textContent = "重新打开文件夹";
+          setMessage(error.code === "FOLDER_SCAN_IN_PROGRESS" ? error.message : "图库已同步，请重新打开文件夹。", true);
+        } else if (error && error.code === "CATALOG_FILTER_REVISION_STALE") {
           state.cursor = null; state.hasMore = false; state.stalePaused = true;
           var lastPage = state.active.slice().sort(function (a, b) { return a.number - b.number; }).pop();
           state.staleAnchor = !options.simple && lastPage ? lastPage.lastAnchor : null;
@@ -579,8 +586,8 @@
       if (state.request && state.request.controller) state.request.controller.abort();
       state.busy = false; state.pagingPromise = null; state.failed = false; state.stalePaused = false; state.staleAnchor = null;
       state.revisionMismatch = false;
-      state.cursor = null; state.hasMore = true;
-      state.pageNumber = 0; state.pages = []; state.active = []; state.detailCache = []; state.anchorCache = [];
+      state.cursor = null; state.hasMore = true; state.previousCursor = null; previous.hidden = true;
+      state.pageNumber = 0; state.earliestPageNumber = 1; state.pages = []; state.active = []; state.detailCache = []; state.anchorCache = [];
       attempted.clear(); coarseAttempts = 0; cancelCoarseContinuation(); continuationAllowed = true;
       state.lastGroupToken = null; state.assetsRevision = null;
       groups.replaceChildren(); next.hidden = true; retry.hidden = true;
@@ -592,7 +599,7 @@
       else params.delete("anchor");
       state.lastOpenParams = params.toString();
       state.initialPending = true;
-      var generation = state.generation;
+      var generation = state.generation, locateEpoch = state.locateEpoch;
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       state.request.controller = controller;
       state.busy = true;
@@ -620,18 +627,28 @@
         // mistaken for another attempt to replay the old snapshot.
         state.expectedRestoreRevision = null;
         var page = appendPage(body, generation);
+        if (params.has("target_asset_id")) {
+          state.previousCursor = body.previous_cursor || null; previous.hidden = !state.previousCursor;
+          if (body.target_status === "excluded") setMessage("当前照片不在所选范围。", false);
+          else if (body.target_status === "invalid") setMessage("当前照片已失效。", true);
+        }
         if (state.restoredAssetId && page) {
           var target = page.section.querySelector('[data-asset-id="' + CSS.escape(String(state.restoredAssetId)) + '"]');
           if (state.viewerRestore) {
             var focusTarget = viewerFocusTarget(state.restoredAssetId);
             if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
             else if (target && typeof target.scrollIntoView === "function") target.scrollIntoView({block:"nearest"});
+          } else if (params.has("target_asset_id")) {
+            if (body.target_status === "found" && target && locateEpoch === state.locateEpoch) {
+              target.style.outline = "2px solid var(--accent, #377dff)"; target.style.outlineOffset = "-2px";
+              target.scrollIntoView({block:"center"});
+            }
           } else if (typeof adapter.onRestoreAsset === "function") adapter.onRestoreAsset(target || null, state.restoredAssetId);
           else if (target) target.scrollIntoView({ block: "center" });
           state.restoredAssetId = null; state.viewerRestore = false;
         }
         updateRevisionStatus();
-        if (!status.classList.contains("is-error")) setMessage(options.simple && !(body.assets || []).length ? "没有符合条件的回忆照片。" : state.restoreMessage, false);
+        if (!params.has("target_asset_id") && !status.classList.contains("is-error")) setMessage(options.simple && !(body.assets || []).length ? "没有符合条件的回忆照片。" : state.restoreMessage, false);
         if (page && typeof adapter.onPage === "function") adapter.onPage(body, page, Object.fromEntries(params.entries()));
         return page;
       }).catch(function (error) {
@@ -712,9 +729,10 @@
     retry.addEventListener("click", function () {
       if (state.stalePaused) {
         var page = reset(state.staleAnchor, state.lastOpenParams);
-        var periods = loadPeriodsWithYear();
+        var periods = state.scope.directory_path != null ? Promise.resolve() : loadPeriodsWithYear();
         return Promise.all([periods, page]).then(function (results) { return results[1]; });
       }
+      if (state.initialPending && state.lastOpenParams) return reset(null, state.lastOpenParams);
       return fetchNext();
     });
     next.addEventListener("click", fetchNext);
@@ -744,6 +762,7 @@
       if (local.controller) local.controller.abort();
     }
     function onUserInput() {
+      state.locateEpoch += 1;
       var stopping = continuationTimer !== null || (state.localRecovery && state.localRecovery.automatic);
       if (stopping || rearmTimer !== null || !continuationAllowed) {
         cancelCoarseContinuation(); cancelAutomaticRecovery();
@@ -938,10 +957,12 @@
     function onScroll() {
       var current = scrollPosition();
       if (current !== lastScroll) {
+        state.locateEpoch += 1;
         cancelCoarseContinuation(); cancelAutomaticRecovery(); continuationAllowed = true;
         direction = current > lastScroll ? 1 : -1; attempted.clear(); coarseAttempts = 0;
       }
       lastScroll = current;
+      if (direction < 0 && state.previousCursor && !state.busy && groups.getBoundingClientRect().top >= viewport().top - 900) previous.click();
       if (!state.busy && typeof adapter.onScroll === "function") adapter.onScroll({ host: host, state: state, reset: reset });
       scheduleCheck();
       maybeFetchVisibleSentinel();
@@ -965,8 +986,11 @@
       resizeFrame = null;
     }
     attachListeners();
-    reset(options.returnAnchor || restore.anchor || null);
-    loadPeriodsWithYear();
+    if (!options.deferInitialLoad) {
+      reset(options.returnAnchor || restore.anchor || null);
+      if (state.scope.directory_path != null) deferPeriodSummary();
+      else loadPeriodsWithYear();
+    }
 
     var viewerRecovery = null;
     function viewerFocusTarget(assetId) {
@@ -1160,7 +1184,73 @@
       };
     }
 
+    previous.addEventListener("click", function () {
+      if (!state.previousCursor || state.busy || state.disposed || state.suspended) return;
+      var generation = state.generation, revision = state.assetsRevision;
+      var params = scopeParams(); params.delete("seek_year"); params.delete("seek_month");
+      params.set("before_cursor", state.previousCursor);
+      state.busy = true; previous.disabled = true;
+      var controller = typeof AbortController === "function" ? new AbortController() : null;
+      state.request = {controller:controller};
+      var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) : apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
+      Promise.resolve(request).then(function (body) {
+        if (state.disposed || generation !== state.generation) return;
+        if (String(responseRevision(body)) !== String(revision)) throw new Error("照片范围已变化，请重新定位。");
+        var rows = body.assets || [], first = state.active.slice().sort(function(a,b){return a.number-b.number;})[0];
+        var stable = first && first.section, oldTop = stable && stable.getBoundingClientRect().top;
+        var number = state.earliestPageNumber - 1;
+        var descriptor = {number:number, firstAnchor:rows[0] && rows[0].anchor, lastAnchor:rows.length && rows[rows.length-1].anchor,
+          previousGroup:null, ids:rows.map(function(item){return {id:String(item.asset_id),anchor:item.anchor};}), height:1};
+        var page = renderPage(body, number, null, descriptor);
+        groups.insertBefore(page.section, groups.firstChild);
+        state.earliestPageNumber = number;
+        state.pages.push(page); state.active.push(page); state.detailCache.push(page); state.anchorCache.push(descriptor);
+        state.previousCursor = body.previous_cursor || null; previous.hidden = !state.previousCursor;
+        trimPages(page);
+        if (stable && stable.isConnected !== false) scrollByAmount(stable.getBoundingClientRect().top - oldTop);
+        if (window.PhotoFavorites) window.PhotoFavorites.mount(host);
+      }).catch(function(error) {
+        if (generation !== state.generation || error.name === "AbortError") return;
+        if (state.scope.directory_path != null && (error.code === "FOLDER_SCAN_IN_PROGRESS" || error.code === "INVALID_CURSOR")) {
+          state.previousCursor = null; previous.hidden = true; state.cursor = null; state.hasMore = false;
+          state.stalePaused = true; state.staleAnchor = null; retry.hidden = false; retry.textContent = "重新打开文件夹";
+          setMessage(error.code === "FOLDER_SCAN_IN_PROGRESS" ? error.message : "图库已同步，请重新打开文件夹。", true);
+        } else setMessage("向前加载失败：" + error.message, true);
+      })
+        .finally(function(){ if (generation === state.generation) {state.busy=false; state.request=null; previous.disabled=false;} });
+    });
+
+    function deferPeriodSummary() {
+      if (state.periodsController) state.periodsController.abort();
+      state.periodsController = null; state.periodsGeneration += 1;
+      state.periodsPending = false; state.periodsRevision = null; state.revisionMismatch = false;
+      year.replaceChildren(); var allYears = element("option", "", "全部年份"); allYears.value = ""; year.append(allYears);
+      year.value = ""; updateMonths([]);
+      summaryStatus.textContent = "日期摘要按需读取。"; summaryRetry.textContent = "读取日期摘要"; summaryRetry.hidden = false;
+    }
+
     var timelineApi = {
+      locateScope: function(scope, assetId, restoreView) {
+        saveScopeView(); state.scope = Object.assign({}, scope || {kind:"all"});
+        var validView = restoreView && (restoreView.timeBasis === "capture" || restoreView.timeBasis === "library");
+        state.basis = validView ? restoreView.timeBasis : "capture"; basis.value = state.basis;
+        state.group = validView && ["day", "month", "year"].indexOf(restoreView.groupBy) >= 0 ? restoreView.groupBy : state.group;
+        grouping.value = state.group;
+        state.bucket = validView && ["all", "capture", "unknown", "pending"].indexOf(restoreView.bucket) >= 0 ? restoreView.bucket : "all";
+        if (state.scope.capture_from || state.scope.capture_to_exclusive) { state.basis = "capture"; basis.value = "capture"; state.bucket = "capture"; }
+        state.year = validView && Number.isInteger(restoreView.year) ? restoreView.year : null;
+        state.month = validView && Number.isInteger(restoreView.month) ? restoreView.month : null;
+        state.seekYear = null; state.seekMonth = null;
+        // This request validates the actual target in the current snapshot; an
+        // older saved revision only applies to reusing an old anchor.
+        state.expectedRestoreRevision = null;
+        state.restoredAssetId = assetId; updateBucketButtons({});
+        deferPeriodSummary();
+        if (state.year !== null) { var savedYear = element("option", "", String(state.year)); savedYear.value = String(state.year); year.append(savedYear); year.value = savedYear.value; }
+        if (state.month !== null) { var savedMonth = element("option", "", String(state.month)); savedMonth.value = String(state.month); month.append(savedMonth); month.value = savedMonth.value; }
+        var params = scopeParams(); params.set("target_asset_id", String(assetId));
+        return reset(null, params.toString());
+      },
       viewerNavigation: viewerNavigation,
       render: reset,
       append: fetchNext,
@@ -1178,7 +1268,7 @@
         if (state.scope.capture_from || state.scope.capture_to_exclusive) {
           state.basis = "capture"; basis.value = "capture";
         }
-        var saved = state.scopeViews[scopeKey(state.scope)];
+        var saved = state.scope.directory_path == null ? state.scopeViews[scopeKey(state.scope)] : null;
         var sameBasis = Boolean(saved && saved.basis === state.basis);
         state.bucket = state.basis === "capture" && sameBasis && ["all", "capture", "unknown", "pending"].indexOf(saved.bucket) >= 0
           ? saved.bucket : "all";
@@ -1194,7 +1284,7 @@
         state.restoredAssetId = assetId || (sameBasis && saved.assetId ? saved.assetId : null);
         updateBucketButtons();
         var page = reset(anchor || (sameBasis ? saved.anchor : null));
-        var periods = loadPeriodsWithYear();
+        var periods = state.scope.directory_path != null ? (deferPeriodSummary(), Promise.resolve()) : loadPeriodsWithYear();
         return Promise.all([periods, page]).then(function (results) { return results[1]; });
       },
       setReturnAnchor: function (assetId, anchor) { state.viewerRestore = false; state.restoredAssetId = assetId || null; return reset(anchor); },

@@ -5,6 +5,7 @@
   const inboxFaceSnapshots = new Map();
   const inboxSelectedFaceGroups = new Map();
   const backdropBoundDialogs = new WeakSet();
+  let contextReturnEpoch = 0;
   let setSearchScopeAction = function () {};
   const state = { libraryView: "people", lastOrganizeView: "unnamed", ignoredObject: "faces", libraryNavigationReady: false, directorySnapshots: new Map(), peopleRestore: null, organize: false, qualityView: "clean", hiddenView: false, ignoreState: "TEMPORARY", batchMode: false, inboxBatchMode: false, hiddenBatchMode: false, collectionPeopleManage: false, collectionFacesManage: false, collectionPeopleBusy: false, collectionActionBusy: false, collectionRemoveUnknown: false, collectionPeopleStale: false, collectionFacesStale: false, selectedCollectionFaces: new Set(), collectionFaceLoadedIds: [], collectionFaceCursor: null, collectionFaceHasMore: false, selectedPeople: new Set(), selectedPeopleSnapshots: new Map(), pendingWrite: null, collectionSelectedPeople: new Set(), collectionById: new Map(), selectedInboxFaces: new Set(), selectedHiddenFaces: new Set(), selectAnchors: new Map(), visibilityBusy: false, faceVisibilityBusy: false, inboxHiddenVisible: false, inboxHiddenCursor: null, person: null, collection: null, albumHistoryEntryId: null, collectionMode: "photos", collectionCursor: null, collectionPeopleCursor: null, collectionListCursor: null, collectionListSeq: 0, collectionSeq: 0, listCursor: null, inboxCursor: null,
     photoCursor: null, photoHasMore: false, photoPager: null, photoWindow: null, photoWindowViewerTile: null, photoIds: [], photoListSeq: 0, previewAssetId: null, previewListSeq: 0, previewHandle: null, previewUI: null,
@@ -2229,7 +2230,10 @@
     state.collection = null; state.collectionSeq++; state.busy.delete("collectionPeopleLoad"); state.person = person; state.coverMode = false; $("library").hidden = true; $("album").hidden = false;
     $("collection-people").hidden = true; $("collection-face-section").hidden = true; $("photos").hidden = false; $("photos-more").hidden = false;
     $("collection-people-actions").hidden = true; $("collection-people-more").hidden = true;
-    $("photo-query").value = ""; state.searching = false; albumHeading(); loadPhotos(false); syncDirectoryPagers();
+    $("photo-query").value = ""; state.searching = false; albumHeading();
+    const saved = readContextPersonWindow(Number(person.person_id));
+    if (saved) restoreContextPersonWindow(saved); else loadPhotos(false);
+    syncDirectoryPagers();
     $("back").focus();
     if (window.AIPersonTools && window.location.hash === "#panel-faces") window.AIPersonTools.openFaces(person);
   }
@@ -2307,7 +2311,13 @@
     if (more) return state.timeline ? state.timeline.append() : Promise.resolve(null);
     state.photoFaceNavigation = faceRefresh || null;
     if (!state.timeline) {
-      state.timeline = window.PhotoTimeline.mount({ host: $("timeline"), scope,
+      let contextView = window.history && window.history.state && window.history.state.__contextPersonView;
+      if (contextView && contextView.key === key) {
+        const historyState = Object.assign({}, window.history.state); delete historyState.__contextPersonView;
+        window.history.replaceState(historyState, "", window.location.href);
+        contextView = contextView.view;
+      } else contextView = null;
+      state.timeline = window.PhotoTimeline.mount({ host: $("timeline"), scope, restoreView: contextView,
         timeBasis: preferences && preferences.timeBasis, groupBy: preferences && preferences.groupBy,
         adapter: {
         fetchPage(values, signal) {
@@ -2462,7 +2472,7 @@
     };
   }
 
-  function loadCoverWindow(more, faceRefresh) {
+  function loadCoverWindow(more, faceRefresh, saved) {
     if (more) return state.photoWindow ? state.photoWindow.loadMore() : Promise.resolve(false);
     const personId = Number(state.person.person_id), albumSeq = state.albumViewSeq, seq = ++state.photoSeq;
     let owner = null, revision = null;
@@ -2481,7 +2491,7 @@
         if (revision === null) revision = Number(page.catalog_filter_revision);
         return Number(page.catalog_filter_revision) === revision;
       },
-      renderAsset:item => buildPersonPhotoCard(item, true),
+      renderAsset:item => { const card = buildPersonPhotoCard(item, true); card.personPhotoData = item; return card; },
       onChanged:() => { if (state.photoWindow === owner) state.photoIds = owner.tiles().map(item => Number(item.dataset.assetId)); },
       onUpdate:page => { if (state.photoWindow !== owner) return;
         if (page.person) applyAlbumPerson(page.person);
@@ -2500,7 +2510,20 @@
       onError:error => { if (state.photoWindow !== owner) return; $("photo-note").textContent = errorText(error);
         $("photos-more").textContent = "重新加载"; $("photos-more").hidden = false; }
     });
-    state.photoWindow = owner; syncDirectoryPagers(); return owner.reset();
+    state.photoWindow = owner; syncDirectoryPagers();
+    if (!saved) return owner.reset();
+    const live = saved.entries.filter(entry => entry.assets);
+    return live.reduce((prior, entry) => prior.then(async () => {
+      const page = await api("/persons/" + personId + "/photos" + params({anchor:entry.start, limit:entry.assets.length, include_locations:true}));
+      if (state.photoWindow !== owner || seq !== state.photoSeq || !page.person || Number(page.person.person_id) !== personId ||
+          (revision !== null && revision !== Number(page.catalog_filter_revision)) || page.start_cursor !== entry.start ||
+          page.end_cursor !== entry.end || page.assets.length !== entry.assets.length ||
+          page.assets.some((item,index) => String(item.asset_id) !== String(entry.assets[index].asset_id))) throw new Error("人物照片范围已变化");
+      revision = Number(page.catalog_filter_revision); entry.assets = page.assets;
+    }), Promise.resolve()).then(() => {
+      if (state.photoWindow !== owner || !owner.restore(saved)) throw new Error("人物照片窗口无法恢复");
+      owner.schedule(); return true;
+    }).catch(() => { if (state.photoWindow === owner) $("photo-note").textContent = "原人物照片范围已变化，无法恢复，请重新打开。"; return false; });
   }
 
   function loadPersonSearchWindow(page, seq, personId, order, saved) {
@@ -2606,6 +2629,51 @@
     } catch (error) { if (seq === state.photoSeq) { $("photo-note").textContent = errorText(error); $("photos-more").hidden = !state.photoHasMore; } return false; }
     finally { if (seq === state.photoSeq) { state.busy.delete("photos"); $("photos-more").disabled = false; updatePreviewNavigation(); syncDirectoryPagers(); } }
   }
+  function readContextPersonWindow(personId) {
+    try {
+      const record = window.history && window.history.state && window.history.state.__contextPersonWindow;
+      if (!record || Number(record.personId) !== personId || !record.key) return null;
+      const saved = JSON.parse(window.sessionStorage.getItem(record.key) || "null");
+      return saved && Number(saved.personId) === personId && saved.window ? saved : {mode:"invalid", personId};
+    } catch (_) { return {mode:"invalid", personId}; }
+  }
+  function saveContextPersonWindow(owner, activeId) {
+    if (!state.person || !owner || owner !== state.photoWindow || !owner.serialize || (!state.searching && !state.coverMode)) return false;
+    const mode = state.searching ? "search" : "cover";
+    const saved = owner.serialize(tile => mode === "search" ? tile.searchHit : tile.personPhotoData);
+    if (!saved || !saved.entries.some(entry => entry.assets && entry.assets.some(item => item && String(item.asset_id) === String(activeId)))) return false;
+    const key = "aisearch.person-context-window." + requestId();
+    const page = state.personSearchPage;
+    const data = {personId:Number(state.person.person_id), mode, window:saved, assetId:String(activeId),
+      searchBody:state.searchBody, order:state.personSearchOrder, query:$("photo-query").value,
+      page:page && {search_session_id:page.search_session_id, catalog_filter_revision:page.catalog_filter_revision,
+        query:page.query, channels:page.channels, candidates_truncated:page.candidates_truncated}};
+    try {
+      window.sessionStorage.setItem(key, JSON.stringify(data));
+      const historyState = Object.assign({}, window.history.state || {});
+      historyState.__contextPersonWindow = {key, personId:data.personId};
+      window.history.replaceState(historyState, "", window.location.href); return true;
+    } catch (_) { try { window.sessionStorage.removeItem(key); } catch (_) {} return false; }
+  }
+  async function restoreContextPersonWindow(saved) {
+    const personId = Number(state.person.person_id), albumSeq = state.albumViewSeq, returnEpoch = contextReturnEpoch;
+    if (state.photoWindow) { state.photoWindow.dispose(); state.photoWindow = null; state.photoWindowViewerTile = null; }
+    $("photos").replaceChildren();
+    if (saved.mode === "search" && saved.page && saved.page.search_session_id && saved.searchBody) {
+      state.searching = true; state.coverMode = false; state.searchBody = saved.searchBody; $("photo-query").value = String(saved.query || "");
+      if (state.timeline && state.timeline.suspend) state.timeline.suspend();
+      $("timeline").hidden = true; $("photos").hidden = false;
+      const seq = ++state.photoSeq; state.photoListSeq++;
+      await loadPersonSearchWindow(saved.page, seq, personId, saved.order, saved.window);
+    } else if (saved.mode === "cover") {
+      state.searching = false; state.coverMode = true; albumHeading(); await loadCoverWindow(false, null, saved.window);
+    } else { $("photo-note").textContent = "原人物照片范围无法恢复，请重新打开。"; return; }
+    if (state.albumViewSeq !== albumSeq || returnEpoch !== contextReturnEpoch || !state.photoWindow) return;
+    const target = state.photoWindow.viewerFocusTarget(saved.assetId);
+    if (!target) { $("photo-note").textContent = "原照片不可恢复，请重新打开相册。"; return; }
+    if (target.scrollIntoView) target.scrollIntoView({block:"center", inline:"nearest"});
+  }
+
   function previewPosition() {
     if ((!state.person && !state.collection) || state.previewListSeq !== state.photoListSeq) return -1;
     return state.photoIds.indexOf(state.previewAssetId);
@@ -2703,6 +2771,21 @@
         state.previewTimelineOwner = reopenOwner; state.previewTimelineNavigation = viewerTimelineNavigation;
         state.previewHandle = handle; state.previewAssetId = Number(id); state.previewListSeq = state.photoListSeq;
         state.previewUI = viewerUI; viewerUI.dialog = handle.dialog; updatePreviewNavigation();
+      },
+      onContextBrowse: () => {
+        const owner = viewerTimelineNavigation && viewerTimelineNavigation.owner ? viewerTimelineNavigation.owner() : viewerTimelineOwner;
+        if (owner && owner === state.photoWindow) {
+          const active = viewerTimelineNavigation && viewerTimelineNavigation.current && viewerTimelineNavigation.current();
+          if (!saveContextPersonWindow(owner, active && active.asset_id || state.previewAssetId))
+            throw new Error("当前人物照片范围无法保存，请稍后重试。");
+          return;
+        }
+        if (!owner || !owner.snapshot || !state.timeline || owner !== state.timeline) return;
+        const view = owner.snapshot(), active = viewerTimelineNavigation && viewerTimelineNavigation.current && viewerTimelineNavigation.current();
+        if (active && active.anchor) { view.anchor = active.anchor; view.assetId = String(active.asset_id); }
+        const historyState = Object.assign({}, window.history.state || {});
+        historyState.__contextPersonView = {key:timelineKey(timelineScope()), view};
+        window.history.replaceState(historyState, "", window.location.href);
       },
       onOpenFullDetails: function (id) { window.AIPhotoInfo.navigateToDetails(id, "persons"); },
       onFavoriteChanged: (_id, result) => { if (window.PhotoFavorites) { window.PhotoFavorites.applyChange($("timeline"), result); window.PhotoFavorites.applyChange($("photos"), result); } },
@@ -3434,7 +3517,13 @@
       state.selectedPeople.clear(); state.selectedInboxFaces.clear(); inboxFaceSnapshots.clear(); inboxSelectedFaceGroups.clear(); state.selectedHiddenFaces.clear();
       [state.peoplePager, state.collectionPager, state.collectionPeoplePager, state.photoPager].forEach((pager) => { if (pager) pager.setEnabled(false); });
     });
-    window.addEventListener("pageshow", syncDirectoryPagers);
+    ["wheel", "touchstart", "pointerdown", "keydown"].forEach(event => window.addEventListener(event, () => { contextReturnEpoch++; }, {passive:true}));
+    window.addEventListener("pageshow", (event) => {
+      syncDirectoryPagers();
+      if (!event.persisted || !state.person || $("album").hidden) return;
+      const saved = readContextPersonWindow(Number(state.person.person_id));
+      if (saved) restoreContextPersonWindow(saved);
+    });
     const linkedPersonId = requestedPersonId();
     if (linkedPersonId) {
       const historyState = window.history && window.history.state;

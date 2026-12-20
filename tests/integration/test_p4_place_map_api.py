@@ -644,6 +644,13 @@ def test_baidu_combined_cells_keep_members_and_cursor_versions(api_env):
         first = first.json()
         assert first["total"] == sum(c["asset_count"] for c in cells)
         assert len(first["assets"]) == 48 and first["next_cursor"]
+        focus_id = first["assets"][35]["asset_id"]
+        focused = await client.post("/api/v1/map/assets/cells", headers=headers, json={**body, "focus_asset_id": focus_id})
+        assert focused.status_code == 200, focused.text
+        assert any(row["asset_id"] == focus_id for row in focused.json()["assets"])
+        for bad in (True, "1", 0, 9223372036854775808):
+            assert (await client.post("/api/v1/map/assets/cells", headers=headers, json={**body, "focus_asset_id": bad})).status_code == 422
+        assert (await client.post("/api/v1/map/assets/cells", headers=headers, json={**body, "focus_asset_id": focus_id, "cursor": first["next_cursor"]})).status_code == 422
         body["cursor"] = first["next_cursor"]
         body["cell_ids"].reverse()
         second = (await client.post("/api/v1/map/assets/cells", headers=headers, json=body)).json()

@@ -691,7 +691,7 @@ async def map_assets_cells(request: Request) -> dict[str, Any]:
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise HTTPException(status_code=422, detail="invalid cells request") from exc
     allowed = {"west", "south", "east", "north", "grid_zoom", "cell_ids", "member_version",
-               "baidu_coordinate_revision", "coordinate_mode", "limit", "cursor", "before_cursor", "anchor", "before_anchor", "order"}
+               "baidu_coordinate_revision", "coordinate_mode", "limit", "cursor", "before_cursor", "anchor", "before_anchor", "order", "focus_asset_id"}
     if not isinstance(body, dict) or not set(body) <= allowed or not {"west", "south", "east", "north", "grid_zoom", "cell_ids", "member_version"} <= set(body):
         raise HTTPException(status_code=422, detail="invalid cells request")
     if not isinstance(body["cell_ids"], list) or not 2 <= len(body["cell_ids"]) <= MAX_GRID_CELLS:
@@ -701,7 +701,7 @@ async def map_assets_cells(request: Request) -> dict[str, Any]:
         bound = 180 if key in ("west", "east") else 90
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not -bound <= value <= bound:
             raise HTTPException(status_code=422, detail="invalid cells request")
-    for key in ("grid_zoom", "limit"):
+    for key in ("grid_zoom", "limit", "focus_asset_id"):
         if key in body and (isinstance(body[key], bool) or not isinstance(body[key], int)):
             raise HTTPException(status_code=422, detail="invalid cells request")
     if any(key in body and (not isinstance(body[key], str) or len(body[key]) > 4096)

@@ -16,13 +16,13 @@
     <script src="/web/map-config.js?v=p4-dual-engine-b-baidu-only-a-1" defer></script>
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1-baidu-only-a-1" />
     <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1-viewer-map-interaction-a-1-coordinate-fix-a-1-address-a-2-reverse-lite-a-2-baidu-only-a-1" defer></script>
+    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1-viewer-map-interaction-a-1-coordinate-fix-a-1-address-a-2-reverse-lite-a-2-baidu-only-a-1-context-folder-a-1" defer></script>
     <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-1-personal-album-b-1" defer></script>
-    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-memories-timeline-a-1" defer></script>
+    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-memories-timeline-a-1-context-folder-a-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
-    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1-context-folder-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -225,6 +225,7 @@
           <div id="browse-mode-controls" class="browse-mode-controls" role="group" aria-label="照片浏览方式">
             <button type="button" id="browse-show-timeline" aria-pressed="true">时间轴</button>
             <button type="button" id="browse-show-random" aria-pressed="false">随机浏览</button>
+            <button type="button" id="browse-show-folder" aria-pressed="false">文件夹</button>
           </div>
         <div id="browse-controls" class="browse-controls">
           <label for="browse-source">图库</label>
@@ -299,6 +300,21 @@
         <p id="browse-timeline-note" class="hint" hidden>
 
         </p>
+        <div id="context-browse-toolbar" class="browse-controls" hidden>
+          <span id="context-browse-range"></span>
+          <button type="button" data-context-range="30m">30 分钟</button>
+          <button type="button" data-context-range="2h">2 小时</button>
+          <button type="button" data-context-range="day">当天</button>
+          <button type="button" id="context-browse-return">返回原浏览页面</button>
+        </div>
+        <section id="browse-folder" hidden aria-label="原始文件夹">
+          <nav id="browse-folder-path" aria-label="文件夹路径"></nav>
+          <button type="button" id="browse-folder-up">返回上一级</button>
+          <label><input type="checkbox" id="browse-folder-recursive" /> 包含子文件夹</label>
+          <p id="browse-folder-status" role="status" aria-live="polite"></p>
+          <div id="browse-folder-children"></div>
+          <button type="button" id="browse-folder-more" hidden>加载更多文件夹</button>
+        </section>
         <div id="browse-timeline" hidden aria-label="照片时间轴"></div>
         <button type="button" id="browse-timeline-retry" hidden>重试</button>
         <div id="browse-list-view">

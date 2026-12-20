@@ -599,3 +599,98 @@ def test_timeline_media_filter_applies_to_pages_periods_and_cursor(api_env: ApiE
     assert timeline_periods(catalog, media_type="photo")["counts"]["effective_total"] == 5
     with pytest.raises(ApiError):
         timeline_page(catalog, media_type="video", cursor=photos["next_cursor"])
+
+
+def test_target_window_is_exact_and_scope_bound(api_env: ApiEnv) -> None:
+    source_id, ids = seed_timeline(api_env)
+    catalog = api_env.service.catalog
+    ordered = timeline_page(catalog, limit=20)["assets"]
+    expected = [item["asset_id"] for item in ordered]
+    for index, asset_id in enumerate(expected):
+        result = timeline_page(catalog, target_asset_id=asset_id, limit=3)
+        actual = [item["asset_id"] for item in result["assets"]]
+        assert result["target_status"] == "found"
+        assert asset_id in actual
+        assert actual == expected[max(0, index - 1):max(0, index - 1) + 3]
+        if result["previous_cursor"]:
+            before = timeline_page(catalog, before_cursor=result["previous_cursor"], limit=3)
+            assert [x["asset_id"] for x in before["assets"]] == expected[max(0, index - 4):index - 1]
+        if result["next_cursor"]:
+            after = timeline_page(catalog, cursor=result["next_cursor"], limit=3)
+            next_index = expected.index(actual[-1]) + 1
+            assert [x["asset_id"] for x in after["assets"]] == expected[next_index:next_index + 3]
+    target = ids["同日A.jpg"]
+    excluded = timeline_page(catalog, target_asset_id=target, capture_from="2023-01-01", capture_to_exclusive="2024-01-01")
+    assert excluded["target_status"] == "excluded"
+    assert timeline_page(catalog, target_asset_id=999999)["target_status"] == "invalid"
+    with pytest.raises(ApiError):
+        timeline_page(catalog, target_asset_id=target, cursor=ordered[0]["anchor"])
+
+
+def test_folder_timeline_filters_before_page_and_projects_matching_location(api_env: ApiEnv) -> None:
+    source_id, ids = seed_timeline(api_env)
+    catalog = api_env.service.catalog
+    target = ids["同日A.jpg"]
+    with catalog.write() as connection:
+        connection.execute("UPDATE file_locations SET relative_path=?,path_key=? WHERE asset_id=? AND source_id=?",
+                           ("2019/日本/目标.jpg", "2019\\日本\\目标.jpg", target, source_id))
+        connection.execute("UPDATE file_locations SET relative_path=?,path_key=? WHERE asset_id=? AND source_id=?",
+                           ("2019/日本旅行/其他.jpg", "2019\\日本旅行\\其他.jpg", ids["同日B.jpg"], source_id))
+        connection.execute("UPDATE file_locations SET relative_path=?,path_key=? WHERE asset_id=? AND source_id=?",
+                           ("2019/日本/深层/未知.jpg", "2019\\日本\\深层\\未知.jpg", ids["已抽取无日期.jpg"], source_id))
+    scope = dict(kind="source", source_id=source_id, directory_path="2019/日本")
+    direct = timeline_page(catalog, **scope, target_asset_id=target, limit=1)
+    assert direct["target_status"] == "found"
+    assert [x["asset_id"] for x in direct["assets"]] == [target]
+    assert direct["assets"][0]["current_location"]["relative_path"] == "2019/日本/目标.jpg"
+    assert direct["assets"][0]["filename"] == "目标.jpg"
+    recursive = timeline_page(catalog, **scope, include_descendants=True, limit=20)
+    assert {x["asset_id"] for x in recursive["assets"]} == {target, ids["已抽取无日期.jpg"]}
+    assert timeline_periods(catalog, **scope)['counts']['effective_total'] == 1
+    assert timeline_periods(catalog, **scope, include_descendants=True)['counts']['effective_total'] == 2
+    assert timeline_page(catalog, **scope, target_asset_id=ids["同日B.jpg"])["target_status"] == "excluded"
+    with pytest.raises(ApiError):
+        timeline_page(catalog, **scope, include_descendants=True, anchor=direct["assets"][0]["anchor"])
+    with catalog.write() as connection:
+        connection.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) "
+                           "VALUES (?,?,?,?,0,0,'PRESENT')", (source_id, '其他/副本.jpg', '其他\\副本.jpg', target))
+        connection.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=? AND path_key=?",
+                           (target, '2019\\日本\\目标.jpg'))
+    excluded = timeline_page(catalog, **scope, target_asset_id=target)
+    assert excluded['target_status'] == 'excluded'
+    assert target not in [item['asset_id'] for item in excluded['assets']]
+
+
+def test_folder_cursor_refuses_restored_location(api_env: ApiEnv) -> None:
+    source_id, ids = seed_timeline(api_env)
+    catalog = api_env.service.catalog
+    with catalog.write() as connection:
+        connection.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=?", (ids['同日A.jpg'],))
+        location = dict(connection.execute("SELECT * FROM file_locations WHERE asset_id=?", (ids['同日A.jpg'],)).fetchone())
+    scope = dict(kind='source', source_id=source_id, directory_path='')
+    page = timeline_page(catalog, **scope, limit=1)
+    assert page['next_cursor']
+    with pytest.raises(RuntimeError):
+        with catalog.write() as connection:
+            aborted = catalog_store.insert_scan_run(connection, source_id=source_id)
+            catalog_store.set_scan_state(connection, scan_id=aborted, state='RUNNING', now_ms=9)
+            catalog_store.observe_location_detailed(connection, source_id=source_id, scan_id=aborted,
+                relative_path=location['relative_path'], path_key=location['path_key'], size=location['size'],
+                mtime_ns=location['mtime_ns'])
+            raise RuntimeError('injected rollback')
+    assert timeline_page(catalog, **scope, cursor=page['next_cursor'], limit=1)['assets']
+    with catalog.write() as connection:
+        scan_id = catalog_store.insert_scan_run(connection, source_id=source_id)
+        catalog_store.set_scan_state(connection, scan_id=scan_id, state='RUNNING', now_ms=10)
+        catalog_store.observe_location_detailed(connection, source_id=source_id, scan_id=scan_id,
+            relative_path=location['relative_path'], path_key=location['path_key'], size=location['size'],
+            mtime_ns=location['mtime_ns'])
+    with pytest.raises(ApiError) as error:
+        timeline_page(catalog, **scope, cursor=page['next_cursor'], limit=1)
+    assert error.value.code == 'FOLDER_SCAN_IN_PROGRESS'
+    with catalog.write() as connection:
+        catalog_store.set_scan_state(connection, scan_id=scan_id, state='SUCCEEDED', now_ms=20)
+    with pytest.raises(ApiError) as error:
+        timeline_page(catalog, **scope, cursor=page['next_cursor'], limit=1)
+    assert error.value.code in ('INVALID_CURSOR', 'CATALOG_FILTER_REVISION_STALE')
+    assert ids['同日A.jpg'] in [item['asset_id'] for item in timeline_page(catalog, **scope)['assets']]

@@ -51,10 +51,11 @@ def test_return_snapshots_validate_map_bbox_and_search_revisions() -> None:
     web = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web"
     map_source = (web / "map.js").read_text(encoding="utf-8")
     search_source = (web / "search.js").read_text(encoding="utf-8")
-    assert "restoreState && restoreState.viewOnly && restoreState.version === version" in map_source
-    assert "saved.version === s.member_version && saved.viewOnly && initialOrder === orderGeneration" in map_source
+    assert "restoreState && restoreState.viewOnly && (restoreState.version === version || restoreState.context)" in map_source
+    assert "(saved.version === s.member_version || saved.context) && saved.viewOnly && initialOrder === orderGeneration" in map_source
+    assert "saved.memberVersion !== version || saved.baiduRevision !== baiduRevision" in map_source
     assert "window.scrollTo(0, Number(restoreState.scroll) || 0)" in map_source
-    assert "Legacy saved cursor validation is optional" in map_source
+    assert "if (restoreView && !contextReturn) window.scrollTo" in map_source
     assert '"/search/sessions/" + encodeURIComponent(saved.search_session_id) + "/time?limit=1"' in search_source
     assert "currentRulesVersion !== saved.timeBrowseRulesVersion" in search_source
     assert "返回时未恢复旧结果" in search_source
@@ -68,7 +69,7 @@ def test_photo_details_navigation_keeps_viewer_as_the_browser_back_target() -> N
         "function consumeDetailReturn(", 1
     )[0]
     full_details_click = viewer.split('fullDetails.addEventListener("click", function () {', 1)[1].split(
-        'similarSearch.addEventListener("click", function () {', 1
+        'function contextHandoff(', 1
     )[0]
     details_route = app.split("if (detailsMatch) {", 1)[1].split(
         "var match = /^#\\/asset", 1

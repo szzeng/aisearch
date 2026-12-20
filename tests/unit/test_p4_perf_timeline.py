@@ -6,9 +6,63 @@ from datetime import datetime
 
 import pytest
 
+from photo_search.api.errors import ApiError
 from photo_search.api.timeline import timeline_page, timeline_periods
 from photo_search.places import revision
 from photo_search.taken_time.contract import parse_bound
+
+
+def test_deep_folder_target_window_and_revision(api_env, record_property):
+    catalog = api_env.service.catalog
+    with catalog.write() as db:
+        source = db.execute("INSERT INTO source_roots(display_name,root_path,status) VALUES ('synthetic','synthetic://folder','ONLINE')").lastrowid
+        db.executemany("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES (?,?,1,?,'ACTIVE')",
+                       [(i, f'{i:064x}', i) for i in range(1, 2501)])
+        db.executemany("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES (?,?,?,?,1,1,'PRESENT')",
+                       [(source, f'deep/one/two/{i}.jpg', f'deep\\one\\two\\{i}.jpg', i) for i in range(1, 2501)])
+        db.executemany("INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) VALUES (?,?,'EXIF_ORIGINAL','HIGH')",
+                       [(i, parse_bound('2024-01-01') + i) for i in range(1, 2501)])
+    scope = dict(kind='source', source_id=source, directory_path='deep/one/two')
+    counts = []
+    for target in (100, 1500):
+        statements = []
+        catalog.connection.set_trace_callback(statements.append)
+        try:
+            page = timeline_page(catalog, **scope, target_asset_id=target, limit=50)
+        finally:
+            catalog.connection.set_trace_callback(None)
+        assert len(page['assets']) == 50
+        counts.append(sum(statement.lstrip().upper().startswith('SELECT') for statement in statements))
+    assert counts[0] == counts[1]
+    page = timeline_page(catalog, **scope, target_asset_id=100, limit=50)
+    assert page['target_status'] == 'found'
+    assert len(page['assets']) == 50
+    assert [item['asset_id'] for item in page['assets']] == list(range(125, 75, -1))
+    assert page['previous_cursor'] and page['next_cursor']
+    before = timeline_page(catalog, **scope, before_cursor=page['previous_cursor'], limit=50)
+    after = timeline_page(catalog, **scope, cursor=page['next_cursor'], limit=50)
+    assert before['assets'][-1]['asset_id'] == 126
+    assert after['assets'][0]['asset_id'] == 75
+    with catalog.write() as db:
+        revision.bump_filter_revision(db, cause='TEST_FOLDER_CHANGE', now_ms=1)
+    with pytest.raises(ApiError) as error:
+        timeline_page(catalog, **scope, cursor=page['next_cursor'], limit=50)
+    assert getattr(error.value, 'code', None) == 'CATALOG_FILTER_REVISION_STALE'
+    with catalog.write() as db:
+        db.execute("UPDATE file_locations SET relative_path='outside/'||asset_id||'.jpg', "
+                   "path_key='outside\\'||asset_id||'.jpg' WHERE asset_id % 50 != 0")
+    steps = [0]
+    def progress():
+        steps[0] += 1
+        return 0
+    catalog.connection.set_progress_handler(progress, 1000)
+    try:
+        sparse = timeline_page(catalog, **scope, target_asset_id=100, limit=50)
+    finally:
+        catalog.connection.set_progress_handler(None, 0)
+    assert sparse['target_status'] == 'found'
+    assert all(item['asset_id'] % 50 == 0 for item in sparse['assets'])
+    record_property('sparse_sqlite_progress_callbacks_per_1000_ops', steps[0])
 
 
 def _seed(catalog):

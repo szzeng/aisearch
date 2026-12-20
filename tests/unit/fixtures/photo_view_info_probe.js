@@ -57,7 +57,7 @@ let preferredMap="baidu", libreMarkerRemoved=0;
 const windowEvents={};
 const window={location:{href:"/"},AIPhotoTime:{format:value=>String(value||"").replace("T"," ").replace(/(\d{2}:\d{2}:\d{2})\.\d+(?=(?:Z|[+-]\d{2}:?\d{2})?$)/,"$1")},AISEARCH_MAP_ENGINE:{preferred:async()=>preferredMap,loadLibre:async()=>{}},AISEARCH_BAIDU:{load:async()=>BMap,convertPoints:async points=>points.map(([lng,lat])=>[lng+1,lat+2])},addEventListener(name,fn){(windowEvents[name] ||= new Set()).add(fn);},removeEventListener(name,fn){windowEvents[name]?.delete(fn);}};
 window.AbortController=AbortController;
-let heldFaceSignal;
+let heldFaceSignal, releaseContextFolder;
 const fetches=[]; const faceWrites=[]; const changeTokens=[]; let releaseDetail,releaseFavoriteState,releaseOcr,releaseFullOcr,releaseFavoriteWrite,holdFavoriteWrite=false,faceWriteStatus=200,holdFaceWrite=false,releaseFaceWrite,holdFaceRead=false,releaseFaceRead;
 window.localStorage={setItem:(key,value)=>changeTokens.push({key,value}),getItem:()=>null};
 const ok=body=>({ok:true,status:200,json:async()=>body});
@@ -97,6 +97,8 @@ const context={document,window,setTimeout:()=>0,clearTimeout:()=>{},BMap,BMAP_NO
     if(id===901) return new Promise(resolve=>{releaseOcr=()=>resolve(ok({status:"available",text:"late OCR leak",truncated:false}));});
     return ok(id===101?{status:"available",text:"发票 1280 元\n<script>alert(1)</script>",truncated:false}:{status:"none",text:"",truncated:false});
   }
+  if (url === "/api/v1/assets/960/folders") return new Promise(resolve => {releaseContextFolder = () => resolve(ok({folders:[{source_id:1,source_name:"图库",path:"旧"}]}));});
+  if (url === "/api/v1/assets/961/folders") return ok({folders:[{source_id:1,source_name:"图库",path:"甲"},{source_id:2,source_name:"备份",path:"乙"}]});
   if(/^\/api\/v1\/assets\/\d+$/.test(url)) {
     const id=Number(url.split("/").pop()), result=detail(id);
     if(id===907) result.locations.forEach(location=>location.availability="MISSING");
@@ -861,6 +863,22 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   };
   window.addEventListener=(name,listener)=>{if(name==="popstate")popstateListeners.add(listener);};
   window.removeEventListener=(name,listener)=>{if(name==="popstate")popstateListeners.delete(listener);};
+  let contextOriginAsset = null;
+  window.location.pathname="/search"; window.location.search="?q=lake"; window.location.hash="";
+  const contextViewer=context.window.AIPhotoInfo.open(960,{history:false,contextFolder:{sourceId:2,path:"乙"},onContextBrowse:id=>{contextOriginAsset=id;}});
+  await flush(); await flush();
+  const contextControls=all(contextViewer.dialog,n=>n.className==="photo-viewer-context")[0];
+  assert.equal(contextControls.children.filter(x=>x.dataset.contextKind).every(x=>x.disabled),true,"file time cannot enable capture choices");
+  const contextFolderButton=contextControls.children.find(x=>x.textContent==="同一文件夹中的照片");
+  contextFolderButton.fire("click"); await flush();
+  contextViewer.setAsset(961); await flush(); await flush(); releaseContextFolder(); await flush(); await flush();
+  assert.equal(contextOriginAsset,null,"late response cannot navigate for a previously viewed asset");
+  contextFolderButton.fire("click"); await flush(); await flush();
+  assert.equal(contextOriginAsset,"961");
+  const contextHandoff=JSON.parse(savedValues.get("aisearch.context-browse.v1"));
+  assert.equal(contextHandoff.assetId,"961"); assert.equal(contextHandoff.sourceId,2); assert.equal(contextHandoff.path,"乙");
+  assert.equal(contextHandoff.returnUrl,"/search?q=lake");
+  assert.equal(replacements.pop(),"/?context_browse=1&context_token="+encodeURIComponent(contextHandoff.handoffToken)); contextViewer.close();
   const blocked=context.window.AIPhotoInfo.open(101,{beforeClose:()=>false,onOpenFullDetails:()=>assert.fail("busy viewer must not navigate")});
   const blockedDetails=all(blocked.dialog,n=>n.className==="photo-viewer-details")[0];
   blockedDetails.fire("click"); assert.equal(replacements.length,0,"beforeClose blocks full-details navigation");

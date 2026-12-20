@@ -40,6 +40,7 @@ from photo_search.api.context import ApiContext
 from photo_search.api.errors import (
     MEDIA_NOT_READY,
     SESSION_INVALID,
+    VALIDATION_ERROR,
     ApiError,
 )
 from photo_search.api.files import (
@@ -2237,6 +2238,9 @@ async def list_timeline_assets(
     kind: str = "all",
     memory_type: Literal["day", "month"] | None = None,
     source_id: int | None = Query(default=None, ge=1),
+    directory_path: str | None = Query(default=None, max_length=4096),
+    include_descendants: bool = False,
+    target_asset_id: int | None = Query(default=None, ge=1, le=9223372036854775807),
     person_id: int | None = Query(default=None, ge=1),
     collection_id: int | None = Query(default=None, ge=1),
     photo_collection_id: int | None = Query(default=None, ge=1),
@@ -2272,6 +2276,9 @@ async def list_timeline_assets(
         target, timeline_queries.timeline_page,
         kind=kind, memory_type=memory_type,
         source_id=source_id,
+        directory_path=directory_path,
+        include_descendants=include_descendants,
+        target_asset_id=target_asset_id,
         person_id=person_id,
         collection_id=collection_id,
         photo_collection_id=photo_collection_id,
@@ -2304,6 +2311,8 @@ async def get_timeline_periods(
     request: Request,
     kind: str = "all",
     source_id: int | None = Query(default=None, ge=1),
+    directory_path: str | None = Query(default=None, max_length=4096),
+    include_descendants: bool = False,
     person_id: int | None = Query(default=None, ge=1),
     collection_id: int | None = Query(default=None, ge=1),
     photo_collection_id: int | None = Query(default=None, ge=1),
@@ -2329,6 +2338,8 @@ async def get_timeline_periods(
         target, timeline_queries.timeline_periods,
         kind=kind,
         source_id=source_id,
+        directory_path=directory_path,
+        include_descendants=include_descendants,
         person_id=person_id,
         collection_id=collection_id,
         photo_collection_id=photo_collection_id,
@@ -7047,3 +7058,20 @@ async def activate_search_profile(
 
 
 __all__ = ["APP_VERSION", "context_of", "router", "service_of"]
+
+@router.get("/folders", summary="Registered immediate folders")
+async def list_registered_folders(request: Request, source_id: int = Query(ge=1, le=9223372036854775807),
+                                  path: str = Query(default="", max_length=4096),
+                                  cursor: str | None = Query(default=None, max_length=65536),
+                                  limit: int = Query(default=50, ge=1, le=60)) -> dict[str, Any]:
+    from photo_search.api import folders
+    return await run_catalog_read(service_of(request).catalog, folders.folder_page,
+                                  source_id=source_id, path=path, cursor=cursor, limit=limit)
+
+
+@router.get("/assets/{asset_id}/folders", summary="Registered present asset folders")
+async def list_asset_folders(request: Request, asset_id: int) -> dict[str, Any]:
+    from photo_search.api import folders
+    if not 1 <= asset_id <= 9223372036854775807:
+        raise ApiError(VALIDATION_ERROR, "无效的照片编号", status=422)
+    return await run_catalog_read(service_of(request).catalog, folders.asset_folders, asset_id=asset_id)

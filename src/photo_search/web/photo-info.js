@@ -1082,6 +1082,29 @@
     media.appendChild(mediaList);
     advanced.appendChild(media);
   }
+  // UTC methods here are calendar arithmetic on civil fields, not an instant conversion.
+  function contextBounds(value, kind) {
+    var match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?$/.exec(String(value || ""));
+    if (!match) return null;
+    var civil = new Date(0);
+    civil.setUTCFullYear(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    civil.setUTCHours(Number(match[4]), Number(match[5]), Number(match[6]), Number((match[7] || "").padEnd(3, "0")));
+    if (civil.getUTCFullYear() !== Number(match[1]) || civil.getUTCMonth() !== Number(match[2]) - 1 || civil.getUTCDate() !== Number(match[3])) return null;
+    var center = civil.getTime(), span = kind === "30m" ? 1800000 : 7200000;
+    if (kind === "day") { civil.setUTCHours(0, 0, 0, 0); center = civil.getTime(); }
+    function format(ms) {
+      var d = new Date(ms), year = d.getUTCFullYear();
+      if (year < 1 || year > 9999) return null;
+      return String(year).padStart(4, "0") + "-" + String(d.getUTCMonth()+1).padStart(2, "0") + "-" + String(d.getUTCDate()).padStart(2, "0") + "T" + String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0") + ":" + String(d.getUTCSeconds()).padStart(2, "0") + "." + String(d.getUTCMilliseconds()).padStart(3, "0");
+    }
+    return {capture_from: format(kind === "day" ? center : center - span), capture_to_exclusive: format(kind === "day" ? center + 86400000 : center + span)};
+  }
+  function preferredContextFolder(folders, context) {
+    if (!context || context.sourceId == null || typeof context.path !== "string") return null;
+    return folders.find(function (folder) {
+      return String(folder.source_id) === String(context.sourceId) && folder.path === context.path;
+    }) || null;
+  }
   function open(assetId, options) {
     options = options || {};
     var dialog = node("dialog", undefined, "photo-viewer-dialog");
@@ -1107,6 +1130,14 @@
     headingActions.append(cleanupButton);
     headingActions.append(liveButton);
     headingActions.append(similarSearch);
+    var contextMenu = node("details", undefined, "photo-viewer-context");
+    var contextSummary = node("summary", "关联浏览"); contextMenu.append(contextSummary);
+    var contextMessage = node("p", "正在读取照片信息…"); contextMessage.setAttribute("role", "status");
+    var contextTimes = [["30m", "拍摄前后 30 分钟"], ["2h", "拍摄前后 2 小时"], ["day", "当天拍摄的全部照片"]].map(function (entry) {
+      var button = node("button", entry[1]); button.type = "button"; button.disabled = true; button.dataset.contextKind = entry[0]; contextMenu.append(button); return button;
+    });
+    var contextFolder = node("button", "同一文件夹中的照片"); contextFolder.type = "button"; contextMenu.append(contextFolder, contextMessage);
+    headingActions.append(contextMenu);
     headingActions.append(favoriteButton);
     headingActions.append(photoCollectionButton);
     headingActions.append(fullDetails);
@@ -1327,6 +1358,7 @@
       video.onended = null; video.onerror = null; video.onloadedmetadata = null; liveButton.hidden = true; liveButton.onclick = null;
       generation++; var thisGeneration = generation;
       cleanupButton.hidden = true; cleanupButton.disabled = false; cleanupButton.onclick = null;
+      contextFolder.disabled = false; contextMenu.open = false; contextMessage.textContent = "正在读取照片信息…"; contextTimes.forEach(function (button) { button.disabled = true; });
       currentAssetId = String(nextId); currentDetail = null; detailReadFailed = false; if (!fullDetailsPanel.hidden) paintFullDetails(); preview.naturalWidth = 0; preview.naturalHeight = 0; preview.scale = 1; preview.mode = "fit"; preview.x = 0; preview.y = 0;
       var isFavorite = false;
       favoriteButton.disabled = true; favoriteButton.textContent = "读取收藏…";
@@ -1374,6 +1406,9 @@
       renderOptions.onDetail = function (detail) {
         if (thisGeneration !== generation) return;
         currentDetail = detail; if (!fullDetailsPanel.hidden) paintFullDetails();
+        var taken = detail.taken_time, usable = taken && taken.label === "capture" && contextBounds(taken.taken_at, "30m");
+        contextTimes.forEach(function (button) { button.disabled = !usable; });
+        contextMessage.textContent = usable ? "" : "当前照片没有可用的拍摄时间";
         var locations = (detail.locations || []).slice().sort(function (a, b) { return (a.availability === "PRESENT" ? 0 : 1) - (b.availability === "PRESENT" ? 0 : 1); });
         originalOffline = !locations.some(function (location) { return location.availability === "PRESENT"; });
         if (photoLoaded) imageNote.textContent = previewStatus();
@@ -1436,7 +1471,7 @@
         }
         if (callerOnDetail) callerOnDetail(detail);
       };
-      renderOptions.onDetailError = function () { if (thisGeneration !== generation) return; detailReadFailed = true; if (!fullDetailsPanel.hidden) fullDetailsPanel.replaceChildren(node("p", "照片信息暂时无法读取。", "error")); if (!videoPrepared && !photoPrepared) setupPhoto(); };
+      renderOptions.onDetailError = function () { if (thisGeneration !== generation) return; contextMessage.textContent = "照片信息读取失败，请重试。"; detailReadFailed = true; if (!fullDetailsPanel.hidden) fullDetailsPanel.replaceChildren(node("p", "照片信息暂时无法读取。", "error")); if (!videoPrepared && !photoPrepared) setupPhoto(); };
       mounted = render(panel, currentAssetId, renderOptions);
       var previewUrl = (nextOptions && nextOptions.imageUrl) || options.imageUrl || API + "/assets/" + encodeURIComponent(currentAssetId) + "/preview";
       var thumbnailUrl = API + "/assets/" + encodeURIComponent(currentAssetId) + "/thumbnail", thumbnailTried = false, convertedTried = false, displayKind = "";
@@ -1577,6 +1612,52 @@
       fullDetailsPanel.hidden = !fullDetailsPanel.hidden;
       fullDetails.setAttribute("aria-expanded", String(!fullDetailsPanel.hidden));
       if (!fullDetailsPanel.hidden) paintFullDetails();
+    });
+    function contextHandoff(data, expectedGeneration, expectedAsset) {
+      if (!dialog.open || generation !== expectedGeneration || currentAssetId !== expectedAsset) return;
+      data.assetId = expectedAsset; data.returnUrl = window.location.pathname + window.location.search + window.location.hash;
+      try {
+        if (typeof options.onContextBrowse === "function" && options.onContextBrowse(expectedAsset, handle) === false) { contextMessage.textContent = "无法保存当前浏览位置，请重试。"; return; }
+        data.handoffToken = String(Date.now()) + "-" + Math.random().toString(36).slice(2);
+        data.issuedAt = Date.now();
+        if (window.history && typeof window.history.replaceState === "function") {
+          var originState = Object.assign({}, window.history.state || {});
+          originState.contextBrowseOriginToken = data.handoffToken;
+          if (historyOwned && originState.photoViewerKey === historyKey) delete originState.photoViewerKey;
+          window.history.replaceState(originState, "", window.location.href);
+        }
+        window.sessionStorage.setItem("aisearch.context-browse.v1", JSON.stringify(data));
+        if (historyOwned && window.removeEventListener) window.removeEventListener("popstate", onPopState);
+        historyOwned = false;
+        if (dialog.open) dialog.close();
+        window.location.assign("/?context_browse=1&context_token=" + encodeURIComponent(data.handoffToken));
+      } catch (_) { contextMessage.textContent = "无法打开关联浏览，请重试。"; }
+    }
+    contextTimes.forEach(function (button) { button.addEventListener("click", function () {
+      var captured = currentDetail && currentDetail.taken_time, id = String(currentAssetId), stamp = generation;
+      if (!dialog.open || !canClose() || !captured || captured.label !== "capture") return;
+      var bounds = contextBounds(captured.taken_at, button.dataset.contextKind);
+      if (!bounds) { contextMessage.textContent = "当前照片没有可用的拍摄时间"; return; }
+      contextHandoff(Object.assign({kind: button.dataset.contextKind, capture_time: captured.taken_at}, bounds), stamp, id);
+    }); });
+    contextFolder.addEventListener("click", function () {
+      if (!dialog.open || !canClose()) return;
+      var id = String(currentAssetId), stamp = generation;
+      contextFolder.disabled = true; contextMessage.textContent = "正在读取文件夹…";
+      request("/assets/" + encodeURIComponent(id) + "/folders").then(function (body) {
+        if (!dialog.open || generation !== stamp || currentAssetId !== id) return null;
+        var folders = body.folders || [];
+        if (!folders.length) { contextMessage.textContent = "当前照片没有可用的文件位置"; return null; }
+        if (folders.length === 1) return folders[0];
+        var preferred = preferredContextFolder(folders, options.contextFolder);
+        if (preferred) return preferred;
+        return actionDialog({kind:"select", title:"选择文件夹", label:"文件夹", options:folders.map(function (folder, index) {
+          return {value:String(index), label:folder.source_name + " · " + (folder.path || "根目录")};
+        })}).then(function (chosen) { return chosen === null ? null : folders[Number(chosen)]; });
+      }).then(function (folder) {
+        if (folder) contextHandoff({kind:"folder", sourceId:folder.source_id, path:folder.path}, stamp, id);
+      }).catch(function () { if (dialog.open && generation === stamp && currentAssetId === id) contextMessage.textContent = "读取文件夹失败，请重试。"; })
+        .finally(function () { if (generation === stamp) contextFolder.disabled = false; });
     });
     similarSearch.addEventListener("click", function () {
       if (navigatingToSimilar || !dialog.open || !canClose()) return;
@@ -1886,7 +1967,7 @@
       primary.click();
     });
   }
-  window.AIPhotoInfo = { render: render, renderAdvanced: renderAdvanced, open: open, navigateToDetails: saveDetailReturn, consumeDetailReturn: consumeDetailReturn, restoreDetailReturn: restoreDetailReturn, wholeCard: wholeCard,
+  window.AIPhotoInfo = { contextBounds: contextBounds, render: render, renderAdvanced: renderAdvanced, open: open, navigateToDetails: saveDetailReturn, consumeDetailReturn: consumeDetailReturn, restoreDetailReturn: restoreDetailReturn, wholeCard: wholeCard,
     reverseLocation: { schedule: reverseSchedule, cancel: reverseCancel },
     actionDialog: actionDialog, liveBadge: liveBadge, mediaBadge: mediaBadge, decorateThumbnail: decorateThumbnail, thumbnailFrame: thumbnailFrame };
 })();

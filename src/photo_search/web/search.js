@@ -4083,6 +4083,7 @@
       },
       returnFocus: function (id) { return findSearchPreviewTrigger(id) || returnFocus; },
       historyEntryKey: currentHistoryState && currentHistoryState.photoViewerKey,
+      onContextBrowse: function () { prepareSearchSimilarReturn(); },
       onFindSimilar: function (id) {
         prepareSearchSimilarReturn();
         window.location.assign("/search?similar_asset=" + encodeURIComponent(id));

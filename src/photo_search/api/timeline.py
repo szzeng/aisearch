@@ -19,6 +19,7 @@ from datetime import date, datetime
 from typing import Any
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
+from photo_search.api.folders import location_predicate, normalize_directory, scan_fence
 from photo_search.api.queries import location_summaries_by_asset
 from photo_search.catalog.errors import CATALOG_FILTER_REVISION_STALE
 from photo_search.catalog.image_policy import image_location_sql, photo_asset_sql
@@ -69,7 +70,8 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
            place_kind: str | None = None, place_key: str | None = None,
            data_root: Any = None, member_joined: bool = False, media_type: str = "all",
            video_codec: str = "all", duration_min_ms: int | None = None,
-           duration_max_ms: int | None = None, resolution: str = "all") -> tuple[str, list[Any], dict[str, Any]]:
+           duration_max_ms: int | None = None, resolution: str = "all",
+           directory_path: str | None = None, include_descendants: bool = False) -> tuple[str, list[Any], dict[str, Any]]:
     if kind not in SCOPES:
         if kind == "place":
             raise ApiError("TIMELINE_SCOPE_DEFERRED", "地点时间轴由 P4-UI-PLACES-E 提供", status=501)
@@ -81,6 +83,10 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
             raise _fail(f"{required_kind}_id is required and must be positive", field=f"{required_kind}_id")
     if kind != "source" and source_id is not None:
         raise _fail("source_id is only valid for source scope", field="source_id")
+    if directory_path is not None and kind != "source":
+        raise _fail("directory_path requires source scope", field="directory_path")
+    if include_descendants and directory_path is None:
+        raise _fail("include_descendants requires directory_path", field="include_descendants")
     if kind != "person" and person_id is not None:
         raise _fail("person_id is only valid for person scope", field="person_id")
     if kind != "collection" and collection_id is not None:
@@ -103,8 +109,14 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
             duration_min_ms=duration_min_ms, duration_max_ms=duration_max_ms, resolution=resolution)
     except ValueError as error:
         raise _fail(str(error), field="media_type") from error
-    clauses = ["a.state = 'ACTIVE'", photo_sql, media_sql]
-    params: list[Any] = [*photo_params, *media_params]
+    # A directory's own PRESENT location predicate below already enforces the
+    # supported-media rule. Rechecking another arbitrary location per candidate
+    # adds work and cannot strengthen membership in this directory.
+    clauses = ["a.state = 'ACTIVE'", media_sql]
+    params: list[Any] = [*media_params]
+    if directory_path is None:
+        clauses.append(photo_sql)
+        params.extend(photo_params)
     binding: dict[str, Any] = {"kind": kind, "media_type": media_type, "source_id": None, "person_id": None,
                                "collection_id": None, "collection_instance": None,
                                "collection_revision": None,
@@ -120,6 +132,13 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
         if row is None:
             raise ApiError("SOURCE_NOT_FOUND", "图库不存在", status=404)
         binding["source_id"] = int(source_id)
+        if directory_path is not None:
+            folder_scan = scan_fence(catalog.connection, int(source_id))
+            directory_path = normalize_directory(directory_path)
+            folder_sql, folder_params = location_predicate("folder_location", int(source_id), directory_path, include_descendants)
+            clauses.append("EXISTS (SELECT 1 FROM file_locations AS folder_location WHERE folder_location.asset_id=a.asset_id AND " + folder_sql + ")")
+            params.extend(folder_params)
+            binding.update(directory_path=directory_path, include_descendants=include_descendants, folder_scan=folder_scan)
     elif kind == "person":
         canonical = resolve_canonical_person_id(catalog.connection, int(person_id))
         sql, values = person_condition(SearchScope.build(person_ids=(canonical,)))
@@ -353,7 +372,7 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
                    bucket: str, rules_match: bool, after: list[int] | None,
                    inclusive: bool, size: int, before: bool = False, photo_collection_id: int | None = None,
                    photo_collection_member_count: int | None = None,
-                   memory_only: bool = False) -> list[dict[str, Any]]:
+                   memory_only: bool = False, folder_scope: tuple[int, str, bool] | None = None) -> list[dict[str, Any]]:
     """Seek each ordered bucket, then merge only the bounded capture-source candidates.
 
     The metadata index starts with time_source. Two equality seeks preserve the global
@@ -398,6 +417,16 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
                 # every unknown row before returning this small page.
                 join = "LEFT JOIN"
                 source += f" {join} asset_metadata AS m ON m.asset_id=a.asset_id"
+        if folder_scope is not None:
+            # Start with the indexed directory range, rather than walking the
+            # entire library's chronological index for a sparse folder. A
+            # content identity may have several qualifying positions; DISTINCT
+            # below keeps de-duplication before ordering and LIMIT.
+            source = ("file_locations AS folder_outer INDEXED BY sqlite_autoindex_file_locations_1 "
+                      "CROSS JOIN assets AS a ON a.asset_id=folder_outer.asset_id")
+            if time_basis == "capture":
+                source += (" CROSS JOIN asset_metadata AS m ON m.asset_id=a.asset_id" if capture else
+                           " LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id")
         effective_source = "CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END"
         effective_id = "COALESCE(v.asset_id,m.asset_id)"
         effective_sort = "CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END"
@@ -420,6 +449,10 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
             source_for_query = source
             condition_where = where
             conditions, values = [condition_where], list(params)
+            if folder_scope is not None:
+                folder_condition, folder_values = location_predicate("folder_outer", *folder_scope)
+                conditions.append(folder_condition)
+                values.extend(folder_values)
             if capture and capture_source == "VIDEO_CONTAINER":
                 video_table = ("(SELECT asset_id,input_revision,capture_time_sort AS taken_at_sort,"
                                "time_source,time_confidence,timezone_offset FROM asset_video_metadata "
@@ -454,7 +487,7 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
                 values.extend(after[1:])
             direction = "ASC" if before else "DESC"
             sql = (
-                f"SELECT a.asset_id,a.sha256,a.created_at,{fields},"
+                f"SELECT {'DISTINCT ' if folder_scope is not None else ''}a.asset_id,a.sha256,a.created_at,{fields},"
                 f"{rank} AS timeline_rank,{sort_key} AS timeline_sort FROM {source_for_query} "
                 f"WHERE {' AND '.join(f'({condition})' for condition in conditions)} "
                 f"ORDER BY {sort_key} {direction},{id_key} {direction} LIMIT ?"
@@ -469,16 +502,17 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
         # Resolve the preferred file only for the selected page, not for every asset
         # considered by an ordered SQL scan. The PRESENT/lowest-location-id rule is unchanged.
         marks = ",".join("?" for _ in result)
+        folder_condition, folder_params = (location_predicate("candidate", *folder_scope) if folder_scope is not None else ("1", []))
         locations = {
             int(row["asset_id"]): row for row in connection.execute(
                 "SELECT a.asset_id,location.relative_path,source.root_path FROM assets AS a "
                 "LEFT JOIN file_locations AS location ON location.location_id=("
                 "SELECT candidate.location_id FROM file_locations AS candidate "
-                "WHERE candidate.asset_id=a.asset_id "
+                "WHERE candidate.asset_id=a.asset_id AND " + folder_condition + " "
                 "ORDER BY CASE candidate.availability WHEN 'PRESENT' THEN 0 ELSE 1 END,"
                 "candidate.location_id LIMIT 1) "
                 "LEFT JOIN source_roots AS source ON source.source_id=location.source_id "
-                f"WHERE a.asset_id IN ({marks})", [row["asset_id"] for row in result]
+                f"WHERE a.asset_id IN ({marks})", [*folder_params, *[row["asset_id"] for row in result]]
             )
         }
         videos = {int(row["asset_id"]): row for row in connection.execute(
@@ -569,7 +603,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                   capture_to_exclusive: str | None = None, video_codec: str = "all",
                   duration_min_ms: int | None = None, duration_max_ms: int | None = None,
                   resolution: str = "all", memory_type: str | None = None,
-                  memory_range: bool = False) -> dict[str, Any]:
+                  memory_range: bool = False, target_asset_id: int | None = None,
+                  directory_path: str | None = None, include_descendants: bool = False) -> dict[str, Any]:
     """Return one read-snapshot page with date projections and a scope-bound continuation."""
     _validate(time_basis, group_by, bucket, year, month)
     if memory_type is not None and (
@@ -596,13 +631,19 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
     if time_basis == "capture" and bucket == "all" and year is not None:
         bucket = "capture"
     page_limit = _limit(limit)
+    if target_asset_id is not None and (target_asset_id < 1 or memory_type is not None or
+            any(value is not None for value in (cursor, before_cursor, anchor, before_anchor, seek_year, seek_month))):
+        raise _fail("target_asset_id cannot be combined with cursor or seek", field="target_asset_id")
     with catalog.read_snapshot() as connection:
         where, params, scope = _scope(catalog, kind, source_id, person_id, collection_id,
                                       photo_collection_id, photo_collection_instance, photo_collection_revision,
                                       place_kind, place_key, data_root,
                                       member_joined=kind == "photo_collection", media_type=media_type,
                                       video_codec=video_codec, duration_min_ms=duration_min_ms,
-                                      duration_max_ms=duration_max_ms, resolution=resolution)
+                                      duration_max_ms=duration_max_ms, resolution=resolution,
+                                      directory_path=directory_path, include_descendants=include_descendants)
+        folder_scope = ((int(source_id), scope["directory_path"], include_descendants)
+                        if directory_path is not None else None)
         revision_value = revision.read_filter_revision(connection)
         cursor_revision = (place_timeline.cursor_revision(revision_value, scope["place_revisions"])
                            if kind == "place" else revision_value)
@@ -642,23 +683,64 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         where, params = _capture_filter(where, params, capture, rules_match)
         reverse = before_cursor is not None or before_anchor is not None
         continuation = None
+        target_status = None
+        previous_rows: list[dict[str, Any]] = []
+        previous_has_more = False
+        if target_asset_id is not None:
+            target_rows = _timeline_rows(connection, where + " AND a.asset_id=? AND EXISTS (SELECT 1 FROM file_locations valid_location WHERE valid_location.asset_id=a.asset_id AND valid_location.availability='PRESENT')", [*params, target_asset_id],
+                time_basis=time_basis, bucket=bucket, rules_match=rules_match, after=None,
+                inclusive=False, size=1, photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
+                photo_collection_member_count=(int(scope["photo_collection_member_count"]) if kind == "photo_collection" else None),
+                memory_only=memory_range)
+            if target_rows:
+                target_status = "found"
+                target = target_rows[0]
+                after = [int(target["timeline_rank"]), int(target["timeline_sort"]), int(target["asset_id"])]
+                previous_size = page_limit // 2
+                previous_rows = _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
+                    rules_match=rules_match, after=after, inclusive=False, size=previous_size + 1, before=True,
+                    photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
+                    photo_collection_member_count=(int(scope["photo_collection_member_count"]) if kind == "photo_collection" else None),
+                    memory_only=memory_range, folder_scope=folder_scope)
+                previous_has_more = len(previous_rows) > previous_size
+                previous_rows = list(reversed(previous_rows[:previous_size]))
+            else:
+                valid = connection.execute("SELECT 1 FROM assets a WHERE a.asset_id=? AND a.state='ACTIVE' "
+                    "AND EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id AND l.availability='PRESENT')",
+                    (target_asset_id,)).fetchone()
+                target_status = "excluded" if valid else "invalid"
         if memory_type is not None:
             rows, continuation = _memory_timeline_rows(connection, where, params, today=today, memory_type=memory_type,
                 after=after, inclusive=anchor is not None or before_anchor is not None,
                 size=page_limit + 1, before=reverse)
         else:
             rows = _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
-                                  rules_match=rules_match, after=after, inclusive=anchor is not None or before_anchor is not None,
-                                  size=page_limit + 1, before=reverse,
+                                  rules_match=rules_match, after=after, inclusive=anchor is not None or before_anchor is not None or target_status == "found",
+                                  size=page_limit - len(previous_rows) + 1, before=reverse,
                                   photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
                                   photo_collection_member_count=(int(scope["photo_collection_member_count"])
-                                      if kind == "photo_collection" else None), memory_only=memory_range)
-        page = list(rows[:page_limit])
-        has_more = len(rows) > page_limit or continuation is not None
+                                      if kind == "photo_collection" else None), memory_only=memory_range, folder_scope=folder_scope)
+        forward_size = page_limit - len(previous_rows)
+        page = previous_rows + list(rows[:forward_size])
+        has_more = len(rows) > forward_size or continuation is not None
         if before_cursor is not None or before_anchor is not None:
             page.reverse()
         assets: list[dict[str, Any]] = []
         location_summaries = location_summaries_by_asset(catalog, [int(row["asset_id"]) for row in page])
+        if folder_scope is not None and page:
+            marks = ",".join("?" for _ in page)
+            predicate, values = location_predicate("l", *folder_scope)
+            matching = connection.execute(
+                "SELECT l.asset_id,l.source_id,s.display_name,l.relative_path,l.availability FROM file_locations l "
+                "JOIN source_roots s ON s.source_id=l.source_id WHERE " + predicate +
+                f" AND l.asset_id IN ({marks}) ORDER BY l.location_id", [*values, *[row["asset_id"] for row in page]]).fetchall()
+            selected = {}
+            for item in matching:
+                selected.setdefault(int(item["asset_id"]), {"source_id": int(item["source_id"]),
+                    "source_display_name": str(item["display_name"]), "relative_path": str(item["relative_path"]),
+                    "availability": str(item["availability"])})
+            for asset_id, item in selected.items():
+                location_summaries[asset_id]["current_location"] = item
         for row in page:
             asset_id = int(row["asset_id"])
             source = None if row["time_source"] is None or not rules_match else str(row["time_source"])
@@ -708,15 +790,19 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 "anchor": _encode_cursor(fingerprint, cursor_revision, item_position),
             })
         next_cursor = None
-        if len(rows) > page_limit and page:
+        if len(rows) > forward_size and page:
             last = page[0] if before_cursor is not None or before_anchor is not None else page[-1]
             next_cursor = _encode_cursor(fingerprint, cursor_revision, [int(last["timeline_rank"]), int(last["timeline_sort"]), int(last["asset_id"])])
         elif continuation is not None:
             next_cursor = _encode_cursor(fingerprint, cursor_revision,
                 [0, continuation, 0 if reverse else 9_223_372_036_854_775_807])
+        previous_cursor = (next_cursor if before_cursor is not None or before_anchor is not None else
+            _encode_cursor(fingerprint, cursor_revision, [int(page[0]["timeline_rank"]), int(page[0]["timeline_sort"]), int(page[0]["asset_id"])])
+            if previous_has_more and page else None)
         return {
             "assets": assets, "limit": page_limit, "next_cursor": next_cursor if before_cursor is None and before_anchor is None else None,
-            "previous_cursor": next_cursor if before_cursor is not None or before_anchor is not None else None,
+            "previous_cursor": previous_cursor,
+            **({"target_asset_id": target_asset_id, "target_status": target_status} if target_asset_id is not None else {}),
             "has_more": has_more, "scope": binding_parameters,
             "catalog_filter_revision": revision_value, "rules_version": rules,
             "rules_version_matches": rules_match, "read_version": fingerprint,
@@ -735,7 +821,8 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
                      media_type: str = "all", capture_from: str | None = None,
                      capture_to_exclusive: str | None = None, video_codec: str = "all",
                      duration_min_ms: int | None = None, duration_max_ms: int | None = None,
-                     resolution: str = "all", memory_range: bool = False) -> dict[str, Any]:
+                     resolution: str = "all", memory_range: bool = False,
+                     directory_path: str | None = None, include_descendants: bool = False) -> dict[str, Any]:
     """Exact scoped date facets and mutually exclusive capture-time readiness counts."""
     if time_basis not in BASES:
         raise _fail("time_basis must be capture or library", field="time_basis")
@@ -754,7 +841,8 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
                                      photo_collection_id, photo_collection_instance, photo_collection_revision,
                                      place_kind, place_key, data_root, media_type=media_type,
                                      video_codec=video_codec, duration_min_ms=duration_min_ms,
-                                     duration_max_ms=duration_max_ms, resolution=resolution)
+                                     duration_max_ms=duration_max_ms, resolution=resolution,
+                                     directory_path=directory_path, include_descendants=include_descendants)
         if memory_range:
             from photo_search.api import memories
             memories._check_trusted(connection)
@@ -790,10 +878,20 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
             period_params = [f"{int(year):04d}"]
         # Counts and requested date facets share exactly one qualified membership scan.
         # NULL periods retain other years and untrusted rows in the global readiness counts.
-        if kind == "photo_collection":
+        source_params: list[Any] = []
+        if directory_path is not None:
+            folder_condition, source_params = location_predicate("summary_location", int(source_id),
+                scope["directory_path"], include_descendants)
+            source = ("(SELECT DISTINCT summary_location.asset_id FROM file_locations AS summary_location "
+                      "INDEXED BY sqlite_autoindex_file_locations_1 WHERE " + folder_condition + ") AS folder_members "
+                      "JOIN assets AS a ON a.asset_id=folder_members.asset_id "
+                      "LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id")
+            member_filter = ""
+            member_params: list[Any] = []
+        elif kind == "photo_collection":
             source = "photo_collection_members AS pcm JOIN assets AS a ON a.asset_id=pcm.asset_id LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id"
             member_filter = " AND pcm.collection_id=?"
-            member_params: list[Any] = [int(photo_collection_id)]
+            member_params = [int(photo_collection_id)]
         else:
             source = ("asset_metadata AS m INDEXED BY idx_asset_metadata_capture CROSS JOIN assets AS a ON a.asset_id=m.asset_id"
                       if memory_range else "assets AS a LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id")
@@ -824,7 +922,7 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
             rows = connection.execute(
                 f"SELECT {rank_sql} AS date_rank,{period_sql} AS period,COUNT(*) AS count "
                 f"FROM {source} WHERE ({base}){member_filter} GROUP BY date_rank,period",
-                (*period_params, *params, *member_params)
+                (*period_params, *source_params, *params, *member_params)
             ).fetchall()
         except sqlite3.OperationalError as error:
             if memory_range and timed_out:

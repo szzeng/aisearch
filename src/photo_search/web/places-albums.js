@@ -254,6 +254,12 @@
     detailStatus.textContent = "正在读取照片时间轴…";
     var key = String(album.kind) + "\u0000" + String(album.key);
     var restore = albumViews[key] || null;
+    var savedContext = window.history.state && window.history.state.__contextPlaceView;
+    if (savedContext && savedContext.key === key) {
+      restore = savedContext.view;
+      var updatedHistory = Object.assign({}, window.history.state); delete updatedHistory.__contextPlaceView;
+      window.history.replaceState(updatedHistory, "", window.location.href);
+    }
     timeline = window.PhotoTimeline.mount({
       host: photos,
       scope: { kind: "place", place_kind: album.kind, place_key: String(album.key) },
@@ -352,6 +358,14 @@
       var viewer = window.AIPhotoInfo.open(assetId, { mediaType:item && item.media_type, returnFocus: function (id) {
         return navigation && owner && owner.viewerFocusTarget ? owner.viewerFocusTarget(id) : returnFocus;
       }, navigation: navigation || undefined,
+        onContextBrowse: function () {
+          if (!owner || !current) return;
+          var view = owner.snapshot(), active = navigation && navigation.current();
+          if (active && active.anchor) { view.anchor = active.anchor; view.assetId = String(active.asset_id); }
+          var historyState = Object.assign({}, window.history.state || {});
+          historyState.__contextPlaceView = {key:String(current.kind) + "\u0000" + String(current.key), view:view};
+          window.history.replaceState(historyState, "", window.location.href);
+        },
         onOpenFullDetails: function (id) { window.AIPhotoInfo.navigateToDetails(id, "places"); },
         onFavoriteChanged: function (_id, result) { if (window.PhotoFavorites) window.PhotoFavorites.applyChange(photos, result); },
         onClose: function () {
