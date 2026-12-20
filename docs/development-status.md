@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PERSON-AVATAR-AFTER-FACE-WRITE-A — IMPLEMENTED / VALIDATION PENDING**：单独人脸整理后以有效相册摘要刷新头像，53 项 CLI 通过、独立复看无阻断，用户浏览器待验。[任务卡](tasks/P4-PERSON-AVATAR-AFTER-FACE-WRITE-A.md) · [报告](reports/P4-PERSON-AVATAR-AFTER-FACE-WRITE-A.md)。
+
 - **P4-PERSON-INBOX-REPLAY-PERF-A — IMPLEMENTED / VALIDATION PENDING**：有界锚点恢复及双向分页已实施，独立 Sol / low 复看无剩余代码阻断；基线静态断言已按现有上下文恢复契约修正，受影响组合 180 项通过并独立复核；用户浏览器及真实图库待验。[任务卡](tasks/P4-PERSON-INBOX-REPLAY-PERF-A.md) · [报告](reports/P4-PERSON-INBOX-REPLAY-PERF-A.md)。
 
 - **P4-PHOTO-CONTEXT-FOLDER-BROWSE-A — IN PROGRESS / VALIDATION PENDING**：关联时间及目录浏览实施中；用户确认同一图库扫描时暂停文件夹浏览；隔离真实扫描和定向组合通过，独立 Sol low 复核问题已修并复看；用户已接受同步中断时暂停该图库目录的限制，浏览器与真实图库验收由用户进行、尚未反馈。[任务卡](tasks/P4-PHOTO-CONTEXT-FOLDER-BROWSE-A.md) · [报告](reports/P4-PHOTO-CONTEXT-FOLDER-BROWSE-A.md)。

@@ -3228,6 +3228,7 @@
     }
   }
   async function refreshAfterWrite(result, label) {
+    const albumSeq = state.albumViewSeq, personId = state.person && Number(state.person.person_id);
     if (result.operation_type === "FACE_REGROUP") {
       label = "已归组 " + result.grouped_faces + " 张脸 · 新增 " + result.new_persons + " 个人物 · " + result.remaining_faces + " 张仍需整理";
     }
@@ -3239,11 +3240,17 @@
       message(label + "；已忽略列表刷新失败。请点“刷新”重试查看，不要重复提交归属。");
     }
     if (typeof window !== "undefined" && window.AIPersonTools) window.AIPersonTools.refreshVisible();
-    if (state.person) {
-      const id = state.person.person_id;
-      try { const person = await api("/persons/" + id); if (!state.person || id !== state.person.person_id) return;
-        state.person = person; albumHeading(); state.searching = false; $("photo-query").value = ""; loadPhotos(false); }
-      catch (error) { message(label + "。" + errorText(error)); }
+    if (personId && state.albumViewSeq === albumSeq && state.person && Number(state.person.person_id) === personId) {
+      try {
+        // The detail endpoint does not contain the effective album avatar or its URL.
+        const page = await api("/persons/" + personId + "/photos?limit=1");
+        if (state.albumViewSeq !== albumSeq || !state.person || Number(state.person.person_id) !== personId) return;
+        if (!page.person || !Number.isSafeInteger(Number(page.person.person_id))) throw new Error("人物摘要不可用");
+        if (Number(page.person.person_id) === personId) applyAlbumPerson(page.person);
+        else { state.person = page.person; albumHeading(); }
+        state.searching = false; $("photo-query").value = "";
+        if (await loadPhotos(false) === false && state.albumViewSeq === albumSeq) throw new Error("人物照片列表刷新未完成");
+      } catch (error) { if (state.albumViewSeq === albumSeq) message(label + "；人物相册刷新失败，请返回人物列表后重新打开。" + errorText(error)); }
     }
   }
   function refreshAfterRename(result, intent) {
