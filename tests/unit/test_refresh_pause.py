@@ -593,15 +593,22 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,2);
   requests[0].resolve({body:running}); await tick();
   assert.equal(ui.state.refreshStatus.pause_state,'PAUSING');
-  assert.equal(timers.size,1);
-  let [id,fn]=[...timers][0]; timers.delete(id); fn();
-  assert.equal(requests.length,3);
+  assert.equal(requests.length,3); // stale response triggers an immediate post-pause read
+  assert.equal(timers.size,0);
   requests[2].reject({message:'temporary'}); await tick();
   assert.equal(timers.size,1);
-  [id,fn]=[...timers][0]; timers.delete(id); fn();
+  let [id,fn]=[...timers][0]; timers.delete(id); fn();
   requests[3].resolve({body:paused}); await tick();
   assert.equal(ui.state.refreshStatus.pause_state,'PAUSED');
   assert.equal(timers.size,1);
+  ui.changeBuildPause(1); requests[4].reject({code:'BUSY',message:'retry'}); await tick();
+  assert.equal(ui.state.refreshRenderKey,null);
+  ui.renderRefresh(paused); assert.notEqual(ui.state.refreshRenderKey,null);
+  ui.pollRefresh();
+  ui.changeBuildPause(1); requests[6].resolve({body:running}); await tick();
+  requests[5].reject({code:'NETWORK',message:'stale'}); await tick();
+  assert.equal(requests.length,8); // rejected stale read also triggers immediate refresh
+  requests[7].resolve({body:running}); await tick();
 })().catch(e=>{console.error(e);process.exitCode=1;});
 '''
     result = subprocess.run([node, '-e', script], cwd=Path(__file__).resolve().parents[2],

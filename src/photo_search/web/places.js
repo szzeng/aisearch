@@ -62,6 +62,9 @@
   var state = {
     sessionMissing: false,
     batchTargetRef: null,
+    pickerRequestSeq: 0,
+    pickerController: null,
+    pickerSearching: false,
     parentSelection: null,
     namePickers: { parent: {seq:0, cursor:null, name:""}, edit: {seq:0, cursor:null, name:""} },
     placeIndex: {},
@@ -241,6 +244,7 @@
       credentials: "same-origin",
       cache: "no-store",
     };
+    if (settings.signal) init.signal = settings.signal;
     if (settings.body !== undefined) {
       init.body = JSON.stringify(settings.body);
     }
@@ -1520,16 +1524,37 @@
     els.batchLog.appendChild(element("li", failed ? "error" : null, message));
   }
   // ---------------------------------------------------------------------- picker
+  function invalidatePickerSearch() {
+    if (!state.pickerSearching) return;
+    state.pickerRequestSeq += 1;
+    if (state.pickerController) state.pickerController.abort();
+    state.pickerController = null;
+    state.pickerSearching = false;
+    clear(els.pickerResults);
+    els.pickerResults.appendChild(element("li", "hint", "地点名称已更改，请重新搜索。"));
+  }
+
   function searchPlacesForPicker() {
     var name = els.pickerName.value.trim();
+    var seq = ++state.pickerRequestSeq;
+    if (state.pickerController) state.pickerController.abort();
+    state.pickerController = null;
+    state.pickerSearching = false;
     clear(els.pickerResults);
     if (!name) {
       els.pickerResults.appendChild(element("li", "hint", "请输入地点名称后搜索。"));
       return;
     }
     els.pickerResults.appendChild(element("li", "hint", "正在搜索地点…"));
-    request("/places/choices?" + new URLSearchParams({ name: name }).toString())
+    var controller = typeof window.AbortController === "function" ? new window.AbortController() : null;
+    state.pickerController = controller;
+    state.pickerSearching = true;
+    request("/places/choices?" + new URLSearchParams({ name: name }).toString(),
+      controller ? {signal: controller.signal} : {})
       .then(function (result) {
+        if (seq !== state.pickerRequestSeq || els.pickerName.value.trim() !== name) return;
+        state.pickerController = null;
+        state.pickerSearching = false;
         var body = result.body || {};
         var places = body.choices || [];
         clear(els.pickerResults);
@@ -1556,6 +1581,9 @@
         });
       })
       .catch(function (failure) {
+        if (seq !== state.pickerRequestSeq || els.pickerName.value.trim() !== name) return;
+        state.pickerController = null;
+        state.pickerSearching = false;
         clear(els.pickerResults);
         els.pickerResults.appendChild(
           element("li", "error", "搜索地点失败：" + describe(failure))
@@ -1685,6 +1713,7 @@
     els.suggestedSelectPage.addEventListener("click", selectPage);
     els.suggestedClear.addEventListener("click", clearSuggestionSelection);
     els.suggestedInvertLoaded.addEventListener("click", invertLoadedSuggestions);
+    els.pickerName.addEventListener("input", invalidatePickerSearch);
     els.pickerSearch.addEventListener("click", searchPlacesForPicker);
     els.batchAssign.addEventListener("click", function () {
       runBatch("assign");

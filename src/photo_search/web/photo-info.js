@@ -127,8 +127,8 @@
     var use = document.createElementNS("http://www.w3.org/2000/svg", "use"); use.setAttribute("href", "/web/assets/icons/sprite.svg#" + name); svg.appendChild(use);
     return svg;
   }
-  function request(path) {
-    return fetch(API + path, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })
+  function request(path, signal) {
+    return fetch(API + path, { credentials: "same-origin", cache: "no-store", signal: signal, headers: { Accept: "application/json" } })
       .then(function (response) {
         return response.json().then(function (body) {
           if (!response.ok) { var error = new Error(body.message || body.code || "读取失败"); error.status = response.status; throw error; }
@@ -623,7 +623,7 @@
       Array.prototype.slice.call(section.children).filter(function (item) { return item.className === "photo-face-manager-toggle" || item.className === "photo-face-manager"; }).forEach(function (item) { item.remove(); });
       function reload() {
         var writeVersion = state.faceWriteVersion, readVersion = ++state.faceReadVersion, noWriteAtStart = state.faceWrites === 0;
-        return request("/assets/" + encodeURIComponent(assetId) + "/faces").then(function (body) {
+        return request("/assets/" + encodeURIComponent(assetId) + "/faces", state.readController && state.readController.signal).then(function (body) {
           if (noWriteAtStart && writeVersion === state.faceWriteVersion && readVersion === state.faceReadVersion && state.faceWrites === 0) paint(body, true);
         });
       }
@@ -673,7 +673,7 @@
         if (body.has_more) host.append(node("p", "只检查了接口返回的人脸范围，人物按有效归属去重。", "hint"));
       });
     }
-    return request("/assets/" + encodeURIComponent(assetId) + "/faces").then(paint);
+    return request("/assets/" + encodeURIComponent(assetId) + "/faces", state.readController && state.readController.signal).then(paint);
   }
   function render(host, assetId, options) {
     var prior = mounts.get(host);
@@ -681,7 +681,8 @@
     var state = { active: true, map: null, mapView: options && options.mapView, locationSession: options && options.locationSession, seq: ++serial, onPerson: options && options.onPerson,
       onFaces: options && options.onFaces, onFacesError: options && options.onFacesError,
       onFacesChanged: options && options.onFacesChanged, canFaceWrite: options && options.canFaceWrite,
-      faceWrites: 0, faceWriteVersion: 0, faceReadVersion: 0, faceUncertain: false, scopeUncertain: false };
+      faceWrites: 0, faceWriteVersion: 0, faceReadVersion: 0, faceUncertain: false, scopeUncertain: false,
+      readController: typeof window.AbortController === "function" ? new window.AbortController() : null };
     var seq = state.seq;
     var disclosure = node("details", undefined, "photo-info-details");
     disclosure.open = true;
@@ -692,7 +693,7 @@
     host.replaceChildren(disclosure);
     content.append(node("p", "正在读取照片信息…", "hint"));
     function current() { return state.active && seq === state.seq && host.isConnected; }
-    (options && options.detail ? Promise.resolve(options.detail) : request("/assets/" + encodeURIComponent(assetId))).then(function (detail) {
+    (options && options.detail ? Promise.resolve(options.detail) : request("/assets/" + encodeURIComponent(assetId), state.readController && state.readController.signal)).then(function (detail) {
       if (!current()) return;
       if (options && typeof options.onDetail === "function") options.onDetail(detail);
       content.replaceChildren();
@@ -873,7 +874,8 @@
       var center = state.map.getCenter(), zoom = Number(state.map.getZoom());
       return center && [Number(center.lng), Number(center.lat), zoom].every(Number.isFinite) ? {engine:state.mapEngine,lng:Number(center.lng),lat:Number(center.lat),zoom:zoom} : null;
     }, isNavigationBlocked: function () { return state.faceWrites > 0 || state.faceUncertain || state.scopeUncertain; }, dispose: function (preserveReverse) {
-      state.active = false; state.seq++; if (state.disposeOcr) state.disposeOcr(); disposeMap(state, preserveReverse);
+      state.active = false; state.seq++; if (state.readController) state.readController.abort();
+      if (state.disposeOcr) state.disposeOcr(); disposeMap(state, preserveReverse);
       if (mounts.get(host) === mount) mounts.delete(host);
     } };
     mounts.set(host, mount);

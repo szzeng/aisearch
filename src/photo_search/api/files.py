@@ -89,6 +89,11 @@ def list_asset_locations(catalog: Any, asset_id: int) -> list[Any]:
 def resolve_present_location(catalog: Any, asset_id: int) -> ControlledLocation:
     """Resolve the first usable ``PRESENT`` position, or raise a structured error."""
     rows = list_asset_locations(catalog, asset_id)
+    return resolve_present_location_rows(rows, asset_id)
+
+
+def resolve_present_location_rows(rows: Sequence[Any], asset_id: int) -> ControlledLocation:
+    """Resolve captured locations using the same ordered, controlled path checks."""
     present = [row for row in rows if str(row["availability"]) == "PRESENT"]
     if not present:
         raise ApiError(

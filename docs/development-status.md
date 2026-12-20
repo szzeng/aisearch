@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-API-RESPONSIVENESS-A — IMPLEMENTED / VALIDATION PENDING**：扫描及建库轮询、只读取消、详情尺寸和地点候选分阶段读取已实施；201 项受影响组合及独立复核完成，剩余同步路径和超载边界见报告，用户浏览器/实际退出待验。[任务卡](tasks/P4-API-RESPONSIVENESS-A.md) · [报告](reports/P4-API-RESPONSIVENESS-A.md)。
+
 - **P4-MEDIA-READ-PERFORMANCE-A — IMPLEMENTED / VALIDATION PENDING**：公共媒体读取与 Live Photo 无候选探测优化已实施；受影响组合及独立 Sol low 复核完成，用户浏览器、实际退出及真实环境体验待验；部分原有媒体同步操作保留。[任务卡](tasks/P4-MEDIA-READ-PERFORMANCE-A.md) · [报告](reports/P4-MEDIA-READ-PERFORMANCE-A.md)。
 
 - **P4-PERSON-INBOX-ORGANIZE-LATENCY-A — IMPLEMENTED / VALIDATION PENDING**：轻量选组与保存反馈已实施，129 项及复核修复增量通过；最后修复的独立复看因额度受限待完成，单脸偶发卡顿专项按用户要求暂缓，浏览器由用户验收，极端单照片大组资格判断可能额外扫描。[任务卡](tasks/P4-PERSON-INBOX-ORGANIZE-LATENCY-A.md) · [报告](reports/P4-PERSON-INBOX-ORGANIZE-LATENCY-A.md)。

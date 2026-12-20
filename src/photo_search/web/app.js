@@ -45,7 +45,6 @@
   var RANDOM_BROWSE_KEY = "aisearch.home-random-browse.v1";
   var PAGE_SIZE = 50;
   var POLL_INTERVAL_MS = 700;
-  var JOB_SCAN_LIMIT = 200;
   var TERMINAL_JOB_STATES = {
     SUCCEEDED: true,
     FAILED: true,
@@ -171,10 +170,16 @@
     detailReturnIntent: null,
     detailReturnWarning: false,
     pollTimer: null,
+    pollGeneration: 0,
+    scanStartGeneration: 0,
+    scanAcceptedGeneration: 0,
+    pollController: null,
     //: P4-02Y: the polling timer of the one-click library refresh (one at a time).
     refreshTimer: null,
     refreshPollInFlight: false,
     refreshStatusRevision: 0,
+    refreshRenderKey: null,
+    refreshPollImmediate: false,
     // One active run; other source builds can wait in its queue.
     refreshRunning: false,
     refreshStatus: {},
@@ -298,6 +303,7 @@
   }
 
   function setStatus(node, message, kind) {
+    if (node === els.refreshStatus) state.refreshRenderKey = null;
     node.className = "state-block" + (kind ? " " + kind : "");
     text(node, message);
     node.hidden = !message;
@@ -2115,9 +2121,12 @@
   }
 
   function startScan(sourceId) {
+    var scanGeneration = ++state.scanStartGeneration;
     setStatus(els.sourcesStatus, "正在请求扫描…");
     request("/sources/" + encodeURIComponent(sourceId) + "/scan", { method: "POST" })
       .then(function (result) {
+        if (scanGeneration < state.scanAcceptedGeneration) return;
+        state.scanAcceptedGeneration = scanGeneration;
         var body = result.body || {};
         setStatus(
           els.sourcesStatus,
@@ -2126,6 +2135,7 @@
         pollJob(sourceId, body.job_id);
       })
       .catch(function (failure) {
+        if (scanGeneration !== state.scanStartGeneration) return;
         setStatus(els.sourcesStatus, "扫描请求失败：" + describe(failure), "error");
       });
   }
@@ -2328,6 +2338,7 @@
     }
     state.refreshStatusRevision += 1;
     var requested = mode === "build" ? "build" : "refresh";
+    state.refreshRenderKey = null;
     setStatus(els.refreshStatus, "正在请求" + REFRESH_MODE_TEXT[requested] + "…");
     var body = {
       mode: requested,
@@ -2383,7 +2394,12 @@
       state.refreshPausePending = false;
       state.refreshStatusRevision += 1;
       renderRefresh(result.body || {});
-      if (state.refreshRunning && state.refreshTimer === null) pollRefresh();
+      if (state.refreshRunning) {
+        if (state.refreshTimer !== null) clearTimeout(state.refreshTimer);
+        state.refreshTimer = null;
+        if (state.refreshPollInFlight) state.refreshPollImmediate = true;
+        else pollRefresh();
+      }
     }).catch(function (failure) {
       state.refreshPausePending = false;
       state.refreshStatusRevision += 1;
@@ -2398,7 +2414,8 @@
     state.refreshTimer = setTimeout(function () {
       state.refreshTimer = null;
       pollRefresh();
-    }, POLL_INTERVAL_MS);
+    }, state.refreshStatus.pause_state === "PAUSED" ? 5000 :
+       (document.hidden || state.currentView !== "sources" ? 3000 : 1000));
   }
 
   function pollRefresh() {
@@ -2409,9 +2426,13 @@
       .then(function (result) {
         state.refreshPollInFlight = false;
         if (revision !== state.refreshStatusRevision || state.refreshPausePending) {
-          if (state.refreshRunning || state.sourceStatisticsActive) scheduleRefreshPoll();
+          if (state.refreshPollImmediate && !state.refreshPausePending) {
+            state.refreshPollImmediate = false;
+            pollRefresh();
+          } else if (state.refreshRunning || state.sourceStatisticsActive) scheduleRefreshPoll();
           return;
         }
+        state.refreshPollImmediate = false;
         var body = result.body || {};
         var wasActive = state.sourceStatisticsActive;
         state.sourceStatisticsStatusKnown = true;
@@ -2446,12 +2467,16 @@
         state.refreshPollInFlight = false;
         if (revision === state.refreshStatusRevision && !state.refreshPausePending) {
           state.refreshStatusReadFailed = true;
+          state.refreshRenderKey = null;
           markSourceStatisticsStale();
           updateGlobalRefreshActions();
           setStatus(els.refreshStatus, "读取刷新进度失败：" + describe(failure), "error");
         }
-        // Until the first successful status read, recovery must remain retryable.
-        if (state.refreshRunning || state.sourceStatisticsActive || !state.sourceStatisticsStatusKnown) scheduleRefreshPoll();
+        // An action or page return may have requested an immediate replacement.
+        if (state.refreshPollImmediate && !state.refreshPausePending) {
+          state.refreshPollImmediate = false;
+          pollRefresh();
+        } else if (state.refreshRunning || state.sourceStatisticsActive || !state.sourceStatisticsStatusKnown) scheduleRefreshPoll();
       });
   }
 
@@ -2543,7 +2568,11 @@
     var kind = status.state === "FAILED" || sourcesFailed > 0
       ? "error"
       : (status.state === "PARTIAL_FAILED" ? "error" : "");
+    var renderKey = JSON.stringify([activityLines, parts, kind, terminal ? sourceRows : null,
+      terminal ? counters : null]);
+    if (state.refreshRenderKey === renderKey) return;
     setStatus(els.refreshStatus, "", kind);
+    state.refreshRenderKey = renderKey;
     if (activityLines || parts.length) {
       els.refreshStatus.hidden = false;
       if (activityLines) {
@@ -2701,6 +2730,9 @@
   }
 
   function stopPolling() {
+    state.pollGeneration += 1;
+    if (state.pollController) state.pollController.abort();
+    state.pollController = null;
     if (state.pollTimer !== null) {
       clearTimeout(state.pollTimer);
       state.pollTimer = null;
@@ -2709,7 +2741,8 @@
 
   function pollJob(sourceId, jobId) {
     stopPolling();
-    var url = "/jobs?source_id=" + encodeURIComponent(sourceId) + "&limit=" + JOB_SCAN_LIMIT;
+    var generation = state.pollGeneration;
+    var url = "/jobs/" + encodeURIComponent(jobId);
 
     function describeJob(job) {
       var line =
@@ -2729,18 +2762,18 @@
     }
 
     function tick() {
-      request(url)
+      if (generation !== state.pollGeneration) return;
+      var controller = new window.AbortController();
+      state.pollController = controller;
+      request(url, { signal: controller.signal })
         .then(function (result) {
-          var jobs = (result.body && result.body.jobs) || [];
-          var job = null;
-          for (var index = 0; index < jobs.length; index += 1) {
-            if (Number(jobs[index].job_id) === Number(jobId)) {
-              job = jobs[index];
-              break;
-            }
-          }
-          if (!job && jobs.length) {
-            job = jobs[jobs.length - 1];
+          if (generation !== state.pollGeneration) return;
+          state.pollController = null;
+          var job = result.body;
+          if (!job || Number(job.job_id) !== Number(jobId) || !job.scan ||
+              Number(job.scan.source_id) !== Number(sourceId) || job.subject_type !== "scan_run" ||
+              job.task_type !== "catalog_scan") {
+            throw { code: "JOB_IDENTITY_MISMATCH", message: "扫描任务身份或图库不匹配" };
           }
           var node = progressNode(sourceId);
           if (node && job) {
@@ -2754,6 +2787,7 @@
             // back afterwards instead of disappearing with the old progress line.
             markSourceStatisticsStale();
             loadSources().then(function () {
+              if (generation !== state.pollGeneration) return;
               var refreshed = progressNode(sourceId);
               if (refreshed) {
                 text(refreshed, summary);
@@ -2764,6 +2798,8 @@
           state.pollTimer = setTimeout(tick, POLL_INTERVAL_MS);
         })
         .catch(function (failure) {
+          if (generation !== state.pollGeneration) return;
+          state.pollController = null;
           state.pollTimer = null;
           setStatus(els.sourcesStatus, "读取扫描进度失败：" + describe(failure), "error");
         });
@@ -4279,6 +4315,12 @@
     }
     if (name === "sources") enterEmbeddingManagementView(previousView);
     state.currentView = name;
+    if (name === "sources" && previousView !== "sources" && state.refreshRunning) {
+      if (state.refreshTimer !== null) clearTimeout(state.refreshTimer);
+      state.refreshTimer = null;
+      if (state.refreshPollInFlight) state.refreshPollImmediate = true;
+      else pollRefresh();
+    }
     if (name !== "sources") stopEmbeddingTaskPoll();
     if (name !== "detail" && state.detailInfoMount) {
       state.detailInfoMount.dispose();
@@ -4554,7 +4596,15 @@
   }
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) stopEmbeddingTaskPoll();
-    else if (state.currentView === "sources") loadEmbeddingManagementStatus();
+    else if (state.currentView === "sources") {
+      loadEmbeddingManagementStatus();
+      if (state.refreshRunning) {
+        if (state.refreshTimer !== null) clearTimeout(state.refreshTimer);
+        state.refreshTimer = null;
+        if (state.refreshPollInFlight) state.refreshPollImmediate = true;
+        else pollRefresh();
+      }
+    }
   });
   function loadEmbeddingManagementStatus(candidateRefresh) {
     if (embeddingStatusRequest) return embeddingStatusRequest;

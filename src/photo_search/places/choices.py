@@ -191,11 +191,12 @@ def choices(
     catalog: Any, text: str | None = None, *, data_root: Any = None,
     include_parent_identity: bool = False,
     perf_metrics: dict[str, Any] | None = None,
+    prepared_index: tuple[dict[str, Any], str | None, str | None, bool] | None = None,
 ) -> list[dict[str, Any]]:
     """List source-proven candidates, optionally restricting to spellings in ``text``."""
     if perf_metrics is None:
         return _choices_impl(catalog, text, data_root=data_root,
-                             include_parent_identity=include_parent_identity)
+                             include_parent_identity=include_parent_identity, prepared_index=prepared_index)
     started = time.perf_counter()
     measured = _PlaceMetricsCatalog(catalog, perf_metrics)
     sql_before = float(perf_metrics.get("place_sql_ms", 0.0))
@@ -212,7 +213,7 @@ def choices(
     result: list[dict[str, Any]] = []
     try:
         result = _choices_impl(measured, text, data_root=data_root,
-                               include_parent_identity=include_parent_identity)
+                               include_parent_identity=include_parent_identity, prepared_index=prepared_index)
         return result
     finally:
         elapsed = round((time.perf_counter() - started) * 1000, 3)
@@ -289,6 +290,7 @@ class _PlaceMetricsCatalog:
 def _choices_impl(
     catalog: Any, text: str | None, *, data_root: Any,
     include_parent_identity: bool,
+    prepared_index: tuple[dict[str, Any], str | None, str | None, bool] | None,
 ) -> list[dict[str, Any]]:
     measured = isinstance(catalog, _PlaceMetricsCatalog)
     phase_started = time.perf_counter() if measured else 0.0
@@ -342,7 +344,8 @@ def _choices_impl(
     index: dict[str, Any] = {}
     index_available = False
     if data_root is not None:
-        index, _, _, index_available = _read_index(catalog, data_root)
+        index, _, _, index_available = (prepared_index if prepared_index is not None
+                                         else _read_index(catalog, data_root))
     verified_source_ids = (
         set(map(str, index.get("city_to_admin1", {}).keys())) if index_available else set()
     )

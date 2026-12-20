@@ -72,3 +72,16 @@ const settle=async()=>{for(let i=0;i<5;i++)await new Promise(setImmediate);};
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_place_picker_cancels_and_ignores_obsolete_responses():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    assert node is not None
+    result = subprocess.run([node, "tests/unit/place_picker_responsiveness_test.js"],
+                            cwd=Path(__file__).resolve().parents[2], capture_output=True,
+                            text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr

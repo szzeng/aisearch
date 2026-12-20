@@ -957,7 +957,9 @@ def asset_detail(
 ) -> dict[str, Any]:
     """The asset row, every registered position and the state of each artifact kind."""
     row = catalog.read_one(
-        "SELECT asset_id, sha256, byte_size, width, height, format, created_at, state "
+        "SELECT asset_id, sha256, byte_size, width, height, format, created_at, state, "
+        "EXISTS(SELECT 1 FROM asset_live_photo_pairs p "
+        "WHERE p.still_asset_id=assets.asset_id AND p.status='READY') AS has_live_candidate "
         "FROM assets WHERE asset_id = ?",
         (int(asset_id),),
     )
@@ -998,6 +1000,7 @@ def asset_detail(
         states = asset_media_states(catalog, cache, asset_id=int(asset_id), sha256=str(row["sha256"]), is_video=False)
     return {
         "asset_id": int(row["asset_id"]),
+        "_has_live_candidate": bool(row["has_live_candidate"]),
         "sha256": str(row["sha256"]),
         "byte_size": int(row["byte_size"]),
         "width": video["width"] if video is not None else row["width"],

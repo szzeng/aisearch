@@ -61,3 +61,16 @@ def test_source_statistics_preserves_rename_during_refresh() -> None:
         cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding="utf-8", timeout=10,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_scan_poll_identity_and_stale_response():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    assert node is not None
+    result = subprocess.run([node, "tests/unit/scan_poll_responsiveness_test.js"],
+                            cwd=Path(__file__).resolve().parents[2], capture_output=True,
+                            text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr

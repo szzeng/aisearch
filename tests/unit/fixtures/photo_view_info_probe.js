@@ -56,6 +56,8 @@ class FakeResizeObserver { constructor(callback){this.callback=callback;this.dis
 let preferredMap="baidu", libreMarkerRemoved=0;
 const windowEvents={};
 const window={location:{href:"/"},AIPhotoTime:{format:value=>String(value||"").replace("T"," ").replace(/(\d{2}:\d{2}:\d{2})\.\d+(?=(?:Z|[+-]\d{2}:?\d{2})?$)/,"$1")},AISEARCH_MAP_ENGINE:{preferred:async()=>preferredMap,loadLibre:async()=>{}},AISEARCH_BAIDU:{load:async()=>BMap,convertPoints:async points=>points.map(([lng,lat])=>[lng+1,lat+2])},addEventListener(name,fn){(windowEvents[name] ||= new Set()).add(fn);},removeEventListener(name,fn){windowEvents[name]?.delete(fn);}};
+window.AbortController=AbortController;
+let heldFaceSignal;
 const fetches=[]; const faceWrites=[]; const changeTokens=[]; let releaseDetail,releaseFavoriteState,releaseOcr,releaseFullOcr,releaseFavoriteWrite,holdFavoriteWrite=false,faceWriteStatus=200,holdFaceWrite=false,releaseFaceWrite,holdFaceRead=false,releaseFaceRead;
 window.localStorage={setItem:(key,value)=>changeTokens.push({key,value}),getItem:()=>null};
 const ok=body=>({ok:true,status:200,json:async()=>body});
@@ -107,6 +109,7 @@ const context={document,window,setTimeout:()=>0,clearTimeout:()=>{},BMap,BMAP_NO
   if(url.includes("/sources/4")) return ok({root_path:"D:\\library"});
   if(url.endsWith("/assets/302/faces")) return ok({has_more:true,faces:[]});
   if(url.endsWith("/assets/501/faces") && holdFaceRead) {
+    heldFaceSignal=options.signal;
     await new Promise(resolve=>{releaseFaceRead=resolve;});
     return ok({faces:[{face_id:"9".repeat(64),assigned_person_id:9,assigned_person_name:"过期人物"}]});
   }
@@ -733,6 +736,14 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   const pending=context.window.AIPhotoInfo.render(closedHost,201); await flush();
   pending.dispose(); releaseDetail(); await flush();
   assert.ok(!closedHost.textContent.includes("2020"),"late detail after close cannot revive the panel");
+
+  const faceCancelHost=new Element("aside"); document.body.append(faceCancelHost);
+  holdFaceRead=true;
+  const faceCancel=context.window.AIPhotoInfo.render(faceCancelHost,501);
+  await flush(); await flush();
+  assert.ok(heldFaceSignal && !heldFaceSignal.aborted);
+  faceCancel.dispose(); assert.equal(heldFaceSignal.aborted,true);
+  holdFaceRead=false; releaseFaceRead(); await flush();
 
   const photoReturn=context.window.AIPhotoInfo.render(host,501);
   await flush(); await flush();

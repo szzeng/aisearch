@@ -13,7 +13,7 @@ from photo_search.persons import albums, collections
 from photo_search.search.personal_search import PersonalSearchCoordinator
 
 
-@pytest.mark.parametrize("case", ["text", "place", "image", "people", "collections", "capabilities", "stats"])
+@pytest.mark.parametrize("case", ["text", "place", "image", "people", "collections", "capabilities", "stats", "job", "faces"])
 def test_primary_query_does_not_block_health(api_env, monkeypatch, case):
     started, release, watchdog_fired = threading.Event(), threading.Event(), threading.Event()
     if case == "text":
@@ -28,8 +28,12 @@ def test_primary_query_does_not_block_health(api_env, monkeypatch, case):
         target, name = collections, "list_collections"
     elif case == "capabilities":
         target, name = routes, "catalog_info"
-    else:
+    elif case == "stats":
         target, name = routes.CatalogService, "media_report"
+    elif case == "job":
+        target, name = routes, "job_detail"
+    else:
+        target, name = albums, "asset_faces"
     original = getattr(target, name)
 
     def slow(*args, **kwargs):
@@ -55,6 +59,8 @@ def test_primary_query_does_not_block_health(api_env, monkeypatch, case):
                 "collections": "/api/v1/persons/collections",
                 "capabilities": "/api/v1/capabilities",
                 "stats": "/api/v1/stats",
+                "job": "/api/v1/jobs/1",
+                "faces": "/api/v1/assets/1/faces",
             }[case]
             call = client.get(path)
         task = asyncio.create_task(call)
@@ -67,7 +73,7 @@ def test_primary_query_does_not_block_health(api_env, monkeypatch, case):
         finally:
             release.set()
             response = await task
-        assert response.status_code in (200, 422), response.text
+        assert response.status_code in (200, 404, 422), response.text
 
     api_env.scenario(scenario)
 
@@ -140,3 +146,448 @@ def test_search_shutdown_drains_model_and_connection_before_encoder_close(api_en
     assert errors == []
     assert order == ["model-finished", "connection-closed", "encoder-closed"]
     assert all(not thread.is_alive() for thread in owner._catalog_workers._executor._threads)
+
+
+def test_photo_faces_disconnect_interrupts_sql_and_releases_connection(api_env, monkeypatch):
+    started, stopped, closed = threading.Event(), threading.Event(), threading.Event()
+    owner = api_env.service.catalog
+
+    class ObservedCatalog(Catalog):
+        def close(self):
+            super().close()
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                self.connection.execute("SELECT 1")
+            closed.set()
+
+    monkeypatch.setattr(catalog_reads, "Catalog", ObservedCatalog)
+
+    def slow_read(worker, asset_id):
+        started.set()
+        try:
+            worker.read_one("WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n")
+        except sqlite3.OperationalError:
+            stopped.set()
+            raise
+        raise AssertionError("read unexpectedly finished")
+
+    monkeypatch.setattr(albums, "asset_faces", slow_read)
+    class Request:
+        app = None
+        async def is_disconnected(self):
+            return disconnected.is_set()
+
+    async def scenario():
+        nonlocal disconnected
+        disconnected = asyncio.Event()
+        monkeypatch.setattr(routes, "service_of", lambda request: api_env.service)
+        request = Request()
+        pending = asyncio.create_task(routes._disconnectable_catalog_read(request, albums.asset_faces, 1))
+        assert await asyncio.to_thread(started.wait, 3)
+        disconnected.set()
+        response = await asyncio.wait_for(pending, 3)
+        assert response.status_code == 499
+        assert await asyncio.to_thread(stopped.wait, 3)
+        assert await asyncio.to_thread(closed.wait, 3)
+        assert await asyncio.wait_for(catalog_reads.run_catalog_read(owner, lambda worker: worker.read_one("SELECT 1")[0]), 3) == 1
+
+    disconnected = None
+    asyncio.run(scenario())
+
+
+def test_scan_poll_single_job_matches_history_without_materializing_other_jobs(api_env):
+    api_env.add_photo("scan.jpg")
+    source_id = int(api_env.register_source()["source_id"])
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        starts = []
+        for _ in range(3):
+            response = await client.post(f"/api/v1/sources/{source_id}/scan", headers=api_env.post_headers(csrf))
+            assert response.status_code == 202, response.text
+            starts.append(response.json())
+            assert await asyncio.to_thread(api_env.context.runner().wait_idle, 30)
+        listed = await client.get("/api/v1/jobs", params={"source_id": source_id, "limit": 200})
+        assert listed.status_code == 200
+        old_rows = listed.json()["jobs"]
+        job_id = starts[-1]["job_id"]
+        detail = await client.get(f"/api/v1/jobs/{job_id}")
+        assert detail.status_code == 200
+        assert len(old_rows) == 3
+        assert detail.json() == next(row for row in old_rows if row["job_id"] == job_id)
+        assert detail.json()["state"] == "SUCCEEDED"
+        assert detail.json()["scan"]["source_id"] == source_id
+        missing = await client.get("/api/v1/jobs/999999999")
+        assert missing.status_code == 404 and missing.json()["code"] == "JOB_NOT_FOUND"
+
+    api_env.scenario(scenario)
+
+
+def test_accepted_favorite_write_finishes_after_client_disconnect(api_env, monkeypatch):
+    from photo_search.api import person_writes
+
+    api_env.add_photo("favorite.jpg")
+    source_id = api_env.register_source()["source_id"]
+    api_env.scan(source_id)
+    asset_id = api_env.first_asset_id()
+    started, release, committed = threading.Event(), threading.Event(), threading.Event()
+    original = person_writes._dispatch
+
+    def held(service, operation, parameters):
+        if operation != "favorite":
+            return original(service, operation, parameters)
+        started.set()
+        if not release.wait(5):
+            raise AssertionError("write was not released")
+        result = original(service, operation, parameters)
+        committed.set()
+        return result
+
+    monkeypatch.setattr(person_writes, "_dispatch", held)
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        request = asyncio.create_task(client.put(f"/api/v1/assets/{asset_id}/favorite", headers=api_env.post_headers(csrf)))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        finally:
+            release.set()
+        assert await asyncio.to_thread(committed.wait, 4)
+        response = await client.get("/api/v1/favorites/states", params={"asset_ids": str(asset_id)})
+        assert response.status_code == 200
+        assert asset_id in response.json()["favorite_asset_ids"]
+    api_env.scenario(scenario)
+
+
+def test_slow_dimension_probe_does_not_block_health(api_env, monkeypatch):
+    api_env.add_photo("dimensions.jpg", size=(80, 60))
+    source_id = api_env.register_source()["source_id"]
+    api_env.scan(source_id)
+    asset_id = api_env.first_asset_id()
+    with api_env.service.catalog.write() as connection:
+        connection.execute("UPDATE assets SET width=NULL,height=NULL WHERE asset_id=?", (asset_id,))
+    started, release, watchdog = threading.Event(), threading.Event(), threading.Event()
+    original = routes.read_normalized_dimensions
+
+    def slow(path):
+        started.set()
+        if not release.wait(3):
+            watchdog.set()
+        return original(path)
+
+    monkeypatch.setattr(routes, "read_normalized_dimensions", slow)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        task = asyncio.create_task(client.get(f"/api/v1/assets/{asset_id}"))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            health = await asyncio.wait_for(client.get("/api/v1/health"), 1)
+            assert health.status_code == 200 and not watchdog.is_set() and not task.done()
+        finally:
+            release.set()
+            response = await task
+        assert response.status_code == 200 and (response.json()["width"], response.json()["height"]) == (80, 60)
+    api_env.scenario(scenario)
+
+
+def test_dimension_disconnect_keeps_slot_until_probe_ends(api_env, monkeypatch):
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    def slow(rows, asset_id):
+        started.set()
+        assert release.wait(3)
+        finished.set()
+        return (80, 60)
+    monkeypatch.setattr(routes, "_probe_detail_dimensions", slow)
+    monkeypatch.setattr(routes, "_dimension_location_snapshot", lambda catalog, asset_id: ("sha", []))
+
+    async def scenario():
+        disconnected = asyncio.Event()
+        class Request:
+            async def is_disconnected(self):
+                return disconnected.is_set()
+        baseline = routes._detail_dimension_pending
+        baseline_slots = routes._FACE_CROP_DECODE_SLOTS._value
+        task = asyncio.create_task(routes._disconnectable_dimension_probe(Request(), api_env.service.catalog, 1, "sha"))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            disconnected.set()
+            await asyncio.sleep(0.2)
+            assert not task.done()
+            task.cancel()
+            await asyncio.sleep(0.05)
+            assert not task.done()
+            assert routes._detail_dimension_pending == baseline + 1
+            assert routes._FACE_CROP_DECODE_SLOTS._value == baseline_slots - 1
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+        assert finished.is_set() and routes._detail_dimension_pending == baseline
+        assert routes._FACE_CROP_DECODE_SLOTS._value == baseline_slots
+    asyncio.run(scenario())
+
+
+def test_dimension_shutdown_cancels_all_tasks_but_retains_slot(api_env, monkeypatch):
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    def slow(rows, asset_id):
+        started.set()
+        assert release.wait(3)
+        finished.set()
+        return (80, 60)
+    monkeypatch.setattr(routes, "_probe_detail_dimensions", slow)
+    monkeypatch.setattr(routes, "_dimension_location_snapshot", lambda catalog, asset_id: ("sha", []))
+
+    async def scenario():
+        class Request:
+            async def is_disconnected(self):
+                return False
+        baseline = routes._detail_dimension_pending
+        baseline_slots = routes._FACE_CROP_DECODE_SLOTS._value
+        task = asyncio.create_task(routes._disconnectable_dimension_probe(Request(), api_env.service.catalog, 1, "sha"))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            for other in asyncio.all_tasks():
+                if other is not asyncio.current_task():
+                    other.cancel()
+            await asyncio.sleep(0.1)
+            assert not task.done()
+            assert routes._detail_dimension_pending == baseline + 1
+            assert routes._FACE_CROP_DECODE_SLOTS._value == baseline_slots - 1
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+        assert finished.is_set() and routes._detail_dimension_pending == baseline
+        assert routes._FACE_CROP_DECODE_SLOTS._value == baseline_slots
+    asyncio.run(scenario())
+
+
+def test_slow_place_package_io_does_not_block_health_or_catalog(api_env, monkeypatch):
+    api_env.add_photo("background.jpg")
+    source_id = api_env.register_source()["source_id"]
+    started, release, watchdog = threading.Event(), threading.Event(), threading.Event()
+    facts = {"dataset_id": "synthetic", "content_sha256": "a" * 64, "provider": "test",
+             "pointer_revision": 1, "gps_revision": 1}
+    monkeypatch.setattr(routes.place_albums, "_index_facts", lambda catalog: facts)
+    monkeypatch.setattr(routes.place_choices, "choices", lambda *args, **kwargs: [])
+    def slow(facts, data_root):
+        started.set()
+        if not release.wait(8):
+            watchdog.set()
+        return ({}, "stamp", "test", True)
+    monkeypatch.setattr(routes.place_albums, "_index_from_facts", slow)
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        task = asyncio.create_task(client.get("/api/v1/places/choices", params={"name": "x"}))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            health = await asyncio.wait_for(client.get("/api/v1/health"), 1)
+            read = await asyncio.wait_for(catalog_reads.run_catalog_read(
+                api_env.service.catalog, lambda worker: worker.read_one("SELECT 1")[0]), 1)
+            assert health.status_code == 200 and read == 1 and not task.done() and not watchdog.is_set()
+            scan = await client.post(f"/api/v1/sources/{source_id}/scan", headers=api_env.post_headers(csrf))
+            assert scan.status_code == 202
+            assert await asyncio.to_thread(api_env.context.runner().wait_idle, 5)
+            assert not task.done() and not watchdog.is_set()
+        finally:
+            release.set()
+            response = await task
+        assert response.status_code == 200 and response.json()["choices"] == []
+    api_env.scenario(scenario)
+
+
+def test_dimension_does_not_publish_after_location_changes(api_env, monkeypatch):
+    api_env.add_photo("changing.jpg", size=(80, 60))
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+    with api_env.service.catalog.write() as connection:
+        connection.execute("UPDATE assets SET width=NULL,height=NULL WHERE asset_id=?", (asset_id,))
+    started, release = threading.Event(), threading.Event()
+    original = routes._probe_detail_dimensions
+    def held(rows, asset):
+        result = original(rows, asset)
+        started.set()
+        assert release.wait(3)
+        return result
+    monkeypatch.setattr(routes, "_probe_detail_dimensions", held)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        task = asyncio.create_task(client.get(f"/api/v1/assets/{asset_id}"))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            with api_env.service.catalog.write() as connection:
+                connection.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=?", (asset_id,))
+        finally:
+            release.set()
+        response = await task
+        assert response.status_code == 200
+        assert response.json()["width"] is None and response.json()["height"] is None
+    api_env.scenario(scenario)
+
+
+def test_place_package_switch_retries_and_gps_change_does_not(api_env, monkeypatch):
+    facts_a = {"dataset_id": "a", "content_sha256": "a" * 64, "provider": "test", "pointer_revision": 1, "gps_revision": 1}
+    facts_b = {"dataset_id": "b", "content_sha256": "b" * 64, "provider": "test", "pointer_revision": 2, "gps_revision": 1}
+    sequence = iter([facts_a, facts_b, facts_b, {**facts_b, "gps_revision": 2}])
+    loaded = []
+    monkeypatch.setattr(routes.place_albums, "_index_facts", lambda catalog: next(sequence))
+    def index(facts, data_root):
+        loaded.append(facts["dataset_id"])
+        return ({"id": facts["dataset_id"]}, "stamp", "test", True)
+    monkeypatch.setattr(routes.place_albums, "_index_from_facts", index)
+    monkeypatch.setattr(routes.place_choices, "choices", lambda *args, **kwargs: [kwargs["prepared_index"][0]])
+    async def scenario(client):
+        await api_env.authenticate(client)
+        response = await client.get("/api/v1/places/choices", params={"name": "x"})
+        assert response.status_code == 200 and response.json()["choices"] == [{"id": "b"}]
+    api_env.scenario(scenario)
+    assert loaded == ["a", "b"]
+
+
+def test_concurrent_place_cold_reads_are_serialized(api_env, monkeypatch):
+    facts = {"dataset_id": "a", "content_sha256": "a" * 64, "provider": "test", "pointer_revision": 1, "gps_revision": 1}
+    started, release = threading.Event(), threading.Event()
+    cache = {}
+    expensive = []
+    monkeypatch.setattr(routes.place_albums, "_index_facts", lambda catalog: facts)
+    monkeypatch.setattr(routes.place_choices, "choices", lambda *args, **kwargs: [])
+    def load(facts, data_root):
+        if "ready" not in cache:
+            expensive.append(1)
+            started.set()
+            assert release.wait(4)
+            cache["ready"] = ({}, "stamp", "test", True)
+        return cache["ready"]
+    monkeypatch.setattr(routes.place_albums, "_index_from_facts", load)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        first = asyncio.create_task(client.get("/api/v1/places/choices", params={"name": "a"}))
+        assert await asyncio.to_thread(started.wait, 3)
+        second = asyncio.create_task(client.get("/api/v1/places/choices", params={"name": "b"}))
+        try:
+            await asyncio.sleep(0.1)
+            health = await asyncio.wait_for(client.get("/api/v1/health"), 1)
+            assert health.status_code == 200 and len(expensive) == 1
+        finally:
+            release.set()
+        results = await asyncio.gather(first, second)
+        assert [r.status_code for r in results] == [200, 200]
+    api_env.scenario(scenario)
+    assert len(expensive) == 1
+
+
+def test_place_shutdown_retains_io_slot_until_thread_finishes(api_env, monkeypatch):
+    facts = {"dataset_id": "a", "content_sha256": "a" * 64, "provider": "test", "pointer_revision": 1, "gps_revision": 1}
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    monkeypatch.setattr(routes.place_albums, "_index_facts", lambda catalog: facts)
+    monkeypatch.setattr(routes, "context_of", lambda request: api_env.context)
+    def slow(facts, data_root):
+        started.set()
+        assert release.wait(3)
+        finished.set()
+        return ({}, "stamp", "test", True)
+    monkeypatch.setattr(routes.place_albums, "_index_from_facts", slow)
+    async def scenario():
+        class Request:
+            async def is_disconnected(self):
+                return False
+        baseline, slots = routes._place_choices_pending, routes._OCR_ARTIFACT_READ_SLOTS._value
+        task = asyncio.create_task(routes._disconnectable_place_choices(
+            Request(), api_env.service.catalog, api_env.data_root, "x"))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            for other in asyncio.all_tasks():
+                if other is not asyncio.current_task():
+                    other.cancel()
+            await asyncio.sleep(0.1)
+            assert not task.done()
+            assert routes._place_choices_pending == baseline + 1
+            assert routes._OCR_ARTIFACT_READ_SLOTS._value == slots - 1
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+        assert finished.is_set() and routes._place_choices_pending == baseline
+        assert routes._OCR_ARTIFACT_READ_SLOTS._value == slots
+    asyncio.run(scenario())
+
+
+def test_dimension_admission_is_bounded_before_catalog_read(api_env, monkeypatch):
+    from photo_search.api.errors import ApiError
+    monkeypatch.setattr(routes, "_detail_dimension_pending", routes._DETAIL_DIMENSION_MAX_PENDING)
+    calls = []
+    monkeypatch.setattr(routes, "run_catalog_read", lambda *args, **kwargs: calls.append(1))
+    async def scenario():
+        with pytest.raises(ApiError) as failure:
+            await routes._disconnectable_dimension_probe(object(), api_env.service.catalog, 1, "sha")
+        assert failure.value.code == "MEDIA_BUSY" and failure.value.status == 503
+        assert calls == []
+    asyncio.run(scenario())
+
+
+def test_place_admission_is_bounded_before_catalog_read(api_env, monkeypatch):
+    from photo_search.api.errors import ApiError
+    monkeypatch.setattr(routes, "_place_choices_pending", routes._PLACE_CHOICES_MAX_PENDING)
+    calls = []
+    monkeypatch.setattr(routes, "run_catalog_read", lambda *args, **kwargs: calls.append(1))
+    async def scenario():
+        with pytest.raises(ApiError) as failure:
+            await routes._disconnectable_place_choices(object(), api_env.service.catalog, api_env.data_root, "x")
+        assert failure.value.code == "PLACE_CHOICES_BUSY" and failure.value.status == 503
+        assert calls == []
+    asyncio.run(scenario())
+
+
+def test_queued_place_lookup_can_cancel_without_starting_file_io(api_env, monkeypatch):
+    facts = {"dataset_id": "a", "content_sha256": "a" * 64, "provider": "test", "pointer_revision": 1, "gps_revision": 1}
+    started, release = threading.Event(), threading.Event()
+    calls = []
+    monkeypatch.setattr(routes.place_albums, "_index_facts", lambda catalog: facts)
+    monkeypatch.setattr(routes.place_choices, "choices", lambda *args, **kwargs: [])
+    monkeypatch.setattr(routes, "context_of", lambda request: api_env.context)
+    def slow(facts, data_root):
+        calls.append(1)
+        started.set()
+        assert release.wait(3)
+        return ({}, "stamp", "test", True)
+    monkeypatch.setattr(routes.place_albums, "_index_from_facts", slow)
+    async def scenario():
+        class Request:
+            async def is_disconnected(self):
+                return False
+        baseline = routes._place_choices_pending
+        first = asyncio.create_task(routes._disconnectable_place_choices(Request(), api_env.service.catalog, api_env.data_root, "a"))
+        assert await asyncio.to_thread(started.wait, 3)
+        second = asyncio.create_task(routes._disconnectable_place_choices(Request(), api_env.service.catalog, api_env.data_root, "b"))
+        try:
+            await asyncio.sleep(0.1)
+            assert routes._place_choices_pending == baseline + 2
+            second.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await second
+            assert calls == [1] and routes._place_choices_pending == baseline + 1
+        finally:
+            release.set()
+        assert (await first)["choices"] == []
+        assert routes._place_choices_pending == baseline and calls == [1]
+    asyncio.run(scenario())
+
+
+def test_dimension_probe_revalidates_controlled_path_after_read(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from photo_search.api.errors import ApiError
+
+    path = tmp_path / "photo.jpg"
+    location = SimpleNamespace(location_id=1, source_id=1, relative_path="photo.jpg",
+                               root_path=str(tmp_path), absolute_path=path, size=10, mtime_ns=20)
+    seen = []
+    monkeypatch.setattr(routes, "resolve_present_location_rows", lambda rows, asset_id: location)
+    monkeypatch.setattr(routes, "read_normalized_dimensions", lambda selected: (80, 60))
+    def refused(observed):
+        seen.append(observed)
+        raise ApiError("ACCESS_DENIED", "synthetic swapped path", status=403)
+    monkeypatch.setattr(routes, "resolve_observed_location_row", refused)
+    assert routes._probe_detail_dimensions([], 1) is None
+    assert seen and seen[0]["relative_path"] == "photo.jpg" and seen[0]["root_path"] == str(tmp_path)

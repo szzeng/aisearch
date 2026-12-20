@@ -46,12 +46,14 @@ from photo_search.api.files import (
     FileStreamingResponse,
     artifact_etag,
     content_disposition,
+    list_asset_locations,
     media_type_for,
     original_etag,
     parse_range,
     resolve_observed_location_row,
     resolve_optional_location,
     resolve_present_location,
+    resolve_present_location_rows,
     resolve_registered_location,
     resolve_source_relative_location,
     safe_display_filename,
@@ -302,6 +304,11 @@ router = APIRouter(prefix="/api/v1", tags=["photo-search"])
 _OCR_ARTIFACT_READ_SLOTS = asyncio.Semaphore(2)
 _LIVE_IDENTITY_READ_SLOTS = asyncio.Semaphore(2)
 _FACE_CROP_DECODE_SLOTS = asyncio.Semaphore(2)
+# Dimension probes share the existing decode slots; cap their admitted waiters.
+_DETAIL_DIMENSION_MAX_PENDING = 16
+_detail_dimension_pending = 0
+_PLACE_CHOICES_MAX_PENDING = 16
+_place_choices_pending = 0
 _embedding_provider_check_tasks: dict[tuple[int, str, str], asyncio.Task[dict[str, Any]]] = {}
 
 
@@ -1239,8 +1246,8 @@ async def list_jobs(
     cursor: str | None = None,
 ) -> dict[str, Any]:
     context = context_of(request)
-    return job_page(
-        context.service().catalog,
+    return await run_catalog_read(
+        context.service().catalog, job_page,
         limit=clamp_limit(limit),
         cursor=cursor,
         state=state,
@@ -1253,7 +1260,7 @@ async def list_jobs(
 @router.get("/jobs/{job_id}", response_model=JobRecord, summary="One job")
 async def get_job(request: Request, job_id: int) -> dict[str, Any]:
     context = context_of(request)
-    return job_detail(context.service().catalog, int(job_id), redactor=context.redactor())
+    return await run_catalog_read(context.service().catalog, job_detail, int(job_id), redactor=context.redactor())
 
 
 # ------------------------------------------------------------------------------ assets
@@ -2434,29 +2441,138 @@ async def get_asset(request: Request, asset_id: int) -> dict[str, Any]:
         service.catalog, service.media_cache(), int(asset_id), redactor=context.redactor()
     )
     if detail["media_type"] != "video" and (detail["width"] is None or detail["height"] is None):
-        location = resolve_optional_location(service.catalog, int(asset_id))
-        if location is not None:
-            observed = {
-                "location_id": location.location_id,
-                "size": location.size,
-                "mtime_ns": location.mtime_ns,
-            }
-            try:
-                require_unchanged(location.absolute_path, observed)
-                dimensions = read_normalized_dimensions(location.absolute_path)
-                require_unchanged(location.absolute_path, observed)
-            except CatalogError:
-                dimensions = None
-            if dimensions is not None:
-                detail["width"], detail["height"] = dimensions
+        dimensions = await _disconnectable_dimension_probe(
+            request, service.catalog, int(asset_id), detail["sha256"],
+        )
+        if isinstance(dimensions, Response):
+            return dimensions
+        if dimensions is not None:
+            detail["width"], detail["height"] = dimensions
+    has_live_candidate = detail.pop("_has_live_candidate")
     if detail["media_type"] != "video":
+        from photo_search.refresh.live_photo import PARSER_VERSION
+
+        detail["live_photo"] = None
+        if not has_live_candidate:
+            return detail
+        # A pair on any copy is only a candidate: resolution still chooses the
+        # first readable copy before checking whether that copy has a valid pair.
         try:
-            location = resolve_present_location(service.catalog, int(asset_id))
-            pair, _ = _current_live_pair(service.catalog, int(asset_id), location.location_id)
-            detail["live_photo"] = {"location_id": location.location_id, "mime": str(pair["motion_mime"])}
+            try:
+                rows = await _disconnectable_catalog_read(request, _live_badge_rows, [int(asset_id)])
+            except sqlite3.OperationalError as error:
+                code = getattr(error, "sqlite_errorcode", None)
+                if code is None or (code & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                return detail
+            if isinstance(rows, Response):
+                return rows
+            if any(_live_badge_candidate(row, PARSER_VERSION) for row in rows):
+                location = resolve_present_location(service.catalog, int(asset_id))
+                pair, _ = _current_live_pair(service.catalog, int(asset_id), location.location_id)
+                detail["live_photo"] = {"location_id": location.location_id, "mime": str(pair["motion_mime"])}
         except (ApiError, CatalogError):
-            detail["live_photo"] = None
+            pass
     return detail
+
+
+def _probe_detail_dimensions(rows: list[Any], asset_id: int) -> tuple[int, int] | None:
+    """Resolve and recheck the same registered source on the I/O thread."""
+    try:
+        location = resolve_present_location_rows(rows, asset_id)
+        observed = {"location_id": location.location_id, "source_id": location.source_id,
+                    "relative_path": location.relative_path, "root_path": location.root_path,
+                    "size": location.size, "mtime_ns": location.mtime_ns}
+        dimensions = read_normalized_dimensions(location.absolute_path)
+        resolve_observed_location_row(observed)
+        return dimensions
+    except (ApiError, CatalogError):
+        return None
+
+
+def _dimension_location_snapshot(catalog: Any, asset_id: int) -> tuple[str | None, list[dict[str, Any]]]:
+    with catalog.read_snapshot():
+        asset = catalog.read_one("SELECT sha256 FROM assets WHERE asset_id=?", (asset_id,))
+        rows = [dict(row) for row in list_asset_locations(catalog, asset_id)]
+        return (None if asset is None else str(asset["sha256"]), rows)
+
+
+async def _drain_cancelled_task(task: asyncio.Future[Any]) -> bool:
+    """Never free an I/O permit before its thread has actually finished."""
+    interrupted = False
+    current = asyncio.current_task()
+    cancel_count = current.cancelling() if current is not None else 0
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if current is not None and current.cancelling() > cancel_count:
+                interrupted = True
+                cancel_count = current.cancelling()
+        except Exception:
+            break
+    try:
+        task.result()
+    except (asyncio.CancelledError, Exception):
+        pass
+    return interrupted
+
+
+async def _disconnectable_dimension_probe(
+    request: Request, catalog: Any, asset_id: int, expected_sha256: str,
+) -> Any:
+    """Bound admission before any query; retain decode slot through actual I/O."""
+    global _detail_dimension_pending
+    if _detail_dimension_pending >= _DETAIL_DIMENSION_MAX_PENDING:
+        raise ApiError("MEDIA_BUSY", "图片信息读取较多，请稍后重试", status=503,
+                       headers={"Retry-After": "1"})
+    _detail_dimension_pending += 1
+
+    async def probe() -> tuple[int, int] | None:
+        async with _FACE_CROP_DECODE_SLOTS:
+            try:
+                before = await run_catalog_read(catalog, _dimension_location_snapshot, asset_id)
+                if before[0] != expected_sha256:
+                    return None
+                work = asyncio.get_running_loop().run_in_executor(
+                    None, _probe_detail_dimensions, before[1], asset_id,
+                )
+                try:
+                    dimensions = await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    await _drain_cancelled_task(work)
+                    raise
+                if dimensions is None:
+                    return None
+                after = await run_catalog_read(catalog, _dimension_location_snapshot, asset_id)
+                return dimensions if before == after else None
+            except (ApiError, CatalogError):
+                return None
+            except sqlite3.OperationalError as error:
+                code = getattr(error, "sqlite_errorcode", None)
+                if code is None or (code & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                return None
+
+    async def wait_for_disconnect() -> None:
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.1)
+
+    work = asyncio.create_task(probe())
+    disconnected = asyncio.create_task(wait_for_disconnect())
+    try:
+        await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        return work.result() if work.done() else Response(status_code=499)
+    finally:
+        disconnected.cancel()
+        work.cancel()
+        try:
+            interrupted = await _drain_cancelled_task(disconnected)
+            interrupted |= await _drain_cancelled_task(work)
+        finally:
+            _detail_dimension_pending -= 1
+        if interrupted:
+            raise asyncio.CancelledError
 
 
 def _read_ocr_artifact(data_root: Any, metadata: dict[str, Any], expected: dict[str, Any]) -> str:
@@ -3020,9 +3136,82 @@ async def list_place_choices(
     request: Request, name: str = Query(min_length=1, max_length=200)
 ) -> dict[str, Any]:
     service = service_of(request)
-    values = place_choices.choices(service.catalog, text=name, data_root=service.data_root)
-    return {"choices": values, "catalog_filter_revision": place_revision.read_filter_revision(service.catalog.connection),
-            "package_revision": cn_facets.revisions(service.catalog)[2]}
+    return await _disconnectable_place_choices(request, service.catalog, service.data_root, name)
+
+
+def _place_index_facts(catalog: Any) -> dict[str, Any] | None:
+    with catalog.read_snapshot():
+        return place_albums._index_facts(catalog)
+
+
+def _place_choices_from_index(
+    catalog: Any, data_root: Any, name: str, facts: dict[str, Any] | None,
+    index: tuple[dict[str, Any], str | None, str | None, bool],
+) -> dict[str, Any] | None:
+    # Dataset identity, candidates and revision are from one authoritative snapshot.
+    with catalog.read_snapshot():
+        current = place_albums._index_facts(catalog)
+        keys = ("dataset_id", "content_sha256", "provider", "pointer_revision")
+        if ((current is None) != (facts is None)
+                or (current is not None and facts is not None
+                    and any(current[key] != facts[key] for key in keys))):
+            return None
+        values = place_choices.choices(catalog, text=name, data_root=data_root, prepared_index=index)
+        return {"choices": values, "catalog_filter_revision": place_revision.read_filter_revision(catalog.connection),
+                "package_revision": cn_facets.revisions(catalog)[2]}
+
+
+async def _disconnectable_place_choices(request: Request, catalog: Any, data_root: Any, name: str) -> Any:
+    """Bound optional lookups and keep package file I/O off the Catalog workers."""
+    global _place_choices_pending
+    if _place_choices_pending >= _PLACE_CHOICES_MAX_PENDING:
+        raise ApiError("PLACE_CHOICES_BUSY", "地点查询较多，请稍后重试", status=503,
+                       headers={"Retry-After": "1"})
+    _place_choices_pending += 1
+
+    async def lookup() -> dict[str, Any]:
+        for _ in range(2):
+            facts = await run_catalog_read(catalog, _place_index_facts)
+            if facts is None:
+                index = ({}, None, None, False)
+            else:
+                # Reuse the existing controlled file-read slots, without holding a DB connection.
+                # Serialize this optional cold verification before taking an OCR slot.
+                # Other OCR work never acquires this lock, so there is no lock cycle.
+                async with context_of(request).place_index_read_lock:
+                    async with _OCR_ARTIFACT_READ_SLOTS:
+                        future = asyncio.get_running_loop().run_in_executor(
+                            None, place_albums._index_from_facts, facts, data_root,
+                        )
+                        try:
+                            index = await asyncio.shield(future)
+                        except asyncio.CancelledError:
+                            await _drain_cancelled_task(future)
+                            raise
+            result = await run_catalog_read(catalog, _place_choices_from_index, data_root, name, facts, index)
+            if result is not None:
+                return result
+        raise ApiError("PLACE_DATASET_CHANGED", "地点数据已更新，请重试", status=409)
+
+    async def wait_for_disconnect() -> None:
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.1)
+
+    work = asyncio.create_task(lookup())
+    disconnected = asyncio.create_task(wait_for_disconnect())
+    try:
+        await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        return work.result() if work.done() else Response(status_code=499)
+    finally:
+        disconnected.cancel()
+        work.cancel()
+        try:
+            interrupted = await _drain_cancelled_task(disconnected)
+            interrupted |= await _drain_cancelled_task(work)
+        finally:
+            _place_choices_pending -= 1
+        if interrupted:
+            raise asyncio.CancelledError
 
 
 @router.get("/places/search-picker", summary="Paged place identities for search")
@@ -3839,7 +4028,25 @@ async def retry_source_detail_batch(request: Request, batch_id: str) -> dict[str
 
 @router.get("/assets/{asset_id}/faces", summary="Safe cropped faces of one photo")
 async def photo_faces(request: Request, asset_id: int) -> dict[str, Any]:
-    return person_albums.asset_faces(service_of(request).catalog, asset_id)
+    return await _disconnectable_catalog_read(request, person_albums.asset_faces, asset_id)
+
+
+async def _disconnectable_catalog_read(request: Request, query: Any, *args: Any) -> Any:
+    async def wait_for_disconnect() -> None:
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.1)
+
+    work = asyncio.create_task(run_catalog_read(
+        service_of(request).catalog, query, *args,
+    ))
+    disconnected = asyncio.create_task(wait_for_disconnect())
+    try:
+        await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        return work.result() if work.done() else Response(status_code=499)
+    finally:
+        disconnected.cancel()
+        work.cancel()
+        await asyncio.gather(disconnected, work, return_exceptions=True)
 
 
 @router.post("/assets/{asset_id}/face-detail", summary="Queue on-demand source-detail face recognition")

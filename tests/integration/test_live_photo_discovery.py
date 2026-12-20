@@ -441,9 +441,13 @@ def test_live_badge_matches_first_readable_location(api_env, tmp_path: Path):
     row = catalog.read_one('SELECT l.*,a.sha256 FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id WHERE l.source_id=?', (source2,))
     with catalog.write() as conn:
         conn.execute("INSERT INTO asset_live_photo_pairs(still_location_id,still_asset_id,still_revision,still_size,still_mtime_ns,parser_version,status,pair_format,motion_source_id,motion_relative_path,motion_size,motion_mtime_ns,motion_offset,motion_length,motion_mime) VALUES(?,?,?,?,?,2,'READY','GOOGLE_1',?,?,?,?,11,10,'video/mp4')", (row['location_id'],row['asset_id'],row['sha256'],row['size'],row['mtime_ns'],row['source_id'],row['relative_path'],row['size'],row['mtime_ns']))
-    first.unlink()
     async def scenario(client):
         await api_env.authenticate(client)
+        detail = await client.get(f"/api/v1/assets/{row['asset_id']}")
+        states = await client.get('/api/v1/assets/live-photo-states', params={'asset_ids': str(row['asset_id'])})
+        assert detail.json()['live_photo'] is None
+        assert states.json()['asset_ids'] == []
+        first.unlink()
         detail = await client.get(f"/api/v1/assets/{row['asset_id']}")
         states = await client.get('/api/v1/assets/live-photo-states', params={'asset_ids': str(row['asset_id'])})
         assert detail.json()['live_photo']['location_id'] == row['location_id']
@@ -502,3 +506,88 @@ def test_badge_skips_assets_without_current_candidate(monkeypatch):
     first = dict(base, pair_status=None)
     assert routes._validated_live_badges([first, valid], 2) == []
     assert [row["location_id"] for row in calls] == [1]
+
+
+def test_asset_detail_skips_source_resolution_without_current_live_candidate(api_env, monkeypatch):
+    from photo_search.api import routes
+
+    api_env.add_photo("ordinary.jpg", size=(20, 20))
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+    original = routes.resolve_present_location
+    original_read = routes._disconnectable_catalog_read
+    calls = []
+    worker_reads = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    async def counted_read(*args, **kwargs):
+        worker_reads.append(1)
+        return await original_read(*args, **kwargs)
+
+    monkeypatch.setattr(routes, "resolve_present_location", counted)
+    monkeypatch.setattr(routes, "_disconnectable_catalog_read", counted_read)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        response = await client.get(f"/api/v1/assets/{asset_id}")
+        assert response.status_code == 200 and response.json()["live_photo"] is None
+        assert "_has_live_candidate" not in response.json()
+        assert calls == [] and worker_reads == []
+    api_env.scenario(scenario)
+
+
+def test_asset_detail_keeps_working_when_optional_live_read_fails(api_env, monkeypatch):
+    from photo_search.api import routes
+    from photo_search.catalog.errors import CatalogError
+
+    api_env.add_photo("ordinary.jpg", size=(20, 20))
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+
+    async def unavailable(request, query, *args):
+        raise CatalogError("CATALOG_UNREADABLE", "synthetic read failure")
+
+    original_detail = routes.asset_detail
+    def detail_with_candidate(*args, **kwargs):
+        detail = original_detail(*args, **kwargs)
+        detail["_has_live_candidate"] = True
+        return detail
+
+    monkeypatch.setattr(routes, "asset_detail", detail_with_candidate)
+    monkeypatch.setattr(routes, "_disconnectable_catalog_read", unavailable)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        response = await client.get(f"/api/v1/assets/{asset_id}")
+        assert response.status_code == 200 and response.json()["live_photo"] is None
+    api_env.scenario(scenario)
+
+
+def test_asset_detail_optional_live_query_busy_falls_back(api_env, monkeypatch):
+    import sqlite3
+
+    from photo_search.api import routes
+
+    api_env.add_photo("ordinary.jpg", size=(20, 20))
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+
+    async def busy(request, query, *args):
+        error = sqlite3.OperationalError("database is locked")
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        raise error
+
+    original_detail = routes.asset_detail
+    def detail_with_candidate(*args, **kwargs):
+        detail = original_detail(*args, **kwargs)
+        detail["_has_live_candidate"] = True
+        return detail
+
+    monkeypatch.setattr(routes, "asset_detail", detail_with_candidate)
+    monkeypatch.setattr(routes, "_disconnectable_catalog_read", busy)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        response = await client.get(f"/api/v1/assets/{asset_id}")
+        assert response.status_code == 200 and response.json()["live_photo"] is None
+    api_env.scenario(scenario)

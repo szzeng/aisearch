@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 from typing import Any
 
 from photo_search.api.errors import ApiError
@@ -23,36 +24,54 @@ from photo_search.places.contracts import normalize_name
 AUTO_MAX_DISTANCE_M = 50_000.0
 PAGE_SIZE = 48
 _INDEX_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_INDEX_CACHE_LOCK = threading.Lock()
 
 
-def _index(catalog: Any, data_root: Any) -> tuple[dict[str, Any], str | None, str | None, bool]:
+def _index_facts(catalog: Any) -> dict[str, Any] | None:
+    """Capture package identity separately from potentially slow file verification."""
     active = datasets_module.active_row(catalog.connection)
     if active is None:
-        return {}, None, None, False
+        return None
     pointer_revision = catalog.read_one("SELECT revision FROM active_geo_dataset WHERE singleton=1")["revision"]
     gps_revision = catalog.read_one("SELECT revision FROM map_member_revision WHERE singleton=1")["revision"]
-    stamp = f"{active['dataset_id']}:{active['content_sha256']}:{pointer_revision}:{gps_revision}"
+    return {"dataset_id": str(active["dataset_id"]), "content_sha256": str(active["content_sha256"]),
+            "provider": str(active["provider"]), "pointer_revision": pointer_revision, "gps_revision": gps_revision}
+
+
+def _index_from_facts(facts: dict[str, Any] | None, data_root: Any) -> tuple[dict[str, Any], str | None, str | None, bool]:
+    global _INDEX_CACHE
+    if facts is None:
+        return {}, None, None, False
+    stamp = (f"{facts['dataset_id']}:{facts['content_sha256']}:"
+             f"{facts['pointer_revision']}:{facts['gps_revision']}")
     try:
-        directory = datasets_module.dataset_dir(data_root, str(active["dataset_id"]))
-        cache_key = (str(directory), str(active["content_sha256"]))
-        cached = _INDEX_CACHE.get(cache_key)
+        directory = datasets_module.dataset_dir(data_root, facts["dataset_id"])
+        cache_key = (str(directory), facts["content_sha256"])
+        with _INDEX_CACHE_LOCK:
+            initial_cache = _INDEX_CACHE
+            cached = initial_cache.get(cache_key)
         if cached is None:
-            # The registry accepted this immutable package with full validation.
-            # Browse verifies bytes and reads only the original GeoNames INDEX;
-            # it never loads administrative geometries or recomputes point membership.
+            # The immutable package was fully validated at registration. Verify its
+            # declared files before accepting the existing province index.
             manifest = dataset_module.validate_manifest(dataset_module.read_manifest(directory), supported_schema_version=schema_module.SUPPORTED_SCHEMA_VERSION)
-            if manifest["dataset_id"] != active["dataset_id"] or manifest["content_sha256"] != active["content_sha256"]:
+            if manifest["dataset_id"] != facts["dataset_id"] or manifest["content_sha256"] != facts["content_sha256"]:
                 raise ValueError("package identity changed")
             files = dataset_module.verify_files(directory, manifest["files"])
-            if dataset_module.declared_content_sha256(files) != active["content_sha256"]:
+            if dataset_module.declared_content_sha256(files) != facts["content_sha256"]:
                 raise ValueError("package content changed")
             original = next((f for f in files if f.role == "INDEX" and not f.relative_path.startswith("cn-admin/")), None)
             cached = dataset_module._parse_province_index(directory, original.relative_path) if original else {}
-            _INDEX_CACHE.clear()
-            _INDEX_CACHE[cache_key] = cached
+            # Do not evict a newer publication that won during verification.
+            with _INDEX_CACHE_LOCK:
+                if _INDEX_CACHE is initial_cache:
+                    _INDEX_CACHE = {cache_key: cached}
     except Exception:
-        return {}, stamp, str(active["provider"]), False
-    return dict(cached), stamp, str(active["provider"]), True
+        return {}, stamp, facts["provider"], False
+    return dict(cached), stamp, facts["provider"], True
+
+
+def _index(catalog: Any, data_root: Any) -> tuple[dict[str, Any], str | None, str | None, bool]:
+    return _index_from_facts(_index_facts(catalog), data_root)
 
 
 def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True,

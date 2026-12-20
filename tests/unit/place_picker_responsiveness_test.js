@@ -1,0 +1,23 @@
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+let code=fs.readFileSync("src/photo_search/web/places.js","utf8");
+code=code.replace('  if (document.readyState === "loading")', `  globalThis.ui={state,searchPlacesForPicker,invalidatePickerSearch,setup(fn){request=fn;els={pickerName:{value:""},pickerResults:{items:[],appendChild(item){this.items.push(item)}}};clear=node=>{node.items=[];};element=(tag,cls,text)=>({tag,cls,text,children:[],appendChild(item){this.children.push(item)},addEventListener(){}});},get els(){return els;}};
+  if (document.readyState === "loading")`);
+const ctx={document:{readyState:"loading",addEventListener(){}},window:{AbortController},URLSearchParams};
+vm.createContext(ctx);vm.runInContext(code,ctx);
+const ui=ctx.ui,pending=[]; ui.setup((path,opts)=>new Promise((resolve,reject)=>pending.push({path,opts,resolve,reject})));
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+(async()=>{
+ ui.els.pickerName.value="first";ui.searchPlacesForPicker();
+ ui.els.pickerName.value="second";ui.searchPlacesForPicker();
+ assert.equal(pending[0].opts.signal.aborted,true);
+ pending[1].resolve({body:{choices:[]}});await tick();
+ assert.match(ui.els.pickerResults.items[0].text,/没有匹配/);
+ pending[0].resolve({body:{choices:[{name:"obsolete",kind:"city",source:"OSM"}]}});await tick();
+ assert.match(ui.els.pickerResults.items[0].text,/没有匹配/);
+ ui.els.pickerName.value="third";ui.searchPlacesForPicker();
+ ui.els.pickerName.value="changed";ui.invalidatePickerSearch();
+ assert.equal(pending[2].opts.signal.aborted,true);
+ assert.match(ui.els.pickerResults.items[0].text,/重新搜索/);
+ pending[2].reject({message:"late"});await tick();
+ assert.match(ui.els.pickerResults.items[0].text,/重新搜索/);
+})().catch(error=>{console.error(error);process.exitCode=1;});
