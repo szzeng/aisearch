@@ -1,4 +1,5 @@
 """Folder navigation keeps late directory results out of a newer scope."""
+from pathlib import Path
 import shutil
 import subprocess
 
@@ -97,4 +98,26 @@ assert.equal(calls.length,1);assert.equal(calls[0].id,'77');assert.equal(calls[0
 assert.equal(state.browse.contextStarting,false);
 """
     result = subprocess.run([node, '-e', script], capture_output=True, text=True, encoding='utf-8', timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_source_options_follow_active_scope_and_keep_missing_source_visible():
+    node = shutil.which("node")
+    assert node is not None
+    script = r'''
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const app=fs.readFileSync("src/photo_search/web/app.js","utf8");
+const code=app.slice(app.indexOf("  function renderSourceOptions()"),app.indexOf("  function updateSearchScopeAction()"));
+const select={value:"",children:[],set textContent(v){this.children=[]},appendChild(v){this.children.push(v)}};
+const status={textContent:""};
+const state={browse:{sourceId:"9",mode:"folder"},sourcesLoaded:true,sourceLoadFailed:false,sources:[{source_id:9,display_name:"Nine"}]};
+const ctx={state,els:{browseSource:select},document:{getElementById:()=>status},element:(_tag,_class,label)=>({textContent:label}),safeText:String,updateBrowseScope(){}};
+vm.runInNewContext(code,ctx);ctx.renderSourceOptions();
+assert.equal(select.value,"9"); assert.equal(select.children[1].textContent,"Nine · #9");
+state.sources=[];ctx.renderSourceOptions();assert.equal(select.value,"9");
+assert.match(select.children[1].textContent,/不可用/);assert.match(status.textContent,/不可用/);
+state.browse.sourceId="";ctx.renderSourceOptions();assert.equal(select.value,"");
+'''
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr

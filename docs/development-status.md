@@ -16,7 +16,7 @@
 
 - **P4-PERSON-INBOX-REPLAY-PERF-A — IMPLEMENTED / VALIDATION PENDING**：有界锚点恢复及双向分页已实施，独立 Sol / low 复看无剩余代码阻断；基线静态断言已按现有上下文恢复契约修正，受影响组合 180 项通过并独立复核；用户浏览器及真实图库待验。[任务卡](tasks/P4-PERSON-INBOX-REPLAY-PERF-A.md) · [报告](reports/P4-PERSON-INBOX-REPLAY-PERF-A.md)。
 
-- **P4-PHOTO-CONTEXT-FOLDER-BROWSE-A — IN PROGRESS / VALIDATION PENDING**：关联时间及目录浏览实施中；用户确认同一图库扫描时暂停文件夹浏览；隔离真实扫描和定向组合通过，独立 Sol low 复核问题已修并复看；用户已接受同步中断时暂停该图库目录的限制，浏览器与真实图库验收由用户进行、尚未反馈。[任务卡](tasks/P4-PHOTO-CONTEXT-FOLDER-BROWSE-A.md) · [报告](reports/P4-PHOTO-CONTEXT-FOLDER-BROWSE-A.md)。
+- **P4-PHOTO-CONTEXT-FOLDER-BROWSE-A-F1 — IMPLEMENTED / VALIDATION PENDING**：关联范围、定位重试、重复加载和图库选择器收尾；定向组合通过，扩展组合旧失败已在基线复现；独立复核及用户浏览器验收状态见报告。[任务卡](tasks/P4-PHOTO-CONTEXT-FOLDER-BROWSE-A-F1.md) · [报告](reports/P4-PHOTO-CONTEXT-FOLDER-BROWSE-A-F1.md) · [原报告](reports/P4-PHOTO-CONTEXT-FOLDER-BROWSE-A.md)。
 
 - **P4-API-RESPONSIVENESS-A — IMPLEMENTED / VALIDATION PENDING**：扫描及建库轮询、只读取消、详情尺寸和地点候选分阶段读取已实施；201 项受影响组合及独立复核完成，剩余同步路径和超载边界见报告，用户浏览器/实际退出待验。[任务卡](tasks/P4-API-RESPONSIVENESS-A.md) · [报告](reports/P4-API-RESPONSIVENESS-A.md)。
 

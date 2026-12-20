@@ -577,7 +577,12 @@
             return String(source.source_id) === String(state.browse.sourceId);
           })
         ) {
-          state.browse.sourceId = "";
+          if (state.browse.contextIntent) {
+            state.browse.folder.path = ""; state.browse.folder.cursor = null;
+            if (state.browse.timelineMount) state.browse.timelineMount.suspend();
+            if (els.browseTimeline) els.browseTimeline.hidden = true;
+            if (state.browse.mode === "folder") renderFolders(false);
+          } else state.browse.sourceId = "";
           state.browse.loaded = false;
           if (!els.views.browse.hidden) {
             loadBrowse(true);
@@ -2022,7 +2027,7 @@
   }
 
   function renderSourceOptions() {
-    var current = els.browseSource.value;
+    var current = String(state.browse.sourceId || "");
     els.browseSource.textContent = "";
     var all = element("option", null, "全部图库");
     all.value = "";
@@ -2036,6 +2041,10 @@
       option.value = String(source.source_id);
       els.browseSource.appendChild(option);
     });
+    if (current && state.sourcesLoaded && !state.sourcesLoadFailed && !state.sources.some(function (source) { return String(source.source_id) === current; })) {
+      var missing = element("option", null, "图库不可用 · #" + current); missing.value = current; els.browseSource.appendChild(missing);
+      var folderStatus = document.getElementById("browse-folder-status"); if (folderStatus && state.browse.mode === "folder") folderStatus.textContent = "当前图库不可用，请选择其他图库。";
+    }
     els.browseSource.value = current;
     updateBrowseScope();
   }
@@ -3237,7 +3246,7 @@
     if (summary) summary.textContent = parts.length ? "· " + parts.join(" · ") : "";
     var clear = document.getElementById("browse-filter-clear");
     var media = document.getElementById("browse-media-type");
-    if (clear) clear.hidden = !(parts.length || state.browse.sourceId || (media && media.value !== "all"));
+    if (clear) clear.hidden = Boolean(state.browse.contextIntent && state.browse.contextIntent.kind !== "folder") || !(parts.length || state.browse.sourceId || (media && media.value !== "all"));
   }
 
   var advancedFilterTimer = null;
@@ -3247,6 +3256,7 @@
   }
 
   function applyAdvancedFilters(clear) {
+    if (state.browse.contextIntent && state.browse.contextIntent.kind !== "folder") return;
     cancelAdvancedFilterTimer();
     var previous = JSON.stringify([state.browse.captureFrom, state.browse.captureTo, state.browse.advanced,
       document.getElementById("browse-media-type").value]);
@@ -3416,6 +3426,7 @@
       button.hidden = intent.kind === "folder";
       button.onclick = function () {
         if (state.browse.contextIntent !== intent || state.browse.mode !== "timeline" || !window.AIPhotoInfo || !window.AIPhotoInfo.contextBounds) return;
+        if (intent.kind === button.dataset.contextRange) return;
         var bounds = window.AIPhotoInfo.contextBounds(intent.capture_time, button.dataset.contextRange);
         if (!bounds) return;
         intent.kind = button.dataset.contextRange; intent.capture_from = bounds.capture_from; intent.capture_to_exclusive = bounds.capture_to_exclusive;
@@ -3427,7 +3438,7 @@
     });
     state.browse.contextStarting = true;
     if (intent.kind === "folder") {
-      var savedSource = intent.activeSourceId || intent.sourceId, savedPath = intent.currentPath === undefined ? intent.path : intent.currentPath, savedRecursive = Boolean(intent.recursive);
+      var savedSource = intent.activeSourceId === undefined ? intent.sourceId : intent.activeSourceId, savedPath = intent.currentPath === undefined ? intent.path : intent.currentPath, savedRecursive = Boolean(intent.recursive);
       showView("browse"); window.openPhotoFolderBrowse(savedSource, savedPath, intent.assetId, savedRecursive);
     } else {
       state.browse.captureFrom = String(intent.capture_from || ""); state.browse.captureTo = String(intent.capture_to_exclusive || "");
@@ -3458,6 +3469,7 @@
     var intent = state.browse.contextIntent, mount = state.browse.timelineMount;
     if (!intent || state.currentView !== "browse" || !mount || !mount.locateScope ||
         (intent.kind === "folder" ? state.browse.mode !== "folder" : state.browse.mode !== "timeline")) return;
+    if (state.browse.sourceId && state.sourcesLoaded && !state.sourcesLoadFailed && !state.sources.some(function (source) { return String(source.source_id) === String(state.browse.sourceId); })) return;
     var scope;
     if (intent.kind === "folder") {
       if (!state.browse.sourceId) return;
@@ -3465,6 +3477,7 @@
     } else {
       scope = state.browse.sourceId ? {kind:"source", source_id:Number(state.browse.sourceId)} : {kind:"all"};
       scope.media_type = document.getElementById("browse-media-type").value;
+      scope.context_time = true;
       if (state.browse.captureFrom) scope.capture_from = state.browse.captureFrom;
       if (state.browse.captureTo) scope.capture_to_exclusive = state.browse.captureTo;
     }
@@ -3495,10 +3508,13 @@
       status.textContent = "请选择图库";
       state.sources.forEach(function (item) {
         var button = document.createElement("button"); button.type = "button"; button.textContent = item.display_name;
-        button.addEventListener("click", function () { state.browse.sourceId = String(item.source_id); els.browseSource.value = state.browse.sourceId; folder.path = ""; showBrowseMode("folder"); });
+        button.addEventListener("click", function () { els.browseSource.value = String(item.source_id); els.browseSource.dispatchEvent(new Event("change", {bubbles:true})); });
         host.appendChild(button);
       });
       return;
+    }
+    if (state.sourcesLoaded && !state.sourcesLoadFailed && !state.sources.some(function (item) { return String(item.source_id) === String(source); })) {
+      folder.cursor = null; status.textContent = "当前图库不可用，请选择其他图库。"; return;
     }
     status.textContent = "正在读取文件夹…";
     var params = new URLSearchParams({source_id:source, path:folder.path, limit:"50"});
@@ -3523,8 +3539,10 @@
     state.browse.scope = "all"; state.browse.sourceId = String(sourceId); els.browseSource.value = String(sourceId);
     state.browse.folder.path = String(path || ""); state.browse.folder.recursive = Boolean(recursive);
     document.getElementById("browse-folder-recursive").checked = Boolean(recursive);
+    var wasStarting = state.browse.contextStarting; if (assetId) state.browse.contextStarting = true;
     showBrowseMode("folder");
-    if (assetId && state.browse.timelineMount && state.browse.timelineMount.locateScope)
+    state.browse.contextStarting = wasStarting;
+    if (assetId && state.browse.sourceId && !(state.sourcesLoaded && !state.sourcesLoadFailed && !state.sources.some(function (source) { return String(source.source_id) === String(state.browse.sourceId); })) && state.browse.timelineMount && state.browse.timelineMount.locateScope)
       return state.browse.timelineMount.locateScope(folderScope(), assetId);
     return Promise.resolve(null);
   };
@@ -3553,6 +3571,7 @@
     var folderButton = document.getElementById("browse-show-folder"); if (folderButton) { folderButton.hidden = state.browse.scope === "favorites"; folderButton.setAttribute("aria-pressed", String(useFolder)); }
     if (useFolder) renderFolders(false); else if (state.browse.folder) state.browse.folder.generation += 1;
     if (state.browse.contextIntent) saveContextBrowse();
+    updateAdvancedSummary();
     if (els.browseStatus) els.browseStatus.hidden = useRandom;
     if (els.browseIntro) els.browseIntro.hidden = state.browse.scope !== "favorites";
     if (els.browseTimePolicy) els.browseTimePolicy.hidden = useRandom || state.browse.scope === "favorites";
@@ -3563,7 +3582,7 @@
     els.browseShowRandom.hidden = state.browse.scope === "favorites";
     els.browseShowTimeline.setAttribute("aria-pressed", mode === "timeline" ? "true" : "false");
     els.browseShowRandom.setAttribute("aria-pressed", useRandom ? "true" : "false");
-    els.browseListFilters.hidden = mode !== "timeline" || state.browse.scope === "favorites";
+    els.browseListFilters.hidden = mode !== "timeline" || state.browse.scope === "favorites" || Boolean(state.browse.contextIntent && state.browse.contextIntent.kind !== "folder");
     els.browseRandomControls.hidden = !useRandom;
     els.browseRandomState.hidden = !useRandom;
     if (els.photoSelectionWrap) els.photoSelectionWrap.hidden = state.browse.scope !== "favorites" && useRandom;
@@ -3579,7 +3598,13 @@
       return;
     }
     if (state.browse.pager) state.browse.pager.setEnabled(false);
-    if (useFolder && !state.browse.sourceId) { if (state.browse.timelineMount) state.browse.timelineMount.suspend(); return; }
+    var missingSource = state.browse.sourceId && state.sourcesLoaded && !state.sourcesLoadFailed && !state.sources.some(function (source) { return String(source.source_id) === String(state.browse.sourceId); });
+    if (!missingSource && state.browse.missingSourceStatus && els.browseStatus) { setStatus(els.browseStatus, ""); state.browse.missingSourceStatus = false; }
+    if ((useFolder && !state.browse.sourceId) || (state.browse.contextIntent && missingSource) || (useFolder && missingSource)) {
+      if (state.browse.timelineMount) state.browse.timelineMount.suspend(); els.browseTimeline.hidden = true;
+      if (missingSource && els.browseStatus) { setStatus(els.browseStatus, "当前图库不可用，请选择其他图库。", "error"); state.browse.missingSourceStatus = true; }
+      return;
+    }
     if (!window.PhotoTimeline) {
       els.browseListView.hidden = false; els.browseStatus.hidden = false;
       document.getElementById("browse-timeline-retry").hidden = false;
@@ -3587,16 +3612,17 @@
       return;
     }
     document.getElementById("browse-timeline-retry").hidden = true;
-    if (state.browse.timelineMount) state.browse.timelineMount.resume();
     var scope = state.browse.sourceId
       ? { kind: "source", source_id: Number(state.browse.sourceId) }
       : { kind: "all" };
     scope.media_type = document.getElementById("browse-media-type").value;
     if (useFolder) scope = folderScope();
     else Object.assign(scope, state.browse.advanced);
+    if (!useFolder && state.browse.contextIntent && state.browse.contextIntent.kind !== "folder") scope.context_time = true;
     if (!useFolder && state.browse.captureFrom) scope.capture_from = state.browse.captureFrom;
     if (!useFolder && state.browse.captureTo) scope.capture_to_exclusive = state.browse.captureTo;
     if (!useFolder && state.browse.memoryRange && state.browse.captureFrom && state.browse.captureTo) scope.memory_range = true;
+    if (state.browse.timelineMount) state.browse.timelineMount.resume(Boolean(state.browse.contextStarting || state.browse.timelineScope !== JSON.stringify(scope)));
     if (!state.browse.timelineMount) {
       state.browse.timelineMount = window.PhotoTimeline.mount({
         host: els.browseTimeline,
@@ -7026,7 +7052,10 @@
       if (state.browse.mode === "folder") state.browse.folder.path = "";
       updateAdvancedSummary();
       updateSearchScopeAction();
-      if (state.browse.mode === "timeline" || state.browse.mode === "folder") { showBrowseMode(state.browse.mode); locateContextBrowse(); }
+      if (state.browse.mode === "timeline" || state.browse.mode === "folder") {
+        var contextLocate = Boolean(state.browse.contextIntent); state.browse.contextStarting = contextLocate;
+        showBrowseMode(state.browse.mode); state.browse.contextStarting = false; if (contextLocate) locateContextBrowse();
+      }
       else if (state.browse.mode === "random") {
         resetRandomForSource();
         startRandomBatch(false);
@@ -7037,10 +7066,14 @@
       cancelAdvancedFilterTimer();
       if (state.browse.photoSelection) state.browse.photoSelection.reset();
       state.browse.sourceId = "";
+      if (state.browse.mode === "folder") state.browse.folder.path = "";
       els.browseSource.value = "";
       updateAdvancedSummary();
       updateSearchScopeAction();
-      if (state.browse.mode === "timeline" || state.browse.mode === "folder") showBrowseMode(state.browse.mode);
+      if (state.browse.mode === "timeline" || state.browse.mode === "folder") {
+        var contextLocate = Boolean(state.browse.contextIntent); state.browse.contextStarting = contextLocate;
+        showBrowseMode(state.browse.mode); state.browse.contextStarting = false; if (contextLocate) locateContextBrowse();
+      }
       else if (state.browse.mode === "random") {
         resetRandomForSource();
         startRandomBatch(false);
@@ -7067,11 +7100,15 @@
         state.browse.timelineMount = null;
         state.browse.timelineScope = "";
       }
-      if (state.browse.mode === "timeline" || state.browse.mode === "folder") { showBrowseMode(state.browse.mode); locateContextBrowse(); }
+      if (state.browse.mode === "timeline" || state.browse.mode === "folder") {
+        var contextLocate = Boolean(state.browse.contextIntent); state.browse.contextStarting = contextLocate;
+        showBrowseMode(state.browse.mode); state.browse.contextStarting = false; if (contextLocate) locateContextBrowse();
+      }
       else if (state.browse.mode === "random") startRandomBatch(false);
       else loadBrowse(true);
     });
     document.getElementById("browse-filter-clear").addEventListener("click", function () {
+      if (state.browse.contextIntent && state.browse.contextIntent.kind !== "folder") return;
       var hadAdvanced = Boolean(state.browse.captureFrom || state.browse.captureTo || Object.keys(state.browse.advanced).length);
       cancelAdvancedFilterTimer();
       if (state.browse.photoSelection) state.browse.photoSelection.reset();

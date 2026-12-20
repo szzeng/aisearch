@@ -145,6 +145,15 @@
     host.replaceChildren(controls, bucketGroup, summaryStatus, status, previous, groups, sentinel, retry, next);
     if (options.simple) { controls.hidden = true; bucketGroup.hidden = true; summaryStatus.hidden = true; controls.style.display = "none"; bucketGroup.style.display = "none"; }
 
+    function updateContextControls() {
+      var locked = Boolean(state.scope.context_time);
+      basis.hidden = locked; bucketGroup.hidden = locked || Boolean(options.simple);
+      bucketGroup.style.display = locked || options.simple ? "none" : "";
+      year.hidden = locked; month.hidden = locked; filter.hidden = locked; jump.hidden = locked;
+      if (locked) summaryRetry.hidden = true; summaryStatus.hidden = locked || Boolean(options.simple);
+    }
+    updateContextControls();
+
     function scopeParams() {
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis,
         group_by: state.group, bucket: state.bucket, limit: String(PAGE_SIZE) });
@@ -595,6 +604,7 @@
       setMessage(options.simple ? "正在加载回忆…" : "", false);
       state.request = { controller: null, replacingPage: null };
       var params = openingParams ? new URLSearchParams(openingParams) : scopeParams();
+      if (params.has("target_asset_id")) state.restoredAssetId = params.get("target_asset_id");
       if (oldAnchor) params.set("anchor", oldAnchor);
       else params.delete("anchor");
       state.lastOpenParams = params.toString();
@@ -703,7 +713,7 @@
       reset();
       loadPeriods(null);
     });
-    grouping.addEventListener("change", function () { state.group = grouping.value; writePreferences(state); reset(); });
+    grouping.addEventListener("change", function () { state.group = grouping.value; if (!state.scope.context_time) writePreferences(state); reset(); });
     year.addEventListener("change", function () { month.value = ""; loadPeriods(selectedYear()); });
     month.addEventListener("change", function () {});
     filter.addEventListener("click", reloadForFilters);
@@ -728,7 +738,10 @@
     });
     retry.addEventListener("click", function () {
       if (state.stalePaused) {
-        var page = reset(state.staleAnchor, state.lastOpenParams);
+        var recovery = state.scope.directory_path != null && visibleAnchor();
+        var reopen = new URLSearchParams(state.lastOpenParams || scopeParams());
+        if (recovery && recovery.assetId) reopen.set("target_asset_id", recovery.assetId);
+        var page = reset(state.staleAnchor, reopen.toString());
         var periods = state.scope.directory_path != null ? Promise.resolve() : loadPeriodsWithYear();
         return Promise.all([periods, page]).then(function (results) { return results[1]; });
       }
@@ -957,7 +970,6 @@
     function onScroll() {
       var current = scrollPosition();
       if (current !== lastScroll) {
-        state.locateEpoch += 1;
         cancelCoarseContinuation(); cancelAutomaticRecovery(); continuationAllowed = true;
         direction = current > lastScroll ? 1 : -1; attempted.clear(); coarseAttempts = 0;
       }
@@ -967,7 +979,7 @@
       scheduleCheck();
       maybeFetchVisibleSentinel();
     }
-    function onResize() { onUserInput(); preserveVisibleAssetOnResize(); scheduleCheck(); }
+    function onResize() { preserveVisibleAssetOnResize(); scheduleCheck(); }
     function attachListeners() {
       ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (name) { window.addEventListener(name, onUserInput, {passive:true}); });
       window.addEventListener("resize", onResize, { passive: true });
@@ -1231,7 +1243,7 @@
 
     var timelineApi = {
       locateScope: function(scope, assetId, restoreView) {
-        saveScopeView(); state.scope = Object.assign({}, scope || {kind:"all"});
+        saveScopeView(); state.scope = Object.assign({}, scope || {kind:"all"}); updateContextControls();
         var validView = restoreView && (restoreView.timeBasis === "capture" || restoreView.timeBasis === "library");
         state.basis = validView ? restoreView.timeBasis : "capture"; basis.value = state.basis;
         state.group = validView && ["day", "month", "year"].indexOf(restoreView.groupBy) >= 0 ? restoreView.groupBy : state.group;
@@ -1245,7 +1257,7 @@
         // older saved revision only applies to reusing an old anchor.
         state.expectedRestoreRevision = null;
         state.restoredAssetId = assetId; updateBucketButtons({});
-        deferPeriodSummary();
+        deferPeriodSummary(); updateContextControls();
         if (state.year !== null) { var savedYear = element("option", "", String(state.year)); savedYear.value = String(state.year); year.append(savedYear); year.value = savedYear.value; }
         if (state.month !== null) { var savedMonth = element("option", "", String(state.month)); savedMonth.value = String(state.month); month.append(savedMonth); month.value = savedMonth.value; }
         var params = scopeParams(); params.set("target_asset_id", String(assetId));
@@ -1264,7 +1276,10 @@
       },
       setScope: function (scope, anchor, assetId) {
         saveScopeView();
+        var wasContextTime = Boolean(state.scope.context_time);
         state.scope = Object.assign({}, scope || { kind: "all" });
+        if (wasContextTime && !state.scope.context_time) { var prefs = readPreferences(); state.basis = prefs.timeBasis; state.group = prefs.groupBy; basis.value = state.basis; grouping.value = state.group; }
+        updateContextControls();
         if (state.scope.capture_from || state.scope.capture_to_exclusive) {
           state.basis = "capture"; basis.value = "capture";
         }
@@ -1464,12 +1479,12 @@
         state.localRecovery = null; state.request = null; state.pagingPromise = null; state.busy = false; next.disabled = false;
         viewerRecovery = null; cancelCoarseContinuation(); detachListeners();
       },
-      resume: function () {
+      resume: function (deferLoad) {
         if (state.disposed || !state.suspended) return;
         state.suspended = false; continuationAllowed = true; attempted.clear(); coarseAttempts = 0;
         lastScroll = scrollPosition(); attachListeners();
-        if (state.initialPending) reset(new URLSearchParams(state.lastOpenParams).get("anchor"), state.lastOpenParams);
-        if (state.periodsPending) loadPeriodsWithYear();
+        if (!deferLoad && state.initialPending) reset(new URLSearchParams(state.lastOpenParams).get("anchor"), state.lastOpenParams);
+        if (!deferLoad && state.periodsPending) loadPeriodsWithYear();
         scheduleCheck(); maybeFetchVisibleSentinel();
       },
       dispose: function () {

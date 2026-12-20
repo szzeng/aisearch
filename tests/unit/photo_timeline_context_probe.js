@@ -62,11 +62,21 @@ const host=new Element("div"),mount=context.window.PhotoTimeline.mount({host,def
  const current=mount.setScope({kind:"source",source_id:7}); pending.resolve(); await stale; await current; pending=null;
  assert.equal(mount.snapshot().scope.source_id,7); assert.equal(host.querySelector('[data-asset-id="1300"]'),null);
  await mount.locateScope({kind:"source",source_id:9,directory_path:"a"},1000);
+ lastScrolled=null; failureCode="TEMPORARY"; await mount.locateScope({kind:"all",context_time:true,capture_from:"2024-01-01",capture_to_exclusive:"2024-01-02"},1100);
+ assert.equal(host.querySelector(".photo-timeline__basis").hidden,true);
+ assert.equal(host.querySelector(".photo-timeline__buckets").hidden,true);
+ assert.equal(host.querySelector(".photo-timeline__buckets").style.display,"none");
+ const retryInitial=host.querySelector(".photo-timeline__retry"); await retryInitial.events.click();
+ assert.equal(lastScrolled,"1100","retry actually scrolls to the failed target");
+ assert.equal(host.querySelector('[data-asset-id="1100"]').style.outline,"2px solid var(--accent, #377dff)");
+ await mount.locateScope({kind:"source",source_id:9,directory_path:"a"},1000);
+ assert.equal(host.querySelector(".photo-timeline__basis").hidden,false);
  const periodsBeforeRetry=periodRequests;
  failureCode="FOLDER_SCAN_IN_PROGRESS"; previous.events.click(); for(let i=0;i<12;i++) await Promise.resolve();
  assert.match(host.querySelector(".photo-timeline__status").textContent,/扫描或同步/);
  const retry=host.querySelector(".photo-timeline__retry"); assert.equal(retry.hidden,false);
- await retry.events.click(); assert.equal(calls.at(-1).target_asset_id,"1000");
+ lastScrolled=null; await retry.events.click(); assert.equal(calls.at(-1).target_asset_id,"1000");
+ assert.equal(lastScrolled,"1000","reopening after pause scrolls and highlights the recovered target");
  assert.equal(periodRequests,periodsBeforeRetry,"retrying a folder does not request exact date totals");
  await mount.locateScope({kind:"source",source_id:9,directory_path:"a"},1000,
    {timeBasis:"library",groupBy:"month",bucket:"all",year:2022,month:3});
@@ -75,5 +85,10 @@ const host=new Element("div"),mount=context.window.PhotoTimeline.mount({host,def
  for(let n=0;n<10;n++){previous.events.click();for(let j=0;j<12;j++) await Promise.resolve();}
  const pages=host.querySelectorAll(".photo-timeline__page").map(x=>x.dataset.page);
  assert.equal(new Set(pages).size,pages.length,"recycled pages never reuse a live page number");
+ pending={holdTarget:true}; const interrupted=mount.locateScope({kind:"source",source_id:8,directory_path:"gone"},1200); await Promise.resolve();
+ const release= pending.resolve; mount.suspend(); const count=calls.length; mount.resume(true);
+ assert.equal(calls.length,count,"resuming for a new scope must not replay the old request");
+ pending=null; await mount.locateScope({kind:"source",source_id:9,directory_path:"new"},1000); release(); await interrupted;
+ assert.equal(calls.length,count+1); assert.equal(mount.snapshot().scope.source_id,9);
  mount.dispose();
 })().catch(e=>{console.error(e);process.exitCode=1});
