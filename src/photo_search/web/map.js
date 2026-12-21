@@ -763,6 +763,7 @@
       clearPhotoHover(); box.textContent = ""; gridAssets = []; gridNodes.clear(); gridStart = -1; gridEnd = -1;
       gridScope = { selection: cellPaging, bbox: bbox, seq: sequence, version: version, baiduRevision: baiduRevision, order: orderMode, total: data.total };
       if (data.start_cursor && window.PhotoWindow) {
+        if (cellPaging) $("grid-title").textContent = "聚合区域 · 共 " + data.total + " 张";
         mountMapWindow(gridScope, data); return;
       }
     }
