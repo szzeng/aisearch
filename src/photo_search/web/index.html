@@ -10,8 +10,8 @@
     <script src="/web/search-history.js?v=2-p4-ui-flat-icon-theme-a-1" defer></script>
     <script src="/web/search-history-entries.js?v=1-session-resume-a-1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
-    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-personal-album-b-1-personal-album-c-5-p4-ui-flat-icon-theme-a-1" />
-    <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1" />
+    <link rel="stylesheet" href="/web/styles.css?v=p4-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-personal-album-b-1-personal-album-c-5-p4-ui-flat-icon-theme-a-1-global-consistency-2-global-header-2-page-title-13-timeline-spacing-1" />
+    <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1-timeline-spacing-1" />
     <link rel="stylesheet" href="/web/memories.css?v=p4-photo-memories-ux-a-1-browse-consistency-1-browse-simplify-a-1-personal-album-b-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b-baidu-only-a-1" defer></script>
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1-baidu-only-a-1-context-menu-f1-4" />
@@ -22,8 +22,8 @@
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1-effective-time-a-1" defer></script>
-    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1-context-folder-a-f1-2-effective-time-a-1-pause-diagnostics-f1-1" defer></script>
-      <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1-context-folder-a-f1-2-effective-time-a-1-favorites-layout-2-pause-diagnostics-f1-1" defer></script>
+      <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1-page-title-13" defer></script>
   </head>
 <body class="app-shell">
     <a class="skip-link" href="#main">跳到主要内容</a>
@@ -46,7 +46,7 @@
 
     <div class="app-workspace">
 <header class="app-header has-global-search">
-      <h1>本机图片搜索</h1>
+      <h1 id="app-page-title">全部照片</h1>
       <form id="global-search-form" class="global-search-form" action="/search" method="get" role="search">
         <label class="sr-only" for="global-search-query">搜索照片</label>
         <input id="global-search-query" name="q" type="search" maxlength="256" autocomplete="off" placeholder="描述你想找的照片，例如：海边日落" />
@@ -59,7 +59,7 @@
 
     <main id="main" tabindex="-1">
       <section id="view-sources" class="view gallery-management-page" hidden aria-labelledby="view-sources-title">
-        <h2 id="view-sources-title">图库管理</h2>
+        <h2 id="view-sources-title" class="sr-only">图库管理</h2>
         <p class="page-intro">管理图库来源、搜索模型与本地空间维护。</p>
         <div class="appearance-setting"><label for="appearance-mode">外观</label><select id="appearance-mode" aria-label="外观"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">暗色</option></select></div>
         <div id="management-overview" class="management-overview" aria-label="页面概况">
@@ -211,9 +211,8 @@
 
       <section id="view-browse" class="view photos-page" hidden aria-labelledby="view-browse-title">
         <div class="photos-page-heading">
-          <h2 id="view-browse-title">全部照片</h2>
+          <h2 id="view-browse-title" class="sr-only">全部照片</h2>
         </div>
-        <p id="browse-intro" class="hint" hidden></p>
         <details id="browse-time-policy" class="browse-time-policy hint">
           <summary>时间字段说明</summary>
           <p>
@@ -280,7 +279,7 @@
           </div>
         </div>
         </div>
-        <div class="browse-controls">
+        <div class="browse-controls favorites-order-controls">
           <label id="favorites-order-label" for="favorites-order" class="visually-hidden" hidden>排序</label>
           <select id="favorites-order" hidden aria-label="排序">
             <option value="recent">最近收藏</option>
@@ -337,7 +336,7 @@
       </section>
 
       <section id="view-photo-collections" class="view gallery-management-page" hidden aria-labelledby="view-photo-collections-title">
-        <h2 id="view-photo-collections-title">照片合集</h2>
+        <h2 id="view-photo-collections-title" class="sr-only">照片合集</h2>
         <p class="home-actions" role="group" aria-label="照片合集类型">
           <button id="photo-collections-tab-ordinary" type="button" aria-pressed="true">普通合集</button>
           <button id="photo-collections-tab-smart" type="button" aria-pressed="false">智能合集</button>
@@ -361,7 +360,7 @@
 
       <section id="view-memories" class="view gallery-management-page memories-page" hidden aria-labelledby="memories-title">
         <p><a id="memories-back" href="/?view=memories" hidden>返回回忆</a></p>
-        <h2 id="memories-title">回忆</h2>
+        <h2 id="memories-title" class="sr-only">回忆</h2>
         <div id="memories-switcher" class="memories-switcher" role="group" aria-label="选择回忆类型">
           <button id="memories-section-day" type="button" aria-pressed="true">往年今日</button>
           <button id="memories-section-month" type="button" aria-pressed="false">那年这个月</button>

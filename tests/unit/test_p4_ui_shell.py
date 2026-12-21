@@ -157,3 +157,52 @@ def test_sticky_shell_keeps_window_scroll_and_map_layout() -> None:
     assert "ResizeObserver" in helper
     assert "getBoundingClientRect().height" in helper
     assert "addEventListener(\"scroll\"" not in helper
+
+
+def test_shell_title_follows_view_and_person_directory_without_reload() -> None:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    assert node
+    probe = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const source = fs.readFileSync('src/photo_search/web/shell-sticky.js', 'utf8');
+function run(person) {
+  let notify; const title = {textContent: ''};
+  const tabs = {hidden: false}, refresh = {hidden: false};
+  const makeSection = (id, text, hidden, sr = true) => ({id, hidden,
+    heading: {textContent: text, classList: {contains: () => sr}},
+    matches: () => true, querySelector() { return this.heading; }});
+  const browse = makeSection('view-browse', '全部照片', false);
+  const detail = makeSection('view-detail', '图片详情', true, false);
+  const smart = makeSection('view-photo-smart-collection', '动态名称', true, false);
+  const library = person ? {hidden: false} : null;
+  const libraryTitle = person ? {textContent: '人物'} : null;
+  const header = {getBoundingClientRect: () => ({height: 80}),
+    querySelector: s => s === '.pa-view-tabs' ? tabs : refresh};
+  const main = {children: person ? [] : [browse, detail, smart]};
+  const ids = {'app-page-title':title, main, 'pa-library':library, 'pa-library-title':libraryTitle};
+  const document = {querySelector: () => header, getElementById: id => ids[id] || null,
+    documentElement: {style: {setProperty() {}}}};
+  class MutationObserver { constructor(cb) { notify = cb; } observe() {} }
+  const context = {document, window: {addEventListener() {}}, MutationObserver};
+  vm.runInNewContext(source, context);
+  if (person) {
+    assert.equal(title.textContent, '人物');
+    libraryTitle.textContent = '待整理'; notify(); assert.equal(title.textContent, '待整理');
+    library.hidden = true; notify(); assert.equal(title.textContent, '人物');
+    library.hidden = false; notify(); assert.equal(title.textContent, '待整理');
+  } else {
+    assert.equal(title.textContent, '全部照片');
+    browse.heading.textContent = '我的收藏'; notify(); assert.equal(title.textContent, '我的收藏');
+    browse.hidden = true; detail.hidden = false; notify(); assert.equal(title.textContent, '图片详情');
+    detail.hidden = true; smart.hidden = false; notify(); assert.equal(title.textContent, '智能照片合集');
+  }
+}
+run(false); run(true);
+"""
+    result = subprocess.run([node, "-e", probe], cwd=ROOT, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr

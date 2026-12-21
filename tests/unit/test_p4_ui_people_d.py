@@ -14,7 +14,7 @@ def test_person_and_collection_albums_load_the_shared_timeline() -> None:
 
     assert 'id="pa-timeline"' in document
     assert 'src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-context-folder-a-1-effective-time-a-1"' in document
-    assert 'href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1"' in document
+    assert 'href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1-timeline-spacing-1"' in document
     assert 'kind: "person", person_id:' in script
     assert 'kind: "collection", collection_id:' in script
     assert '"/api/v1/timeline/assets?"' in script
@@ -46,8 +46,10 @@ def test_people_search_and_curation_actions_keep_their_existing_paths() -> None:
     assert 'id="pa-cover"' in document
     assert 'id="pa-merge"' in document
     assert 'id="pt-organize"' in document
-    assert ".pa-library-heading > .pa-mode-switch { width: auto; }" in styles
-    assert ".pa-library-heading > .pa-mode-switch button { flex: 0 0 auto; }" in styles
+    assert '<div class="pa-refresh-actions row-actions"><button id="pa-refresh"' in document
+    assert '.person-page-header .pa-refresh-actions { margin: 0; }' in styles
+    assert '<div class="pa-mode-switch row-actions"><button id="pa-collection-photos-tab"' in document
+    assert '.pa-mode-switch button { flex: 1 1 auto; }' in styles
     assert 'person_ids: [state.person.person_id]' in script
     assert '"/person-operations/" + encodeURIComponent(operation.operation_id) + "/undo"' not in script
     assert 'operation.operation_type !== "CREATE_PERSON_FROM_FACE"' not in script

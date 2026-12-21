@@ -2114,10 +2114,6 @@
     updateAdvancedSummary();
     var favorites = next === "favorites";
     if (els.browseTitle) text(els.browseTitle, favorites ? "我的收藏" : "全部照片");
-    if (els.browseIntro) {
-      text(els.browseIntro, favorites ? "按最近收藏排列。收藏绑定照片内容；原图暂时离线时仍保留收藏记录。" : "时间包含可信拍摄时间和文件时间推定。");
-      els.browseIntro.hidden = !favorites;
-    }
     if (els.browseTimePolicy) els.browseTimePolicy.hidden = favorites || state.browse.mode === "random";
     if (els.browseModeControls) els.browseModeControls.hidden = favorites;
     if (els.favoritesOrderLabel) els.favoritesOrderLabel.hidden = !favorites;
@@ -3597,7 +3593,6 @@
     if (state.browse.contextIntent) saveContextBrowse();
     updateAdvancedSummary();
     if (els.browseStatus) els.browseStatus.hidden = useRandom;
-    if (els.browseIntro) els.browseIntro.hidden = state.browse.scope !== "favorites";
     if (els.browseTimePolicy) els.browseTimePolicy.hidden = useRandom || state.browse.scope === "favorites";
     if (els.assetGrid) els.assetGrid.setAttribute("aria-label", useRandom ? "随机照片" : "按加入时间排列的图片");
     els.browseTimeline.hidden = !useTimeline || (useFolder && !state.browse.sourceId);
@@ -3748,7 +3743,7 @@
         state.browse.hasMore = Boolean(body.has_more); state.browse.favoritesRevision = Number(body.favorites_revision);
         state.browse.loaded = true; state.browse.loading = false;
         restoreBrowsePosition();
-        setStatus(els.browseStatus, state.browse.count ? "按" + (order === "recent" ? "最近收藏" : "时间，未知时间置尾") + "排列" : "还没有收藏照片。打开照片后点击“收藏”即可加入。");
+        setStatus(els.browseStatus, state.browse.count ? "" : "还没有收藏照片。打开照片后点击“收藏”即可加入。");
         if (els.favoritesReload) els.favoritesReload.hidden = true;
         els.loadMore.hidden = true; els.gridSentinel.hidden = true;
       },
@@ -6758,7 +6753,6 @@
       browseRandomNext: document.getElementById("browse-random-next"),
       browseRandomState: document.getElementById("browse-random-state"),
       browseTitle: document.getElementById("view-browse-title"),
-      browseIntro: document.getElementById("browse-intro"),
       browseTimePolicy: document.getElementById("browse-time-policy"),
       browseModeControls: document.getElementById("browse-mode-controls"),
       browseControls: document.getElementById("browse-controls"),

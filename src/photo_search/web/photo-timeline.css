@@ -97,6 +97,10 @@
   color: var(--fg-muted, #5f7068);
 }
 
+/* Empty status regions should not create a blank band above the photos. */
+.photo-timeline__status:empty,
+.photo-timeline__summary-status:empty { display: none; }
+
 .photo-timeline__buckets {
   display: flex;
   flex-wrap: wrap;
