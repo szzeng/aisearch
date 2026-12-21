@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-RAW-THUMBNAIL-RESPONSIVENESS-A — IMPLEMENTED / VALIDATION PENDING**：RAW 公平调度、查看器资源保护及发布协调已实施，受影响组合和独立 Sol / low 复核完成；真实 RAW 压力对照、P95、退出和用户浏览器待验，未提交。[任务卡](tasks/P4-RAW-THUMBNAIL-RESPONSIVENESS-A.md) · [报告](reports/P4-RAW-THUMBNAIL-RESPONSIVENESS-A.md)。
+
 - **P4-UI-GLOBAL-CONSISTENCY — IMPLEMENTED / VALIDATION PENDING**：完成顶部标题、搜索位置和首行对齐，37 项 CLI 通过；最终布局浏览器待复看，两项扩展测试在基线也失败，地图 SDK、请求性能及截图文件仍待验。[任务卡](tasks/P4-UI-GLOBAL-CONSISTENCY.md) · [报告](reports/P4-UI-GLOBAL-CONSISTENCY.md)。
 
 - **P4-BUILD-REDUNDANT-WORK-A — IMPLEMENTED / VALIDATION PENDING**：拍摄时间候选按 ID 分批并保持单快照及全部位置，合成对照和 286 项测试通过、独立 Sol / low 复核完成；用户真实图库、暂停继续及浏览器验收待反馈。[任务卡](tasks/P4-BUILD-REDUNDANT-WORK-A.md) · [报告](reports/P4-BUILD-REDUNDANT-WORK-A.md)。

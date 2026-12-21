@@ -2294,8 +2294,12 @@ def _enrichment_stages(
         if pause_control is not None:
             pause_control.checkpoint()
         return bool(cancel_check is not None and cancel_check())
+    # RAW wait must not enter the blocking pause checkpoint while eligible in
+    # the scheduler; it checks cancellation separately and marks paused tickets.
+    pause_aware_cancel.raw_cancel_check = cancel_check
+    pause_aware_cancel.raw_pause_control = pause_control
     runners: dict[str, Callable[[], dict[str, Any]]] = {
-        "thumbnail": lambda: _thumbnail_stage(service, content, cancel_check, source_ids=scopes),
+        "thumbnail": lambda: _thumbnail_stage(service, content, pause_aware_cancel, source_ids=scopes),
         "taken_time": lambda: _taken_time_stage(catalog, content | location),
         "gps": lambda: _gps_stage(catalog, content),
         "cn_admin": lambda: _cn_admin_stage(catalog, service.data_root, mode, cancel_check),

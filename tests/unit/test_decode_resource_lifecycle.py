@@ -268,3 +268,321 @@ def test_ocr_raw_wait_is_deducted_from_recognition_budget(tmp_path, monkeypatch)
     assert ocr.extract_for_asset(catalog, asset_id=1, input_revision="digest", deadline_ms=100,
                                  clock=lambda: next(times), engine_cache=SimpleNamespace(engine=lambda *_, **__: object())) == {"ok": True}
     assert budgets == [60]
+
+
+def test_foreground_overtakes_background_and_background_progresses(tmp_path):
+    import time
+
+    path = tmp_path / "test.arw"
+    acquired = []
+    threads = []
+    entered = Event()
+    release = Event()
+
+    def hold():
+        with raw_cr2.processing_slot(path):
+            entered.set()
+            assert release.wait(5)
+
+    def worker(name, priority):
+        with raw_cr2.processing_slot(path, priority=priority):
+            acquired.append(name)
+
+    def wait_queue(priority, count):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            with raw_cr2._RAW_CONDITION:
+                if len(raw_cr2._RAW_QUEUES[priority]) >= count:
+                    return
+            Event().wait(0.01)
+        pytest.fail("RAW waiter did not enter queue")
+
+    holder = Thread(target=hold)
+    holder.start()
+    assert entered.wait(2)
+    try:
+        for name, priority in [("background", raw_cr2.BACKGROUND), *[(str(i), raw_cr2.FOREGROUND) for i in range(5)]]:
+            thread = Thread(target=worker, args=(name, priority))
+            thread.start()
+            threads.append(thread)
+            wait_queue(priority, 1 if priority == raw_cr2.BACKGROUND else int(name) + 1)
+    finally:
+        release.set()
+    holder.join(3)
+    for thread in threads:
+        thread.join(3)
+        assert not thread.is_alive()
+    assert acquired[:3] == ["0", "1", "2"]
+    assert acquired[3] == "background"
+    assert acquired[4:] == ["3", "4"]
+
+
+def test_raw_cache_rechecked_after_wait(tmp_path, monkeypatch):
+    from photo_search.media import pipeline
+    from photo_search.media.cache import MediaCache
+    from photo_search.media.contract import THUMBNAIL_SPEC
+    from photo_search.media.pipeline import MediaGenerator, MediaTarget
+
+    source = tmp_path / "sample.arw"
+    source.write_bytes(b"synthetic")
+    info = source.stat()
+    row = {"root_path": str(tmp_path), "relative_path": source.name, "availability": "PRESENT",
+           "size": info.st_size, "mtime_ns": info.st_mtime_ns, "location_id": 1}
+    cache = MediaCache.open(tmp_path / "data")
+    generator = MediaGenerator(SimpleNamespace(read_all=lambda *_: [row]), cache=cache,
+                               data_root=tmp_path / "data", min_free_bytes=0)
+    target = MediaTarget(asset_id=1, sha256="b" * 64, byte_size=info.st_size, photo_checked=True)
+    waiting = Event()
+    finished = Event()
+    outcomes = []
+    monkeypatch.setattr(pipeline, "load_normalized", lambda *a, **k: pytest.fail("decoded published artifact"))
+
+    def worker():
+        try:
+            outcomes.append(generator.build(THUMBNAIL_SPEC, target, wait_check=waiting.set))
+        finally:
+            finished.set()
+
+    with raw_cr2.processing_slot(source):
+        thread = Thread(target=worker)
+        thread.start()
+        assert waiting.wait(2)
+        artifact = cache.artifact_path(spec=THUMBNAIL_SPEC, sha256=target.sha256)
+        cache.publish(artifact, b"published")
+    assert finished.wait(3)
+    thread.join(3)
+    assert outcomes[0].state == pipeline.STATE_PUBLISHED
+
+
+def test_paused_background_waiter_does_not_hold_raw_scheduler(tmp_path):
+    path = tmp_path / "pause.arw"
+    from photo_search.refresh.pause import RefreshPause
+
+    paused, foreground_done = RefreshPause(), Event()
+    paused.pause()
+
+    def check():
+        pass
+
+    check.raw_pause_control = paused
+
+    def background():
+        with raw_cr2.processing_slot(path, check=check):
+            pass
+
+    def foreground():
+        with raw_cr2.processing_slot(path, priority=raw_cr2.FOREGROUND):
+            foreground_done.set()
+
+    with raw_cr2.processing_slot(path):
+        bg = Thread(target=background)
+        bg.start()
+        import time
+        deadline = time.monotonic() + 2
+        while paused.state() != "PAUSED" and time.monotonic() < deadline:
+            Event().wait(0.01)
+        assert paused.state() == "PAUSED"
+    try:
+        for _ in range(5):
+            foreground_done.clear()
+            fg = Thread(target=foreground)
+            fg.start()
+            assert foreground_done.wait(2)
+            fg.join(3)
+            assert not fg.is_alive()
+    finally:
+        paused.resume()
+        bg.join(3)
+    assert not bg.is_alive()
+
+
+def test_pair_releases_raw_before_publish_and_same_artifact_waits(tmp_path, monkeypatch):
+    from photo_search.media import pipeline
+    from photo_search.media.cache import MediaCache
+    from photo_search.media.contract import THUMBNAIL_SPEC
+    from photo_search.media.pipeline import MediaGenerator, MediaTarget
+
+    source = tmp_path / "test.cr2"
+    source.write_bytes(b"II*\x00" + bytes(4) + b"CR\x02\x00")
+    stat = source.stat()
+    row = {"root_path": str(tmp_path), "relative_path": source.name, "availability": "PRESENT",
+           "size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "location_id": 1}
+    cache = MediaCache.open(tmp_path / "data")
+    generator = MediaGenerator(SimpleNamespace(read_all=lambda *_: [row]), cache=cache,
+                               data_root=tmp_path / "data", min_free_bytes=0)
+    target = MediaTarget(asset_id=1, sha256="c" * 64, byte_size=stat.st_size, photo_checked=True)
+    publishing, release, second_done = Event(), Event(), Event()
+    calls, outputs = [], {}
+    original_publish = cache.publish
+
+    def decode(*args, **kwargs):
+        calls.append(1)
+        return SimpleNamespace(image=Image.new("RGB", (8, 8)), source_format="CR2",
+                               width=8, height=8, orientation=1)
+
+    def publish(path, payload):
+        if not publishing.is_set():
+            publishing.set()
+            assert release.wait(5)
+        return original_publish(path, payload)
+
+    monkeypatch.setattr(pipeline, "load_normalized", decode)
+    monkeypatch.setattr(cache, "publish", publish)
+    first = Thread(target=lambda: outputs.update(pair=generator.build_cr2_pair(target)))
+    def second_build():
+        try:
+            outputs["single"] = generator.build(THUMBNAIL_SPEC, target)
+        finally:
+            second_done.set()
+
+    first.start()
+    assert publishing.wait(2)
+    second = Thread(target=second_build)
+    second.start()
+    try:
+        assert not second_done.wait(0.2)
+        with raw_cr2.processing_slot(tmp_path / "different.arw"):
+            pass
+    finally:
+        release.set()
+        first.join(4)
+        second.join(4)
+    assert not first.is_alive() and not second.is_alive()
+    assert second_done.is_set()
+    assert len(calls) == 1
+    assert outputs["single"].state == pipeline.STATE_PUBLISHED
+
+
+def test_bounded_raw_waiters_leave_ordinary_and_default_pool_available(monkeypatch):
+    import asyncio
+
+    from photo_search.api import routes
+
+    async def scenario():
+        raw_lane, normal_lane = asyncio.Semaphore(1), asyncio.Semaphore(2)
+        started, release = Event(), Event()
+        shutdown = Event()
+        def blocked(stop):
+            started.set()
+            assert release.wait(5)
+            return stop.is_set()
+        stop = routes._MediaStop(shutdown)
+        first = asyncio.create_task(routes._bounded_media_call(
+            raw_lane, blocked, stop, worker_stop=stop))
+        assert await asyncio.to_thread(started.wait, 2)
+        waiting = [asyncio.create_task(routes._bounded_media_call(
+            raw_lane, lambda: None, worker_stop=routes._MediaStop(shutdown))) for _ in range(20)]
+        try:
+            result = await asyncio.wait_for(routes._bounded_media_call(
+                normal_lane, lambda: "jpeg", worker_stop=routes._MediaStop(shutdown)), 2)
+            assert result == "jpeg"
+            assert await asyncio.wait_for(asyncio.to_thread(lambda: "heartbeat"), 2) == "heartbeat"
+            shutdown.set()
+            for task in waiting:
+                with pytest.raises(routes.ApiError, match="stopped"):
+                    await asyncio.wait_for(task, 2)
+        finally:
+            release.set()
+            await first
+    asyncio.run(scenario())
+
+
+def test_disconnect_cancels_queued_raw_request_without_starting_worker():
+    import asyncio
+
+    from photo_search.api import routes
+
+    async def scenario():
+        slot = asyncio.Semaphore(1)
+        await slot.acquire()
+        disconnected = asyncio.Event()
+        started = Event()
+        stop = routes._MediaStop(Event())
+        request = SimpleNamespace(is_disconnected=lambda: disconnected.wait())
+        task = asyncio.create_task(routes._request_media_call(
+            request, slot, started.set, worker_stop=stop))
+        await asyncio.sleep(0.05)
+        disconnected.set()
+        with pytest.raises(routes.ApiError, match="disconnected"):
+            await asyncio.wait_for(task, 2)
+        assert not started.is_set()
+        slot.release()
+        assert stop.is_set()
+    asyncio.run(scenario())
+
+
+def test_publication_reservation_releases_after_failure(tmp_path):
+    from photo_search.media import raw_publication
+
+    artifact = tmp_path / "artifact.jpg"
+    raw_publication.reserve([artifact])
+    finished = Event()
+    def waiter():
+        raw_publication.reserve([artifact])
+        raw_publication.finish([artifact])
+        finished.set()
+
+    thread = Thread(target=waiter)
+    thread.start()
+    try:
+        assert not finished.wait(0.15)
+    finally:
+        raw_publication.finish([artifact])
+        thread.join(2)
+    assert finished.is_set()
+    assert not raw_publication.any_pending([artifact])
+
+
+def test_failed_single_publish_releases_reservation_and_can_retry(tmp_path, monkeypatch):
+    from photo_search.catalog.errors import CatalogError
+    from photo_search.media import pipeline, raw_publication
+    from photo_search.media.cache import MediaCache
+    from photo_search.media.contract import THUMBNAIL_SPEC
+    from photo_search.media.pipeline import MediaGenerator, MediaTarget
+
+    source = tmp_path / "test.cr2"
+    source.write_bytes(b"II*\x00" + bytes(4) + b"CR\x02\x00")
+    stat = source.stat()
+    row = {"root_path": str(tmp_path), "relative_path": source.name, "availability": "PRESENT",
+           "size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "location_id": 1}
+    cache = MediaCache.open(tmp_path / "data")
+    generator = MediaGenerator(SimpleNamespace(read_all=lambda *_: [row]), cache=cache,
+                               data_root=tmp_path / "data", min_free_bytes=0)
+    target = MediaTarget(asset_id=1, sha256="d" * 64, byte_size=stat.st_size, photo_checked=True)
+    artifact = cache.artifact_path(spec=THUMBNAIL_SPEC, sha256=target.sha256)
+    monkeypatch.setattr(pipeline, "load_normalized", lambda *a, **k: SimpleNamespace(
+        image=Image.new("RGB", (8, 8)), source_format="CR2", width=8, height=8, orientation=1))
+    original = cache.publish
+    def fail(*_):
+        raise CatalogError("WRITE_FAILED", "injected publish failure")
+    monkeypatch.setattr(cache, "publish", fail)
+    with pytest.raises(CatalogError, match="injected publish failure"):
+        generator.build(THUMBNAIL_SPEC, target)
+    assert not raw_publication.any_pending([artifact])
+    monkeypatch.setattr(cache, "publish", original)
+    assert generator.build(THUMBNAIL_SPEC, target).state == pipeline.STATE_GENERATED
+
+
+def test_plain_lane_promotes_raw_fallback_without_recording_failure(tmp_path, monkeypatch):
+    from photo_search.media import pipeline
+    from photo_search.media.cache import MediaCache
+    from photo_search.media.contract import THUMBNAIL_SPEC
+    from photo_search.media.pipeline import MediaGenerator, MediaInterrupted, MediaTarget
+
+    source = tmp_path / "fallback.arw"
+    source.write_bytes(b"synthetic")
+    stat = source.stat()
+    row = {"root_path": str(tmp_path), "relative_path": source.name, "availability": "PRESENT",
+           "size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "location_id": 1}
+    cache = MediaCache.open(tmp_path / "data")
+    generator = MediaGenerator(SimpleNamespace(read_all=lambda *_: [row]), cache=cache,
+                               data_root=tmp_path / "data", min_free_bytes=0)
+    target = MediaTarget(asset_id=1, sha256="e" * 64, byte_size=stat.st_size, photo_checked=True)
+    monkeypatch.setattr(pipeline, "load_normalized", lambda *a, **k: SimpleNamespace(
+        image=Image.new("RGB", (8, 8)), source_format="ARW", width=8, height=8, orientation=1))
+    with raw_cr2.scheduling_context(raw_cr2.FOREGROUND, allow_raw=False):
+        with pytest.raises(MediaInterrupted, match="RAW_LANE_REQUIRED"):
+            generator.build(THUMBNAIL_SPEC, target)
+    assert cache.read_failure(spec=THUMBNAIL_SPEC, sha256=target.sha256) is None
+    with raw_cr2.scheduling_context(raw_cr2.FOREGROUND, allow_raw=True):
+        assert generator.build(THUMBNAIL_SPEC, target).state == pipeline.STATE_GENERATED

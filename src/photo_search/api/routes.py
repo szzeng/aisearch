@@ -22,6 +22,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from email.utils import formatdate
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -305,12 +306,117 @@ router = APIRouter(prefix="/api/v1", tags=["photo-search"])
 _OCR_ARTIFACT_READ_SLOTS = asyncio.Semaphore(2)
 _LIVE_IDENTITY_READ_SLOTS = asyncio.Semaphore(2)
 _FACE_CROP_DECODE_SLOTS = asyncio.Semaphore(2)
+_RAW_FOREGROUND_SLOTS = asyncio.Semaphore(2)
+_MEDIA_FOREGROUND_SLOTS = asyncio.Semaphore(2)
+_MEDIA_CLASSIFY_SLOTS = asyncio.Semaphore(2)
 # Dimension probes share the existing decode slots; cap their admitted waiters.
 _DETAIL_DIMENSION_MAX_PENDING = 16
 _detail_dimension_pending = 0
 _PLACE_CHOICES_MAX_PENDING = 16
 _place_choices_pending = 0
 _embedding_provider_check_tasks: dict[tuple[int, str, str], asyncio.Task[dict[str, Any]]] = {}
+
+
+class _MediaStop:
+    def __init__(self, shutdown: Any) -> None:
+        self.shutdown = shutdown
+        self.request = threading.Event()
+
+    def is_set(self) -> bool:
+        return self.request.is_set() or (self.shutdown is not None and self.shutdown.is_set())
+
+
+def _raw_location(path: Path) -> bool:
+    from photo_search.media.raw_cr2 import has_cr2_header
+    if path.suffix.lower() == ".arw":
+        return True
+    try:
+        with path.open("rb") as stream:
+            return has_cr2_header(stream.read(16))
+    except OSError:
+        return True
+
+
+def _locations_may_use_raw(rows: list[Any], asset_id: int) -> bool:
+    # Match the first usable position; a RAW fallback is re-admitted explicitly.
+    for row in rows:
+        if str(row["availability"]) != "PRESENT":
+            continue
+        try:
+            location = resolve_present_location_rows([row], asset_id)
+        except (ApiError, CatalogError, OSError):
+            continue
+        return _raw_location(location.absolute_path)
+    return True
+
+
+async def _classify_raw(request: Request, call: Any, *args: Any) -> bool:
+    stop = _MediaStop(context_of(request).shutdown_requested)
+    return await _request_media_call(request, _MEDIA_CLASSIFY_SLOTS, call, *args, worker_stop=stop)
+
+
+async def _bounded_media_call(slot: asyncio.Semaphore, call: Any, *args: Any,
+                              worker_stop: _MediaStop, **kwargs: Any) -> Any:
+    while True:
+        if worker_stop.is_set():
+            raise ApiError("MEDIA_INTERRUPTED", "media generation stopped during shutdown")
+        try:
+            await asyncio.wait_for(slot.acquire(), timeout=0.1)
+            break
+        except TimeoutError:
+            continue
+    try:
+        if worker_stop.is_set():
+            raise ApiError("MEDIA_INTERRUPTED", "media generation stopped during shutdown")
+        work = asyncio.get_running_loop().run_in_executor(None, partial(call, *args, **kwargs))
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            worker_stop.request.set()
+            await _drain_cancelled_task(work)
+            raise
+    finally:
+        slot.release()
+
+
+async def _wait_raw_publication(request: Request, paths: tuple[Path, ...], stop: _MediaStop) -> None:
+    from photo_search.media import raw_publication
+
+    while raw_publication.any_pending(paths):
+        if stop.is_set():
+            raise ApiError("MEDIA_INTERRUPTED", "media generation stopped during shutdown")
+        if await request.is_disconnected():
+            stop.request.set()
+            raise ApiError("MEDIA_INTERRUPTED", "client disconnected", status=499)
+        await asyncio.sleep(0.05)
+
+
+async def _request_media_call(request: Request, slot: asyncio.Semaphore, call: Any, *args: Any,
+                              worker_stop: _MediaStop, **kwargs: Any) -> Any:
+    async def watch_disconnect() -> None:
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.1)
+
+    work = asyncio.create_task(_bounded_media_call(
+        slot, call, *args, worker_stop=worker_stop, **kwargs,
+    ))
+    watcher = asyncio.create_task(watch_disconnect())
+    try:
+        await asyncio.wait((work, watcher), return_when=asyncio.FIRST_COMPLETED)
+        if work.done():
+            return work.result()
+        worker_stop.request.set()
+        work.cancel()
+        await _drain_cancelled_task(work)
+        raise ApiError("MEDIA_INTERRUPTED", "client disconnected", status=499)
+    except asyncio.CancelledError:
+        worker_stop.request.set()
+        work.cancel()
+        await _drain_cancelled_task(work)
+        raise
+    finally:
+        watcher.cancel()
+        await _drain_cancelled_task(watcher)
 
 
 def _desktop_supported() -> bool:
@@ -2498,14 +2604,22 @@ async def get_asset(request: Request, asset_id: int) -> dict[str, Any]:
     return detail
 
 
-def _probe_detail_dimensions(rows: list[Any], asset_id: int) -> tuple[int, int] | None:
+def _probe_detail_dimensions(rows: list[Any], asset_id: int, stop: Any = None) -> tuple[int, int] | None:
     """Resolve and recheck the same registered source on the I/O thread."""
     try:
         location = resolve_present_location_rows(rows, asset_id)
         observed = {"location_id": location.location_id, "source_id": location.source_id,
                     "relative_path": location.relative_path, "root_path": location.root_path,
                     "size": location.size, "mtime_ns": location.mtime_ns}
-        dimensions = read_normalized_dimensions(location.absolute_path)
+        from photo_search.media.raw_cr2 import FOREGROUND, scheduling_context
+
+        def check() -> None:
+            if stop is not None and stop.is_set():
+                raise ApiError("MEDIA_INTERRUPTED", "dimension probe stopped")
+
+        with scheduling_context(FOREGROUND, check):
+            dimensions = read_normalized_dimensions(location.absolute_path)
+        check()
         resolve_observed_location_row(observed)
         return dimensions
     except (ApiError, CatalogError):
@@ -2551,30 +2665,27 @@ async def _disconnectable_dimension_probe(
     _detail_dimension_pending += 1
 
     async def probe() -> tuple[int, int] | None:
-        async with _FACE_CROP_DECODE_SLOTS:
-            try:
-                before = await run_catalog_read(catalog, _dimension_location_snapshot, asset_id)
-                if before[0] != expected_sha256:
-                    return None
-                work = asyncio.get_running_loop().run_in_executor(
-                    None, _probe_detail_dimensions, before[1], asset_id,
-                )
-                try:
-                    dimensions = await asyncio.shield(work)
-                except asyncio.CancelledError:
-                    await _drain_cancelled_task(work)
-                    raise
-                if dimensions is None:
-                    return None
-                after = await run_catalog_read(catalog, _dimension_location_snapshot, asset_id)
-                return dimensions if before == after else None
-            except (ApiError, CatalogError):
+        try:
+            before = await run_catalog_read(catalog, _dimension_location_snapshot, asset_id)
+            if before[0] != expected_sha256:
                 return None
-            except sqlite3.OperationalError as error:
-                code = getattr(error, "sqlite_errorcode", None)
-                if code is None or (code & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                    raise
+            raw_lane = await _classify_raw(request, _locations_may_use_raw, before[1], asset_id)
+            stop = _MediaStop(context_of(request).shutdown_requested)
+            dimensions = await _bounded_media_call(
+                _RAW_FOREGROUND_SLOTS if raw_lane else _FACE_CROP_DECODE_SLOTS,
+                _probe_detail_dimensions, before[1], asset_id, stop, worker_stop=stop,
+            )
+            if dimensions is None:
                 return None
+            after = await run_catalog_read(catalog, _dimension_location_snapshot, asset_id)
+            return dimensions if before == after else None
+        except (ApiError, CatalogError):
+            return None
+        except sqlite3.OperationalError as error:
+            code = getattr(error, "sqlite_errorcode", None)
+            if code is None or (code & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            return None
 
     async def wait_for_disconnect() -> None:
         while not await request.is_disconnected():
@@ -2949,16 +3060,23 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
             raise ApiError(
                 refusal.code, refusal.message, details=refusal.details, headers=refusal.headers
             ) from refusal
-        work = asyncio.create_task(asyncio.to_thread(
-            _generate_one_in_worker, service, asset_id, kind, context_of(request).shutdown_requested
-        ))
+        rows = [dict(item) for item in list_asset_locations(service.catalog, asset_id)]
+        raw_lane = await _classify_raw(request, _locations_may_use_raw, rows, asset_id)
+        stop = _MediaStop(context_of(request).shutdown_requested)
+        if raw_lane:
+            await _wait_raw_publication(request, (cache.artifact_path(spec=spec, sha256=sha256),), stop)
         try:
-            await asyncio.shield(work)
-        except asyncio.CancelledError:
-            try:
-                await work
-            finally:
+            await _request_media_call(
+                request, _RAW_FOREGROUND_SLOTS if raw_lane else _MEDIA_FOREGROUND_SLOTS,
+                _generate_one_in_worker, service, asset_id, kind, stop, raw_lane, worker_stop=stop,
+            )
+        except ApiError as error:
+            if raw_lane or error.code != "MEDIA_RAW_LANE_REQUIRED":
                 raise
+            await _request_media_call(
+                request, _RAW_FOREGROUND_SLOTS, _generate_one_in_worker, service, asset_id, kind, stop, True,
+                worker_stop=stop,
+            )
         state = media_state(service.catalog, cache, asset_id, kind)
     if state["state"] != MEDIA_STATE_READY:
         raise ApiError(
@@ -2986,7 +3104,8 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
     return Response(content=payload, status_code=200, headers=headers, media_type="image/jpeg")
 
 
-def _photo_preview_work(location: Any, *, force: bool) -> tuple[str, str, bytes | None]:
+def _photo_preview_work(location: Any, *, force: bool, stop: Any = None, cached_raw: Any = None,
+                        pending_raw: tuple[Path, ...] = ()) -> tuple[str, str, Any]:
     """Inspect real source dimensions, and decode only when conversion is required."""
     from PIL import Image
 
@@ -3013,12 +3132,29 @@ def _photo_preview_work(location: Any, *, force: bool) -> tuple[str, str, bytes 
     if original:
         require_unchanged(path, observed)
         return "original", source_format, None
-    decoded = load_normalized(path, long_edge=DETAIL_CONVERSION_LONG_EDGE)
-    try:
-        payload = render_jpeg(decoded.image, long_edge=DETAIL_CONVERSION_LONG_EDGE,
-                              quality=PREVIEW_SPEC.jpeg_quality)
-    finally:
-        decoded.image.close()
+    def check_stop() -> None:
+        if stop is not None and stop.is_set():
+            raise ApiError("MEDIA_INTERRUPTED", "preview stopped during shutdown")
+
+    from photo_search.media import raw_publication
+
+    while True:
+        if special_raw and not force:
+            raw_publication.wait(pending_raw, check=check_stop)
+        with raw_cr2.processing_slot(path, priority=raw_cr2.FOREGROUND, check=check_stop):
+            if special_raw and not force and raw_publication.any_pending(pending_raw):
+                continue
+            if special_raw and not force and cached_raw is not None:
+                cached = cached_raw()
+                if cached is not None:
+                    return "cached", cached[0], cached[1]
+            decoded = load_normalized(path, long_edge=DETAIL_CONVERSION_LONG_EDGE)
+            try:
+                payload = render_jpeg(decoded.image, long_edge=DETAIL_CONVERSION_LONG_EDGE,
+                                      quality=PREVIEW_SPEC.jpeg_quality)
+            finally:
+                decoded.image.close()
+            break
     require_unchanged(path, observed)
     return "scaled", source_format, payload
 
@@ -3042,19 +3178,38 @@ async def _photo_preview_response(request: Request, asset_id: int) -> Response:
         cached = raw_path if cache.is_published(raw_path) else old_path if cache.is_published(old_path) else None
     if location is not None and cached is None:
         try:
-            async with _FACE_CROP_DECODE_SLOTS:
-                work = asyncio.create_task(asyncio.to_thread(_photo_preview_work, location, force=force))
-                try:
-                    display, source_format, payload = await asyncio.shield(work)
-                except asyncio.CancelledError:
-                    try:
-                        await work
-                    finally:
-                        raise
+            def published_raw_preview() -> tuple[str, Path] | None:
+                for path, spec in ((raw_path, RAW_PREVIEW_SPEC), (old_path, PREVIEW_SPEC)):
+                    if cache.is_published(path):
+                        return spec.processor_id, path
+                return None
+
+            raw_lane = await _classify_raw(request, _raw_location, location.absolute_path)
+            media_stop = _MediaStop(context_of(request).shutdown_requested)
+            slot = _RAW_FOREGROUND_SLOTS if raw_lane else _FACE_CROP_DECODE_SLOTS
+            if raw_lane and not force:
+                await _wait_raw_publication(request, (raw_path, old_path), media_stop)
+            display, source_format, payload = await _request_media_call(
+                request,                 slot, _photo_preview_work, location, force=force, stop=media_stop,
+                cached_raw=published_raw_preview, pending_raw=(raw_path, old_path),
+                worker_stop=media_stop,
+            )
             current = resolve_registered_location(catalog, asset_id, location.location_id)
             if current != location:
                 raise ApiError("INPUT_UNSTABLE", "source location changed during preview")
             headers = {"Cache-Control": "no-store", "X-Original-Available": "true", "X-Photo-Display": display}
+            if display == "cached":
+                try:
+                    payload = await asyncio.to_thread(payload.read_bytes)
+                except FileNotFoundError:
+                    display, source_format, payload = await _request_media_call(
+                request,                         slot, _photo_preview_work, location, force=force, stop=media_stop,
+                        worker_stop=media_stop,
+                    )
+                    current = resolve_registered_location(catalog, asset_id, location.location_id)
+                    if current != location:
+                        raise ApiError("INPUT_UNSTABLE", "source location changed during preview")
+                    headers["X-Photo-Display"] = display
             if display == "original":
                 headers["ETag"] = original_etag(digest, location.size, location.mtime_ns)
                 if _not_modified(request, headers["ETag"]):
@@ -3067,7 +3222,9 @@ async def _photo_preview_response(request: Request, asset_id: int) -> Response:
                 return FileStreamingResponse(stream_file(location.absolute_path, length=location.size),
                                          headers=headers, media_type=mime)
             headers["Content-Length"] = str(len(payload))
-            headers["ETag"] = artifact_etag("temporary-preview@1", digest)
+            headers["ETag"] = artifact_etag(
+                source_format if display == "cached" else "temporary-preview@1", digest
+            )
             if _not_modified(request, headers["ETag"]):
                 return Response(status_code=304, headers=headers)
             return Response(content=b"" if request.method.upper() == "HEAD" else payload,
@@ -3099,10 +3256,11 @@ def _generate_one(service: CatalogService, asset_id: int, kind: str) -> None:
     _generate_one_core(service, asset_id, kind)
 
 
-def _generate_one_in_worker(service: CatalogService, asset_id: int, kind: str, stop: Any = None) -> None:
+def _generate_one_in_worker(service: CatalogService, asset_id: int, kind: str, stop: Any = None,
+                            raw_lane: bool | None = None) -> None:
     """Generate on a worker with its own read-only SQLite connection."""
     _generate_one_in_worker_core(
-        service, asset_id, kind, generator=_generate_one, stop=stop
+        service, asset_id, kind, generator=_generate_one, stop=stop, raw_lane=raw_lane
     )
 
 
@@ -4380,20 +4538,18 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
             location = None
             if not cache.is_published(preview) or source_size is None:
                 location = resolve_present_location(catalog, asset_id)
+            media_stop = _MediaStop(context_of(request).shutdown_requested)
+            raw_lane = (await _classify_raw(request, _raw_location, location.absolute_path)) if location else False
+            slot = _RAW_FOREGROUND_SLOTS if raw_lane else _FACE_CROP_DECODE_SLOTS
             if source_size is None:
-                source_size = await asyncio.to_thread(probe_original_frame, location.absolute_path)
+                source_size = await _request_media_call(
+                    request, slot, _probe_face_original, location.absolute_path, media_stop, worker_stop=media_stop,
+                )
             if not cache.is_published(preview):
-                async with _FACE_CROP_DECODE_SLOTS:
-                    operation = asyncio.create_task(asyncio.to_thread(
-                        _crop_from_original, location, box=box, source_size=source_size,
-                    ))
-                    try:
-                        payload = await asyncio.shield(operation)
-                    except asyncio.CancelledError:
-                        try:
-                            await operation
-                        finally:
-                            raise
+                payload = await _request_media_call(
+                    request, slot, _crop_from_original, location, box=box, source_size=source_size,
+                    stop=media_stop, worker_stop=media_stop,
+                )
                 current = resolve_registered_location(catalog, asset_id, location.location_id)
                 if current != location:
                     raise ApiError("INPUT_UNSTABLE", "source location changed during face crop")
@@ -4425,17 +4581,37 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
     return Response(content=payload, status_code=200, headers=headers, media_type="image/jpeg")
 
 
-def _crop_from_original(location: Any, *, box: Any, source_size: tuple[int, int]) -> bytes:
+def _probe_face_original(path: Path, stop: Any) -> Any:
+    from photo_search.media.raw_cr2 import FOREGROUND, scheduling_context
+
+    def check() -> None:
+        if stop.is_set():
+            raise ApiError("MEDIA_INTERRUPTED", "face geometry probe stopped")
+
+    with scheduling_context(FOREGROUND, check):
+        result = probe_original_frame(path)
+    check()
+    return result
+
+
+def _crop_from_original(location: Any, *, box: Any, source_size: tuple[int, int], stop: Any = None) -> bytes:
     """Render the frozen 1600px working image in memory and publish only its crop."""
     from photo_search.media.decode import load_normalized, render_jpeg
 
     observed = {"location_id": location.location_id, "size": location.size, "mtime_ns": location.mtime_ns}
     require_unchanged(location.absolute_path, observed)
-    decoded = load_normalized(location.absolute_path, long_edge=PREVIEW_SPEC.long_edge)
-    try:
-        preview = render_jpeg(decoded.image, long_edge=PREVIEW_SPEC.long_edge, quality=PREVIEW_SPEC.jpeg_quality)
-    finally:
-        decoded.image.close()
+    from photo_search.media.raw_cr2 import FOREGROUND, processing_slot
+
+    def check() -> None:
+        if stop is not None and stop.is_set():
+            raise ApiError("MEDIA_INTERRUPTED", "face crop stopped")
+
+    with processing_slot(location.absolute_path, priority=FOREGROUND, check=check):
+        decoded = load_normalized(location.absolute_path, long_edge=PREVIEW_SPEC.long_edge)
+        try:
+            preview = render_jpeg(decoded.image, long_edge=PREVIEW_SPEC.long_edge, quality=PREVIEW_SPEC.jpeg_quality)
+        finally:
+            decoded.image.close()
     require_unchanged(location.absolute_path, observed)
     return render_crop(io.BytesIO(preview), box=box, source_size=source_size)
 

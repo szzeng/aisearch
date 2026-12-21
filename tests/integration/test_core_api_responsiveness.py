@@ -293,17 +293,19 @@ def test_slow_dimension_probe_does_not_block_health(api_env, monkeypatch):
 
 def test_dimension_disconnect_keeps_slot_until_probe_ends(api_env, monkeypatch):
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
-    def slow(rows, asset_id):
+    def slow(rows, asset_id, stop):
         started.set()
         assert release.wait(3)
         finished.set()
         return (80, 60)
     monkeypatch.setattr(routes, "_probe_detail_dimensions", slow)
     monkeypatch.setattr(routes, "_dimension_location_snapshot", lambda catalog, asset_id: ("sha", []))
+    monkeypatch.setattr(routes, "_locations_may_use_raw", lambda rows, asset_id: False)
 
     async def scenario():
         disconnected = asyncio.Event()
         class Request:
+            app = api_env.app
             async def is_disconnected(self):
                 return disconnected.is_set()
         baseline = routes._detail_dimension_pending
@@ -330,16 +332,18 @@ def test_dimension_disconnect_keeps_slot_until_probe_ends(api_env, monkeypatch):
 
 def test_dimension_shutdown_cancels_all_tasks_but_retains_slot(api_env, monkeypatch):
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
-    def slow(rows, asset_id):
+    def slow(rows, asset_id, stop):
         started.set()
         assert release.wait(3)
         finished.set()
         return (80, 60)
     monkeypatch.setattr(routes, "_probe_detail_dimensions", slow)
     monkeypatch.setattr(routes, "_dimension_location_snapshot", lambda catalog, asset_id: ("sha", []))
+    monkeypatch.setattr(routes, "_locations_may_use_raw", lambda rows, asset_id: False)
 
     async def scenario():
         class Request:
+            app = api_env.app
             async def is_disconnected(self):
                 return False
         baseline = routes._detail_dimension_pending
@@ -405,8 +409,8 @@ def test_dimension_does_not_publish_after_location_changes(api_env, monkeypatch)
         connection.execute("UPDATE assets SET width=NULL,height=NULL WHERE asset_id=?", (asset_id,))
     started, release = threading.Event(), threading.Event()
     original = routes._probe_detail_dimensions
-    def held(rows, asset):
-        result = original(rows, asset)
+    def held(rows, asset, stop):
+        result = original(rows, asset, stop)
         started.set()
         assert release.wait(3)
         return result
@@ -490,6 +494,7 @@ def test_place_shutdown_retains_io_slot_until_thread_finishes(api_env, monkeypat
     monkeypatch.setattr(routes.place_albums, "_index_from_facts", slow)
     async def scenario():
         class Request:
+            app = api_env.app
             async def is_disconnected(self):
                 return False
         baseline, slots = routes._place_choices_pending, routes._OCR_ARTIFACT_READ_SLOTS._value
@@ -554,6 +559,7 @@ def test_queued_place_lookup_can_cancel_without_starting_file_io(api_env, monkey
     monkeypatch.setattr(routes.place_albums, "_index_from_facts", slow)
     async def scenario():
         class Request:
+            app = api_env.app
             async def is_disconnected(self):
                 return False
         baseline = routes._place_choices_pending
@@ -591,3 +597,26 @@ def test_dimension_probe_revalidates_controlled_path_after_read(monkeypatch, tmp
     monkeypatch.setattr(routes, "resolve_observed_location_row", refused)
     assert routes._probe_detail_dimensions([], 1) is None
     assert seen and seen[0]["relative_path"] == "photo.jpg" and seen[0]["root_path"] == str(tmp_path)
+
+
+def test_thumbnail_reroutes_to_raw_lane_after_worker_detects_raw_fallback(api_env, monkeypatch):
+    api_env.add_photo("ordinary.jpg")
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+    real_worker = routes._generate_one_in_worker
+    lanes = []
+
+    def worker(service, asset, kind, stop, raw_lane):
+        lanes.append(raw_lane)
+        if not raw_lane:
+            raise routes.ApiError("MEDIA_RAW_LANE_REQUIRED", "RAW_LANE_REQUIRED")
+        return real_worker(service, asset, kind, stop, raw_lane)
+
+    monkeypatch.setattr(routes, "_generate_one_in_worker", worker)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        response = await client.get(f"/api/v1/assets/{asset_id}/thumbnail")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("image/jpeg")
+    api_env.scenario(scenario)
+    assert lanes == [False, True]

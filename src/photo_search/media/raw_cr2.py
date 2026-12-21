@@ -12,6 +12,7 @@ import importlib
 import os
 import tempfile
 import threading
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -23,7 +24,19 @@ from photo_search.catalog.errors import DECODE_FAILED, RUNTIME_CAPABILITY_UNAVAI
 CR2_MARKER = b"CR\x02\x00"
 MAX_RAW_PIXELS = 120_000_000
 _RAW_LOCK = threading.Lock()
-_RAW_PROCESSING_SLOT = threading.BoundedSemaphore(1)
+FOREGROUND = "foreground"
+BACKGROUND = "background"
+_RAW_CONDITION = threading.Condition()
+_RAW_QUEUES = {FOREGROUND: deque(), BACKGROUND: deque()}
+_RAW_BUSY = False
+_RAW_FOREGROUND_STREAK = 0
+_RAW_MAX_FOREGROUND_STREAK = 3
+_RAW_CONTEXT = threading.local()
+
+
+class _RawTicket:
+    def __init__(self) -> None:
+        self.ready = False
 _METRIC_LOCK = threading.Lock()
 _METRICS = {"cr2_preview_used": 0, "cr2_raw_fallback": 0, "cr2_decode_failed": 0}
 
@@ -58,30 +71,100 @@ def is_cr2(path: str | Path) -> bool:
 
 
 @contextmanager
-def processing_slot(
-    path: str | Path, *, check: Callable[[], None] | None = None
-) -> Iterator[None]:
-    """Bound concurrently owned RAW frames in business paths within this process.
+def scheduling_context(priority: str, check: Callable[[], None] | None = None, *,
+                       allow_raw: bool = True) -> Iterator[None]:
+    """Set a scoped priority and shutdown check for a synchronous caller."""
+    previous = getattr(_RAW_CONTEXT, "value", (BACKGROUND, None, True))
+    _RAW_CONTEXT.value = (priority, check, allow_raw)
+    try:
+        yield
+    finally:
+        _RAW_CONTEXT.value = previous
 
-    The decode lock alone ends before its returned image is consumed. The slot instead
-    remains held through rendering or inference and image close; it does not coordinate
-    separate processes. Waiters can check cancellation/deadline without taking the slot.
-    """
+
+def check_scheduling_context() -> None:
+    _, check, _ = getattr(_RAW_CONTEXT, "value", (BACKGROUND, None, True))
+    if check is not None:
+        check()
+
+
+@contextmanager
+def processing_slot(
+    path: str | Path, *, check: Callable[[], None] | None = None,
+    priority: str | None = None,
+) -> Iterator[None]:
+    """Serialize complete RAW lifetimes; FIFO per class with bounded foreground bursts."""
+    global _RAW_BUSY, _RAW_FOREGROUND_STREAK
     candidate = Path(path)
     if candidate.suffix.lower() != ".arw" and not is_cr2(candidate):
         yield
         return
-    if check is not None:
-        check()
-    while not _RAW_PROCESSING_SLOT.acquire(timeout=0.1):
+    context_priority, context_check, allow_raw = getattr(_RAW_CONTEXT, "value", (BACKGROUND, None, True))
+    if not allow_raw:
+        from photo_search.media.pipeline import MediaInterrupted
+
+        raise MediaInterrupted("RAW_LANE_REQUIRED")
+    priority = priority or context_priority
+    if priority not in _RAW_QUEUES:
+        raise ValueError("invalid RAW priority")
+
+    def check_wait() -> None:
+        if context_check is not None:
+            context_check()
         if check is not None:
             check()
+
+    ticket = _RawTicket()
+    acquired = False
+    pause_control = getattr(check, "raw_pause_control", None)
+    check_wait()
+    with _RAW_CONDITION:
+        queue = _RAW_QUEUES[priority]
+        ticket.ready = True
+        queue.append(ticket)
+        try:
+            while True:
+                paused = pause_control is not None and pause_control.requested()
+                ticket.ready = not paused
+                if paused:
+                    _RAW_CONDITION.notify_all()
+                    _RAW_CONDITION.release()
+                    try:
+                        pause_control.checkpoint(lease_check=check_wait, interval=0.1)
+                        check_wait()
+                    finally:
+                        _RAW_CONDITION.acquire()
+                    continue
+                foreground = next((item for item in _RAW_QUEUES[FOREGROUND] if item.ready), None)
+                background = next((item for item in _RAW_QUEUES[BACKGROUND] if item.ready), None)
+                chosen = (BACKGROUND if background is not None and
+                          (foreground is None or _RAW_FOREGROUND_STREAK >= _RAW_MAX_FOREGROUND_STREAK)
+                          else FOREGROUND)
+                first = background if chosen == BACKGROUND else foreground
+                if not _RAW_BUSY and priority == chosen and first is ticket:
+                    queue.remove(ticket)
+                    _RAW_BUSY = acquired = True
+                    _RAW_FOREGROUND_STREAK = _RAW_FOREGROUND_STREAK + 1 if priority == FOREGROUND else 0
+                    break
+                _RAW_CONDITION.wait(timeout=0.1)
+                # Cancellation/deadline checks never hold the scheduler mutex. Tickets
+                # stay eligible while these non-blocking checks run, preserving FIFO.
+                _RAW_CONDITION.release()
+                try:
+                    check_wait()
+                finally:
+                    _RAW_CONDITION.acquire()
+        finally:
+            if not acquired:
+                queue.remove(ticket)
+                _RAW_CONDITION.notify_all()
     try:
-        if check is not None:
-            check()
+        check_wait()
         yield
     finally:
-        _RAW_PROCESSING_SLOT.release()
+        with _RAW_CONDITION:
+            _RAW_BUSY = False
+            _RAW_CONDITION.notify_all()
 
 
 def runtime_available() -> bool:
@@ -97,12 +180,13 @@ def read_normalized_dimensions(path: str | Path) -> tuple[int, int] | None:
     """Read LibRaw's effective image dimensions without demosaicing pixels."""
     try:
         rawpy = importlib.import_module("rawpy")
-        with _RAW_LOCK:
-            with rawpy.RawPy() as raw:
-                raw.open_file(str(path))
-                width = int(raw.sizes.iwidth)
-                height = int(raw.sizes.iheight)
-                flip = int(raw.sizes.flip)
+        with processing_slot(path):
+            with _RAW_LOCK:
+                with rawpy.RawPy() as raw:
+                    raw.open_file(str(path))
+                    width = int(raw.sizes.iwidth)
+                    height = int(raw.sizes.iheight)
+                    flip = int(raw.sizes.flip)
         if width <= 0 or height <= 0 or width * height > MAX_RAW_PIXELS:
             return None
         if flip in (5, 6, 7, 8):

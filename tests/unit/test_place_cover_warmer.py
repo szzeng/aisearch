@@ -60,7 +60,8 @@ def test_place_cover_warmer_uses_top_four_covers_per_kind_and_deduplicates(monke
         lambda _catalog, _asset_id: None,
     )
 
-    def generate(_service, asset_id: int, kind: str, *, stop) -> None:
+    def generate(_service, asset_id: int, kind: str, *, stop, foreground) -> None:
+        assert foreground is False
         nonlocal active, max_active
         with state_lock:
             active += 1

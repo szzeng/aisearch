@@ -143,7 +143,7 @@ class PlaceCoverWarmer:
                     futures = {
                         executor.submit(
                             generate_one_in_worker, self._service, asset_id, THUMBNAIL,
-                            stop=self._stop,
+                            stop=self._stop, foreground=False,
                         ): (
                             kind,
                             asset_id,
