@@ -28,7 +28,7 @@
 
 - **P4-PERSON-INBOX-ORGANIZE-LATENCY-A — IMPLEMENTED / VALIDATION PENDING**：轻量选组与保存反馈已实施，129 项及复核修复增量通过；最后修复的独立复看因额度受限待完成，单脸偶发卡顿专项按用户要求暂缓，浏览器由用户验收，极端单照片大组资格判断可能额外扫描。[任务卡](tasks/P4-PERSON-INBOX-ORGANIZE-LATENCY-A.md) · [报告](reports/P4-PERSON-INBOX-ORGANIZE-LATENCY-A.md)。
 
-- **P4-CATALOG-IO-PRIORITY-UNIFY-A1 — IN PROGRESS / VALIDATION PENDING**：暂停批次与模型槽等待已局部优化，Sol / low 复核问题已修并复看；普通 SQLite 写锁等待按用户要求不做大改，用户浏览器及真实环境待验证。[任务卡](tasks/P4-CATALOG-IO-PRIORITY-UNIFY-A1.md) · [报告](reports/P4-CATALOG-IO-PRIORITY-UNIFY-A1.md)。
+- **P4-CATALOG-IO-PRIORITY-UNIFY-A1 — IN PROGRESS / VALIDATION PENDING**：暂停批次与模型槽等待已局部优化，Sol / low 复核问题已修并复看；用户实际测试反馈暂停等待至少 15 分钟后才生效，原因及测试版本未确认；普通 SQLite 写锁等待按用户要求不做大改。[任务卡](tasks/P4-CATALOG-IO-PRIORITY-UNIFY-A1.md) · [报告](reports/P4-CATALOG-IO-PRIORITY-UNIFY-A1.md)。
 
 - **P4-CATALOG-IO-PRIORITY-UNIFY-A — IMPLEMENTED / VALIDATION PENDING**：统计写队列及地点/智能合集写隔离已实施；当前合并 153 项、LanceDB 争用及恢复 3 项通过，独立复核无代码阻断（模型档位未核实），索引维护/搜索共享 BUSY 分类误判 COMMIT 已获授权修复，独立复核发现的恢复错误遮蔽已修，最终受影响组合 72 项通过、独立复看无新增阻断（模型档位未核实）；真实环境争用及用户自行浏览器验收待完成。[任务卡](tasks/P4-CATALOG-IO-PRIORITY-UNIFY-A.md) · [报告](reports/P4-CATALOG-IO-PRIORITY-UNIFY-A.md)。
 
