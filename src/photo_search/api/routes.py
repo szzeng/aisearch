@@ -3251,9 +3251,9 @@ async def _photo_preview_response(request: Request, asset_id: int) -> Response:
                     headers=headers, media_type="image/jpeg")
 
 
-def _generate_one(service: CatalogService, asset_id: int, kind: str) -> None:
+def _generate_one(service: CatalogService, asset_id: int, kind: str) -> bool:
     """Run the frozen P1-03 single-asset pipeline; per-asset failures become 409s."""
-    _generate_one_core(service, asset_id, kind)
+    return _generate_one_core(service, asset_id, kind)
 
 
 def _generate_one_in_worker(service: CatalogService, asset_id: int, kind: str, stop: Any = None,

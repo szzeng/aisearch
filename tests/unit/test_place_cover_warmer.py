@@ -116,3 +116,57 @@ def test_place_cover_warmer_coalesces_triggers_during_a_warm_pass(monkeypatch) -
 
     assert passes == 2
     assert service.closed
+
+
+def test_foreground_promotes_actual_place_cover_generation(tmp_path, monkeypatch) -> None:
+    import shutil
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from photo_search.api import media_generation as media
+
+    db = tmp_path / "catalog.db"
+    with sqlite3.connect(db):
+        pass
+    service = SimpleNamespace(catalog=SimpleNamespace(db_path=db), data_root=tmp_path,
+                              disk_usage=shutil.disk_usage, wall_clock_ms=lambda: 1,
+                              close=lambda: None)
+    background = threading.BoundedSemaphore(1)
+    assert background.acquire()
+    monkeypatch.setattr(media, "_BACKGROUND_MEDIA_GENERATION_SLOTS", background)
+    monkeypatch.setattr(place_cover_warmer.place_albums, "albums", lambda *_args, **kwargs: {
+        "albums": [{"cover_asset_id": 31}] if kwargs["kind"] == "city" else []
+    })
+    monkeypatch.setattr(place_cover_warmer, "resolve_present_location", lambda *_: None)
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def generate(*_args):
+        calls.append(1)
+        entered.set()
+        assert release.wait(5)
+
+    def warm(*args, **kwargs):
+        return media.generate_one_in_worker(*args, generator=generate, **kwargs)
+
+    monkeypatch.setattr(place_cover_warmer, "generate_one_in_worker", warm)
+    warmer = PlaceCoverWarmer(lambda: service)
+    try:
+        assert warmer.request()
+        deadline = time.monotonic() + 5
+        while media._generation_key(service, 31, "thumbnail") not in media._MEDIA_GENERATION_INFLIGHT:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            request = executor.submit(media.generate_one_in_worker, service, 31, "thumbnail",
+                                      generator=generate, raw_lane=True)
+            assert entered.wait(3)
+            release.set()
+            request.result(timeout=5)
+        assert warmer.wait_idle(timeout=5)
+        assert calls == [1]
+    finally:
+        release.set()
+        background.release()
+        warmer.close()

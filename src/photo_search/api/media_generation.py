@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from typing import Any, Callable
@@ -16,7 +17,25 @@ _MEDIA_GENERATION_SLOTS = threading.BoundedSemaphore(2)
 _BACKGROUND_MEDIA_GENERATION_SLOTS = threading.BoundedSemaphore(2)
 _RAW_MEDIA_GENERATION_SLOTS = threading.BoundedSemaphore(2)
 _MEDIA_GENERATION_CONDITION = threading.Condition()
-_MEDIA_GENERATION_INFLIGHT: set[tuple[str, int]] = set()
+
+
+class _GenerationTask:
+    def __init__(self, foreground: bool, raw_lane: bool | None) -> None:
+        self.promoted = threading.Event()
+        if foreground:
+            self.promoted.set()
+        self.raw_lane = raw_lane
+        self.state = "waiting_media"
+        self.done = False
+        self.succeeded = False
+
+
+_MEDIA_GENERATION_INFLIGHT: dict[tuple[str, str, str, int], _GenerationTask] = {}
+
+
+def _generation_key(service: Any, asset_id: int, kind: str) -> tuple[str, str, str, int]:
+    return (os.path.normcase(os.path.abspath(service.catalog.db_path)),
+            os.path.normcase(os.path.abspath(service.data_root)), str(kind), int(asset_id))
 
 
 class _MediaCatalogReader:
@@ -29,10 +48,11 @@ class _MediaCatalogReader:
         return list(self.connection.execute(sql, parameters).fetchall())
 
 
-def generate_one(service: Any, asset_id: int, kind: str) -> None:
+def generate_one(service: Any, asset_id: int, kind: str) -> bool:
     """Run the frozen P1-03 single-asset pipeline; per-asset failures become 409s."""
     try:
-        service.generate_media(kind, asset_ids=[int(asset_id)], limit=1)
+        summary = service.generate_media(kind, asset_ids=[int(asset_id)], limit=1)
+        return bool(summary["generated"] or summary["already_published"])
     except MediaInterrupted as interrupted:
         code = "MEDIA_RAW_LANE_REQUIRED" if str(interrupted) == "RAW_LANE_REQUIRED" else "MEDIA_INTERRUPTED"
         raise ApiError(code, str(interrupted)) from interrupted
@@ -45,29 +65,54 @@ def generate_one_in_worker(
     asset_id: int,
     kind: str,
     *,
-    generator: Callable[[Any, int, str], None] = generate_one,
+    generator: Callable[[Any, int, str], bool | None] = generate_one,
     stop: threading.Event | None = None,
     foreground: bool = True,
     raw_lane: bool | None = None,
 ) -> None:
     """Generate with a thread-owned RO catalog connection and bounded single-flight."""
-    key = (str(kind), int(asset_id))
+    key = _generation_key(service, asset_id, kind)
+
     def check_stop() -> None:
         if stop is not None and stop.is_set():
             raise ApiError("MEDIA_INTERRUPTED", "media generation stopped during shutdown")
 
     with _MEDIA_GENERATION_CONDITION:
-        while key in _MEDIA_GENERATION_INFLIGHT:
+        while (task := _MEDIA_GENERATION_INFLIGHT.get(key)) is not None:
             check_stop()
-            _MEDIA_GENERATION_CONDITION.wait(timeout=0.1 if stop is not None else None)
+            if foreground:
+                if raw_lane is True:
+                    task.raw_lane = True
+                from photo_search.media.raw_cr2 import wake_scheduler
+
+                wake_scheduler(task.promoted)
+            while not task.done:
+                check_stop()
+                _MEDIA_GENERATION_CONDITION.wait(timeout=0.1 if stop is not None else None)
+            check_stop()
+            if task.succeeded:
+                return  # The caller rechecks the published artifact state.
         check_stop()
-        _MEDIA_GENERATION_INFLIGHT.add(key)
+        task = _GenerationTask(foreground, raw_lane)
+        _MEDIA_GENERATION_INFLIGHT[key] = task
     try:
-        if foreground:
-            slots = _RAW_MEDIA_GENERATION_SLOTS if raw_lane is True else _MEDIA_GENERATION_SLOTS
-        else:
-            slots = _BACKGROUND_MEDIA_GENERATION_SLOTS
-        while not slots.acquire(timeout=0.1):
+        def desired_slots() -> threading.BoundedSemaphore:
+            if task.promoted.is_set():
+                return _RAW_MEDIA_GENERATION_SLOTS if task.raw_lane is True else _MEDIA_GENERATION_SLOTS
+            return _BACKGROUND_MEDIA_GENERATION_SLOTS
+
+        while True:
+            with _MEDIA_GENERATION_CONDITION:
+                slots = desired_slots()
+            if slots.acquire(timeout=0.1):
+                # Promotion and this decision are serialized with single-flight
+                # registration. Do not retain a slot from an obsolete lane
+                # when promotion was already registered.
+                with _MEDIA_GENERATION_CONDITION:
+                    retry = slots is not desired_slots()
+                if not retry:
+                    break
+                slots.release()
             check_stop()
         try:
             check_stop()
@@ -89,14 +134,22 @@ def generate_one_in_worker(
                     if stop is not None and stop.is_set():
                         raise MediaInterrupted("media generation stopped during shutdown")
 
+                task.state = "generating"
                 with scheduling_context(FOREGROUND if foreground else BACKGROUND, check_raw_stop,
-                                        allow_raw=raw_lane is not False or not foreground):
-                    generator(worker_service, int(asset_id), str(kind))
+                                        allow_raw=raw_lane is not False or not foreground,
+                                        promotion=task.promoted, state_change=lambda value: setattr(task, "state", value)):
+                    result = generator(worker_service, int(asset_id), str(kind))
             finally:
                 connection.close()
         finally:
             slots.release()
+        # The real pipeline returns False when no artifact was published. None
+        # preserves the existing contract for injected generators and wrappers.
+        task.succeeded = result is not False
     finally:
         with _MEDIA_GENERATION_CONDITION:
-            _MEDIA_GENERATION_INFLIGHT.discard(key)
+            task.state = "finished"
+            task.done = True
+            if _MEDIA_GENERATION_INFLIGHT.get(key) is task:
+                del _MEDIA_GENERATION_INFLIGHT[key]
             _MEDIA_GENERATION_CONDITION.notify_all()

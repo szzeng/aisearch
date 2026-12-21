@@ -35,8 +35,9 @@ _RAW_CONTEXT = threading.local()
 
 
 class _RawTicket:
-    def __init__(self) -> None:
+    def __init__(self, promotion: threading.Event | None = None) -> None:
         self.ready = False
+        self.promotion = promotion
 _METRIC_LOCK = threading.Lock()
 _METRICS = {"cr2_preview_used": 0, "cr2_raw_fallback": 0, "cr2_decode_failed": 0}
 
@@ -72,18 +73,33 @@ def is_cr2(path: str | Path) -> bool:
 
 @contextmanager
 def scheduling_context(priority: str, check: Callable[[], None] | None = None, *,
-                       allow_raw: bool = True) -> Iterator[None]:
+                       allow_raw: bool = True, promotion: threading.Event | None = None,
+                       state_change: Callable[[str], None] | None = None) -> Iterator[None]:
     """Set a scoped priority and shutdown check for a synchronous caller."""
-    previous = getattr(_RAW_CONTEXT, "value", (BACKGROUND, None, True))
-    _RAW_CONTEXT.value = (priority, check, allow_raw)
+    previous = getattr(_RAW_CONTEXT, "value", (BACKGROUND, None, True, None, None))
+    _RAW_CONTEXT.value = (priority, check, allow_raw, promotion, state_change)
     try:
         yield
     finally:
         _RAW_CONTEXT.value = previous
 
 
+def wake_scheduler(promotion: threading.Event | None = None) -> None:
+    """Linearize promotion with RAW selection and wake queued tickets."""
+    with _RAW_CONDITION:
+        if promotion is not None:
+            promotion.set()
+            # Move the existing ticket at the promotion linearization point.
+            # Later foreground arrivals must queue behind it.
+            for ticket in tuple(_RAW_QUEUES[BACKGROUND]):
+                if ticket.promotion is promotion:
+                    _RAW_QUEUES[BACKGROUND].remove(ticket)
+                    _RAW_QUEUES[FOREGROUND].append(ticket)
+        _RAW_CONDITION.notify_all()
+
+
 def check_scheduling_context() -> None:
-    _, check, _ = getattr(_RAW_CONTEXT, "value", (BACKGROUND, None, True))
+    _, check, _, _, _ = getattr(_RAW_CONTEXT, "value", (BACKGROUND, None, True, None, None))
     if check is not None:
         check()
 
@@ -99,7 +115,7 @@ def processing_slot(
     if candidate.suffix.lower() != ".arw" and not is_cr2(candidate):
         yield
         return
-    context_priority, context_check, allow_raw = getattr(_RAW_CONTEXT, "value", (BACKGROUND, None, True))
+    context_priority, context_check, allow_raw, promotion, state_change = getattr(_RAW_CONTEXT, "value", (BACKGROUND, None, True, None, None))
     if not allow_raw:
         from photo_search.media.pipeline import MediaInterrupted
 
@@ -114,16 +130,23 @@ def processing_slot(
         if check is not None:
             check()
 
-    ticket = _RawTicket()
+    ticket = _RawTicket(promotion)
     acquired = False
     pause_control = getattr(check, "raw_pause_control", None)
     check_wait()
     with _RAW_CONDITION:
+        if priority == BACKGROUND and promotion is not None and promotion.is_set():
+            priority = FOREGROUND
         queue = _RAW_QUEUES[priority]
         ticket.ready = True
         queue.append(ticket)
+        if state_change is not None:
+            state_change("waiting_raw")
         try:
             while True:
+                if priority == BACKGROUND and ticket not in queue:
+                    priority = FOREGROUND
+                    queue = _RAW_QUEUES[priority]
                 paused = pause_control is not None and pause_control.requested()
                 ticket.ready = not paused
                 if paused:
@@ -144,6 +167,8 @@ def processing_slot(
                 if not _RAW_BUSY and priority == chosen and first is ticket:
                     queue.remove(ticket)
                     _RAW_BUSY = acquired = True
+                    if state_change is not None:
+                        state_change("decoding_raw")
                     _RAW_FOREGROUND_STREAK = _RAW_FOREGROUND_STREAK + 1 if priority == FOREGROUND else 0
                     break
                 _RAW_CONDITION.wait(timeout=0.1)
@@ -156,12 +181,17 @@ def processing_slot(
                     _RAW_CONDITION.acquire()
         finally:
             if not acquired:
-                queue.remove(ticket)
+                for pending_queue in _RAW_QUEUES.values():
+                    if ticket in pending_queue:
+                        pending_queue.remove(ticket)
+                        break
                 _RAW_CONDITION.notify_all()
     try:
         check_wait()
         yield
     finally:
+        if state_change is not None:
+            state_change("publishing")
         with _RAW_CONDITION:
             _RAW_BUSY = False
             _RAW_CONDITION.notify_all()

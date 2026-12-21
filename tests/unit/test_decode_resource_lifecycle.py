@@ -586,3 +586,136 @@ def test_plain_lane_promotes_raw_fallback_without_recording_failure(tmp_path, mo
     assert cache.read_failure(spec=THUMBNAIL_SPEC, sha256=target.sha256) is None
     with raw_cr2.scheduling_context(raw_cr2.FOREGROUND, allow_raw=True):
         assert generator.build(THUMBNAIL_SPEC, target).state == pipeline.STATE_GENERATED
+
+
+def test_promoted_ticket_respects_foreground_burst_and_fifo(tmp_path):
+    import time
+
+    path = tmp_path / "fair.arw"
+    entered, release = Event(), Event()
+    promotion = Event()
+    order = []
+    threads = []
+
+    def hold():
+        with raw_cr2.processing_slot(path, priority=raw_cr2.BACKGROUND):
+            entered.set()
+            assert release.wait(5)
+
+    def worker(name, priority, signal=None):
+        with raw_cr2.scheduling_context(priority, promotion=signal):
+            with raw_cr2.processing_slot(path):
+                order.append(name)
+
+    def wait_count(priority, count):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with raw_cr2._RAW_CONDITION:
+                if len(raw_cr2._RAW_QUEUES[priority]) == count:
+                    return
+            time.sleep(0.01)
+        pytest.fail("ticket did not reach expected queue")
+
+    holder = Thread(target=hold)
+    holder.start()
+    assert entered.wait(5)
+    try:
+        for name, priority, signal in [("promoted", raw_cr2.BACKGROUND, promotion),
+                                       ("background", raw_cr2.BACKGROUND, None),
+                                       ("first", raw_cr2.FOREGROUND, None),
+                                       ("second", raw_cr2.FOREGROUND, None)]:
+            thread = Thread(target=worker, args=(name, priority, signal))
+            thread.start()
+            threads.append(thread)
+            wait_count(priority, 1 if name in ("promoted", "first") else 2)
+        with raw_cr2._RAW_CONDITION:
+            ticket = raw_cr2._RAW_QUEUES[raw_cr2.BACKGROUND][0]
+            raw_cr2.wake_scheduler(promotion)
+            assert raw_cr2._RAW_QUEUES[raw_cr2.FOREGROUND][-1] is ticket
+        wait_count(raw_cr2.FOREGROUND, 3)
+        with raw_cr2._RAW_CONDITION:
+            assert raw_cr2._RAW_QUEUES[raw_cr2.FOREGROUND][-1] is ticket
+            assert sum(item is ticket for queue in raw_cr2._RAW_QUEUES.values() for item in queue) == 1
+        thread = Thread(target=worker, args=("last", raw_cr2.FOREGROUND))
+        thread.start()
+        threads.append(thread)
+        wait_count(raw_cr2.FOREGROUND, 4)
+    finally:
+        release.set()
+    holder.join(5)
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()
+    assert order == ["first", "second", "promoted", "background", "last"]
+    with raw_cr2.processing_slot(path):
+        assert raw_cr2._RAW_BUSY
+
+
+def test_raw_promotion_signal_is_set_under_scheduler_lock():
+    promotion = Event()
+    started = Event()
+    finished = Event()
+
+    def promote():
+        started.set()
+        raw_cr2.wake_scheduler(promotion)
+        finished.set()
+
+    with raw_cr2._RAW_CONDITION:
+        thread = Thread(target=promote)
+        thread.start()
+        assert started.wait(5)
+        assert not finished.wait(0.1)
+        assert not promotion.is_set()
+    thread.join(5)
+    assert finished.is_set()
+    assert promotion.is_set()
+
+
+def test_cancel_promoted_raw_waiter_removes_ticket(tmp_path):
+    import time
+
+    path = tmp_path / "cancel.arw"
+    promotion, cancelled = Event(), Event()
+    errors = []
+
+    def check():
+        if cancelled.is_set():
+            raise RuntimeError("cancelled")
+
+    def waiter():
+        try:
+            with raw_cr2.scheduling_context(raw_cr2.BACKGROUND, check, promotion=promotion):
+                with raw_cr2.processing_slot(path):
+                    pytest.fail("cancelled ticket acquired RAW slot")
+        except RuntimeError as error:
+            errors.append(str(error))
+
+    with raw_cr2.processing_slot(path):
+        thread = Thread(target=waiter)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while True:
+            with raw_cr2._RAW_CONDITION:
+                if raw_cr2._RAW_QUEUES[raw_cr2.BACKGROUND]:
+                    break
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        raw_cr2.wake_scheduler(promotion)
+        deadline = time.monotonic() + 5
+        while True:
+            with raw_cr2._RAW_CONDITION:
+                if raw_cr2._RAW_QUEUES[raw_cr2.FOREGROUND]:
+                    break
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        cancelled.set()
+        raw_cr2.wake_scheduler()
+        thread.join(5)
+        assert not thread.is_alive()
+        with raw_cr2._RAW_CONDITION:
+            assert not raw_cr2._RAW_QUEUES[raw_cr2.FOREGROUND]
+            assert not raw_cr2._RAW_QUEUES[raw_cr2.BACKGROUND]
+    assert errors == ["cancelled"]
+    with raw_cr2.processing_slot(path):
+        assert raw_cr2._RAW_BUSY

@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-RAW-FOREGROUND-PROMOTION-A — IMPLEMENTED / VALIDATION PENDING**：同任务前台提升媒体等待与 RAW ticket，独立 GPT-6.2-Sol / low 复核问题已修并复看，定向组合 132 项通过；用户浏览器及真实 RAW 体验待验。[任务卡](tasks/P4-RAW-FOREGROUND-PROMOTION-A.md) · [报告](reports/P4-RAW-FOREGROUND-PROMOTION-A.md)。
+
 - **P4-RAW-THUMBNAIL-RESPONSIVENESS-A — IMPLEMENTED / VALIDATION PENDING**：RAW 公平调度、查看器资源保护及发布协调已实施，受影响组合和独立 Sol / low 复核完成；真实 RAW 压力对照、P95、退出和用户浏览器待验，未提交。[任务卡](tasks/P4-RAW-THUMBNAIL-RESPONSIVENESS-A.md) · [报告](reports/P4-RAW-THUMBNAIL-RESPONSIVENESS-A.md)。
 
 - **P4-UI-GLOBAL-CONSISTENCY — IMPLEMENTED / VALIDATION PENDING**：完成顶部标题、搜索位置和首行对齐，37 项 CLI 通过；最终布局浏览器待复看，两项扩展测试在基线也失败，地图 SDK、请求性能及截图文件仍待验。[任务卡](tasks/P4-UI-GLOBAL-CONSISTENCY.md) · [报告](reports/P4-UI-GLOBAL-CONSISTENCY.md)。
