@@ -26,8 +26,10 @@ CLOSE_TIMEOUT_SECONDS = 5.0
 class PlaceCoverWarmer:
     """Coalesce startup/scan triggers onto one worker that owns its catalog service."""
 
-    def __init__(self, service_factory: Callable[[], Any], *, stop: threading.Event | None = None) -> None:
+    def __init__(self, service_factory: Callable[[], Any], *, stop: threading.Event | None = None,
+                 after_warm: Callable[[], None] | None = None) -> None:
         self._service_factory = service_factory
+        self._after_warm = after_warm
         self._stop = stop or threading.Event()
         self._condition = threading.Condition()
         self._pending = False
@@ -85,9 +87,14 @@ class PlaceCoverWarmer:
                 self._pending = False
                 self._running = True
             try:
-                self._warm_once()
+                try:
+                    self._warm_once()
+                except Exception:  # noqa: BLE001 - warming must not prevent other optional work
+                    logger.exception("pre-generating place-album covers failed")
+                if self._after_warm is not None and not self._is_closed():
+                    self._after_warm()
             except Exception:  # noqa: BLE001 - a warm pass must never affect app availability
-                logger.exception("pre-generating place-album covers failed")
+                logger.exception("optional post-warm work failed")
             finally:
                 with self._condition:
                     self._running = False

@@ -14,6 +14,26 @@ PREFIX = "source_statistics:v1:"
 STATE_KEY = PREFIX + "state"
 
 
+def effective_time_coverage(connection: Any, source_id: int) -> dict[str, Any]:
+    """Compute coverage only as part of an explicitly requested statistics refresh."""
+    from photo_search.taken_time.effective_catalog import is_ready
+
+    if not is_ready(connection):
+        return {"complete": False}
+    rows = connection.execute(
+        "SELECT e.effective_time_source, CASE WHEN e.effective_time_source='UNKNOWN' "
+        "THEN EXISTS(SELECT 1 FROM asset_media_time_facts m WHERE m.asset_id=e.asset_id) ELSE 1 END, COUNT(*) "
+        "FROM asset_effective_times e WHERE EXISTS(SELECT 1 FROM file_locations l "
+        "WHERE l.asset_id=e.asset_id AND l.source_id=?) GROUP BY 1,2", (int(source_id),)
+    )
+    counts: dict[str, Any] = {"complete": True, "capture": 0, "estimated": 0, "unknown": 0, "pending": 0}
+    for source, processed, count in rows:
+        key = ("capture" if source == "CAPTURE" else "estimated" if source in ("FILE_CREATION", "FILE_MTIME")
+               else "unknown" if processed else "pending")
+        counts[key] += int(count)
+    return counts
+
+
 def _complete(detail: Any) -> bool:
     if not isinstance(detail, dict):
         return False
@@ -112,6 +132,9 @@ def active_profile(connection: Any) -> str | None:
 def load(catalog: Any, *, model_key: str | None) -> dict[str, Any]:
     """Return only identity-matching snapshots; malformed records are ignored."""
     with catalog.read_snapshot() as connection:
+        from photo_search.taken_time.effective_catalog import is_ready
+
+        effective_ready = is_ready(connection)
         state = _state(connection)
         watermarks = _watermarks(connection)
         profile = active_profile(connection)
@@ -138,6 +161,8 @@ def load(catalog: Any, *, model_key: str | None) -> dict[str, Any]:
                 detail = value["detail"]
                 if not _complete(detail):
                     continue
+                if not effective_ready:
+                    detail["counts"]["effective_time"] = {"complete": False}
                 model_changed = value.get("profile") != profile or value.get("model_key") != model_key
                 scan_changed = detail.get("last_successful_scan") != row["last_successful_scan"]
                 snapshots.append({"source_id": int(row["source_id"]), "detail": detail,

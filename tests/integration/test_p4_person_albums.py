@@ -87,6 +87,34 @@ def seed(env: ApiEnv) -> dict:
     )
 
 
+def test_person_effective_order_paging_and_old_cursor_isolation(api_env: ApiEnv) -> None:
+    from photo_search.taken_time.effective_catalog import initialize_state, backfill_batch
+    from photo_search.taken_time.contract import civil_key
+
+    data = seed(api_env)
+    catalog = api_env.service.catalog
+    ids = [data["photos"][name]["asset_id"] for name in ("合照.jpg", "爸爸.jpg")]
+    with catalog.write() as connection:
+        initialize_state(connection, offset_minutes=0)
+        backfill_batch(connection, now_ms=1)
+        backfill_batch(connection, now_ms=2)
+        connection.execute("UPDATE asset_effective_times SET effective_time_sort=?, effective_time_source='FILE_MTIME' WHERE asset_id=?", (civil_key(2020, 1, 1), ids[0]))
+        connection.execute("UPDATE asset_effective_times SET effective_time_sort=?, effective_time_source='FILE_CREATION' WHERE asset_id=?", (civil_key(2021, 1, 1), ids[1]))
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        url = f"/api/v1/persons/{data['dad']}/photos"
+        first = (await client.get(url, params={"limit": 1, "order": "effective_desc"})).json()
+        second = (await client.get(url, params={"limit": 1, "order": "effective_desc", "cursor": first["next_cursor"]})).json()
+        assert [first["assets"][0]["asset_id"], second["assets"][0]["asset_id"]] == ids[::-1]
+        assert first["assets"][0]["effective_time"]["source"] == "FILE_CREATION"
+        assert (await client.get(url, params={"limit": 1, "cursor": first["next_cursor"]})).status_code in (400, 409, 422)
+        reverse = (await client.get(url, params={"limit": 1, "order": "effective_desc", "before_cursor": second["start_cursor"]})).json()
+        assert reverse["assets"][0]["asset_id"] == ids[1]
+
+    api_env.scenario(scenario)
+
+
 def test_people_query_is_literal_paged_and_session_protected(api_env: ApiEnv) -> None:
     data = seed(api_env)
 

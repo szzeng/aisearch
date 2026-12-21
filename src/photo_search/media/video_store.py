@@ -102,6 +102,10 @@ def publish_video_facts(
     suggestions.reconcile_suggestion_visibility(
         connection, before={asset_id: previous_suggestions}, asset_ids=[asset_id], now_ms=now_ms,
     )
+    if old_time != new_time:
+        from photo_search.taken_time.effective_catalog import refresh_assets_in_transaction
+
+        refresh_assets_in_transaction(connection, [asset_id], now_ms=now_ms, already_notified=True)
     if old_time != new_time or old_filter != new_filter:
         cause = "CAPTURE_TIME_CHANGED" if old_time != new_time else "VIDEO_METADATA_CHANGED"
         revision.bump_filter_revision(connection, cause=cause,

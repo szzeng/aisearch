@@ -19,7 +19,9 @@ logger = logging.getLogger("photo_search.api")
 MAX_PENDING_PERSON_WRITES = 4
 PERSON_WRITE_CLOSE_GRACE_SECONDS = 5.0
 # Statistics are optional display persistence, not manual catalog facts.
-_AUXILIARY_OPERATIONS = frozenset({"source_statistics_reserve", "source_statistics_save"})
+_AUXILIARY_OPERATIONS = frozenset({
+    "source_statistics_reserve", "source_statistics_save", "effective_time_backfill_batch",
+})
 _MAX_CONSECUTIVE_USER_WRITES = 2
 _PLACE_OPERATIONS = {
     "place_create": "create_place",
@@ -43,6 +45,7 @@ _WRITE_OPERATIONS = frozenset({
 _CATALOG_OPERATIONS = {
     "source_statistics_reserve": ("source_statistics", "reserve"),
     "source_statistics_save": ("source_statistics", "save"),
+    "effective_time_backfill_batch": ("taken_time.effective_catalog", "run_background_batch"),
     "baidu_coordinate_save": ("baidu_coordinates", "save_batch"),
     "baidu_coordinate_automatic": ("baidu_coordinates", "set_automatic"),
     "favorite": ("favorites", "set_favorite"),

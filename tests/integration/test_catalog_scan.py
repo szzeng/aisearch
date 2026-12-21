@@ -1424,3 +1424,176 @@ def test_requeue_rechecks_lease_after_writer_wait(
     assert error.value.code == STALE_LEASE
     assert _jobs(harness)[0]["state"] == "RUNNING"
     assert _scan_row(harness, int(job.subject_id))["state"] == "RUNNING"
+
+
+def test_effective_time_retains_last_confirmed_observation_until_hash(harness: Harness, tmp_path: Path) -> None:
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        calculate_batch,
+        initialize_state,
+    )
+
+    root = tmp_path / "library"
+    _write(root / "a.jpg", b"AAAA")
+    _write(root / "b.jpg", b"BBBB")
+    source_id = harness.service.register_source(display_name="library", root_path=root)["source_id"]
+    harness.service.run_scan(source_id)
+    old_id = _asset_id(harness, "b.jpg")
+    catalog = harness.service.catalog
+    with catalog.write() as connection:
+        initialize_state(connection, offset_minutes=0)
+        backfill_batch(connection, now_ms=1)
+        backfill_batch(connection, now_ms=1)
+    old_time = catalog.read_one(
+        "SELECT effective_time_sort FROM asset_effective_times WHERE asset_id=?", (old_id,)
+    )[0]
+    _write(root / "a.jpg", b"NEW-A")
+    _write(root / "b.jpg", b"NEW-B")
+    with pytest.raises(ScanInterrupted):
+        harness.service.run_scan(source_id, interrupt_after=1)
+    assert _asset_id(harness, "b.jpg") is None
+    assert catalog.read_one(
+        "SELECT asset_id FROM effective_time_pending_locations WHERE asset_id=?", (old_id,)
+    ) is not None
+    with catalog.read_snapshot() as connection:
+        assert calculate_batch(connection, [old_id], offset_minutes=0)[old_id].sort_key == old_time
+    harness.clock.advance(61_000)
+    harness.service.run_scan(source_id)
+    assert catalog.read_one(
+        "SELECT 1 FROM effective_time_pending_locations WHERE asset_id=?", (old_id,)
+    ) is None
+    assert catalog.read_one(
+        "SELECT effective_time_source FROM asset_effective_times WHERE asset_id=?", (old_id,)
+    )[0] == "UNKNOWN"
+
+
+def test_effective_time_updates_after_confirmed_source_removal(harness: Harness, tmp_path: Path) -> None:
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
+    root_a, root_b = tmp_path / "source-a", tmp_path / "source-b"
+    file_a = _write(root_a / "same.jpg", b"SAME")
+    file_b = _write(root_b / "same.jpg", b"SAME")
+    os.utime(file_a, ns=(1_000_000_000, 1_000_000_000))
+    os.utime(file_b, ns=(2_000_000_000, 2_000_000_000))
+    source_a = harness.service.register_source(display_name="a", root_path=root_a)["source_id"]
+    source_b = harness.service.register_source(display_name="b", root_path=root_b)["source_id"]
+    harness.service.run_scan(source_a)
+    harness.service.run_scan(source_b)
+    catalog = harness.service.catalog
+    with catalog.write() as connection:
+        initialize_state(connection, offset_minutes=0)
+        backfill_batch(connection, now_ms=1)
+        backfill_batch(connection, now_ms=1)
+    before = catalog.read_one("SELECT effective_time_sort FROM asset_effective_times")[0]
+    rev = catalog.read_one("SELECT revision FROM catalog_filter_revision")[0]
+    harness.service.delete_source(source_a)
+    after = catalog.read_one("SELECT effective_time_sort FROM asset_effective_times")[0]
+    assert after > before
+    assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == rev + 1
+
+
+def test_effective_time_ignores_confirmed_missing_copy_but_retains_offline_copy(harness: Harness, tmp_path: Path) -> None:
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
+    root_a, root_b = tmp_path / "first", tmp_path / "second"
+    file_a = _write(root_a / "same.jpg", b"SAME")
+    file_b = _write(root_b / "same.jpg", b"SAME")
+    os.utime(file_a, ns=(1_000_000_000, 1_000_000_000))
+    os.utime(file_b, ns=(2_000_000_000, 2_000_000_000))
+    source_a = harness.service.register_source(display_name="a", root_path=root_a)["source_id"]
+    source_b = harness.service.register_source(display_name="b", root_path=root_b)["source_id"]
+    harness.service.run_scan(source_a)
+    harness.service.run_scan(source_b)
+    catalog = harness.service.catalog
+    with catalog.write() as connection:
+        initialize_state(connection, offset_minutes=0)
+        backfill_batch(connection, now_ms=1)
+        backfill_batch(connection, now_ms=1)
+    before = catalog.read_one("SELECT effective_time_sort FROM asset_effective_times")[0]
+    offline = tmp_path / "offline"
+    root_a.rename(offline)
+    with pytest.raises(CatalogError):
+        harness.service.run_scan(source_a)
+    assert catalog.read_one("SELECT effective_time_sort FROM asset_effective_times")[0] == before
+
+    offline.rename(root_a)
+    file_a.unlink()
+    harness.service.run_scan(source_a)
+    assert catalog.read_one("SELECT effective_time_sort FROM asset_effective_times")[0] > before
+    _write(file_a, b"SAME")
+    os.utime(file_a, ns=(1_000_000_000, 1_000_000_000))
+    from photo_search.catalog import store
+    from photo_search.catalog.paths import path_key
+    from photo_search.taken_time.effective_catalog import calculate_batch
+    info = file_a.stat()
+    last_scan = catalog.read_one("SELECT last_successful_scan FROM source_roots WHERE source_id=?", (source_a,))[0]
+    with catalog.write() as connection:
+        observed = store.observe_location_detailed(connection, source_id=source_a, scan_id=last_scan,
+            relative_path="same.jpg", path_key=path_key("same.jpg"), size=info.st_size,
+            mtime_ns=info.st_mtime_ns, now_ms=1)
+        assert observed.restored
+        asset_id = int(connection.execute("SELECT asset_id FROM assets").fetchone()[0])
+        assert calculate_batch(connection, [asset_id], offset_minutes=0)[asset_id].sort_key > before
+        assert [r["location_id"] for r in store.iter_unbound_seen_locations(connection, source_id=source_a, scan_id=last_scan)] == [observed.location_id]
+    harness.service.run_scan(source_a)
+    assert catalog.read_one("SELECT effective_time_sort FROM asset_effective_times")[0] == before
+
+
+def test_changed_pending_copy_deleted_before_next_scan_drops_its_old_time(harness: Harness, tmp_path: Path) -> None:
+    from photo_search.catalog import store
+    from photo_search.catalog.paths import path_key
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
+    root_a, root_b = tmp_path / "pending-first", tmp_path / "pending-second"
+    file_a = _write(root_a / "same.jpg", b"SAME")
+    file_b = _write(root_b / "same.jpg", b"SAME")
+    os.utime(file_a, ns=(1_000_000_000, 1_000_000_000))
+    os.utime(file_b, ns=(2_000_000_000, 2_000_000_000))
+    source_a = harness.service.register_source(display_name="a", root_path=root_a)["source_id"]
+    source_b = harness.service.register_source(display_name="b", root_path=root_b)["source_id"]
+    harness.service.run_scan(source_a)
+    harness.service.run_scan(source_b)
+    catalog = harness.service.catalog
+    with catalog.write() as connection:
+        initialize_state(connection, offset_minutes=0)
+        backfill_batch(connection, now_ms=1)
+        backfill_batch(connection, now_ms=1)
+    old = catalog.read_one("SELECT effective_time_sort FROM asset_effective_times")[0]
+    last_scan = catalog.read_one("SELECT last_successful_scan FROM source_roots WHERE source_id=?", (source_a,))[0]
+    with catalog.write() as connection:
+        changed = store.observe_location_detailed(connection, source_id=source_a, scan_id=last_scan,
+            relative_path="same.jpg", path_key=path_key("same.jpg"), size=5, mtime_ns=3_000_000_000, now_ms=1)
+        assert changed.changed and changed.asset_id is None
+        assert connection.execute("SELECT COUNT(*) FROM effective_time_pending_locations").fetchone()[0] == 1
+    file_a.unlink()
+    harness.service.run_scan(source_a)
+    assert catalog.read_one("SELECT COUNT(*) FROM effective_time_pending_locations")[0] == 0
+    assert catalog.read_one("SELECT effective_time_sort FROM asset_effective_times")[0] > old
+
+
+def test_missing_reconciliation_does_not_recompute_old_missing_assets(harness: Harness, tmp_path: Path, monkeypatch) -> None:
+    from photo_search.taken_time import effective_catalog
+
+    root = tmp_path / "missing-history"
+    first = _write(root / "first.jpg", b"FIRST")
+    second = _write(root / "second.jpg", b"SECOND")
+    source = harness.service.register_source(display_name="source", root_path=root)["source_id"]
+    harness.service.run_scan(source)
+    first_id, second_id = _asset_id(harness, "first.jpg"), _asset_id(harness, "second.jpg")
+    catalog = harness.service.catalog
+    with catalog.write() as connection:
+        effective_catalog.initialize_state(connection, offset_minutes=0)
+        effective_catalog.backfill_batch(connection, now_ms=1)
+        effective_catalog.backfill_batch(connection, now_ms=2)
+    first.unlink()
+    harness.service.run_scan(source)
+    calls = []
+    original = effective_catalog.calculate_batch
+    def track(connection, asset_ids, **kwargs):
+        calls.extend(asset_ids)
+        return original(connection, asset_ids, **kwargs)
+    monkeypatch.setattr(effective_catalog, "calculate_batch", track)
+    second.unlink()
+    harness.service.run_scan(source)
+    assert second_id in calls
+    assert first_id not in calls

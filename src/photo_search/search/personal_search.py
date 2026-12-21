@@ -135,9 +135,17 @@ class PersonalSearchCoordinator:
                     raise ValueError("搜索计划地点不属于原查询候选，请重新搜索")
 
             date_pair = (value.get("capture_from"), value.get("capture_to_exclusive"))
+            # Saved pre-effective-time plans used strict capture for ordinary
+            # natural dates. Accept that narrower historical interpretation only
+            # for the exact same parsed range; never widen a strict query.
+            legacy_capture = (value.get("time_basis", "capture") == "capture"
+                              and value.get("capture_status") is None and any(date_pair)
+                              and any(item.get("time_basis") == "effective" and item.get("value") is not None
+                                      and tuple(item["value"]) == date_pair for item in by_type.get("time", [])))
             if any(date_pair) and date_pair not in {
                 (item["value"][0], item["value"][1]) for item in by_type.get("time", [])
-                if item.get("value") is not None and item.get("time_basis", "capture") == "capture"
+                if item.get("value") is not None and (item.get("time_basis", "capture") == value.get("time_basis", "capture")
+                                                       or (legacy_capture and item.get("time_basis") == "effective"))
             }:
                 raise ValueError("搜索计划时间不属于原查询候选，请重新搜索")
             planned_time = (str(value.get("time_basis", "capture")),
@@ -151,7 +159,7 @@ class PersonalSearchCoordinator:
             ]
             if (any(date_pair) or value.get("capture_status") is not None
                     or value.get("library_from") is not None or value.get("library_to_exclusive") is not None):
-                if planned_time not in parsed_times:
+                if planned_time not in parsed_times and not legacy_capture:
                     raise ValueError("搜索计划时间依据或日期状态不属于原查询候选，请重新搜索")
 
             source_id = value.get("source_id")

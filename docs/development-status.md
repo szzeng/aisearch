@@ -4,13 +4,15 @@
 
 - 复核路由：自 2026-12-19 起默认使用**独立子代理 Sol / low（Sol L）复核**，取代旧的 DS-H 等复核模型指定；风险范围和验收要求不变，历史及待完成证据不追认。详见[执行策略 V3.1](../个人图片搜索系统_V3.1_Codex_DeepSeek_开发执行策略.md)。
 
-- 源码发布准备：应用和包版本已改为 **0.8.5**，发布准备已提交并推送、尚未发布；Catalog Schema **51**，API **v1**。此前完整回归基线为 `c05228b`；多项改动已合入主分支，契约修订已于 `48f0708` 提交并推送，最新代码完整回归已按用户要求中止，最终验证由用户自行执行。
+- 源码发布准备：应用和包版本已改为 **0.8.5**，发布准备已提交并推送、尚未发布；Catalog Schema **52（未完成任务的工作区迁移）**，API **v1**。此前完整回归基线为 `c05228b`；多项改动已合入主分支，契约修订已于 `48f0708` 提交并推送，最新代码完整回归已按用户要求中止，最终验证由用户自行执行。
 - 发布状态：CHANGELOG 已准备 0.8.5 个人源码测试版，源码预发布尚未创建；用户反馈已测试脚本可以生成 Windows 发布包；产物对应提交、版本及冒烟覆盖尚未确认。0.8.0 发布报告记载 GitHub Release 页面待确认，详见[报告](reports/P4-RELEASE-080.md)。
 - 完整回归：2026-12-18 首轮 **4443 passed、102 failed、52 skipped**；后续基线加增量已复测关闭所有首轮失败，契约修订已有独立受影响面审查，聚焦复核已完成，指定模型审查仍待完成，详见[发布报告](reports/P4-RELEASE-085.md)。
 - 最近交接证据：时间轴定向组合 105/105，后续增量 5/5 和 6/6；更宽组合仍有 6 项未修改搜索测试桩失败，详见[时间轴报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 - 主要验收边界：未验证真实图库、30 万容量、真实 GPU/最低配置或干净 Windows 主机；按任务范围验收，不视为发布资格。
 
 ## 2. 当前任务
+
+- **P4-PHOTO-EFFECTIVE-TIME-A — IMPLEMENTED / VALIDATION PENDING**：Schema 52、自动回填及主要时间入口已接入；全量失败已对账，独立 Sol / low 复核问题已修并复看，最后受影响组合 313 项通过；用户浏览器、真实图库及规模性能待验。[任务卡](tasks/P4-PHOTO-EFFECTIVE-TIME-A.md) · [报告](reports/P4-PHOTO-EFFECTIVE-TIME-A.md)。
 
 - **P4-PERSON-AVATAR-AFTER-FACE-WRITE-A — IMPLEMENTED / VALIDATION PENDING**：单独人脸整理后以有效相册摘要刷新头像，53 项 CLI 通过、独立复看无阻断，用户浏览器待验。[任务卡](tasks/P4-PERSON-AVATAR-AFTER-FACE-WRITE-A.md) · [报告](reports/P4-PERSON-AVATAR-AFTER-FACE-WRITE-A.md)。
 

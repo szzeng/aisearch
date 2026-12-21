@@ -83,6 +83,7 @@ def create_app(
             except Exception:  # noqa: BLE001 - map configuration cannot block the application.
                 api.map_preferences_init_failed = True
             begin_app_lease_owner(str(api.settings.data_root.resolve()))
+            api.initialize_effective_time_after_lock()
             api.recover_clock_rollback_after_lock()
             api.embedding_candidate_manager().recover_after_lock()
             # Once OS ownership proves the prior managed process is gone, old smart work

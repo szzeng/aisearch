@@ -46,7 +46,7 @@ def test_video_picker_visibility_includes_restored_video_rules():
     script = r'''
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
 const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
-const a=src.indexOf('  function updateFilterDisplay()'),b=src.indexOf('\n  function scheduleAutomaticFilters()',a);
+const a=src.indexOf('  function syncInferredTimeControls('),b=src.indexOf('\n  function scheduleAutomaticFilters()',a);
 assert(a>=0&&b>a);const controls={};function node(id){return controls[id]||(controls[id]={value:'',hidden:false});}
 node('query-media-type').value='all';node('query-video-codec').value='all';node('query-resolution').value='all';node('query-time-basis').value='capture';
 const ctx={document:{getElementById:node},els:{queryCaptureFrom:{value:''},queryCaptureTo:{value:''},querySource:{value:''},queryAvailability:{value:'present'},queryText:{value:''}},
@@ -133,14 +133,41 @@ def test_capture_echo_displays_calendar_dates_and_preserves_exact_boundaries():
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
 const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
 const a=src.indexOf('  function captureDateDisplay('),b=src.indexOf('\n  // ---------------------------------------------------------------------- search',a);
-assert(a>=0&&b>a);const echo={};const ctx={Date,els:{captureEcho:echo},text(el,value){el.value=value;}};
+assert(a>=0&&b>a);const echo={};const ctx={Date,state:{search:{lastBody:null}},els:{captureEcho:echo},text(el,value){el.value=value;}};
 vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.renderCaptureEcho=renderCaptureEcho;',ctx);
 ctx.renderCaptureEcho({capture_from:'2026-11-01T00:00:00.000',capture_to_exclusive:'2026-12-01T00:00:00.000'},'text');
 assert.equal(echo.value,'拍摄时间：2026年11月1日 至 2026年11月30日');
 ctx.renderCaptureEcho({capture_from:'2024-02-29',capture_to_exclusive:'2024-03-01'},'text');assert.equal(echo.value,'拍摄时间：2024年2月29日');
 ctx.renderCaptureEcho({capture_from:null,capture_to_exclusive:'2024-03-01T12:30:22.123'},'text');
 assert.equal(echo.value,'拍摄时间：不限开始 至 2024-03-01 12:30:22.123（不含结束时刻）');
-ctx.renderCaptureEcho({},'text');assert.equal(echo.value,'本次搜索未限制拍摄时间。');
+ctx.renderCaptureEcho({},'text');assert.equal(echo.value,'本次搜索未限制日期范围。');
+ctx.state.search.lastBody={intent_plan:{time_basis:'effective',capture_from:'2024-02-29',capture_to_exclusive:'2024-03-01'}};
+ctx.renderCaptureEcho({},'text');assert.equal(echo.value,'时间（含推定）：2024年2月29日');
+ctx.state.search.lastBody.time_organizing=true;
+ctx.renderCaptureEcho({},'text');assert.equal(echo.value,'时间整理中，当前只匹配明确拍摄时间：2024年2月29日');
+'''
+    result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
+    assert result.returncode == 0, result.stderr
+
+
+def test_strict_inferred_date_remains_strict_when_only_date_is_edited():
+    root = Path(__file__).resolve().parents[2]
+    script = r'''
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
+const helper=src.slice(src.indexOf('  function syncInferredTimeControls('),src.indexOf('  function updateFilterDisplay('));
+const picker=src.slice(src.indexOf('  function updateTimePickerVisibility()'),src.indexOf('  function clearCaptureRange()'));
+const preset=src.slice(src.indexOf('  function applyTimePreset('),src.indexOf('  function applyDateInputs('));
+const nodes={};function node(id){return nodes[id]||(nodes[id]={value:'',hidden:false,textContent:''});}
+const plan={time_basis:'capture',capture_from:'2021-01-01',capture_to_exclusive:'2022-01-01',capture_status:null};
+const ctx={document:{getElementById:node},els:{queryCaptureFrom:{value:''},queryCaptureTo:{value:''}},
+ state:{search:{intentPlan:plan}},manualTimeTouched:false,filterFingerprint:null,Date};
+vm.createContext(ctx);vm.runInContext(helper+picker+preset,ctx);
+ctx.syncInferredTimeControls(plan,node('query-time-basis'),node('query-capture-status'));
+ctx.syncTimePicker();assert.equal(node('time-kind').value,'capture');
+ctx.applyTimePreset('year',new Date(2024,5,1));
+assert.equal(node('query-time-basis').value,'capture');assert.equal(node('query-capture-status').value,'');
+assert.equal(ctx.els.queryCaptureFrom.value,'2024-01-01');assert.equal(ctx.els.queryCaptureTo.value,'2025-01-01');
 '''
     result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
     assert result.returncode == 0, result.stderr
@@ -190,8 +217,9 @@ ctx.els.queryCaptureFrom.value='2024-01-01';ctx.els.queryCaptureTo.value='2024-0
 assert.equal(ctx.els.queryCaptureFrom.value,'2024-01-01');assert.equal(ctx.els.queryCaptureTo.value,'2024-02-01');assert.equal(calls,1);
 ctx.els.queryCaptureFrom.value='2024-01-01T12:30:01.123';ctx.els.queryCaptureTo.value='2024-01-02T12:30:01.456';change('library');
 assert.equal(ctx.els.queryCaptureFrom.value,'');assert.equal(ctx.els.queryCaptureTo.value,'');assert.match(node('time-notice').textContent,/清除原精确范围/);assert.equal(calls,2);
-change('unknown');assert.equal(node('query-capture-status').value,'unknown');assert.equal(node('query-time-basis').value,'capture');assert.equal(calls,3);
-change('capture');assert.equal(node('query-capture-status').value,'');assert.equal(calls,4);
+change('unknown');assert.equal(node('query-capture-status').value,'unknown');assert.equal(node('query-time-basis').value,'effective');assert.equal(calls,3);
+change('capture');assert.equal(node('query-capture-status').value,'capture');assert.equal(calls,4);
+change('estimated');assert.equal(node('query-capture-status').value,'estimated');assert.equal(node('query-time-basis').value,'effective');assert.equal(calls,5);
 '''
     result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
     assert result.returncode == 0, result.stderr
@@ -209,7 +237,7 @@ let content=null;const ctx={state:{search:{intentPlan:plan}},document:{getElemen
  dateInputPending:true,dateDraftInvalidated:true,manualTimeTouched:false,filterFingerprint:'old',text(){},setStatus(){},updateTimePickerVisibility(){},setCommittedContent(value){content=value;}};
 vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.clearCaptureRange=clearCaptureRange;',ctx);ctx.clearCaptureRange();
 assert.equal(plan.capture_from,null);assert.equal(plan.capture_to_exclusive,null);assert.equal(content,'日落');
-assert.equal(ctx.dateInputPending,false);assert.equal(ctx.els.queryCaptureFrom.value,'');assert.equal(node('query-time-basis').value,'capture');
+assert.equal(ctx.dateInputPending,false);assert.equal(ctx.els.queryCaptureFrom.value,'');assert.equal(node('query-time-basis').value,'effective');
 '''
     result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
     assert result.returncode == 0, result.stderr

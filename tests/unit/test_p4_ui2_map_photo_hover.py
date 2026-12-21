@@ -57,7 +57,7 @@ def test_map_hover_marker_and_photo_actions_keep_local_styles():
     assert "pointer-events: none" in marker
     assert ".tile button" not in css
     assert ".tile > .map-photo-open" in css
-    assert 'a.display_time_source === "capture" ? "" : a.display_time_source === "creation" ? "文件创建时间 "' in js
+    assert '["creation", "mtime"].includes(a.display_time_source) ? " · 推定"' in js
     assert ".tile > small {" in css and ".tile small {" not in css  # Overlay badges keep their own size and color.
     assert 'imageButton.setAttribute("aria-label", "打开媒体 " + a.asset_id)' in js
     assert 'button.textContent = "查看照片"' not in js

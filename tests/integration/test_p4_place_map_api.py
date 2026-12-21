@@ -868,3 +868,40 @@ def test_map_focus_asset_page_respects_scope_and_order(api_env):
         with pytest.raises(HTTPException) as conflict:
             map_api._map_assets(catalog, **bounds, order=order, limit=10, focus_asset_id=target, cursor=first["next_cursor"])
         assert conflict.value.status_code == 422
+
+
+def test_map_effective_time_paging_unknown_tail_and_focus(api_env):
+    import pytest
+    from fastapi import HTTPException
+    from photo_search.api import map_api
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
+    _seed_map(api_env, count=15)
+    catalog = api_env.service.catalog
+    with catalog.write() as conn:
+        initialize_state(conn, offset_minutes=0)
+        backfill_batch(conn, now_ms=1)
+        backfill_batch(conn, now_ms=2)
+        conn.execute("UPDATE asset_effective_times SET effective_time_sort=CASE WHEN asset_id%3=0 THEN NULL ELSE 100+asset_id%2 END, "
+                     "effective_time_source=CASE WHEN asset_id%3=0 THEN 'UNKNOWN' ELSE 'FILE_MTIME' END")
+        conn.execute("INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) VALUES(3,100,'EXIF_ROOT','LOW')")
+    all_ids = [int(item["asset_id"]) for item in map_api._map_assets(catalog, limit=100)["assets"]]
+    root_reference = next(item for item in map_api._map_assets(catalog, order="effective_time_desc", limit=100)["assets"] if item["asset_id"] == 3)
+    assert root_reference["capture_time"]["time_source"] == "EXIF_ROOT"
+    assert root_reference["display_time"] is None and root_reference["display_time_source"] == "unknown"
+    for order in ("effective_time_asc", "effective_time_desc"):
+        result, cursor = [], None
+        while True:
+            page = map_api._map_assets(catalog, order=order, cursor=cursor, limit=3)
+            result.extend(item["asset_id"] for item in page["assets"])
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+        known = [value for value in all_ids if value % 3]
+        known.sort(key=lambda x: (100 + x % 2, x), reverse=order.endswith("desc"))
+        unknown = sorted((value for value in all_ids if value % 3 == 0), reverse=order.endswith("desc"))
+        assert result == known + unknown
+        focused = map_api._map_assets(catalog, order=order, focus_asset_id=unknown[0], limit=3)
+        assert focused["assets"][0]["asset_id"] == unknown[0]
+        with pytest.raises(HTTPException):
+            map_api._map_assets(catalog, order="capture_time_desc", cursor=page["start_cursor"])

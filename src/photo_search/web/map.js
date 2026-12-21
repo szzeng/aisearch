@@ -123,7 +123,7 @@
       });
     });
   }
-  function isTimeOrder() { return orderMode === "capture_time_desc" || orderMode === "capture_time_asc"; }
+  function isTimeOrder() { return ["capture_time_desc", "capture_time_asc", "effective_time_desc", "effective_time_asc"].includes(orderMode); }
   var MAP_SLOW_MS = 3000, MAP_REQUEST_MS = 15000, MAP_CYCLE_MS = 20000;
   var viewportController = new AbortController(), lifecycleController = new AbortController(), slowReadTimer = null;
   function cancelLifecycle() { lifecycleController.abort(); lifecycleController = new AbortController(); }
@@ -611,7 +611,7 @@
     $("map-order").value = orderMode;
   }
   function setOrderMode(value) {
-    if (!["asset_id_desc", "capture_time_desc", "capture_time_asc"].includes(value) || value === orderMode) return;
+    if (!["asset_id_desc", "capture_time_desc", "capture_time_asc", "effective_time_desc", "effective_time_asc"].includes(value) || value === orderMode) return;
     orderGeneration++; orderMode = value;
     syncOrderControls(); refreshOrder();
   }
@@ -655,9 +655,9 @@
     tile.appendChild(imageButton);
     if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(a.asset_id, { focusablePending: true }));
     var date = document.createElement("small"); date.className = "map-photo-date";
-    var dateValue = a.display_time || (a.capture_time && a.capture_time.taken_at);
-    var datePrefix = a.display_time_source === "capture" ? "" : a.display_time_source === "creation" ? "文件创建时间 " : "时间 ";
-    date.textContent = dateValue ? datePrefix + window.AIPhotoTime.format(dateValue, true) : "";
+    var dateValue = a.display_time || (!a.display_time_source && a.capture_time && a.capture_time.label === "capture" && a.capture_time.taken_at);
+    date.textContent = dateValue ? window.AIPhotoTime.format(dateValue, true) +
+      (["creation", "mtime"].includes(a.display_time_source) ? " · 推定" : "") : a.display_time_source === "pending" ? "时间待处理" : "时间未知";
     if (date.textContent) tile.appendChild(date);
     if (window.PhotoTimeline && window.PhotoTimeline.locationLabel && Object.prototype.hasOwnProperty.call(a, "current_location")) {
       var position = document.createElement("small");
@@ -770,8 +770,8 @@
       gridAssets.push({ asset_id: a.asset_id, longitude: a.longitude, latitude: a.latitude, thumbnail: a.thumbnail,
         media_type: a.media_type, duration_ms: a.duration_ms,
         current_location: a.current_location, location_count: a.location_count, admin_names: a.admin_names,
-        capture_time: a.capture_time && a.capture_time.taken_at ? { taken_at: a.capture_time.taken_at } : null,
-        display_time: a.display_time || (a.capture_time && a.capture_time.taken_at) || "", display_time_source: a.display_time_source || "" });
+        capture_time: a.capture_time && a.capture_time.taken_at ? { taken_at: a.capture_time.taken_at, label:a.capture_time.label } : null,
+        display_time: a.display_time || "", display_time_source: a.display_time_source || "" });
     });
     cursor = data.next_cursor;
     gridEnd = -1;
@@ -1427,7 +1427,7 @@
           }
           if (sc) {
             center=sc; zoom=Number(saved.zoom); returnedView=true;
-            if ((saved.version === s.member_version || saved.context) && saved.viewOnly && initialOrder === orderGeneration) { restoreState=saved; orderMode=["capture_time_asc", "capture_time_desc"].includes(saved.order) ? saved.order : "asset_id_desc"; syncOrderControls(); }
+            if ((saved.version === s.member_version || saved.context) && saved.viewOnly && initialOrder === orderGeneration) { restoreState=saved; orderMode=["effective_time_asc", "effective_time_desc"].includes(saved.order) ? saved.order : "asset_id_desc"; syncOrderControls(); }
           } else returnedView = false;
           function select(p) { if (p.asset_id && (!p.asset_count || Number(p.asset_count)===1)) openAsset(p.asset_id); else if (Array.isArray(p.cell_ids)) openCell(p.cell_ids,p.grid_zoom,p.asset_count); else if (p.cell_id) openCell(p.cell_id,p.grid_zoom,p.asset_count); }
           function createMap() {

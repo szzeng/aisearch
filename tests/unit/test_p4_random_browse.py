@@ -27,6 +27,8 @@ class MiniCatalog:
             CREATE TABLE asset_video_metadata(asset_id INTEGER PRIMARY KEY, input_revision TEXT, probe_status TEXT,
               processor_id TEXT, duration_ms INTEGER, poster_time_ms INTEGER, capture_time_sort INTEGER, time_source TEXT);
             CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE effective_time_backfill(singleton INTEGER PRIMARY KEY, rules_version INTEGER, complete INTEGER);
+            CREATE TABLE asset_effective_times(asset_id INTEGER PRIMARY KEY, effective_time_sort INTEGER, effective_time_source TEXT);
             INSERT INTO metadata VALUES ('taken_time_rules_version', '1');
             CREATE TABLE asset_metadata(asset_id INTEGER PRIMARY KEY, taken_at_sort INTEGER, time_source TEXT);
             CREATE VIEW asset_media_time_facts AS SELECT asset_id,taken_at_sort,time_source FROM asset_metadata;
@@ -208,6 +210,17 @@ def test_random_creation_time_belongs_to_displayed_location() -> None:
     assert card["display_time"]["source"] == "creation"
 
 
+def test_random_summary_uses_published_asset_time_across_copies() -> None:
+    catalog = MiniCatalog()
+    key = time_contract.parse_bound("2018-01-02", field="from")
+    catalog.connection.execute("INSERT INTO effective_time_backfill VALUES (1,1,1)")
+    catalog.connection.execute("INSERT INTO asset_effective_times VALUES (1,?,'FILE_MTIME')", (key,))
+    catalog.connection.commit()
+    card = random_asset_summaries(catalog, EmptyMediaCache(), [1], source_id=None)[0]
+    assert card["display_time"] == {"source": "mtime", "value": "2018-01-02T00:00:00.000"}
+    assert not any("FROM file_location_creation_times" in sql for sql in catalog.query_log)
+
+
 def test_random_time_ignores_stale_rules_and_uses_registered_creation() -> None:
     catalog = MiniCatalog()
     catalog.connection.execute("UPDATE metadata SET value='999' WHERE key='taken_time_rules_version'")
@@ -223,7 +236,8 @@ def test_random_tile_time_does_not_change_regular_added_time() -> None:
     tile = app.split("function buildTile(asset)", 1)[1].split("// --------------------------------------------------------------------- detail", 1)[0]
     random_part, regular_part = tile.split('var meta = element("span", "meta", state.browse.mode === "random"', 1)[1].split(' : "加入图库时间 "', 1)
     assert "加入时间" not in random_part
-    assert 'asset.display_time.source === "capture" ? "" : "文件创建时间 "' in random_part
+    assert 'asset.display_time.source === "capture" ? "" : " · 推定"' in random_part
+    assert 'asset.display_time.source === "pending" ? "时间待处理" : "时间未知"' in random_part
     assert "时间未知" in random_part and "asset.display_time.value, true" in random_part
     assert "formatMoment(asset.created_at)" in regular_part
 

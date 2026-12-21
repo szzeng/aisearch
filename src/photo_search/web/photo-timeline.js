@@ -32,11 +32,11 @@
     try {
       var value = JSON.parse(root.localStorage.getItem(PREFERENCE_KEY) || "null");
       return {
-        timeBasis: value && (value.timeBasis === "capture" || value.timeBasis === "library") ? value.timeBasis : "capture",
+        timeBasis: value && value.timeBasis === "library" ? "library" : "effective",
         groupBy: value && (value.groupBy === "day" || value.groupBy === "month" || value.groupBy === "year") ? value.groupBy : "day",
       };
     } catch (_) {
-      return { timeBasis: "capture", groupBy: "day" };
+      return { timeBasis: "effective", groupBy: "day" };
     }
   }
 
@@ -78,11 +78,11 @@
     var adapter = options.adapter || {};
     var preferences = readPreferences();
     var restore = options.restoreView || {};
-    var restoreBucket = ["all", "capture", "unknown", "pending"].indexOf(restore.bucket) >= 0 ? restore.bucket : "all";
+    var restoreBucket = ["all", "capture", "estimated", "unknown", "pending"].indexOf(restore.bucket) >= 0 ? restore.bucket : "all";
     var state = {
       generation: 0, periodsGeneration: 0, disposed: false, suspended: false, periodsPending: false, initialPending: false, busy: false, failed: false,
       stalePaused: false, staleAnchor: null, lastOpenParams: null, assetsRevision: null, periodsRevision: null,
-      revisionMismatch: false,
+      revisionMismatch: false, timeOrganizing: false,
       expectedRestoreRevision: restore.catalogFilterRevision === null || restore.catalogFilterRevision === undefined
         ? null : String(restore.catalogFilterRevision),
       restoreMessage: "",
@@ -100,11 +100,13 @@
     };
     if (state.scope.capture_from || state.scope.capture_to_exclusive) {
       state.basis = "capture"; state.bucket = "capture"; state.year = null; state.month = null;
+    } else if (state.scope.effective_from || state.scope.effective_to_exclusive) {
+      state.basis = "effective"; state.bucket = "all"; state.year = null; state.month = null;
     }
     host.classList.add("photo-timeline");
     var controls = element("div", "photo-timeline__controls");
     var basis = element("select", "photo-timeline__basis");
-    [["capture", "拍摄时间"], ["library", "加入图库时间"]].forEach(function (pair) {
+    [["effective", "时间"], ["capture", "明确拍摄时间"], ["library", "加入图库时间"]].forEach(function (pair) {
       var opt = element("option", "", pair[1]); opt.value = pair[0]; basis.append(opt);
     });
     basis.value = state.basis;
@@ -117,7 +119,7 @@
     bucketGroup.setAttribute("role", "group");
     bucketGroup.setAttribute("aria-label", "日期范围快捷入口");
     var bucketButtons = {};
-    [["all", "全部照片"], ["capture", "可信拍摄日期"], ["unknown", "日期未知"], ["pending", "日期待就绪"], ["library", "按加入图库时间浏览"]].forEach(function (pair) {
+    [["all", "全部照片"], ["capture", "明确拍摄时间"], ["estimated", "推定时间"], ["unknown", "未知时间"], ["pending", "时间待处理"], ["library", "按加入图库时间浏览"]].forEach(function (pair) {
       var button = element("button", "photo-timeline__bucket", pair[1]);
       button.type = "button";
       button.dataset.bucket = pair[0];
@@ -157,7 +159,7 @@
     function scopeParams() {
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis,
         group_by: state.group, bucket: state.bucket, limit: String(PAGE_SIZE) });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "effective_from", "effective_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (state.year !== null) params.set("year", String(state.year));
@@ -177,7 +179,7 @@
       return JSON.stringify([value.kind || "all", value.source_id || "", value.person_id || "", value.collection_id || "",
         value.photo_collection_id || "", value.photo_collection_instance || "", value.photo_collection_revision || "",
         value.place_kind || "", value.place_key || "", value.media_type || "all",
-        value.memory_range || "", value.capture_from || "", value.capture_to_exclusive || "", value.directory_path == null ? null : value.directory_path, Boolean(value.include_descendants), value.video_codec || "all",
+        value.memory_range || "", value.capture_from || "", value.capture_to_exclusive || "", value.effective_from || "", value.effective_to_exclusive || "", value.directory_path == null ? null : value.directory_path, Boolean(value.include_descendants), value.video_codec || "all",
         value.duration_min_ms == null ? "" : value.duration_min_ms,
         value.duration_max_ms == null ? "" : value.duration_max_ms, value.resolution || "all"]);
     }
@@ -205,22 +207,26 @@
       var total = values.effective_total;
       var labels = {
         all: "全部照片" + (total === undefined ? "" : " · " + total),
-        capture: "可信拍摄日期" + (values.trusted === undefined ? "" : " · " + values.trusted),
-        unknown: "日期未知 · 加入图库日期" + (values.unknown === undefined ? "" : " · " + values.unknown),
-        pending: "日期待就绪 · 加入图库日期" + (values.pending === undefined ? "" : " · " + values.pending),
+        capture: "明确拍摄时间" + (values.trusted === undefined ? "" : " · " + values.trusted),
+        estimated: "推定时间" + (values.estimated === undefined ? "" : " · " + values.estimated),
+        unknown: "未知时间" + (values.unknown === undefined ? "" : " · " + values.unknown),
+        pending: "时间待处理" + (values.pending === undefined ? "" : " · " + values.pending),
         library: "按加入图库时间浏览" + (total === undefined ? "" : " · " + total),
       };
       Object.keys(bucketButtons).forEach(function (key) {
         var button = bucketButtons[key];
         button.textContent = labels[key];
-        var active = key === "library" ? state.basis === "library" : state.basis === "capture" && state.bucket === key;
+        var active = key === "library" ? state.basis === "library" : state.basis !== "library" && state.bucket === key;
+        button.hidden = key === "estimated" && state.basis !== "effective";
+        button.disabled = state.timeOrganizing && state.basis === "effective" && (key === "estimated" || key === "unknown");
         button.setAttribute("aria-pressed", active ? "true" : "false");
       });
     }
 
     function clearCaptureRange() {
-      if (!state.scope.capture_from && !state.scope.capture_to_exclusive) return;
+      if (!state.scope.capture_from && !state.scope.capture_to_exclusive && !state.scope.effective_from && !state.scope.effective_to_exclusive) return;
       delete state.scope.capture_from; delete state.scope.capture_to_exclusive;
+      delete state.scope.effective_from; delete state.scope.effective_to_exclusive;
       delete state.scope.memory_range;
       if (typeof adapter.onCaptureRangeCleared === "function") adapter.onCaptureRangeCleared();
     }
@@ -234,7 +240,7 @@
       changedRange();
       state.year = null; state.month = null; state.seekYear = null; state.seekMonth = null;
       if (value === "library") { state.basis = "library"; state.bucket = "all"; }
-      else { state.basis = "capture"; state.bucket = value; }
+      else { state.basis = state.basis === "capture" && value !== "estimated" ? "capture" : "effective"; state.bucket = value; }
       basis.value = state.basis;
       year.value = "";
       month.replaceChildren();
@@ -287,7 +293,7 @@
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       state.periodsController = controller;
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "effective_from", "effective_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (selectedYear) params.set("year", String(selectedYear));
@@ -311,9 +317,15 @@
           year.value = keep;
           updateMonths([]);
         } else updateMonths(body.months || []);
+        state.timeOrganizing = Boolean(body.time_organizing);
         updateBucketButtons(sameRevision ? body.counts || {} : {});
         if (sameRevision && body.counts) {
-          if (state.basis === "capture") {
+          if (state.timeOrganizing && state.basis === "effective") {
+            summaryStatus.textContent = "正在整理照片时间，暂按原有时间规则浏览。";
+          } else if (state.basis === "effective") {
+            summaryStatus.textContent = "当前范围 " + body.counts.effective_total + " 张 · 拍摄时间 " + body.counts.trusted +
+              " · 推定时间 " + body.counts.estimated + " · 未知时间 " + body.counts.unknown + " · 时间待处理 " + body.counts.pending;
+          } else if (state.basis === "capture") {
             summaryStatus.textContent = "当前范围 " + body.counts.effective_total + " 张 · 可信拍摄日期 " + body.counts.trusted +
               " · 日期未知 " + body.counts.unknown + " · 日期待就绪 " + body.counts.pending;
           } else {
@@ -365,7 +377,9 @@
     }
 
     function groupLabel(item) {
-      if (!item.group_key) return item.date_state === "unknown" ? "日期未知 · 按加入图库日期" : "日期待就绪 · 按加入图库日期";
+      if (!item.group_key) return state.basis === "capture"
+        ? (item.date_state === "unknown" ? "日期未知 · 按加入图库日期" : "日期待就绪 · 按加入图库日期")
+        : (item.date_state === "unknown" ? "时间未知" : "时间待处理");
       if (state.group === "year") return item.group_key + "年";
       if (state.group === "month") return item.group_key.replace("-", "年") + "月";
       return item.group_key.slice(0, 4) + "年" + item.group_key.slice(5, 7) + "月" + item.group_key.slice(8, 10) + "日";
@@ -676,6 +690,7 @@
       changedRange();
       state.year = selectedYear(); state.month = selectedMonth();
       if (state.basis === "capture" && state.year !== null) state.bucket = "capture";
+      if (state.basis === "effective" && state.year !== null && (state.bucket === "unknown" || state.bucket === "pending")) state.bucket = "all";
       updateBucketButtons();
       saveScopeView();
       reset();
@@ -721,7 +736,7 @@
       var targetYear = selectedYear();
       var targetMonth = selectedMonth();
       if (targetYear === null) { setMessage("先选择要定位的年份。", true); return; }
-      if (state.basis === "capture" && (state.bucket === "unknown" || state.bucket === "pending")) {
+      if (state.basis !== "library" && (state.bucket === "unknown" || state.bucket === "pending")) {
         setMessage("当前日期状态无法按年月定位，请先选择可信拍摄日期。", true); return;
       }
       state.seekYear = targetYear; state.seekMonth = targetMonth;
@@ -1244,12 +1259,13 @@
     var timelineApi = {
       locateScope: function(scope, assetId, restoreView) {
         saveScopeView(); state.scope = Object.assign({}, scope || {kind:"all"}); updateContextControls();
-        var validView = restoreView && (restoreView.timeBasis === "capture" || restoreView.timeBasis === "library");
-        state.basis = validView ? restoreView.timeBasis : "capture"; basis.value = state.basis;
+        var validView = restoreView && ["capture", "effective", "library"].indexOf(restoreView.timeBasis) >= 0;
+        state.basis = validView ? restoreView.timeBasis : "effective"; basis.value = state.basis;
         state.group = validView && ["day", "month", "year"].indexOf(restoreView.groupBy) >= 0 ? restoreView.groupBy : state.group;
         grouping.value = state.group;
-        state.bucket = validView && ["all", "capture", "unknown", "pending"].indexOf(restoreView.bucket) >= 0 ? restoreView.bucket : "all";
+        state.bucket = validView && ["all", "capture", "estimated", "unknown", "pending"].indexOf(restoreView.bucket) >= 0 ? restoreView.bucket : "all";
         if (state.scope.capture_from || state.scope.capture_to_exclusive) { state.basis = "capture"; basis.value = "capture"; state.bucket = "capture"; }
+        else if (state.scope.effective_from || state.scope.effective_to_exclusive) { state.basis = "effective"; basis.value = "effective"; state.bucket = "all"; }
         state.year = validView && Number.isInteger(restoreView.year) ? restoreView.year : null;
         state.month = validView && Number.isInteger(restoreView.month) ? restoreView.month : null;
         state.seekYear = null; state.seekMonth = null;
@@ -1282,10 +1298,12 @@
         updateContextControls();
         if (state.scope.capture_from || state.scope.capture_to_exclusive) {
           state.basis = "capture"; basis.value = "capture";
+        } else if (state.scope.effective_from || state.scope.effective_to_exclusive) {
+          state.basis = "effective"; basis.value = "effective";
         }
         var saved = state.scope.directory_path == null ? state.scopeViews[scopeKey(state.scope)] : null;
         var sameBasis = Boolean(saved && saved.basis === state.basis);
-        state.bucket = state.basis === "capture" && sameBasis && ["all", "capture", "unknown", "pending"].indexOf(saved.bucket) >= 0
+        state.bucket = state.basis !== "library" && sameBasis && ["all", "capture", "estimated", "unknown", "pending"].indexOf(saved.bucket) >= 0
           ? saved.bucket : "all";
         state.year = sameBasis ? saved.year : null;
         state.month = sameBasis ? saved.month : null;

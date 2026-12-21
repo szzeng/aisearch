@@ -337,6 +337,13 @@ class AssetTakenTime(BaseModel):
     camera: str | None = None
 
 
+class AssetEffectiveTime(BaseModel):
+    value: str | None = None
+    sort_key: int | None = None
+    source: Literal["CAPTURE", "FILE_CREATION", "FILE_MTIME", "UNKNOWN"]
+    state: Literal["PENDING", "READY"]
+
+
 class AssetDetail(BaseModel):
     asset_id: int
     sha256: str
@@ -354,6 +361,7 @@ class AssetDetail(BaseModel):
     #: extracted, or the library's rule version does not match this build). The object itself
     #: is closed and never carries the raw EXIF evidence.
     taken_time: AssetTakenTime | None = None
+    effective_time: AssetEffectiveTime | None = None
     media_type: Literal["photo", "video"] = "photo"
     video: dict[str, Any] | None = None
     live_photo: dict[str, Any] | None = None
@@ -420,6 +428,7 @@ class FavoriteAssetSummary(AssetSummary):
     current_location: FavoriteLocationRef | None = None
     favorited_at_ms: int
     time_pending: bool = False
+    effective_time: AssetEffectiveTime | None = None
 
 
 class FavoriteListResponse(BaseModel):
@@ -430,7 +439,7 @@ class FavoriteListResponse(BaseModel):
     end_cursor: str | None = None
     has_more: bool
     favorites_revision: int
-    order: Literal["recent", "capture_desc"] = "recent"
+    order: Literal["recent", "capture_desc", "effective_desc"] = "recent"
 
 
 class FavoriteStatesResponse(BaseModel):
@@ -563,7 +572,7 @@ class PhotoSmartSaveStaticRequest(BaseModel):
     expected_revision: StrictInt = Field(ge=1)
     name: StrictStr = Field(min_length=1, max_length=80)
     create_request_id: StrictStr = Field(min_length=1, max_length=128)
-    order: Literal["rank", "capture_desc"] = "rank"
+    order: Literal["rank", "capture_desc", "effective_desc"] = "rank"
     confirm_stale: StrictBool = False
     confirm_truncated: StrictBool = False
     confirm_indexing: StrictBool = False
@@ -1576,8 +1585,10 @@ class PlaceAwareSearchRequestModel(SearchRequestModel):
     manual_person_override: StrictBool = False
     manual_source_override: StrictBool = False
     manual_time_override: StrictBool = False
-    manual_time_basis: Literal["capture", "library"] = "capture"
-    manual_capture_status: Literal["unknown", "pending"] | None = None
+    manual_time_basis: Literal["capture", "effective", "library"] = "capture"
+    manual_capture_status: Literal["capture", "estimated", "unknown", "pending"] | None = None
+    effective_from: str | None = Field(default=None, max_length=32)
+    effective_to_exclusive: str | None = Field(default=None, max_length=32)
     manual_library_from: str | None = Field(default=None, max_length=32)
     manual_library_to_exclusive: str | None = Field(default=None, max_length=32)
     intent_plan: dict[str, Any] | None = None

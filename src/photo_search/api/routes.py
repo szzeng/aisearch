@@ -938,7 +938,7 @@ async def refresh_source_statistics(request: Request, source_id: int) -> dict[st
 
 
 async def _refresh_source_statistics(request: Request, source_id: int, *, cancelled: threading.Event) -> dict[str, Any]:
-    from photo_search.source_statistics import active_profile
+    from photo_search.source_statistics import active_profile, effective_time_coverage
 
     context = context_of(request)
     service = context.service()
@@ -960,6 +960,7 @@ async def _refresh_source_statistics(request: Request, source_id: int, *, cancel
             binding, available = _source_progress_context(context, scoped)
             full = _with_progress(scoped, scoped.get_source(int(source_id)),
                                   binding=binding, available=available)
+            full["counts"]["effective_time"] = effective_time_coverage(catalog.connection, int(source_id))
             return {"source_id": int(source_id), "root_path": full["root_path"], "model_key": model_key,
                     "profile": profile, "detail": {"counts": full["counts"],
                     "progress": full["progress"], "last_successful_scan": full["last_successful_scan"]}}
@@ -1273,7 +1274,7 @@ async def get_favorites(
     before_cursor: str | None = Query(default=None, max_length=2048),
     anchor: str | None = Query(default=None, max_length=2048),
     before_anchor: str | None = Query(default=None, max_length=2048),
-    order: Literal["recent", "capture_desc"] = "recent",
+    order: Literal["recent", "capture_desc", "effective_desc"] = "recent",
 ) -> dict[str, Any]:
     service = service_of(request)
     return await run_catalog_read(
@@ -1589,7 +1590,7 @@ async def get_photo_smart_assets(request: Request, smart_id: int,
         before_cursor: str | None = Query(default=None, max_length=2048),
         anchor: str | None = Query(default=None, max_length=2048),
         before_anchor: str | None = Query(default=None, max_length=2048),
-        order: Literal["rank", "capture_desc"] = "rank") -> dict[str, Any]:
+        order: Literal["rank", "capture_desc", "effective_desc"] = "rank") -> dict[str, Any]:
     if sum(value is not None for value in (cursor, before_cursor, anchor, before_anchor)) > 1:
         raise ApiError(INVALID_CURSOR, "不能同时使用多个游标", status=409)
     context = context_of(request)
@@ -1609,26 +1610,26 @@ async def get_photo_smart_assets(request: Request, smart_id: int,
         supplied = next((value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None), None)
         position = photo_smart_collections._cursor_decode(supplied, "psf1", binding)
         if position is not None and (not isinstance(position, list) or
-                                     (len(position) not in (10, 12) if order == "capture_desc" else
+                                     (len(position) not in (10, 12) if order in {"capture_desc", "effective_desc"} else
                                       len(position) != 2)):
             raise ApiError(INVALID_CURSOR, "智能合集游标无效，请刷新", status=409)
         inner_session, inner_cursor = position if position and order == "rank" else [None, None]
-        capture_position = position if position and order == "capture_desc" else None
+        capture_position = position if position and order in {"capture_desc", "effective_desc"} else None
         seed_values = dict(rule["request"])
         seed_values["request_id"] = "smart-page-seed-" + secrets.token_hex(8)
         seed = PlaceAwareSearchRequestModel.model_validate(seed_values)
         query = seed.model_copy(update={"request_id": "smart-page-" + secrets.token_hex(8),
             "cursor": inner_cursor if order == "rank" else None,
             "search_session_id": inner_session if order == "rank" else None,
-            "page_size": 50 if order == "capture_desc" else int(limit)})
+            "page_size": 50 if order in {"capture_desc", "effective_desc"} else int(limit)})
         reverse = before_cursor is not None or before_anchor is not None
         page = await run_catalog_search(service.catalog, _place_aware_search_worker, query,
             context=context, data_root=service.data_root, filter_statistics=False,
             filter_exclusion_smart_id=int(smart_id),
-            filter_order="capture_desc" if order == "capture_desc" else "asset_id",
+            filter_order=order if order in {"capture_desc", "effective_desc"} else "asset_id",
             filter_capture_position=capture_position, filter_capture_reverse=reverse,
             filter_capture_inclusive=anchor is not None or before_anchor is not None,
-            filter_capture_limit=int(limit) if order == "capture_desc" else None)
+            filter_capture_limit=int(limit) if order in {"capture_desc", "effective_desc"} else None)
         selected = page.get("hits", [])
         ids = [int(hit["asset_id"]) for hit in selected]
         assets = _photo_smart_summaries(service, ids)
@@ -1729,7 +1730,7 @@ async def save_photo_smart_collection_static(payload: PhotoSmartSaveStaticReques
             seed.model_copy(update={"request_id": "smart-static-filter-" + secrets.token_hex(8),
                                     "cursor": None, "search_session_id": None}),
             context=context, data_root=service.data_root, filter_authoritative_all=int(smart_id),
-            filter_order="capture_desc" if payload.order == "capture_desc" else "asset_id",
+            filter_order=payload.order if payload.order in {"capture_desc", "effective_desc"} else "asset_id",
         )
         validation_state = current
         eligible_ids = [int(hit["asset_id"]) for hit in current.get("hits", [])]
@@ -1827,6 +1828,9 @@ def _photo_smart_summaries(service: Any, asset_ids: list[int]) -> list[dict[str,
     by_id = {int(row["asset_id"]): row for row in rows}
     locations = locations_by_asset(service.catalog, asset_ids)
     time_views = taken_time_read.asset_views(service.catalog.connection, asset_ids)
+    from photo_search.taken_time import effective_catalog
+
+    effective_views = effective_catalog.published_views(service.catalog.connection, asset_ids)
     time_pending = not taken_time_read.rules_version_matches(service.catalog.connection)
     result = [summarize_asset(service.media_cache(), asset_id=asset_id, sha256=str(by_id[asset_id]["sha256"]),
         byte_size=int(by_id[asset_id]["byte_size"]), created_at=int(by_id[asset_id]["created_at"]),
@@ -1834,6 +1838,7 @@ def _photo_smart_summaries(service: Any, asset_ids: list[int]) -> list[dict[str,
     for asset in result:
         asset.update(summarize_registered_locations(locations.get(int(asset["asset_id"]), [])))
         asset["taken_time"] = time_views.get(int(asset["asset_id"]))
+        asset["effective_time"] = effective_views.get(int(asset["asset_id"]))
         asset["time_pending"] = time_pending
     return result
 
@@ -2252,13 +2257,15 @@ async def list_timeline_assets(
     memory_range: bool = False,
     capture_from: str | None = None,
     capture_to_exclusive: str | None = None,
+    effective_from: str | None = None,
+    effective_to_exclusive: str | None = None,
     video_codec: Literal["all", "h264", "hevc"] = "all",
     duration_min_ms: int | None = Query(default=None, ge=0, le=9223372036854775807),
     duration_max_ms: int | None = Query(default=None, ge=0, le=9223372036854775807),
     resolution: Literal["all", "sd", "hd", "fhd", "4k"] = "all",
-    time_basis: Literal["capture", "library"] = "capture",
+    time_basis: Literal["capture", "effective", "library"] = "capture",
     group_by: Literal["day", "month", "year"] = "day",
-    bucket: Literal["all", "capture", "unknown", "pending"] = "all",
+    bucket: Literal["all", "capture", "estimated", "unknown", "pending"] = "all",
     year: int | None = Query(default=None, ge=1, le=9999),
     month: int | None = Query(default=None, ge=1, le=12),
     seek_year: int | None = Query(default=None, ge=1, le=9999),
@@ -2289,6 +2296,7 @@ async def list_timeline_assets(
         data_root=service.data_root,
         media_type=media_type,
         memory_range=memory_range, capture_from=capture_from, capture_to_exclusive=capture_to_exclusive,
+        effective_from=effective_from, effective_to_exclusive=effective_to_exclusive,
         video_codec=video_codec, duration_min_ms=duration_min_ms,
         duration_max_ms=duration_max_ms, resolution=resolution,
         time_basis=time_basis,
@@ -2324,11 +2332,13 @@ async def get_timeline_periods(
     memory_range: bool = False,
     capture_from: str | None = None,
     capture_to_exclusive: str | None = None,
+    effective_from: str | None = None,
+    effective_to_exclusive: str | None = None,
     video_codec: Literal["all", "h264", "hevc"] = "all",
     duration_min_ms: int | None = Query(default=None, ge=0, le=9223372036854775807),
     duration_max_ms: int | None = Query(default=None, ge=0, le=9223372036854775807),
     resolution: Literal["all", "sd", "hd", "fhd", "4k"] = "all",
-    time_basis: Literal["capture", "library"] = "capture",
+    time_basis: Literal["capture", "effective", "library"] = "capture",
     year: int | None = Query(default=None, ge=1, le=9999),
 ) -> dict[str, Any]:
     service = service_of(request)
@@ -2350,6 +2360,7 @@ async def get_timeline_periods(
         data_root=service.data_root,
         media_type=media_type,
         memory_range=memory_range, capture_from=capture_from, capture_to_exclusive=capture_to_exclusive,
+        effective_from=effective_from, effective_to_exclusive=effective_to_exclusive,
         video_codec=video_codec, duration_min_ms=duration_min_ms,
         duration_max_ms=duration_max_ms, resolution=resolution,
         time_basis=time_basis,
@@ -3732,12 +3743,13 @@ async def person_collection_photos(
     before_cursor: str | None = Query(default=None, max_length=2048),
     anchor: str | None = Query(default=None, max_length=2048),
     before_anchor: str | None = Query(default=None, max_length=2048), include_locations: bool = False,
+    order: Literal["capture_desc", "effective_desc"] = "capture_desc",
 ) -> dict[str, Any]:
     service = service_of(request)
     return await run_catalog_read(
         service.catalog, person_collections.photo_page, service.media_cache(), collection_id,
         instance_token=instance_token, limit=limit, cursor=cursor, include_locations=include_locations,
-        before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
+        before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor, order=order,
     )
 
 
@@ -3765,6 +3777,7 @@ async def person_photos(
     before_cursor: str | None = Query(default=None, max_length=2048),
     anchor: str | None = Query(default=None, max_length=2048),
     before_anchor: str | None = Query(default=None, max_length=2048), include_locations: bool = False,
+    order: Literal["capture_desc", "effective_desc"] = "capture_desc",
 ) -> dict[str, Any]:
     service = service_of(request)
     return await run_catalog_read(
@@ -3774,7 +3787,7 @@ async def person_photos(
         limit=clamp_person_limit(limit),
         cursor=cursor,
         before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
-        include_locations=include_locations,
+        include_locations=include_locations, order=order,
     )
 
 
@@ -4528,6 +4541,7 @@ async def search_session_time_page(
     anchor: str | None = Query(default=None, max_length=2048),
     before_anchor: str | None = Query(default=None, max_length=2048),
     include_locations: bool = False, windowed: bool = False,
+    basis: Literal["capture", "effective"] = "capture",
 ) -> dict[str, Any]:
     """Page by trusted capture time within one frozen, bounded semantic candidate set."""
     context = context_of(request)
@@ -4536,7 +4550,7 @@ async def search_session_time_page(
         service.catalog, _search_session_time_validated_worker, session_id,
         context=context, limit=limit, cursor=cursor,
         include_locations=include_locations, time_boundary=(before_cursor, anchor, before_anchor),
-        time_windowed=windowed,
+        time_windowed=windowed, time_basis=basis,
     )
 
 
@@ -4591,7 +4605,7 @@ def _search_session_time_worker(
     cursor: str | None, include_locations: bool = False,
     rank_window: tuple[str | None, str | None, str | None, str | None] | None = None,
     time_boundary: tuple[str | None, str | None, str | None] = (None, None, None),
-    time_windowed: bool = False, asset_query_validated: bool = False,
+    time_windowed: bool = False, asset_query_validated: bool = False, time_basis: str = "capture",
 ) -> dict[str, Any]:
     session = sessions.get(session_id)
     if session is None:
@@ -4737,6 +4751,9 @@ def _search_session_time_worker(
         ).fetchone()
         revision = int(revision_row[0]) if revision_row else 0
         time_rules_version = taken_time_read.rules_version(conn)
+        from photo_search.taken_time import effective_catalog
+
+        effective_ready = time_basis == "effective" and effective_catalog.is_ready(conn)
         if revision != int(session.catalog_filter_revision):
             raise CatalogError(
                 CATALOG_FILTER_REVISION_STALE,
@@ -4797,7 +4814,9 @@ def _search_session_time_worker(
                 raw = base64.urlsafe_b64decode(supplied[0] + "=" * (-len(supplied[0]) % 4))
                 token = json.loads(raw.decode("utf-8"))
                 if (token.get("v") != 1 or token.get("s") != session.session_id or token.get("q") != session.query_hash
-                        or int(token.get("r")) != revision or token.get("tr") != time_rules_version):
+                        or int(token.get("r")) != revision or token.get("tr") != time_rules_version
+                        or token.get("b", "capture") != time_basis
+                        or (time_basis == "effective" and token.get("er") != effective_ready)):
                     raise ValueError("cursor binding mismatch")
                 if isinstance(token.get("o"), bool) or not isinstance(token.get("o"), int):
                     raise ValueError("invalid cursor offset")
@@ -4814,16 +4833,26 @@ def _search_session_time_worker(
         ids = [entry.asset_id for entry in session.entries]
         where, scope_parameters = scope_condition(conn, search_scope)
         placeholders = ",".join("?" for _ in ids)
-        metadata = {
+        metadata = ({} if effective_ready else {
             int(row[0]): (str(row[1]), None if row[2] is None else int(row[2]))
             for row in conn.execute(
                 f"SELECT asset_id,time_source,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN ({placeholders})",
                 ids,
             ).fetchall()
-        }
+        })
         trusted = taken_time_read.rules_version_matches(conn)
         ranked = list(enumerate(session.entries, start=1))
-        ranked.sort(
+        if effective_ready:
+            effective_times = {}
+            for start in range(0, len(ids), effective_catalog.MAX_BATCH_SIZE):
+                effective_times.update(effective_catalog.published_views(conn, ids[start:start + effective_catalog.MAX_BATCH_SIZE]))
+            ranked.sort(key=lambda pair: (
+                0 if effective_times.get(pair[1].asset_id, {}).get("sort_key") is not None else 1,
+                -int(effective_times[pair[1].asset_id]["sort_key"]) if effective_times.get(pair[1].asset_id, {}).get("sort_key") is not None else 0,
+                -int(pair[1].asset_id),
+            ))
+        else:
+            ranked.sort(
             key=lambda pair: (
                 0
                 if trusted
@@ -4839,7 +4868,7 @@ def _search_session_time_worker(
                 else 0,
                 -int(pair[1].asset_id),
             )
-        )
+            )
         if previous_cursor is not None or last_anchor is not None:
             end_offset = token_offset + (1 if last_anchor is not None else 0)
             token_offset = max(0, end_offset - int(limit))
@@ -4868,6 +4897,8 @@ def _search_session_time_worker(
                    "capture_time": time_views.get(int(hit.asset_id)),
                    "thumbnail": f"/api/v1/assets/{int(hit.asset_id)}/thumbnail",
                    "detail": f"/#/asset/{int(hit.asset_id)}"} for hit in hits]
+        if effective_ready:
+            assets = [{**item, "effective_time": effective_times.get(int(item["asset_id"]))} for item in assets]
         if time_windowed and len(assets) != len(page):
             raise ApiError(CATALOG_FILTER_REVISION_STALE, "搜索结果范围已变化，请重新搜索", status=409)
         if include_locations and assets:
@@ -4877,7 +4908,7 @@ def _search_session_time_worker(
             next_cursor = base64.urlsafe_b64encode(
                 json.dumps(
                     {"v": 1, "s": session.session_id, "q": session.query_hash,
-                     "r": revision, "tr": time_rules_version,
+                     "r": revision, "tr": time_rules_version, "b": time_basis, "er": effective_ready,
                      "o": token_offset + len(page)},
                     separators=(",", ":"),
                 ).encode("utf-8")
@@ -4885,7 +4916,7 @@ def _search_session_time_worker(
         def boundary_token(index: int) -> str:
             return base64.urlsafe_b64encode(json.dumps(
                 {"v":1, "s":session.session_id, "q":session.query_hash, "r":revision,
-                 "tr":time_rules_version, "o":index, "boundary":True},
+                 "tr":time_rules_version, "b":time_basis, "er":effective_ready, "o":index, "boundary":True},
                 separators=(",", ":"),
             ).encode()).decode("ascii").rstrip("=")
         return {
@@ -4894,7 +4925,8 @@ def _search_session_time_worker(
             "end_cursor": boundary_token(end_offset - 1) if page else None,
             "has_more": has_more,
             "retrieval_mode": retrieval_mode,
-            "order": "capture_time_desc",
+            "order": "effective_time_desc" if effective_ready else "capture_time_desc",
+            **({"time_organizing": not effective_ready} if time_basis == "effective" else {}),
             "candidate_scope": (
                 "current_text_candidate_snapshot" if retrieval_mode == "text"
                 else "current_semantic_candidate_snapshot"
@@ -4984,7 +5016,7 @@ async def post_filter_search_window(
     before_cursor: str | None = Query(default=None, max_length=4096),
     anchor: str | None = Query(default=None, max_length=4096),
     before_anchor: str | None = Query(default=None, max_length=4096),
-    order: Literal["asset_id", "capture_desc"] = "asset_id",
+    order: Literal["asset_id", "capture_desc", "effective_desc"] = "asset_id",
 ) -> dict[str, Any]:
     if payload.cursor is not None or payload.search_session_id is not None:
         raise ApiError(INVALID_CURSOR, "窗口请求不能包含旧分页游标", status=409)
@@ -4995,7 +5027,7 @@ async def post_filter_search_window(
         raise ApiError(INVALID_CURSOR, "需要已确认的搜索计划，请重新搜索", status=409)
     context = context_of(request)
     service = context.service()
-    if order == "capture_desc":
+    if order in {"capture_desc", "effective_desc"}:
         position = photo_smart_collections._cursor_decode(supplied[0] if supplied else None, "fw1", [order])
         result = await run_catalog_search(service.catalog, _place_aware_search_worker, payload,
             context=context, data_root=service.data_root, filter_statistics=False,
@@ -5049,13 +5081,19 @@ def _place_aware_search_worker(
     if payload.manual_source_override and payload.source_id is None:
         raise ApiError("VALIDATION_ERROR", "手动来源条件缺少来源", status=422)
     manual_time = {"time_basis": payload.manual_time_basis, "capture_status": payload.manual_capture_status,
-                   "library_from": payload.manual_library_from, "library_to_exclusive": payload.manual_library_to_exclusive}
+                   "library_from": payload.manual_library_from, "library_to_exclusive": payload.manual_library_to_exclusive,
+                   "effective_from": payload.effective_from, "effective_to_exclusive": payload.effective_to_exclusive}
     if not payload.manual_time_override and (payload.manual_time_basis != "capture" or payload.manual_capture_status is not None
-            or payload.manual_library_from is not None or payload.manual_library_to_exclusive is not None):
+            or payload.manual_library_from is not None or payload.manual_library_to_exclusive is not None
+            or payload.effective_from is not None or payload.effective_to_exclusive is not None):
         raise ApiError("VALIDATION_ERROR", "手动时间条件缺少覆盖标记", status=422)
     if payload.manual_time_override and (
         (payload.manual_time_basis == "library" and (payload.manual_capture_status is not None or payload.capture_from is not None or payload.capture_to_exclusive is not None))
         or (payload.manual_time_basis == "capture" and (payload.manual_library_from is not None or payload.manual_library_to_exclusive is not None))
+        or (payload.manual_time_basis != "effective" and (payload.effective_from is not None or payload.effective_to_exclusive is not None))
+        or (payload.manual_time_basis == "effective" and (payload.capture_from is not None or payload.capture_to_exclusive is not None
+            or payload.manual_library_from is not None or payload.manual_library_to_exclusive is not None))
+        or (payload.manual_time_basis == "capture" and payload.manual_capture_status not in (None, "unknown", "pending"))
         or (payload.manual_capture_status is not None and (payload.capture_from is not None or payload.capture_to_exclusive is not None))
     ):
         raise ApiError("VALIDATION_ERROR", "时间范围与日期状态不能同时使用", status=422)
@@ -5100,7 +5138,8 @@ def _place_aware_search_worker(
         intent_plan = dict(intent_plan)
         if payload.manual_time_override:
             intent_plan.update({"capture_from": None, "capture_to_exclusive": None, "capture_status": None,
-                                "time_basis": "capture", "library_from": None, "library_to_exclusive": None})
+                                "time_basis": "capture", "library_from": None, "library_to_exclusive": None,
+                                "effective_from": None, "effective_to_exclusive": None})
         if payload.manual_person_override:
             intent_plan.update({"person_ids": [], "person_names": [], "person_match": "any"})
         if payload.manual_source_override:
@@ -5502,7 +5541,7 @@ def _place_aware_search_worker(
             "content_query": query_text,
             "capture_from": values_time["capture_from"],
             "capture_to_exclusive": values_time["capture_to_exclusive"],
-            "time_basis": "capture", "capture_status": None,
+            "time_basis": "effective" if payload.capture_from is None and payload.capture_to_exclusive is None else "capture", "capture_status": None,
             "library_from": None, "library_to_exclusive": None,
             "person_ids": inferred_people,
             "person_match": inferred_match,
@@ -5631,6 +5670,8 @@ def _place_aware_search_worker(
     search_time_sql, search_time_parameters, search_time_identity = _search_time_condition(
         service.catalog, manual_time if payload.manual_time_override else intent_plan,
     )
+    time_organizing = bool(len(search_time_identity) >= 5 and search_time_identity[0] == "effective"
+                           and search_time_identity[4] == 0)
     if fixed_person_sql is not None:
         search_time_sql = (
             f"({search_time_sql}) AND ({fixed_person_sql})" if search_time_sql is not None
@@ -5646,11 +5687,11 @@ def _place_aware_search_worker(
         search_time_parameters += photo_collection_parameters
         search_time_identity += ("photo_collection", photo_collection_scope["photo_collection_id"],
                                  photo_collection_scope["instance_token"], photo_collection_scope["revision"])
-    values = payload.model_dump(exclude={"original_query", "content_query", "place_kind", "place_key", "place_cancelled", "manual_place_override", "manual_place_revision", "manual_person_override", "manual_source_override", "manual_time_override", "manual_time_basis", "manual_capture_status", "manual_library_from", "manual_library_to_exclusive", "intent_plan", "search_scope", "favorites_only"})
+    values = payload.model_dump(exclude={"original_query", "content_query", "place_kind", "place_key", "place_cancelled", "manual_place_override", "manual_place_revision", "manual_person_override", "manual_source_override", "manual_time_override", "manual_time_basis", "manual_capture_status", "manual_library_from", "manual_library_to_exclusive", "effective_from", "effective_to_exclusive", "intent_plan", "search_scope", "favorites_only"})
     values["text"] = query_text
     if intent_plan is not None:
         for bound in ("capture_from", "capture_to_exclusive"):
-            if intent_plan.get(bound) is not None:
+            if intent_plan.get(bound) is not None and intent_plan.get("time_basis", "capture") != "effective":
                 values[bound] = intent_plan[bound]
         if intent_plan.get("person_ids"):
             values["person_ids"] = intent_plan["person_ids"]
@@ -5682,7 +5723,7 @@ def _place_aware_search_worker(
         search_time_sql = f"({search_time_sql}) AND ({exclusion_sql})" if search_time_sql else exclusion_sql
         search_time_parameters += (int(smart_id),)
         bounded_envelope = replace(envelope, page_size=5001, cursor=None, search_session_id=None)
-        qualification_order = "capture_desc" if filter_order == "capture_desc" else "asset_id"
+        qualification_order = filter_order if filter_order in {"capture_desc", "effective_desc"} else "asset_id"
         if kind is not None and key is not None:
             page = _place_album_search_page(
                 service, bounded_envelope, kind=kind, key=str(key), album_ids=album_ids or [],
@@ -5728,6 +5769,7 @@ def _place_aware_search_worker(
         )
         result["place_parse_notice"] = parse_notice
         result["intent_plan"] = None if text_mode else intent_plan
+        result["time_organizing"] = time_organizing
         result["search_scope"] = resolved_search_scope
         result["photo_collection_source_mode"] = (
             "all_filter_matches" if not (envelope.text or "").strip() else None
@@ -5764,6 +5806,7 @@ def _place_aware_search_worker(
         result["content_query"] = None
         result["place_parse_notice"] = parse_notice
         result["intent_plan"] = None if text_mode else intent_plan
+        result["time_organizing"] = time_organizing
         result["place_scope"] = None
         result["collection_scope"] = collection_scope
         result["search_scope"] = resolved_search_scope
@@ -5825,6 +5868,7 @@ def _place_aware_search_worker(
     result["content_query"] = query_text
     result["place_parse_notice"] = parse_notice
     result["intent_plan"] = None if text_mode else intent_plan
+    result["time_organizing"] = time_organizing
     result["collection_scope"] = collection_scope
     result["search_scope"] = resolved_search_scope
     result["photo_collection_source_mode"] = "ranked_candidates"
@@ -5919,6 +5963,56 @@ def _search_time_condition(catalog: Any, plan: dict[str, Any] | None) -> tuple[s
         return None, (), ()
     basis = str(plan.get("time_basis", "capture"))
     status = plan.get("capture_status")
+    if basis == "effective":
+        from photo_search.taken_time import contract as time_contract
+        from photo_search.taken_time import effective_catalog
+        from photo_search.taken_time import read as time_read
+
+        effective_low = plan.get("effective_from") if plan.get("effective_from") is not None else plan.get("capture_from")
+        effective_high = plan.get("effective_to_exclusive") if plan.get("effective_to_exclusive") is not None else plan.get("capture_to_exclusive")
+        date_range = (None if status in {"unknown", "pending"} else
+                      time_contract.parse_capture_range(effective_low, effective_high))
+        ready = effective_catalog.is_ready(catalog.connection)
+        identity = (basis, status, None if date_range is None else date_range.from_key,
+                    None if date_range is None else date_range.to_key, int(ready),
+                    effective_catalog.EFFECTIVE_RULES_VERSION)
+        if not ready:
+            if status in {"estimated", "unknown"}:
+                raise ApiError("EFFECTIVE_TIME_PENDING", "正在整理照片时间，请稍后再筛选", status=409)
+            if status == "pending":
+                return _search_time_condition(catalog, {"time_basis": "capture", "capture_status": "pending"})
+            if date_range is not None:
+                sql, parameters = time_read.capture_predicate(catalog.connection, date_range, alias="a")
+                return sql, tuple(parameters), identity
+            if status == "capture":
+                if not time_read.rules_version_matches(catalog.connection):
+                    return "0", (), identity
+                return ("EXISTS (SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id "
+                        "AND tm.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') "
+                        "AND tm.taken_at_sort IS NOT NULL)"), (), identity
+            return None, (), identity
+        terms = ["e.asset_id=a.asset_id"]
+        params: list[Any] = []
+        if status == "capture":
+            terms.append("e.effective_time_source='CAPTURE'")
+        elif status == "estimated":
+            terms.append("e.effective_time_source IN ('FILE_CREATION','FILE_MTIME')")
+        elif status in {"unknown", "pending"}:
+            terms.append("e.effective_time_source='UNKNOWN'")
+            processed = "EXISTS (SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id)"
+            terms.append(processed if status == "unknown" else "NOT " + processed)
+        elif status is not None:
+            raise ApiError("VALIDATION_ERROR", "无效的时间类型", status=422)
+        if date_range is not None:
+            if date_range.from_key is not None:
+                terms.append("e.effective_time_sort>=?")
+                params.append(date_range.from_key)
+            if date_range.to_key is not None:
+                terms.append("e.effective_time_sort<?")
+                params.append(date_range.to_key)
+        if status is None and date_range is None:
+            return None, (), identity
+        return "EXISTS (SELECT 1 FROM asset_effective_times e WHERE " + " AND ".join(terms) + ")", tuple(params), identity
     if basis == "library" and (plan.get("library_from") or plan.get("library_to_exclusive")):
         from datetime import date, datetime, time
 
@@ -6026,6 +6120,40 @@ def _filter_capture_desc_rows(catalog: Any, where: str, parameters: tuple[Any, .
     return known + unknown_rows(boundary, size - len(known))
 
 
+def _filter_effective_desc_rows(catalog: Any, where: str, parameters: tuple[Any, ...], *,
+                                limit: int, position: list[int] | None,
+                                reverse: bool = False, inclusive: bool = False) -> list[Any]:
+    from photo_search.taken_time import effective_catalog
+
+    if not effective_catalog.is_ready(catalog.connection):
+        return _filter_capture_desc_rows(catalog, where, parameters, limit=limit,
+                                         position=position, reverse=reverse, inclusive=inclusive)
+    result = []
+    for known in ((0, 1) if reverse else (1, 0)):
+        if position is not None and (known < position[0] if reverse else known > position[0]):
+            continue
+        conditions = [f"({where})", "e.effective_time_sort IS NOT NULL" if known else "e.effective_time_sort IS NULL"]
+        values: list[Any] = list(parameters)
+        if position is not None and known == position[0]:
+            operator = (">=" if inclusive else ">") if reverse else ("<=" if inclusive else "<")
+            if known:
+                conditions.append(f"(e.effective_time_sort,e.asset_id) {operator} (?,?)")
+                values.extend(position[1:])
+            else:
+                conditions.append(f"e.asset_id {operator} ?")
+                values.append(position[2])
+        direction = "ASC" if reverse else "DESC"
+        sort = f"e.effective_time_sort {direction},e.asset_id {direction}" if known else f"e.asset_id {direction}"
+        result.extend(catalog.read_all(
+            "SELECT a.asset_id,e.effective_time_sort AS capture_sort FROM asset_effective_times e "
+            "JOIN assets a ON a.asset_id=e.asset_id WHERE " + " AND ".join(conditions) + f" ORDER BY {sort} LIMIT ?",
+            (*values, int(limit) + 1 - len(result)),
+        ))
+        if len(result) > limit:
+            break
+    return result
+
+
 def _attach_video_hit_facts(catalog: Any, hits: list[dict[str, Any]]) -> None:
     if not hits:
         return
@@ -6096,9 +6224,9 @@ def _filter_only_search_page(service: Any, request: SearchRequest, *, collection
                  None if collection_scope is None else collection_scope["revision"], favorites_revision)
     session_id = "filter-only"
     capture_after = None
-    if order not in {"asset_id", "capture_desc"}:
+    if order not in {"asset_id", "capture_desc", "effective_desc"}:
         raise ApiError("VALIDATION_ERROR", "unsupported filter ordering")
-    if order == "capture_desc":
+    if order in {"capture_desc", "effective_desc"}:
         if request.cursor is not None:
             raise ApiError(INVALID_CURSOR, "the capture cursor does not match this search", status=409)
         if capture_position is not None:
@@ -6127,12 +6255,12 @@ def _filter_only_search_page(service: Any, request: SearchRequest, *, collection
     total = (int(catalog.read_one(f"SELECT COUNT(*) AS value FROM assets AS a WHERE {where}", tuple(params))["value"])
              if include_statistics else None)
     row_limit = (int(asset_window[4]) if asset_window is not None else
-                 int(capture_limit) if order == "capture_desc" and capture_limit is not None else int(request.page_size))
+                 int(capture_limit) if order in {"capture_desc", "effective_desc"} and capture_limit is not None else int(request.page_size))
     reverse_window = bool(asset_window and (asset_window[1] is not None or asset_window[3] is not None))
     inclusive_window = bool(asset_window and (asset_window[2] is not None or asset_window[3] is not None))
-    rows = (_filter_capture_desc_rows(catalog, where, tuple(params), limit=row_limit,
+    rows = ((_filter_effective_desc_rows if order == "effective_desc" else _filter_capture_desc_rows)(catalog, where, tuple(params), limit=row_limit,
                                       position=capture_after, reverse=capture_reverse, inclusive=capture_inclusive)
-            if order == "capture_desc" else catalog.read_all(
+            if order in {"capture_desc", "effective_desc"} else catalog.read_all(
                 f"SELECT a.asset_id,NULL AS capture_sort FROM assets AS a WHERE ({where}) AND a.asset_id"
                 + ("<=" if reverse_window and inclusive_window else "<" if reverse_window else ">=" if inclusive_window else ">")
                 + "? ORDER BY a.asset_id " + ("DESC" if reverse_window else "ASC") + " LIMIT ?",
@@ -6143,7 +6271,7 @@ def _filter_only_search_page(service: Any, request: SearchRequest, *, collection
         raise ApiError(CATALOG_FILTER_REVISION_STALE, "the filters changed; restart the search", status=409)
     _verify_favorites_revision(catalog, favorites_revision)
     page = rows[:row_limit]
-    if (order == "capture_desc" and capture_reverse) or reverse_window:
+    if (order in {"capture_desc", "effective_desc"} and capture_reverse) or reverse_window:
         page.reverse()
     ids = [int(row["asset_id"]) for row in page]
     offset = int(catalog.read_one(
@@ -6192,7 +6320,7 @@ def _filter_only_search_page(service: Any, request: SearchRequest, *, collection
         result["start_cursor"] = place_albums._token(ids[0], revisions) if ids else None
         result["end_cursor"] = place_albums._token(ids[-1], revisions) if ids else None
         result["next_cursor"] = result["end_cursor"] if has_more and not reverse_window else None
-    if order == "capture_desc":
+    if order in {"capture_desc", "effective_desc"}:
         def position_for(row: Any) -> list[Any] | None:
             return ([*revisions, int(row["capture_sort"] is not None), int(row["capture_sort"] or 0),
                      int(row["asset_id"])] if row is not None else None)
@@ -6245,10 +6373,10 @@ def _place_album_search_page(service: Any, request: SearchRequest, *, kind: str,
     filter_fingerprint = hashlib.sha256(filter_payload.encode("utf-8")).hexdigest()
     revisions = (collection["catalog_filter_revision"], collection["suggestion_revision"], collection["package_revision"], kind, key, filter_fingerprint, None if person_collection is None else person_collection["instance_token"], None if person_collection is None else person_collection["revision"], favorites_revision)
     session_id = f"place-album:{kind}:{key}"
-    if order not in {"asset_id", "capture_desc"}:
+    if order not in {"asset_id", "capture_desc", "effective_desc"}:
         raise ApiError("VALIDATION_ERROR", "unsupported filter ordering")
     capture_after = None
-    if order == "capture_desc":
+    if order in {"capture_desc", "effective_desc"}:
         if request.cursor is not None:
             raise ApiError(INVALID_CURSOR, "the capture cursor does not match this search", status=409)
         if capture_position is not None:
@@ -6277,12 +6405,12 @@ def _place_album_search_page(service: Any, request: SearchRequest, *, kind: str,
     total = (int(catalog.read_one(f"SELECT COUNT(*) AS value FROM assets AS a WHERE {where}", tuple(params))["value"])
              if include_statistics else None)
     row_limit = (int(asset_window[4]) if asset_window is not None else
-                 int(capture_limit) if order == "capture_desc" and capture_limit is not None else int(request.page_size))
+                 int(capture_limit) if order in {"capture_desc", "effective_desc"} and capture_limit is not None else int(request.page_size))
     reverse_window = bool(asset_window and (asset_window[1] is not None or asset_window[3] is not None))
     inclusive_window = bool(asset_window and (asset_window[2] is not None or asset_window[3] is not None))
-    rows = (_filter_capture_desc_rows(catalog, where, tuple(params), limit=row_limit,
+    rows = ((_filter_effective_desc_rows if order == "effective_desc" else _filter_capture_desc_rows)(catalog, where, tuple(params), limit=row_limit,
                                       position=capture_after, reverse=capture_reverse, inclusive=capture_inclusive)
-            if order == "capture_desc" else catalog.read_all(
+            if order in {"capture_desc", "effective_desc"} else catalog.read_all(
                 f"SELECT a.asset_id,NULL AS capture_sort FROM assets AS a WHERE ({where}) AND a.asset_id"
                 + ("<=" if reverse_window and inclusive_window else "<" if reverse_window else ">=" if inclusive_window else ">")
                 + "? ORDER BY a.asset_id " + ("DESC" if reverse_window else "ASC") + " LIMIT ?",
@@ -6305,7 +6433,7 @@ def _place_album_search_page(service: Any, request: SearchRequest, *, kind: str,
         raise ApiError(CATALOG_FILTER_REVISION_STALE, "the place album changed; reload the search", status=409)
     _verify_favorites_revision(catalog, favorites_revision)
     page = rows[:row_limit]
-    if (order == "capture_desc" and capture_reverse) or reverse_window:
+    if (order in {"capture_desc", "effective_desc"} and capture_reverse) or reverse_window:
         page.reverse()
     if asset_window is not None and page:
         offset = int(catalog.read_one(
@@ -6352,7 +6480,7 @@ def _place_album_search_page(service: Any, request: SearchRequest, *, kind: str,
         result["start_cursor"] = place_albums._token(ids[0], revisions) if ids else None
         result["end_cursor"] = place_albums._token(ids[-1], revisions) if ids else None
         result["next_cursor"] = result["end_cursor"] if has_more and not reverse_window else None
-    if order == "capture_desc":
+    if order in {"capture_desc", "effective_desc"}:
         def position_for(row: Any) -> list[Any] | None:
             return ([*revisions, int(row["capture_sort"] is not None), int(row["capture_sort"] or 0),
                      int(row["asset_id"])] if row is not None else None)

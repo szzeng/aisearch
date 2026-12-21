@@ -8,7 +8,8 @@ import json
 from typing import Any
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
-from photo_search.api.queries import encode_capture_cursor, read_asset_page_in_snapshot
+from photo_search.api.queries import _encode_position, read_asset_page_in_snapshot
+from photo_search.taken_time import effective_catalog
 from photo_search.catalog.video import media_asset_sql
 from photo_search.face.contract import (
     FACE_ARTIFACT_REVISION,
@@ -559,22 +560,22 @@ def _people_page(
 def photo_page(
     catalog: Any, cache: Any, *, person_id: int, limit: int, cursor: str | None,
     include_locations: bool = False, before_cursor: str | None = None,
-    anchor: str | None = None, before_anchor: str | None = None,
+    anchor: str | None = None, before_anchor: str | None = None, order: str = "capture_desc",
 ) -> dict[str, Any]:
     """Resolve the person, page and its display facts in one read snapshot."""
     with catalog.read_snapshot():
         return _photo_page(catalog, cache, person_id=person_id, limit=limit, cursor=cursor,
                            include_locations=include_locations, before_cursor=before_cursor,
-                           anchor=anchor, before_anchor=before_anchor)
+                           anchor=anchor, before_anchor=before_anchor, order=order)
 
 
 def _photo_page(
     catalog: Any, cache: Any, *, person_id: int, limit: int, cursor: str | None,
     include_locations: bool = False, before_cursor: str | None = None,
-    anchor: str | None = None, before_anchor: str | None = None,
+    anchor: str | None = None, before_anchor: str | None = None, order: str = "capture_desc",
 ) -> dict[str, Any]:
     canonical = resolve_canonical_person_id(catalog.connection, person_id)
-    binding = ["personphotos1", canonical]
+    binding = ["personphotos1", canonical] if order == "capture_desc" else ["personphotos1", canonical, order]
     supplied = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
     if len(supplied) > 1 or (supplied and not supplied[0]):
         raise ApiError(INVALID_CURSOR, "invalid photo position", status=422)
@@ -583,7 +584,7 @@ def _photo_page(
     if inner is not None and not isinstance(inner, str):
         raise ApiError(INVALID_CURSOR, "invalid photo position", status=422)
     page = read_asset_page_in_snapshot(
-        catalog, cache, limit=limit + 1, cursor=inner, person_ids=(canonical,), order="capture_desc",
+        catalog, cache, limit=limit + 1, cursor=inner, person_ids=(canonical,), order=order,
         capture_reverse=reverse, capture_inclusive=anchor is not None or before_anchor is not None,
     )
     more = len(page["assets"]) > limit
@@ -595,16 +596,17 @@ def _photo_page(
     boundary_ids = [int(item["asset_id"]) for item in (page["assets"][:1] + page["assets"][-1:])]
     facts = {}
     if boundary_ids:
+        table, field = ("asset_effective_times", "effective_time_sort") if order == "effective_desc" and effective_catalog.is_ready(catalog.connection) else ("asset_media_time_facts", "taken_at_sort")
         facts = {int(row["asset_id"]): row["taken_at_sort"] for row in catalog.read_all(
-            "SELECT asset_id,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN (" +
+            f"SELECT asset_id,{field} AS taken_at_sort FROM {table} WHERE asset_id IN (" +
             ",".join("?" for _ in boundary_ids) + ")", tuple(boundary_ids))}
     def cursor_for(item: dict[str, Any] | None) -> str | None:
         if item is None:
             return None
         asset_id = int(item["asset_id"])
         sort_key = facts.get(asset_id)
-        return _encode(binding, encode_capture_cursor(int(sort_key is not None), int(sort_key or 0),
-                                                       asset_id, page["catalog_filter_revision"]))
+        position = (int(sort_key is not None), int(sort_key or 0), asset_id, page["catalog_filter_revision"])
+        return _encode(binding, _encode_position(position, order, revision=page["catalog_filter_revision"]))
     first = page["assets"][0] if page["assets"] else None
     last = page["assets"][-1] if page["assets"] else None
     page["start_cursor"], page["end_cursor"] = cursor_for(first), cursor_for(last)
@@ -613,6 +615,7 @@ def _photo_page(
     time_views, person_faces = _photo_page_facts(
         catalog.connection, asset_ids=asset_ids, person_id=canonical
     )
+    effective_views = effective_catalog.published_views(catalog.connection, asset_ids) if order == "effective_desc" else {}
     location_summaries = {}
     if include_locations:
         from photo_search.api.queries import location_summaries_by_asset
@@ -623,6 +626,8 @@ def _photo_page(
             item.update(location_summaries[int(item["asset_id"])])
         item_id = int(item["asset_id"])
         item["taken_time"] = time_views.get(item_id)
+        if item_id in effective_views:
+            item["effective_time"] = effective_views[item_id]
         item.update(
             person_faces.get(item_id, {"person_faces": [], "person_faces_has_more": False})
         )

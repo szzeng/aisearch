@@ -52,7 +52,7 @@ def validate_plan_shape(value: Any, *, original_query: str) -> dict[str, Any]:
         encoded_size = len(json.dumps(value, ensure_ascii=False, allow_nan=False))
     except (TypeError, ValueError) as error:
         raise ValueError("搜索计划结构无效，请重新搜索") from error
-    if len(original_query) > MAX_QUERY_LENGTH or len(value) > 24 or encoded_size > 8192:
+    if len(original_query) > MAX_QUERY_LENGTH or len(value) > 26 or encoded_size > 8192:
         raise ValueError("搜索计划过大，请缩小查询范围")
     if str(value.get("original_query", "")) != original_query:
         raise ValueError("搜索计划与原查询不一致，请重新搜索")
@@ -69,11 +69,16 @@ def validate_plan_shape(value: Any, *, original_query: str) -> dict[str, Any]:
     source_id = value.get("source_id")
     if source_id is not None and (type(source_id) is not int or source_id < 1):
         raise ValueError("搜索计划中的来源条件无效")
-    for field in ("capture_from", "capture_to_exclusive"):
+    for field in ("capture_from", "capture_to_exclusive", "effective_from", "effective_to_exclusive"):
         bound = value.get(field)
         if bound is not None and (not isinstance(bound, str) or len(bound) > 32):
             raise ValueError("搜索计划中的拍摄时间条件无效")
-    if value.get("time_basis", "capture") not in {"capture", "library"}:
+    # Automatic plan dates are bound to parsed capture_* fields even when
+    # interpreted as effective time. Manual effective bounds travel through
+    # the separately validated explicit override, never through a client plan.
+    if value.get("effective_from") is not None or value.get("effective_to_exclusive") is not None:
+        raise ValueError("搜索计划不能携带未确认的统一时间范围")
+    if value.get("time_basis", "capture") not in {"capture", "effective", "library"}:
         raise ValueError("搜索计划中的时间依据无效")
     if value.get("capture_status") not in {None, "unknown", "pending"}:
         raise ValueError("搜索计划中的拍摄日期状态无效")

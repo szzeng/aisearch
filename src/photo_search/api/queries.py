@@ -36,6 +36,7 @@ from photo_search.places.filter import place_condition
 from photo_search.search import documents as search_documents
 from photo_search.search import query as search_query
 from photo_search.taken_time import contract as time_contract
+from photo_search.taken_time import effective_catalog
 from photo_search.taken_time import read as time_read
 
 #: Opaque cursor prefix of the default ``asset_id`` ordering (P1-04, frozen).
@@ -54,6 +55,7 @@ ORDER_TIME_DESC = "time_desc"
 #: ADR-0011 §5.1: ``capture_desc`` browses by the *capture* time (the civil key), with the
 #: rows that have no civil key collected at the tail.
 ORDER_CAPTURE_DESC = "capture_desc"
+ORDER_EFFECTIVE_DESC = "effective_desc"
 ORDERS = (ORDER_ASSET_ID, ORDER_TIME_DESC, ORDER_CAPTURE_DESC)
 DEFAULT_PAGE_LIMIT = 50
 MAX_PAGE_LIMIT = 200
@@ -139,9 +141,9 @@ def encode_capture_cursor(known: int, sort_key: int, asset_id: int, revision: in
     )
 
 
-def decode_capture_cursor(text: str | None) -> tuple[int, int, int, int] | None:
+def decode_capture_cursor(text: str | None, *, prefix: str = CAPTURE_CURSOR_PREFIX) -> tuple[int, int, int, int] | None:
     """Decode a ``capture_desc`` cursor, refusing every shape ADR-0011 §5.2 forbids."""
-    numbers = _decode_cursor(text, prefix=CAPTURE_CURSOR_PREFIX, arity=4)
+    numbers = _decode_cursor(text, prefix=prefix, arity=4)
     if numbers is None:
         return None
     known, sort_key, asset_id, revision = numbers
@@ -232,9 +234,10 @@ def search_card_metadata(catalog: Any, asset_ids: list[int]) -> dict[int, dict[s
     selected = {asset_id: min(locations, key=lambda item: (item["availability"] != "PRESENT", item["location_id"]))
                 for asset_id, locations in grouped.items() if locations}
     views = time_read.asset_views(catalog.connection, asset_ids)
+    effective = effective_catalog.published_views(catalog.connection, asset_ids)
     location_ids = [int(location["location_id"]) for location in selected.values()]
     created: dict[int, str] = {}
-    if location_ids:
+    if location_ids and len(effective) != len(asset_ids):
         marks = ",".join("?" for _ in location_ids)
         for row in catalog.read_all(
             f"SELECT location_id,created_ns FROM file_location_creation_times WHERE location_id IN ({marks})",
@@ -251,11 +254,18 @@ def search_card_metadata(catalog: Any, asset_ids: list[int]) -> dict[int, dict[s
         capture = view and view.get("label") == "capture" and view.get("taken_at")
         location = selected.get(int(asset_id))
         creation = created.get(int(location["location_id"])) if location else None
+        derived = effective.get(int(asset_id))
+        display = {"source": "capture" if capture else "creation" if creation else "unknown",
+                   "value": capture or creation}
+        if derived is not None:
+            display = {"source": {"CAPTURE": "capture", "FILE_CREATION": "creation", "FILE_MTIME": "mtime",
+                                  "UNKNOWN": "pending" if derived["state"] == "PENDING" else "unknown"}[derived["source"]],
+                       "value": derived["value"]}
         result[int(asset_id)] = {
             **summarize_registered_locations(grouped.get(int(asset_id), [])),
             "capture_time": view,
-            "display_time": {"source": "capture" if capture else "creation" if creation else "unknown",
-                             "value": capture or creation},
+            "display_time": display,
+            "effective_time": derived,
         }
     return result
 
@@ -364,7 +374,8 @@ def random_asset_summaries(
             f"WHERE v.asset_id IN ({placeholders})", tuple(ordered_ids),
         )} if ordered_ids else {}
         capture_times: dict[int, str] = {}
-        if ordered_ids and time_read.rules_version_matches(catalog.connection):
+        effective_times = effective_catalog.published_views(catalog.connection, ordered_ids)
+        if ordered_ids and len(effective_times) != len(ordered_ids) and time_read.rules_version_matches(catalog.connection):
             rows = catalog.read_all(
                 f"SELECT asset_id,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN ({placeholders}) "
                 "AND time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') AND taken_at_sort IS NOT NULL",
@@ -378,7 +389,7 @@ def random_asset_summaries(
         }
         location_ids = [item["location_id"] for item in selected_locations.values() if item is not None]
         creation_times = {}
-        if location_ids:
+        if location_ids and len(effective_times) != len(ordered_ids):
             marks = ",".join("?" for _ in location_ids)
             for row in catalog.read_all(
                 f"SELECT location_id,created_ns FROM file_location_creation_times WHERE location_id IN ({marks})",
@@ -405,6 +416,11 @@ def random_asset_summaries(
                 if value is not None:
                     source = "creation"
             card.pop("created_at")
+            effective = effective_times.get(asset_id)
+            if effective is not None:
+                source = {"CAPTURE": "capture", "FILE_CREATION": "creation", "FILE_MTIME": "mtime",
+                          "UNKNOWN": "pending" if effective["state"] == "PENDING" else "unknown"}[effective["source"]]
+                value = effective["value"]
             card["display_time"] = {"source": source, "value": value}
             result.append(card)
         return result
@@ -520,14 +536,14 @@ def _asset_page(
         raise ApiError(
             VALIDATION_ERROR, "has_thumbnail must be true, false or any", status=422
         )
-    if order not in ORDERS:
+    if order not in ORDERS and not (order == ORDER_EFFECTIVE_DESC and (person_ids or collection_id is not None)):
         raise ApiError(
             VALIDATION_ERROR,
             "order must be asset_id, time_desc or capture_desc",
             status=422,
             details={"order": str(order)},
         )
-    if (capture_reverse or capture_inclusive) and not windowed and (order != ORDER_CAPTURE_DESC or not (person_ids or collection_id is not None)):
+    if (capture_reverse or capture_inclusive) and not windowed and (order not in (ORDER_CAPTURE_DESC, ORDER_EFFECTIVE_DESC) or not (person_ids or collection_id is not None)):
         raise ApiError(VALIDATION_ERROR, "reverse capture seek requires a person or collection scope", status=422)
     # ADR-0011 §6.2/§6.3: both bounds are parsed once, up front, so a malformed bound, a
     # timezone suffix or a non-ascending interval is the frozen 422 and nothing is written.
@@ -602,8 +618,8 @@ def _asset_page(
             },
         )
     start: int | tuple[int, int] | None
-    if order == ORDER_CAPTURE_DESC:
-        start = decode_capture_cursor(cursor)
+    if order in (ORDER_CAPTURE_DESC, ORDER_EFFECTIVE_DESC):
+        start = decode_capture_cursor(cursor, prefix="e1" if order == ORDER_EFFECTIVE_DESC else CAPTURE_CURSOR_PREFIX)
         if start is not None and int(start[3]) != filter_revision:
             raise ApiError(
                 CATALOG_FILTER_REVISION_STALE,
@@ -737,7 +753,7 @@ def _cursor_position(row: Any, order: str, *, revision: int) -> Any:
     """The keyset position of one examined row, in the requested ordering."""
     if order == ORDER_TIME_DESC:
         return (int(row["created_at"]), int(row["asset_id"]))
-    if order == ORDER_CAPTURE_DESC:
+    if order in (ORDER_CAPTURE_DESC, ORDER_EFFECTIVE_DESC):
         sort_key = row["capture_sort"]
         if sort_key is None:
             # The tail bucket writes exactly 0 in the sort element (ADR-0011 §5.2).
@@ -752,8 +768,10 @@ def _encode_position(position: Any, order: str, *, revision: int) -> str | None:
     if order == ORDER_TIME_DESC:
         created_at, asset_id = position
         return encode_time_cursor(created_at, asset_id)
-    if order == ORDER_CAPTURE_DESC:
+    if order in (ORDER_CAPTURE_DESC, ORDER_EFFECTIVE_DESC):
         known, sort_key, asset_id, bound_revision = position
+        if order == ORDER_EFFECTIVE_DESC:
+            return _encode_cursor("e1", (known, sort_key, asset_id, bound_revision))
         return encode_capture_cursor(known, sort_key, asset_id, bound_revision)
     return encode_cursor(position)
 
@@ -784,7 +802,7 @@ def _asset_chunk(
     parameters: list[Any] = []
     join = ""
     selection = "a.asset_id, a.sha256, a.byte_size, a.created_at"
-    if order == ORDER_CAPTURE_DESC and prefer_member_scan:
+    if order in (ORDER_CAPTURE_DESC, ORDER_EFFECTIVE_DESC) and prefer_member_scan:
         # Sparse person/collection membership is an indexed candidate set. Let
         # SQLite visit those assets before sorting; scanning the global time
         # index can otherwise inspect the whole library for a tiny album.
@@ -792,6 +810,9 @@ def _asset_chunk(
                 " LEFT JOIN asset_video_metadata AS v ON v.asset_id = a.asset_id "
                 "AND v.input_revision = a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED')")
         capture_sort = "(CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END)"
+        if order == ORDER_EFFECTIVE_DESC and effective_catalog.is_ready(catalog.connection):
+            join += " LEFT JOIN asset_effective_times AS et ON et.asset_id=a.asset_id"
+            capture_sort = "et.effective_time_sort"
         selection += f", {capture_sort} AS capture_sort"
         if after is not None:
             known, sort_key, asset_id, _bound_revision = after
@@ -998,6 +1019,7 @@ def asset_detail(
         }
     else:
         states = asset_media_states(catalog, cache, asset_id=int(asset_id), sha256=str(row["sha256"]), is_video=False)
+    effective = effective_catalog.published_views(catalog.connection, [int(asset_id)]).get(int(asset_id))
     return {
         "asset_id": int(row["asset_id"]),
         "_has_live_candidate": bool(row["has_live_candidate"]),
@@ -1021,6 +1043,7 @@ def asset_detail(
         # when this build has no trustworthy row for the asset. ``taken_at_raw`` never leaves
         # the catalog.
         "taken_time": time_read.asset_view(catalog.connection, int(asset_id)),
+        "effective_time": effective,
         "media": {
             kind: {
                 "kind": state["kind"],

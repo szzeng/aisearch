@@ -773,6 +773,8 @@
 
   function statisticsRows(detail) {
     var progress = detail.progress || null, rows = [];
+    var times = detail.counts && detail.counts.effective_time;
+    if (times) rows.push(["时间覆盖", times.complete ? "拍摄 " + times.capture + " · 推定 " + times.estimated + " · 未知 " + times.unknown + " · 待处理 " + times.pending : "时间整理中，统计尚未完整"]);
     if (progress && progress.scan) rows.push(["扫描", String(progress.scan.files) + " 个文件（可显示 " + String(progress.scan.present) + "）"]);
     rows.push(["语义索引", semanticProgressText(progress)], ["语义状态", semanticStateText(progress)]);
     ENRICHMENT_LABELS.forEach(function (pair) {
@@ -2113,7 +2115,7 @@
     var favorites = next === "favorites";
     if (els.browseTitle) text(els.browseTitle, favorites ? "我的收藏" : "全部照片");
     if (els.browseIntro) {
-      text(els.browseIntro, favorites ? "按最近收藏排列。收藏绑定照片内容；原图暂时离线时仍保留收藏记录。" : "拍摄时间只读取照片文件声明。");
+      text(els.browseIntro, favorites ? "按最近收藏排列。收藏绑定照片内容；原图暂时离线时仍保留收藏记录。" : "时间包含可信拍摄时间和文件时间推定。");
       els.browseIntro.hidden = !favorites;
     }
     if (els.browseTimePolicy) els.browseTimePolicy.hidden = favorites || state.browse.mode === "random";
@@ -3220,7 +3222,7 @@
     var directory = window.PhotoTimeline.locationLabel(item);
     var imageFrame = window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, item) : image;
     card.append(imageFrame);
-    var dateText = item.display_time ? (item.time_basis === "library" ? "加入图库时间 " : "") + window.AIPhotoTime.format(item.display_time, true) : (item.time_label || "时间未知");
+    var dateText = item.display_time ? (item.time_basis === "library" ? "加入图库时间 " : "") + window.AIPhotoTime.format(item.display_time, true) + (item.date_state === "estimated" ? " · 推定" : "") : (item.time_label || "时间未知");
     card.append(element("span", "photo-timeline__date", dateText));
     card.dataset.assetId = String(item.asset_id);
     if (directory) card.append(element("small", "photo-timeline__directory", directory));
@@ -3333,9 +3335,9 @@
         : "图库正在刷新，完成后即可查看最新结果。";
     } else if (source && source.last_successful_scan == null) {
       message = "这个图库目前没有可浏览的扫描结果。若正在扫描或建库，请等待完成；否则可在图库管理中点击“开始建库”。";
-    } else if (params.capture_from || params.capture_to_exclusive || params.video_codec ||
+    } else if (params.capture_from || params.capture_to_exclusive || params.effective_from || params.effective_to_exclusive || params.video_codec ||
         params.duration_min_ms !== undefined || params.duration_max_ms !== undefined || params.resolution) {
-      message = "当前高级筛选下没有匹配照片或视频。拍摄日期待就绪的媒体不会参与日期范围筛选，可调整或清除条件后查看。";
+      message = "当前高级筛选下没有匹配照片或视频。没有可用时间的媒体不会参与日期范围筛选，可调整或清除条件后查看。";
     } else if (params.year || params.month || params.seek_year || params.seek_month) {
       message = "这个年月在当前图库范围内没有匹配照片。可以清除年月筛选或直接定位其他年月。";
     } else if (params.bucket === "unknown") {
@@ -3483,8 +3485,8 @@
       scope = state.browse.sourceId ? {kind:"source", source_id:Number(state.browse.sourceId)} : {kind:"all"};
       scope.media_type = document.getElementById("browse-media-type").value;
       scope.context_time = true;
-      if (state.browse.captureFrom) scope.capture_from = state.browse.captureFrom;
-      if (state.browse.captureTo) scope.capture_to_exclusive = state.browse.captureTo;
+      if (state.browse.captureFrom) scope[intent.time_basis === "effective" ? "effective_from" : "capture_from"] = state.browse.captureFrom;
+      if (state.browse.captureTo) scope[intent.time_basis === "effective" ? "effective_to_exclusive" : "capture_to_exclusive"] = state.browse.captureTo;
     }
     state.browse.timelineScope = JSON.stringify(scope);
     return mount.locateScope(scope, intent.assetId);
@@ -3624,8 +3626,9 @@
     if (useFolder) scope = folderScope();
     else Object.assign(scope, state.browse.advanced);
     if (!useFolder && state.browse.contextIntent && state.browse.contextIntent.kind !== "folder") scope.context_time = true;
-    if (!useFolder && state.browse.captureFrom) scope.capture_from = state.browse.captureFrom;
-    if (!useFolder && state.browse.captureTo) scope.capture_to_exclusive = state.browse.captureTo;
+    var strictRange = (state.browse.memoryRange && !state.browse.memoryEffective) || (state.browse.contextIntent && state.browse.contextIntent.kind !== "folder" && state.browse.contextIntent.time_basis !== "effective");
+    if (!useFolder && state.browse.captureFrom) scope[strictRange ? "capture_from" : "effective_from"] = state.browse.captureFrom;
+    if (!useFolder && state.browse.captureTo) scope[strictRange ? "capture_to_exclusive" : "effective_to_exclusive"] = state.browse.captureTo;
     if (!useFolder && state.browse.memoryRange && state.browse.captureFrom && state.browse.captureTo) scope.memory_range = true;
     if (state.browse.timelineMount) state.browse.timelineMount.resume(Boolean(state.browse.contextStarting || state.browse.timelineScope !== JSON.stringify(scope)));
     if (!state.browse.timelineMount) {
@@ -3728,7 +3731,7 @@
         state.browse.hasMore = Boolean(body.has_more); state.browse.favoritesRevision = Number(body.favorites_revision);
         state.browse.loaded = true; state.browse.loading = false;
         restoreBrowsePosition();
-        setStatus(els.browseStatus, state.browse.count ? "按" + (order === "recent" ? "最近收藏" : "可信拍摄时间，未知时间置尾") + "排列" : "还没有收藏照片。打开照片后点击“收藏”即可加入。");
+        setStatus(els.browseStatus, state.browse.count ? "按" + (order === "recent" ? "最近收藏" : "时间，未知时间置尾") + "排列" : "还没有收藏照片。打开照片后点击“收藏”即可加入。");
         if (els.favoritesReload) els.favoritesReload.hidden = true;
         els.loadMore.hidden = true; els.gridSentinel.hidden = true;
       },
@@ -3798,8 +3801,8 @@
     }
     var meta = element("span", "meta", state.browse.mode === "random"
       ? (asset.display_time && asset.display_time.value
-        ? (asset.display_time.source === "capture" ? "" : "文件创建时间 ") + window.AIPhotoTime.format(asset.display_time.value, true)
-        : "时间未知") + " · " + asset.location_count + " 个位置"
+        ? window.AIPhotoTime.format(asset.display_time.value, true) + (asset.display_time.source === "capture" ? "" : " · 推定")
+        : (asset.display_time && asset.display_time.source === "pending" ? "时间待处理" : "时间未知")) + " · " + asset.location_count + " 个位置"
       : "加入图库时间 " + formatMoment(asset.created_at));
     caption.appendChild(meta);
     caption.appendChild(element("span", "location-label", locationLine));
@@ -3909,8 +3912,8 @@
         if (state.browse.mode !== "folder") {
           scope.media_type = document.getElementById("browse-media-type").value;
           Object.assign(scope, state.browse.advanced);
-          if (state.browse.captureFrom) scope.capture_from = state.browse.captureFrom;
-          if (state.browse.captureTo) scope.capture_to_exclusive = state.browse.captureTo;
+          if (state.browse.captureFrom) scope.effective_from = state.browse.captureFrom;
+          if (state.browse.captureTo) scope.effective_to_exclusive = state.browse.captureTo;
         }
         state.browse.timelineScope = JSON.stringify(scope);
         state.browse.timelineMount.locateScope(scope, snapshot.assetId, snapshot.timelineView);
@@ -5203,7 +5206,7 @@
     els.memoriesSectionDescription.hidden = true;
     els.memoriesPreview.hidden = false;
     els.memoriesBack.hidden = false;
-    els.memoriesPreviewTitle.textContent = body.title + " · 精选 " + body.selected_count + " 张";
+    els.memoriesPreviewTitle.textContent = body.title + " · 精选 " + body.selected_count + " 张" + (body.estimated_count ? " · 推定时间 " + body.estimated_count + " 张" : "");
     els.memoriesStatus.textContent = "";
     els.memoriesViewAll.hidden = false;
     els.memoriesSave.hidden = false;
@@ -5257,6 +5260,7 @@
     target.searchParams.set("view", "memories-all");
     target.searchParams.set("capture_from", preview.all_range.capture_from);
     target.searchParams.set("capture_to_exclusive", preview.all_range.capture_to_exclusive);
+    if (preview.effective_time_ready) target.searchParams.set("effective_time", "1");
     target.searchParams.set("memory_title", preview.title);
     window.location.assign(target.pathname + target.search);
   }
@@ -6157,8 +6161,8 @@
         (collection.truncated ? " · 候选已截断（最多 5000 个候选）" : "");
       var isFilter = collection.execution_kind === "FILTER";
       Array.prototype.forEach.call(els.photoSmartOrder.options, function (option) { if (option.value === "rank") option.hidden = isFilter; });
-      if (isFilter && smart.order !== "capture_desc") { smart.order = "capture_desc"; order = "capture_desc"; }
-      if (!isFilter && smart.order !== "rank" && smart.order !== "capture_desc") { smart.order = "rank"; order = "rank"; }
+      if (isFilter && smart.order !== "effective_desc") { smart.order = "effective_desc"; order = "effective_desc"; }
+      if (!isFilter && smart.order !== "rank" && smart.order !== "effective_desc") { smart.order = "rank"; order = "rank"; }
       els.photoSmartOrder.value = smart.order;
       pageKey = photoSmartPageKey(collection, epoch, view, order);
       if (!append && view === "results" && collection.execution_kind !== "FILTER") {
@@ -6173,7 +6177,7 @@
         var exclusionRevision = Number(collection.exclusions_revision), windowFreshness = null, owner = null;
         els.photoSmartAssets.classList.remove("grid");
         owner = window.PhotoWindow.create({host:els.photoSmartAssets,
-          groupFor:order === "capture_desc" && view !== "excluded" ? window.PhotoWindow.captureDateGroup : null,
+          groupFor:order === "effective_desc" && view !== "excluded" ? window.PhotoWindow.captureDateGroup : null,
           isActive:function () { return isContextLive() && !smart.windowViewerTile && !smart.mutationInFlight; },
           protectedNode:function () { return smart.windowViewerTile; },
           fetchPage:function (params, signal) { var query = new URLSearchParams(params); query.set("instance_token", collection.instance_token);
@@ -6619,6 +6623,7 @@
     setBrowseScope(params.get("view") === "favorites" ? "favorites" : "all");
     var view = params.get("view");
     state.browse.memoryRange = view === "memories-all";
+    state.browse.memoryEffective = state.browse.memoryRange && params.get("effective_time") === "1";
     if (!location.hash && !view && state.browse.scope === "all") {
       var savedRandom = readRandomBrowse();
       if (savedRandom && restoreRandomSnapshot(savedRandom)) state.browse.mode = "random";
@@ -6957,9 +6962,9 @@
     });
     els.photoSmartOrder.addEventListener("change", function () {
       if (state.photoSmart.collection && state.photoSmart.collection.execution_kind === "FILTER") {
-        state.photoSmart.order = "capture_desc"; els.photoSmartOrder.value = "capture_desc"; return;
+        state.photoSmart.order = "effective_desc"; els.photoSmartOrder.value = "effective_desc"; return;
       }
-      resetPhotoSmartView(state.photoSmart.view, els.photoSmartOrder.value === "capture_desc" ? "capture_desc" : "rank");
+      resetPhotoSmartView(state.photoSmart.view, els.photoSmartOrder.value === "effective_desc" ? "effective_desc" : "rank");
       loadPhotoSmartAssets(false);
     });
     els.photoSmartSaveStatic.addEventListener("click", function () {
@@ -7029,7 +7034,7 @@
     });
     els.favoritesReload.addEventListener("click", function () { loadBrowse(true); });
     els.favoritesOrder.addEventListener("change", function () {
-      state.browse.favoritesOrder = els.favoritesOrder.value === "capture_desc" ? "capture_desc" : "recent";
+      state.browse.favoritesOrder = els.favoritesOrder.value === "effective_desc" ? "effective_desc" : "recent";
       loadBrowse(true);
     });
     els.browseShowTimeline.addEventListener("click", function () { showBrowseMode("timeline"); });

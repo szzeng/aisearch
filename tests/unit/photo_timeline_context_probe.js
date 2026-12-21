@@ -69,6 +69,9 @@ const host=new Element("div"),mount=context.window.PhotoTimeline.mount({host,def
  const retryInitial=host.querySelector(".photo-timeline__retry"); await retryInitial.events.click();
  assert.equal(lastScrolled,"1100","retry actually scrolls to the failed target");
  assert.equal(host.querySelector('[data-asset-id="1100"]').style.outline,"2px solid var(--accent, #377dff)");
+ await mount.locateScope({kind:"all",context_time:true,effective_from:"2024-01-01",effective_to_exclusive:"2024-01-02"},1100);
+ assert.equal(calls.at(-1).time_basis,"effective");
+ assert.equal(calls.at(-1).effective_from,"2024-01-01");
  await mount.locateScope({kind:"source",source_id:9,directory_path:"a"},1000);
  assert.equal(host.querySelector(".photo-timeline__basis").hidden,false);
  const periodsBeforeRetry=periodRequests;

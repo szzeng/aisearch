@@ -27,7 +27,7 @@ def test_search_copy_preserves_person_and_capture_filter_meaning() -> None:
     assert "未选择人物，当前普通搜索不限制人物。" in search
     assert "以图搜图暂不支持人物筛选。" in search
     assert "以图搜图暂不支持拍摄时间筛选。" in search
-    assert '"拍摄时间：" + captureRangeText(from, to)' in search
+    assert '"时间（含推定）"' in search and '"拍摄时间") + "：" + captureRangeText(from, to)' in search
     assert "（不含结束时刻）" in search
     assert "本次没有填写搜索词，结果按筛选条件列出，未按内容相关性排序。" in search
     assert "文字搜索索引仍在更新：还有 " in search

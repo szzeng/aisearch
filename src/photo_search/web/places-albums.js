@@ -285,9 +285,10 @@
           view.addEventListener("click", function () { showPreview(item.asset_id, view, item); });
           card.appendChild(view);
           var dateLabel = window.AIPhotoTime.format(item.display_time || (item.date_state === "unknown"
-            ? "日期未知 · 按加入图库日期" : item.date_state === "pending"
-              ? "日期待就绪 · 按加入图库日期" : item.time_label || "查看照片"), true);
+            ? "时间未知" : item.date_state === "pending"
+              ? "时间待处理" : item.time_label || "查看照片"), true);
           if (item.display_time && item.time_basis === "library") dateLabel = "加入图库时间 " + dateLabel;
+          if (item.display_time && item.date_state === "estimated") dateLabel += " · 推定";
           card.appendChild(el("small", "album-photo__date", dateLabel));
           card.appendChild(el("small", "album-photo__location", window.PhotoTimeline.locationLabel(item)));
           return card;

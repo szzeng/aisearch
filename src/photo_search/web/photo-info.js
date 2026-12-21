@@ -709,7 +709,17 @@
       }
       addField(list, "大小", bytes(detail.byte_size));
       var taken = detail.taken_time || null;
-      addField(list, "时间", taken && taken.taken_at ? (taken.label === "capture" ? "拍摄时间 " : "文件时间 ") + window.AIPhotoTime.format(taken.taken_at) : null);
+      var effective = detail.effective_time || null;
+      if (effective) {
+        var estimated = effective.source === "FILE_CREATION" || effective.source === "FILE_MTIME";
+        addField(list, estimated ? "推定时间" : effective.source === "CAPTURE" ? "拍摄时间" : "时间", effective.value ? window.AIPhotoTime.format(effective.value) :
+          (effective.state === "PENDING" ? "时间待处理" : "未知时间"));
+        if (estimated) addField(list, "来源", effective.source === "FILE_CREATION" ? "文件创建时间" : "文件修改时间");
+        if (taken && taken.taken_at && taken.label !== "capture")
+          addField(list, taken.time_source === "EXIF_ROOT" ? "EXIF 根时间（参考）" : "文件时间（参考）", window.AIPhotoTime.format(taken.taken_at));
+      } else {
+        addField(list, "时间", taken && taken.taken_at ? (taken.label === "capture" ? "拍摄时间 " : "文件时间 ") + window.AIPhotoTime.format(taken.taken_at) : null);
+      }
       addField(list, "相机", taken && taken.camera);
       content.append(list);
       var pathSection = node("section", undefined, "photo-info-paths"); pathSection.append(node("h3", "文件位置"));
@@ -1407,9 +1417,11 @@
       renderOptions.onDetail = function (detail) {
         if (thisGeneration !== generation) return;
         currentDetail = detail; if (!fullDetailsPanel.hidden) paintFullDetails();
-        var taken = detail.taken_time, usable = taken && taken.label === "capture" && contextBounds(taken.taken_at, "30m");
+        var taken = detail.taken_time, effective = detail.effective_time;
+        var contextTime = effective ? effective.value : taken && taken.label === "capture" && taken.taken_at;
+        var usable = contextTime && contextBounds(contextTime, "30m");
         contextTimes.forEach(function (button) { button.disabled = !usable; });
-        contextMessage.textContent = usable ? "" : "当前照片没有可用的拍摄时间";
+        contextMessage.textContent = usable ? "" : "当前照片没有可用的时间";
         var locations = (detail.locations || []).slice().sort(function (a, b) { return (a.availability === "PRESENT" ? 0 : 1) - (b.availability === "PRESENT" ? 0 : 1); });
         originalOffline = !locations.some(function (location) { return location.availability === "PRESENT"; });
         if (photoLoaded) imageNote.textContent = previewStatus();
@@ -1635,11 +1647,13 @@
       } catch (_) { contextMessage.textContent = "无法打开关联浏览，请重试。"; }
     }
     contextTimes.forEach(function (button) { button.addEventListener("click", function () {
-      var captured = currentDetail && currentDetail.taken_time, id = String(currentAssetId), stamp = generation;
-      if (!dialog.open || !canClose() || !captured || captured.label !== "capture") return;
-      var bounds = contextBounds(captured.taken_at, button.dataset.contextKind);
-      if (!bounds) { contextMessage.textContent = "当前照片没有可用的拍摄时间"; return; }
-      contextHandoff(Object.assign({kind: button.dataset.contextKind, capture_time: captured.taken_at}, bounds), stamp, id);
+      var captured = currentDetail && currentDetail.taken_time, effective = currentDetail && currentDetail.effective_time;
+      var contextTime = effective ? effective.value : captured && captured.label === "capture" && captured.taken_at;
+      var id = String(currentAssetId), stamp = generation;
+      if (!dialog.open || !canClose() || !contextTime) return;
+      var bounds = contextBounds(contextTime, button.dataset.contextKind);
+      if (!bounds) { contextMessage.textContent = "当前照片没有可用的时间"; return; }
+      contextHandoff(Object.assign({kind: button.dataset.contextKind, capture_time: contextTime, time_basis: effective ? "effective" : "capture"}, bounds), stamp, id);
     }); });
     contextFolder.addEventListener("click", function () {
       if (!dialog.open || !canClose()) return;

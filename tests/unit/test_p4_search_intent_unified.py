@@ -35,6 +35,38 @@ def parse(text: str):
     return parse_unified_intent(text, connection=catalog(), place_choices=PLACES, today=date(2026, 10, 9))
 
 
+def test_date_intent_distinguishes_default_and_explicit_capture():
+    ordinary = parse("2021年照片")
+    assert ordinary["time_basis"] == "effective"
+    for text in ("2021年真实拍摄", "真实拍摄时间在2021年"):
+        plan = parse(text)
+        assert plan["time_basis"] == "capture"
+        assert plan["capture_from"] == "2021-01-01"
+        assert plan["content_query"] is None
+
+
+def test_legacy_strict_date_plan_replays_without_allowing_range_substitution():
+    db = catalog()
+    class Catalog:
+        connection = db
+        def read_one(self, sql, params=()):
+            return db.execute(sql, params).fetchone()
+        def read_all(self, sql, params=()):
+            return db.execute(sql, params).fetchall()
+    coordinator = PersonalSearchCoordinator(Catalog(), None)
+    parsed = parse_unified_intent("2021年照片", connection=db, place_choices=[])
+    legacy = {**parsed, "time_basis": "capture"}
+    assert coordinator.validate(legacy, original_query="2021年照片", parsed=parsed)["time_basis"] == "capture"
+    with pytest.raises(ValueError):
+        coordinator.validate({**legacy, "capture_from": "2020-01-01"}, original_query="2021年照片", parsed=parsed)
+    with pytest.raises(ValueError):
+        coordinator.validate({**parsed, "effective_from": "2020-01-01", "effective_to_exclusive": "2021-01-01"},
+                             original_query="2021年照片", parsed=parsed)
+    strict = parse_unified_intent("2021年真实拍摄", connection=db, place_choices=[])
+    with pytest.raises(ValueError):
+        coordinator.validate({**strict, "time_basis": "effective"}, original_query="2021年真实拍摄", parsed=strict)
+
+
 def coverage_catalog() -> sqlite3.Connection:
     db = catalog()
     db.execute("DELETE FROM source_roots WHERE source_id=21")

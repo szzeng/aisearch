@@ -324,17 +324,22 @@ def observe_file(relative_path: str, absolute_path: Path) -> FileObservation:
     )
 
 
-def _record_creation_time(connection: Any, location_id: int | None, created_ns: int | None) -> None:
+def _record_creation_time(connection: Any, location_id: int | None, created_ns: int | None, *, preserve_missing: bool = False) -> bool:
+    """Record a changed creation observation, without rewriting identical values."""
     if location_id is None:
-        return
+        return False
     if created_ns is None:
-        connection.execute("DELETE FROM file_location_creation_times WHERE location_id=?", (location_id,))
+        if preserve_missing:
+            return False
+        cursor = connection.execute("DELETE FROM file_location_creation_times WHERE location_id=?", (location_id,))
     else:
-        connection.execute(
+        cursor = connection.execute(
             "INSERT INTO file_location_creation_times(location_id,created_ns) VALUES (?,?) "
-            "ON CONFLICT(location_id) DO UPDATE SET created_ns=excluded.created_ns",
+            "ON CONFLICT(location_id) DO UPDATE SET created_ns=excluded.created_ns "
+            "WHERE file_location_creation_times.created_ns IS NOT excluded.created_ns",
             (location_id, int(created_ns)),
         )
+    return bool(cursor.rowcount)
 
 
 def iter_observations(root: Path) -> Iterator[FileObservation]:
@@ -599,11 +604,59 @@ def execute_scan(
             retention_baseline, retention_newly_missing = scan_missing_counts(
                 connection, source_id=source_id, scan_id=scan_id
             )
+            state = connection.execute("SELECT offset_minutes,complete FROM effective_time_backfill WHERE singleton=1").fetchone()
+            if state is not None:
+                # Capture only this reconciliation's affected identities before
+                # availability is changed; old missing history is not reprocessed.
+                connection.execute("CREATE TEMP TABLE IF NOT EXISTS effective_time_scan_affected "
+                                   "(asset_id INTEGER PRIMARY KEY) WITHOUT ROWID")
+                connection.execute("DELETE FROM effective_time_scan_affected")
+                connection.execute(
+                    "INSERT OR IGNORE INTO effective_time_scan_affected "
+                    "SELECT asset_id FROM file_locations WHERE source_id=? AND availability<>'MISSING' "
+                    "AND (last_seen_scan_id IS NULL OR last_seen_scan_id<>?) AND asset_id IS NOT NULL",
+                    (source_id, scan_id),
+                )
+                connection.execute(
+                    "INSERT OR IGNORE INTO effective_time_scan_affected "
+                    "SELECT p.asset_id FROM effective_time_pending_locations p JOIN file_locations l "
+                    "ON l.location_id=p.location_id WHERE l.source_id=? AND (l.availability='MISSING' "
+                    "OR l.last_seen_scan_id IS NULL OR l.last_seen_scan_id<>?)",
+                    (source_id, scan_id),
+                )
             reconciled = store.reconcile_missing_detail(
                 connection, source_id=source_id, scan_id=scan_id, sample_limit=DELTA_LIMIT
             )
             missing = int(reconciled["count"])
             run.note_missing(reconciled["asset_ids"], truncated=bool(reconciled["truncated"]))
+            if state is not None:
+                # Only a completed scan may conclude that positions are gone. Recompute
+                # their assets in bounded query batches within that same transaction.
+                from photo_search.taken_time.effective_catalog import calculate_batch, store_batch
+                if connection.execute("SELECT 1 FROM effective_time_scan_affected LIMIT 1").fetchone():
+                    last_id, any_changed = 0, False
+                    while True:
+                        ids = [int(row[0]) for row in connection.execute(
+                            "SELECT asset_id FROM effective_time_scan_affected WHERE asset_id>? "
+                            "ORDER BY asset_id LIMIT 400", (last_id,))]
+                        if not ids:
+                            break
+                        marks = ",".join("?" for _ in ids)
+                        connection.execute(
+                            "DELETE FROM effective_time_pending_locations WHERE location_id IN "
+                            "(SELECT p.location_id FROM effective_time_pending_locations p "
+                            "JOIN file_locations l ON l.location_id=p.location_id "
+                            f"WHERE l.source_id=? AND l.availability='MISSING' AND p.asset_id IN ({marks}))",
+                            (source_id, *ids),
+                        )
+                        any_changed |= bool(store_batch(connection, calculate_batch(connection, ids, offset_minutes=int(state[0]))))
+                        last_id = ids[-1]
+                    if any_changed and state[1]:
+                        from photo_search.places.revision import bump_filter_revision
+                        from photo_search.source_statistics import invalidate_for_business_operation
+                        bump_filter_revision(connection, cause="EFFECTIVE_TIME_CHANGED", now_ms=now_ms, all_assets=True)
+                        invalidate_for_business_operation(connection)
+                connection.execute("DELETE FROM effective_time_scan_affected")
             store.set_scan_state(connection, scan_id=scan_id, state="SUCCEEDED", now_ms=now_ms)
             store.set_last_successful_scan(
                 connection, source_id=source_id, scan_id=scan_id, status="ONLINE"
@@ -846,6 +899,10 @@ class _ScanRun:
                     connection, worker=self.worker, lease_seconds=self.lease, now_ms=now_ms
                 )
                 self.execution.require(connection, now_ms=now_ms)
+                from photo_search.places.revision import read_filter_revision
+
+                revision_before = read_filter_revision(connection)
+                effective_affected: set[int] = set()
                 for observation in batch:
                     observed = store.observe_location_detailed(
                         connection,
@@ -857,8 +914,20 @@ class _ScanRun:
                         mtime_ns=observation.mtime_ns,
                         now_ms=now_ms,
                     )
-                    _record_creation_time(connection, observed.location_id, observation.created_ns)
+                    creation_changed = _record_creation_time(connection, observed.location_id, observation.created_ns,
+                                                             preserve_missing=not observed.changed and not observed.restored)
+                    if creation_changed and observed.asset_id is not None and not observed.changed and not observed.restored:
+                        effective_affected.add(int(observed.asset_id))
                     self._note_observation(observed)
+                if effective_affected:
+                    from photo_search.taken_time.effective_catalog import (
+                        refresh_assets_in_transaction,
+                    )
+
+                    refresh_assets_in_transaction(
+                        connection, sorted(effective_affected), now_ms=now_ms,
+                        already_notified=read_filter_revision(connection) != revision_before,
+                    )
                 self._write_progress(
                     connection,
                     _enumeration_progress(self.enumerated + len(batch)),
@@ -1100,8 +1169,15 @@ class _ScanRun:
                     connection, worker=self.worker, lease_seconds=self.lease, now_ms=now_ms
                 )
                 self.execution.require(connection, now_ms=now_ms)
+                from photo_search.places.revision import read_filter_revision
+
+                revision_before = read_filter_revision(connection)
                 existing = connection.execute(
                     "SELECT asset_id FROM assets WHERE sha256 = ?", (digest,)
+                ).fetchone()
+                pending = connection.execute(
+                    "SELECT asset_id FROM effective_time_pending_locations WHERE location_id=?",
+                    (location_id,),
                 ).fetchone()
                 bound = store.bind_location_content(
                     connection,
@@ -1113,10 +1189,24 @@ class _ScanRun:
                     now_ms=now_ms,
                 )
                 if bound:
-                    _record_creation_time(connection, location_id, confirmed.created_ns)
+                    _record_creation_time(connection, location_id, confirmed.created_ns, preserve_missing=pending is None)
+                    connection.execute(
+                        "DELETE FROM effective_time_pending_locations WHERE location_id=?", (location_id,)
+                    )
                     asset_row = connection.execute(
                         "SELECT asset_id FROM assets WHERE sha256 = ?", (digest,)
                     ).fetchone()
+                    if asset_row is not None:
+                        from photo_search.taken_time.effective_catalog import (
+                            refresh_assets_in_transaction,
+                        )
+
+                        refresh_assets_in_transaction(
+                            connection,
+                            [int(asset_row["asset_id"])] + ([] if pending is None else [int(pending[0])]),
+                            now_ms=now_ms,
+                            already_notified=read_filter_revision(connection) != revision_before,
+                        )
                     return _ContentBinding(
                         asset_id=None if asset_row is None else int(asset_row["asset_id"]),
                         created=existing is None,

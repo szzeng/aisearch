@@ -1101,9 +1101,10 @@ def test_the_browse_page_binds_the_capture_order_and_the_two_bounds() -> None:
 def test_the_browse_page_labels_file_time_and_never_invents_a_timezone() -> None:
     shell, script, _ = _web_documents()
     timeline = (read_static("photo-timeline.js") or b"").decode("utf-8")
-    assert "文件时间" in shell and "不参与拍摄时间范围筛选" in shell
+    assert "文件创建时间和修改时间" in shell and "推定时间" in shell
     assert "不含结束" in script and "setUTCDate" in script
     assert "capture_from" in timeline and "capture_to_exclusive" in timeline
+    assert "effective_from" in timeline and "effective_to_exclusive" in timeline
     assert "getTimezoneOffset" not in script
     assert "文件未记录（不会显示或推断为 UTC）" in (read_static("photo-info.js") or b"").decode("utf-8")
 
@@ -1157,8 +1158,8 @@ def test_the_search_page_echoes_the_normalized_capture_condition() -> None:
 
     assert "function renderCaptureEcho(filters, mode)" in script
     assert "renderCaptureEcho(body.filters, state.search.mode);" in script
-    assert '"拍摄时间：" + captureRangeText(from, to)' in script
-    assert "本次搜索未限制拍摄时间" in script
+    assert '"时间（含推定）"' in script and '"拍摄时间") + "：" + captureRangeText(from, to)' in script
+    assert "本次搜索未限制日期范围" in script
     assert "以图搜图暂不支持拍摄时间筛选" in script
     # The continuation fingerprint covers the capture condition like every other condition.
     assert "captureFrom: filters.captureFrom," in script

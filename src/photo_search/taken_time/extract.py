@@ -546,6 +546,9 @@ def persist_taken_time_row(
         "timezone_offset = excluded.timezone_offset, camera = excluded.camera",
         (asset_id, *values),
     )
+    from photo_search.taken_time.effective_catalog import refresh_assets_in_transaction
+
+    refresh_assets_in_transaction(connection, [asset_id], now_ms=int(now_ms), already_notified=True)
     revision_module.bump_filter_revision(
         connection,
         cause=CAUSE_CAPTURE_TIME_CHANGED,

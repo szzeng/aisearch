@@ -451,14 +451,14 @@ window.__request=path=>{
   let resolveOldResult,resolveNewSort;
   mode="deferred-sort";
   window.__request=path=>{
-    if(path.includes("order=capture_desc")) return new Promise(resolve=>{resolveNewSort=resolve;});
+    if(path.includes("order=effective_desc")) return new Promise(resolve=>{resolveNewSort=resolve;});
     if(path.includes("/assets")) return new Promise(resolve=>{resolveOldResult=resolve;});
     throw new Error("unexpected request: "+path);
   };
   const oldSort=ui.loadPhotoSmartAssets(false);
   await Promise.resolve();
   await Promise.resolve();
-  ui.resetPhotoSmartView("results","capture_desc");
+  ui.resetPhotoSmartView("results","effective_desc");
   assert.equal(ui.state.photoSmart.pageInFlight,false,"sort change releases the stale request lock");
   const currentSort=ui.loadPhotoSmartAssets(false);
   await Promise.resolve();

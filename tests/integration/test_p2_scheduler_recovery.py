@@ -113,6 +113,9 @@ V6_TABLES = (
     "face_redetection_mappings",
     # P4-00B: the derived taken-time fact of every already-processed asset (ADR-0011 §2).
     "asset_metadata",
+    "asset_effective_times",
+    "effective_time_backfill",
+    "effective_time_pending_locations",
     "asset_video_metadata",
     "asset_live_photo_pairs",
     "asset_geo_baidu_coordinates",

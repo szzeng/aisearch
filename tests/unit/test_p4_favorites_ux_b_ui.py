@@ -43,7 +43,7 @@ def test_favorite_controls_are_loaded_only_on_photo_pages_and_status_reads_are_b
     assert hover and 'background: transparent' in hover.group(1)
     assert 'border: 0' in hover.group(1) and 'box-shadow: none' in hover.group(1)
     assert 'width: 2rem;' in styles
-    assert 'id="favorites-order"' in index and 'value="capture_desc"' in index
+    assert 'id="favorites-order"' in index and 'value="effective_desc"' in index
     assert 'id="photo-select-toggle"' in index and 'id="photo-select-add"' in index
     assert 'id="search-photo-select-toggle"' in search and 'id="search-photo-select-remove"' in search
     assert 'presentation.append(window.PhotoFavorites.button(item.asset_id))' in timeline

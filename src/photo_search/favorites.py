@@ -16,6 +16,7 @@ from photo_search.api.queries import (
 )
 from photo_search.catalog.errors import ASSET_NOT_FOUND, CATALOG_UNREADABLE, CatalogError
 from photo_search.catalog.video import media_asset_sql
+from photo_search.taken_time import effective_catalog
 
 CURSOR_PREFIX = "fav1"
 DEFAULT_LIMIT = 50
@@ -48,7 +49,7 @@ def _decode_cursor(cursor: str | None) -> tuple[str, tuple[int, ...], int, int] 
     try:
         raw = base64.urlsafe_b64decode(str(cursor) + "=" * (-len(str(cursor)) % 4)).decode("ascii")
         parts = raw.split(":")
-        if len(parts) < 2 or parts[0] != CURSOR_PREFIX or parts[1] not in ("recent", "capture_desc"):
+        if len(parts) < 2 or parts[0] != CURSOR_PREFIX or parts[1] not in ("recent", "capture_desc", "effective_desc"):
             raise ValueError("invalid cursor mode")
         order = parts[1]
         width = 2 if order == "recent" else 3
@@ -61,7 +62,7 @@ def _decode_cursor(cursor: str | None) -> tuple[str, tuple[int, ...], int, int] 
     values = (*position, revision, catalog_revision)
     if min(values) < 0 or max(values) > SQLITE_INT64_MAX or position[-1] < 1:
         raise ApiError("INVALID_CURSOR", "the favorites cursor is not valid", status=422)
-    if order == "capture_desc" and position[0] not in (0, 1):
+    if order in ("capture_desc", "effective_desc") and position[0] not in (0, 1):
         raise ApiError("INVALID_CURSOR", "the favorites cursor is not valid", status=422)
     return order, position, revision, catalog_revision
 
@@ -227,11 +228,44 @@ def _capture_favorite_rows_reverse(
     return unknown_rows + known_rows
 
 
+def _effective_favorite_rows(connection: sqlite3.Connection, *, page_limit: int,
+                             photo_sql: str, photo_params: list[int], position: tuple[int, ...] | None,
+                             reverse: bool, inclusive: bool) -> list[sqlite3.Row]:
+    """Page the complete favorites membership by published effective time."""
+    result: list[sqlite3.Row] = []
+    for known in ((0, 1) if reverse else (1, 0)):
+        if position is not None and (known < position[0] if reverse else known > position[0]):
+            continue
+        terms = ["a.state='ACTIVE'", photo_sql, "e.effective_time_sort IS NOT NULL" if known else
+                 "e.effective_time_sort IS NULL"]
+        params: list[Any] = list(photo_params)
+        if position is not None and known == position[0]:
+            operator = (">=" if inclusive else ">") if reverse else ("<=" if inclusive else "<")
+            if known:
+                terms.append(f"(e.effective_time_sort,e.asset_id) {operator} (?,?)")
+                params.extend(position[1:])
+            else:
+                terms.append(f"e.asset_id {operator} ?")
+                params.append(position[2])
+        direction = "ASC" if reverse else "DESC"
+        sort = f"e.effective_time_sort {direction},e.asset_id {direction}" if known else f"e.asset_id {direction}"
+        result.extend(connection.execute(
+            "SELECT f.asset_id,f.added_at_ms,a.sha256,a.byte_size,a.created_at,"
+            "e.effective_time_sort AS capture_sort FROM asset_effective_times e "
+            "JOIN asset_favorites f ON f.asset_id=e.asset_id JOIN assets a ON a.asset_id=e.asset_id WHERE "
+            + " AND ".join(f"({term})" for term in terms) + f" ORDER BY {sort} LIMIT ?",
+            (*params, page_limit + 1 - len(result)),
+        ).fetchall())
+        if len(result) > page_limit:
+            break
+    return result
+
+
 def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, cursor: str | None = None,
                    order: str = "recent", before_cursor: str | None = None,
                    anchor: str | None = None, before_anchor: str | None = None) -> dict[str, Any]:
-    if order not in ("recent", "capture_desc"):
-        raise ApiError("VALIDATION_ERROR", "order must be recent or capture_desc", status=422)
+    if order not in ("recent", "capture_desc", "effective_desc"):
+        raise ApiError("VALIDATION_ERROR", "unsupported favorites order", status=422)
     page_limit = max(1, min(int(limit), MAX_LIMIT))
     supplied = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
     if len(supplied) > 1 or (supplied and not supplied[0].strip()):
@@ -263,6 +297,10 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
                 f" ORDER BY {order_sql} LIMIT ?",
                 (*params, page_limit + 1),
             ).fetchall()
+        elif order == "effective_desc" and effective_catalog.is_ready(connection):
+            rows = _effective_favorite_rows(connection, page_limit=page_limit, photo_sql=photo_sql,
+                photo_params=photo_params, position=None if position is None else position[1],
+                reverse=backwards, inclusive=inclusive)
         else:
             capture_position = None if position is None else position[1]
             if backwards:
@@ -289,6 +327,7 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
         assets = []
         from photo_search.taken_time import read as time_read
         time_views = time_read.asset_views(connection, ids)
+        effective_views = effective_catalog.published_views(connection, ids)
         time_pending = not time_read.rules_version_matches(connection)
         for row in page:
             item = summarize_asset(
@@ -303,6 +342,7 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
             item.update(summarize_registered_locations(locations.get(int(row["asset_id"]), [])))
             item["favorited_at_ms"] = int(row["added_at_ms"])
             item["taken_time"] = time_views.get(int(row["asset_id"]))
+            item["effective_time"] = effective_views.get(int(row["asset_id"]))
             item["time_pending"] = time_pending
             assets.append(item)
         first = page[0] if page else None

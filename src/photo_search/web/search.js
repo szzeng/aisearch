@@ -1437,6 +1437,20 @@
     var body = filters || {};
     var from = body.capture_from === undefined ? null : body.capture_from;
     var to = body.capture_to_exclusive === undefined ? null : body.capture_to_exclusive;
+    var plan = (state.search.lastBody && state.search.lastBody.intent_plan) || {};
+    var manual = state.search.lastRequestBody;
+    if (!plan.time_basis && manual && manual.manual_time_override) {
+      plan = {time_basis:manual.manual_time_basis, effective_from:manual.effective_from,
+        effective_to_exclusive:manual.effective_to_exclusive, library_from:manual.manual_library_from,
+        library_to_exclusive:manual.manual_library_to_exclusive};
+    }
+    var basis = plan.time_basis || "capture";
+    if (basis === "effective") {
+      from = plan.effective_from || plan.capture_from || null;
+      to = plan.effective_to_exclusive || plan.capture_to_exclusive || null;
+    } else if (basis === "library") {
+      from = plan.library_from || null; to = plan.library_to_exclusive || null;
+    }
     if (mode === "image") {
       text(
         els.captureEcho,
@@ -1445,10 +1459,11 @@
       return;
     }
     if (from === null && to === null) {
-      text(els.captureEcho, "本次搜索未限制拍摄时间。");
+      text(els.captureEcho, "本次搜索未限制日期范围。");
       return;
     }
-    text(els.captureEcho, "拍摄时间：" + captureRangeText(from, to));
+    var organizing = basis === "effective" && state.search.lastBody && state.search.lastBody.time_organizing;
+    text(els.captureEcho, (organizing ? "时间整理中，当前只匹配明确拍摄时间" : basis === "effective" ? "时间（含推定）" : basis === "library" ? "入库时间" : "拍摄时间") + "：" + captureRangeText(from, to));
   }
 
   // ---------------------------------------------------------------------- search
@@ -1687,8 +1702,8 @@
     if (els.queryCaptureTo) els.queryCaptureTo.value = form.captureTo || "";
     manualTimeTouched = Boolean(form.manualTimeTouched);
     var historyBasis = document.getElementById("query-time-basis"), historyStatus = document.getElementById("query-capture-status");
-    if (historyBasis) historyBasis.value = form.timeBasis === "library" ? "library" : "capture";
-    if (historyStatus) historyStatus.value = form.captureStatus === "unknown" || form.captureStatus === "pending" ? form.captureStatus : "";
+    if (historyBasis) historyBasis.value = ["library", "capture", "effective"].includes(form.timeBasis) ? form.timeBasis : "effective";
+    if (historyStatus) historyStatus.value = ["capture", "estimated", "unknown", "pending"].includes(form.captureStatus) ? form.captureStatus : "";
     ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name, index) {
       var control = document.getElementById("query-" + name);
       if (control) control.value = form.mediaFilters && form.mediaFilters[index] || (name === "duration-min" || name === "duration-max" ? "" : "all");
@@ -2049,9 +2064,9 @@
         state.search.requestGeneration === generation && !(state.search.preview.handle && state.search.preview.handle.dialog.open); },
       protectedNode:function () { return owner.viewerFocusTarget(state.search.preview.assetId); },
       fetchPage:function (values, signal) { var query = new URLSearchParams(values);
-        if (filterOnly) { query.set("order", "capture_desc"); return request("/search/filter-window?" + query.toString(),
+        if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(),
           {method:"POST", body:filterRequest, signal:signal}).then(function (result) { return result.body; }); }
-        query.set("include_locations", "true"); query.set("windowed", "true");
+        query.set("include_locations", "true"); query.set("windowed", "true"); query.set("basis", "effective");
         return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal})
           .then(function (result) { return result.body; }); },
       validate:function (body) {
@@ -2064,6 +2079,7 @@
         var hit = {asset_id:asset.asset_id, rank:asset.semantic_rank, score:asset.score,
           matched_by:asset.matched_by, hit_reason:asset.hit_reason, matched_text:asset.matched_text,
           semantic_ready:asset.semantic_ready, capture_time:asset.capture_time,
+          effective_time:asset.effective_time,
           display_time:asset.display_time,
           media_type:asset.media_type, duration_ms:asset.duration_ms, match_time_ms:asset.match_time_ms,
           current_location:asset.current_location, location_count:asset.location_count};
@@ -2107,7 +2123,7 @@
     var sessionId = state.search.sessionId;
     var requestCursor = continuation ? (browse.cursor || browse.retryCursor) : null;
     var pageSize = Number(els.queryPageSize.value) || DEFAULT_PAGE_SIZE;
-    var query = new URLSearchParams({ limit: String(Math.max(1, Math.min(100, pageSize))), include_locations: "true" });
+    var query = new URLSearchParams({ limit: String(Math.max(1, Math.min(100, pageSize))), include_locations: "true", basis: "effective" });
     if (requestCursor) query.set("cursor", requestCursor);
     browse.retryCursor = null;
     var generation = state.search.requestGeneration;
@@ -2123,7 +2139,7 @@
         asset_id: asset.asset_id, rank: asset.semantic_rank, score: asset.score,
         matched_by: asset.matched_by, hit_reason: asset.hit_reason,
         matched_text: asset.matched_text, semantic_ready: asset.semantic_ready,
-        capture_time: asset.capture_time, display_time:asset.display_time, current_location: asset.current_location,
+        capture_time: asset.capture_time, effective_time: asset.effective_time, display_time:asset.display_time, current_location: asset.current_location,
         location_count: asset.location_count,
       }; });
       hits.forEach(function (hit) { els.resultGrid.appendChild(buildHit(hit)); });
@@ -2399,6 +2415,10 @@
         if (filters.captureFrom) body.manual_library_from = filters.captureFrom;
         if (filters.captureTo) body.manual_library_to_exclusive = filters.captureTo;
       }
+      if (filters.timeBasis === "effective" && filters.captureStatus !== "unknown" && filters.captureStatus !== "pending") {
+        if (filters.captureFrom) body.effective_from = filters.captureFrom;
+        if (filters.captureTo) body.effective_to_exclusive = filters.captureTo;
+      }
     }
     if (queryText) {
       body.text = queryText;
@@ -2580,7 +2600,7 @@
       (plan.person_ids || []).length || plan.source_id != null)) || Boolean(activePlace);
     var manual = state.search.lastBody && state.search.lastRequestBody && state.search.mode === "text" ? state.search.lastRequestBody : null;
     var hasManual = Boolean(manual && (manual.source_id || manual.availability !== "present" ||
-      manual.capture_from || manual.capture_to_exclusive || (manual.person_ids || []).length ||
+      manual.capture_from || manual.capture_to_exclusive || manual.effective_from || manual.effective_to_exclusive || (manual.person_ids || []).length ||
       manual.manual_capture_status || manual.manual_library_from || manual.manual_library_to_exclusive ||
       (manual.media_type && manual.media_type !== "all") || (manual.video_codec && manual.video_codec !== "all") ||
       manual.duration_min_ms != null || manual.duration_max_ms != null || (manual.resolution && manual.resolution !== "all")));
@@ -2630,13 +2650,18 @@
           clearCaptureRange(); scheduleAutomaticFilters();
         }, function () { editFilter("query-time-preset", "time-picker"); });
       }
+      if (manual.effective_from || manual.effective_to_exclusive) {
+        add("时间：" + captureRangeText(manual.effective_from, manual.effective_to_exclusive), function () {
+          clearCaptureRange(); scheduleAutomaticFilters();
+        }, function () { editFilter("query-time-preset", "time-picker"); });
+      }
       if ((manual.manual_library_from || manual.manual_library_to_exclusive) && !(plan && (plan.library_from || plan.library_to_exclusive))) {
         add("入库时间：" + captureRangeText(manual.manual_library_from, manual.manual_library_to_exclusive), function () {
           var basis = document.getElementById("query-time-basis"); if (basis) basis.value = "capture";
           clearCaptureRange(); scheduleAutomaticFilters();
         }, function () { editFilter("query-time-preset", "time-picker"); });
       }
-      if (manual.manual_capture_status && !(plan && plan.capture_status)) add(manual.manual_capture_status === "unknown" ? "拍摄日期：未知" : "拍摄日期：待处理", function () {
+      if (manual.manual_capture_status && !(plan && plan.capture_status)) add(({capture:"明确拍摄时间", estimated:"推定时间", unknown:"未知时间", pending:"时间待处理"})[manual.manual_capture_status], function () {
         var status = document.getElementById("query-capture-status"); if (status) status.value = "";
         manualTimeTouched = true; scheduleAutomaticFilters();
       }, function () { editFilter("time-kind", "time-picker"); });
@@ -2759,7 +2784,7 @@
       });
     }
     if (plan.capture_from || plan.capture_to_exclusive) {
-      add("拍摄时间：" + captureRangeText(plan.capture_from, plan.capture_to_exclusive), function () {
+      add((plan.time_basis === "effective" ? "时间：" : "拍摄时间：") + captureRangeText(plan.capture_from, plan.capture_to_exclusive), function () {
         clearCaptureRange();
         state.search.intentPlan = plan;
         setCommittedContent(plan.content_query || "");
@@ -3623,8 +3648,8 @@
       return prior.then(function () {
       if (isCurrent && !isCurrent()) throw {code:"SNAPSHOT_SUPERSEDED"};
       var entry = entryInfo.entry, query = new URLSearchParams({anchor:entry.start, limit:String(entry.assets.length)}), path;
-      if (filterOnly) { if (entryInfo.time) query.set("order", "capture_desc"); path = "/search/filter-window?" + query.toString(); }
-      else if (entryInfo.time) path = "/search/sessions/" + encodeURIComponent(saved.search_session_id) + "/time?" + query.toString() + "&include_locations=true&windowed=true";
+      if (filterOnly) { if (entryInfo.time) query.set("order", "effective_desc"); path = "/search/filter-window?" + query.toString(); }
+      else if (entryInfo.time) path = "/search/sessions/" + encodeURIComponent(saved.search_session_id) + "/time?" + query.toString() + "&include_locations=true&windowed=true&basis=effective";
       else path = "/search/sessions/" + encodeURIComponent(saved.search_session_id) + "/rank-window?" + query.toString() + "&include_locations=true";
       return request(path, filterOnly ? {method:"POST", body:filterRequest} : undefined).then(function (result) {
         var body = result.body || {}, assets = body.assets || [];
@@ -3768,8 +3793,8 @@
     els.queryCaptureTo.value = form.captureTo || "";
     manualTimeTouched = Boolean(form.manualTimeTouched);
     var savedBasis = document.getElementById("query-time-basis"), savedStatus = document.getElementById("query-capture-status");
-    if (savedBasis) savedBasis.value = form.timeBasis === "library" ? "library" : "capture";
-    if (savedStatus) savedStatus.value = form.captureStatus === "unknown" || form.captureStatus === "pending" ? form.captureStatus : "";
+    if (savedBasis) savedBasis.value = ["library", "capture", "effective"].includes(form.timeBasis) ? form.timeBasis : "effective";
+    if (savedStatus) savedStatus.value = ["capture", "estimated", "unknown", "pending"].includes(form.captureStatus) ? form.captureStatus : "";
     ["media-type", "video-codec", "duration-min", "duration-max", "resolution"].forEach(function (name, index) {
       var control = document.getElementById("query-" + name); if (control && form.mediaFilters) control.value = form.mediaFilters[index] || (name === "duration-min" || name === "duration-max" ? "" : "all");
     });
@@ -3999,8 +4024,9 @@
     var caption = element("div", "tile-caption");
     if (window.AIPhotoInfo && window.AIPhotoInfo.mediaBadge) window.AIPhotoInfo.mediaBadge(hit, tile);
     var display = hit.display_time || {};
-    var timeLabel = display.source === "capture" ? "" : display.source === "creation" ? "文件创建时间：" : "时间未知";
-    caption.appendChild(element("span", "hit-evidence", display.value ? timeLabel + window.AIPhotoTime.format(display.value, true) : "时间未知"));
+    var timeLabel = display.value ? window.AIPhotoTime.format(display.value, true) + (display.source === "capture" ? "" : " · 推定") :
+      (display.source === "pending" ? "时间待处理" : "时间未知");
+    caption.appendChild(element("span", "hit-evidence", timeLabel));
     if (window.PhotoTimeline && window.PhotoTimeline.locationLabel && Object.prototype.hasOwnProperty.call(hit, "current_location")) {
       var locationText = window.PhotoTimeline.locationLabel(hit);
       var locationNode = element("span", "hit-evidence location-label", locationText);
@@ -4783,7 +4809,7 @@
     dateInputPending = false;
     manualTimeTouched = false;
     var resetBasis = document.getElementById("query-time-basis"), resetStatus = document.getElementById("query-capture-status");
-    if (resetBasis) resetBasis.value = "capture";
+    if (resetBasis) resetBasis.value = "effective";
     if (resetStatus) resetStatus.value = "";
     if (!(state.search.selectedScope && state.search.selectedScope.kind === "source")) els.querySource.value = "";
     els.queryAvailability.value = "present";
@@ -4861,6 +4887,11 @@
     });
   }
 
+  function syncInferredTimeControls(plan, basisControl, statusControl) {
+    if (basisControl && (plan.capture_from || plan.capture_to_exclusive || plan.capture_status || plan.library_from || plan.library_to_exclusive)) basisControl.value = plan.time_basis || "capture";
+    if (statusControl) statusControl.value = plan.capture_status || "";
+  }
+
   function updateFilterDisplay() {
     var reset = document.getElementById("query-reset");
     var draft = document.getElementById("search-draft-note");
@@ -4880,17 +4911,16 @@
     }
     var basisControl = document.getElementById("query-time-basis"), statusControl = document.getElementById("query-capture-status");
     if (!manualTimeTouched && state.search.lastBody) {
-      if (basisControl && (plan.capture_from || plan.capture_to_exclusive || plan.capture_status || plan.library_from || plan.library_to_exclusive)) basisControl.value = plan.time_basis === "library" ? "library" : "capture";
-      if (statusControl) statusControl.value = plan.capture_status || "";
+      syncInferredTimeControls(plan, basisControl, statusControl);
     }
     if (statusControl) statusControl.disabled = Boolean(basisControl && basisControl.value === "library");
     var timeLabel = document.getElementById("query-time-label");
     if (timeLabel) {
-      var title = statusControl && statusControl.value ? (statusControl.value === "unknown" ? "拍摄日期未知" : "拍摄日期待处理") : (basisControl && basisControl.value === "library" ? "入库时间" : "拍摄时间");
+      var title = statusControl && statusControl.value ? ({capture:"明确拍摄时间", estimated:"推定时间", unknown:"未知时间", pending:"时间待处理"}[statusControl.value] || "时间") : (basisControl && basisControl.value === "library" ? "入库时间" : basisControl && basisControl.value === "capture" ? "明确拍摄时间" : "时间");
       var effectiveFrom = els.queryCaptureFrom.value || (!manualTimeTouched ? (plan.time_basis === "library" ? plan.library_from : plan.capture_from) : "") || "";
       var effectiveTo = els.queryCaptureTo.value || (!manualTimeTouched ? (plan.time_basis === "library" ? plan.library_to_exclusive : plan.capture_to_exclusive) : "") || "";
       var choice = get("query-time-preset"), choices = {today:"今天", "7":"最近7天", "30":"最近30天", month:"本月", "last-month":"上个月", year:"今年", "last-year":"去年"};
-      if (!statusControl || !statusControl.value) {
+      if (!statusControl || statusControl.value !== "unknown" && statusControl.value !== "pending") {
         if (manualTimeTouched && choices[choice] && (effectiveFrom || effectiveTo)) title += "：" + choices[choice];
         else if (manualTimeTouched && choice === "by-year" && get("query-time-year")) title += "：" + get("query-time-year") + "年";
         else if (effectiveFrom || effectiveTo) title += "：" + captureRangeText(effectiveFrom, effectiveTo);
@@ -4953,7 +4983,7 @@
     var plan = state.search.intentPlan || {};
     var basis = document.getElementById("query-time-basis").value;
     var status = document.getElementById("query-capture-status").value;
-    if (!manualTimeTouched && (plan.capture_from || plan.capture_to_exclusive || plan.capture_status || plan.library_from || plan.library_to_exclusive)) { basis = plan.time_basis === "library" ? "library" : "capture"; status = plan.capture_status || ""; }
+    if (!manualTimeTouched && (plan.capture_from || plan.capture_to_exclusive || plan.capture_status || plan.library_from || plan.library_to_exclusive)) { basis = plan.time_basis || "capture"; status = plan.capture_status || ""; }
     document.getElementById("time-kind").value = status || basis;
     var from = els.queryCaptureFrom.value || (!manualTimeTouched ? (basis === "library" ? plan.library_from : plan.capture_from) : "") || "";
     var to = els.queryCaptureTo.value || (!manualTimeTouched ? (basis === "library" ? plan.library_to_exclusive : plan.capture_to_exclusive) : "") || "";
@@ -4989,8 +5019,8 @@
     var kind = document.getElementById("time-kind"), basis = document.getElementById("query-time-basis"), status = document.getElementById("query-capture-status");
     var notice = document.getElementById("time-notice");
     if (notice) notice.textContent = "";
-    if (kind) kind.value = "capture";
-    if (basis) basis.value = "capture";
+    if (kind) kind.value = "effective";
+    if (basis) basis.value = "effective";
     if (status) status.value = "";
     var preset = document.getElementById("query-time-preset");
     if (preset) preset.value = "";
@@ -5004,7 +5034,7 @@
   function applyTimePreset(value, now) {
     manualTimeTouched = true;
     var captureStatus = document.getElementById("query-capture-status");
-    if (captureStatus) captureStatus.value = "";
+    if (captureStatus && captureStatus.value !== "capture" && captureStatus.value !== "estimated") captureStatus.value = "";
     if (value === "none") value = "";
     var start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     var end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1);
@@ -5627,15 +5657,15 @@
         var incompatible = newKind === "library" && (/[T ]\d{2}:\d{2}/.test(priorFrom) || /[T ]\d{2}:\d{2}/.test(priorTo));
         if (hadCondition) {
           applyTimePreset("none", new Date());
-          if (!incompatible && (newKind === "capture" || newKind === "library")) { els.queryCaptureFrom.value = priorFrom; els.queryCaptureTo.value = priorTo; }
+          if (!incompatible && ["capture", "estimated", "effective", "library"].includes(newKind)) { els.queryCaptureFrom.value = priorFrom; els.queryCaptureTo.value = priorTo; }
         }
-        document.getElementById("query-time-basis").value = newKind === "library" ? "library" : "capture";
-        document.getElementById("query-capture-status").value = newKind === "unknown" || newKind === "pending" ? newKind : "";
+        document.getElementById("query-time-basis").value = newKind === "library" ? "library" : "effective";
+        document.getElementById("query-capture-status").value = ["capture", "estimated", "unknown", "pending"].includes(newKind) ? newKind : "";
         if (priorStatus || newKind === "unknown" || newKind === "pending") document.getElementById("query-time-preset").value = "none";
         if (incompatible) { document.getElementById("query-time-preset").value = "none"; document.getElementById("time-notice").textContent = "入库时间不支持精确时刻，已清除原精确范围。"; }
         else document.getElementById("time-notice").textContent = "";
         if (newKind === "unknown" || newKind === "pending") { els.queryCaptureFrom.value = ""; els.queryCaptureTo.value = ""; }
-        manualTimeTouched = hadCondition || newKind === "unknown" || newKind === "pending";
+        manualTimeTouched = hadCondition || ["capture", "estimated", "unknown", "pending"].includes(newKind);
         dateInputPending = false;
         updateTimePickerVisibility();
         if (manualTimeTouched || dateDraftInvalidated) scheduleAutomaticFilters();

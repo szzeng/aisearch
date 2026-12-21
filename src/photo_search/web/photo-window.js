@@ -554,6 +554,13 @@
     };
   }
   function captureDateGroup(item) {
+    var effective = item.effective_time;
+    if (effective) {
+      if (effective.state === "PENDING") return {key:"pending", label:"时间待处理"};
+      if (!effective.value) return {key:"unknown", label:"时间未知"};
+      var effectiveDay = String(effective.value).slice(0, 10);
+      return {key:effectiveDay, label:effectiveDay};
+    }
     var time = item.capture_time || item.taken_time;
     if (item.time_pending) return {key:"pending", label:"日期待就绪"};
     if (!time || time.label !== "capture" || !time.taken_at) return {key:"unknown", label:"日期未知"};

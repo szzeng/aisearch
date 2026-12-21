@@ -69,8 +69,8 @@ context.showBrowseMode("timeline");
 adapter.onCaptureRangeCleared();
 state.browse.captureFrom="2024-01-01T00:00:00";state.browse.captureTo="2024-02-01T00:00:00";
 context.showBrowseMode("timeline");
-assert.equal(changed.length,1);assert.equal(changed[0].capture_from,"2024-01-01T00:00:00");
-assert.equal(changed[0].capture_to_exclusive,"2024-02-01T00:00:00");
+assert.equal(changed.length,1);assert.equal(changed[0].effective_from,"2024-01-01T00:00:00");
+assert.equal(changed[0].effective_to_exclusive,"2024-02-01T00:00:00");
 """
     result = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr
@@ -89,8 +89,8 @@ def test_photos_default_to_timeline_and_keep_filters_and_management_actions() ->
     assert 'id="browse-list-filters" hidden' in html
     assert 'id="browse-list-time-hint"' not in html
     assert 'id="browse-time-policy" class="browse-time-policy hint"' in html
-    assert "拍摄时间”只来自文件自身声明的时间" in html
-    assert "文件系统修改时间与 EXIF 根时间显示为“文件时间”，不参与拍摄时间范围筛选。" in html
+    assert "拍摄时间”来自可信的照片或视频元数据" in html
+    assert "使用文件创建时间和修改时间中较早的有效值作为“推定时间”" in html
     assert "时间轴可按拍摄或加入图库时间浏览" not in html
     assert 'if (els.browseTimePolicy) els.browseTimePolicy.hidden = favorites || state.browse.mode === "random";' in app
     assert ".browse-controls #browse-list-filters[hidden] {\n  display: none;\n}" in timeline_styles
@@ -101,8 +101,8 @@ def test_photos_default_to_timeline_and_keep_filters_and_management_actions() ->
     assert "onRequest: function ()" in app and "timelineEmptyParams = null" in app
     assert 'id="browse-filter-apply"' not in html and 'id="browse-filter-clear"' in html
     assert "browseCaptureFrom" in app and "function loadListWindow" not in app
-    assert "timelineView: state.browse.mode" in app and "returnContext.timelineView" in app
-    assert 'snapshot.mode === "timeline" ? String(snapshot.timelineReturnAnchor || "") : ""' in app
+    assert 'timelineView: (state.browse.mode === "timeline" || state.browse.mode === "folder")' in app and "returnContext.timelineView" in app
+    assert 'snapshot.mode === "timeline" || snapshot.mode === "folder" ? String(snapshot.timelineReturnAnchor || "") : ""' in app
     assert 'id="favorites-reload"' in html
     assert 'data-shell-page="favorites" href="/?view=favorites"' in html
     assert 'request("/favorites?" + query.toString(), {signal:signal})' in app
@@ -300,11 +300,11 @@ const find=(selector)=>host.querySelector(selector);
   assert.match(requests[0],/time_basis=library/);
   const unknown=find(".photo-timeline__bucket").parent.children.find(b=>b.dataset.bucket==="unknown");
   unknown.fire("click");await settle();
-  const unknownHeading=host.querySelectorAll(".photo-timeline__heading").find(h=>h.textContent.includes("\u65e5\u671f\u672a\u77e5"));
-  assert.ok(unknownHeading,"unknown dates are headed as library-date groups");
-  assert.equal(mount.snapshot().timeBasis,"capture");
+  const unknownHeading=host.querySelectorAll(".photo-timeline__heading").find(h=>h.textContent.includes("时间未知"));
+  assert.ok(unknownHeading,"unknown effective times have their own group");
+  assert.equal(mount.snapshot().timeBasis,"effective");
   assert.equal(mount.snapshot().bucket,"unknown");
-  assert.equal(JSON.parse(storage.get("photo-timeline.preferences.v1")).timeBasis,"capture");
+  assert.equal(JSON.parse(storage.get("photo-timeline.preferences.v1")).timeBasis,"effective");
   const pending=find(".photo-timeline__bucket").parent.children.find(b=>b.dataset.bucket==="pending");
   pending.fire("click");await settle();assert.equal(mount.snapshot().bucket,"pending");
   unknown.fire("click");await settle();
@@ -315,7 +315,7 @@ const find=(selector)=>host.querySelector(selector);
   year.value="2022";year.fire("change");await settle();month.value="2";
   find(".photo-timeline__controls").children.find(b=>b.textContent==="\u7b5b\u9009\u5e74\u6708").fire("click");await settle();
   assert.equal(mount.snapshot().year,2022);assert.equal(mount.snapshot().month,2);
-  assert.equal(mount.snapshot().bucket,"capture");
+  assert.equal(mount.snapshot().bucket,"all");
   const allAnchor=host.querySelectorAll(".photo-timeline__card")[0].dataset.anchor;
   await mount.setScope({kind:"source",source_id:7});await settle();
   assert.equal(mount.snapshot().scope.source_id,7);

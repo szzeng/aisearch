@@ -2375,7 +2375,9 @@
         card.append(faces);
       }
       const time = item.taken_time;
-      if (time && time.taken_at) card.append(node("span", (time.label === "capture" ? "" : "文件时间 ") + window.AIPhotoTime.format(time.taken_at, true), "pa-photo-date"));
+      const effective = item.effective_time;
+      if (effective && effective.value) card.append(node("span", window.AIPhotoTime.format(effective.value, true) + (effective.source === "CAPTURE" ? "" : " · 推定"), "pa-photo-date"));
+      else if (!effective && time && time.taken_at) card.append(node("span", (time.label === "capture" ? "" : "文件时间 ") + window.AIPhotoTime.format(time.taken_at, true), "pa-photo-date"));
       if (Object.prototype.hasOwnProperty.call(item, "current_location") && window.PhotoTimeline && window.PhotoTimeline.locationLabel)
         card.append(node("small", window.PhotoTimeline.locationLabel(item), "pa-photo-source pa-photo-location"));
       return card;
@@ -2484,12 +2486,12 @@
           card.append(photo);
           if (window.AIPhotoInfo && window.AIPhotoInfo.decorateThumbnail)
             window.AIPhotoInfo.decorateThumbnail(photo, photo.querySelector ? photo.querySelector("img") : null, Object.assign({}, item, {asset_id:id}), true);
-          const sourceLabel = item.time_basis === "library" ? "加入图库时间"
+          const sourceLabel = item.time_basis === "effective" ? "" : item.time_basis === "library" ? "加入图库时间"
             : item.time_label === "capture" ? ""
               : item.time_label === "file_time" ? "文件时间" : item.time_label;
           const dateLabel = window.AIPhotoTime.format(item.display_time || (item.date_state === "unknown"
-            ? "日期未知 · 按加入图库日期" : item.date_state === "pending"
-              ? "日期待就绪 · 按加入图库日期" : item.time_label || "查看照片"), true);
+            ? "时间未知" : item.date_state === "pending"
+              ? "时间待处理" : item.time_label || "查看照片"), true) + (item.display_time && item.date_state === "estimated" ? " · 推定" : "");
           card.append(node("span", dateLabel, "pa-photo-date"));
           if (item.display_time && sourceLabel) card.append(node("small", sourceLabel, "pa-photo-source"));
           card.append(node("small", window.PhotoTimeline.locationLabel(item), "pa-photo-source pa-photo-location"));
@@ -2595,7 +2597,7 @@
       isActive:() => state.photoWindow === owner && state.albumViewSeq === albumSeq && state.coverMode &&
         !state.searching && !state.photoWindowViewerTile && !state.writing,
       protectedNode:() => state.photoWindowViewerTile,
-      fetchPage:(values, signal) => api("/persons/" + personId + "/photos" + params({...values, include_locations:true}), undefined, undefined, signal),
+      fetchPage:(values, signal) => api("/persons/" + personId + "/photos" + params({...values, include_locations:true, order:"effective_desc"}), undefined, undefined, signal),
       validate:page => {
         if (seq !== state.photoSeq || state.albumViewSeq !== albumSeq || !state.person || state.person.person_id !== personId || !state.coverMode || state.searching) return false;
         if (!page.person || Number(page.person.person_id) !== personId) return false;
@@ -2625,7 +2627,7 @@
     if (!saved) return owner.reset();
     const live = saved.entries.filter(entry => entry.assets);
     return live.reduce((prior, entry) => prior.then(async () => {
-      const page = await api("/persons/" + personId + "/photos" + params({anchor:entry.start, limit:entry.assets.length, include_locations:true}));
+      const page = await api("/persons/" + personId + "/photos" + params({anchor:entry.start, limit:entry.assets.length, include_locations:true, order:"effective_desc"}));
       if (state.photoWindow !== owner || seq !== state.photoSeq || !page.person || Number(page.person.person_id) !== personId ||
           (revision !== null && revision !== Number(page.catalog_filter_revision)) || page.start_cursor !== entry.start ||
           page.end_cursor !== entry.end || page.assets.length !== entry.assets.length ||
@@ -2649,7 +2651,7 @@
         state.searchSession === session && !state.photoWindowViewerTile && !state.writing,
       protectedNode:() => state.photoWindowViewerTile,
       fetchPage:(values, signal) => api("/search/sessions/" + encodeURIComponent(session) + (timeMode ? "/time" : "/rank-window") +
-        params({...values, include_locations:true, ...(timeMode ? {windowed:true} : {})}), undefined, undefined, signal),
+        params({...values, include_locations:true, ...(timeMode ? {windowed:true, basis:"effective"} : {})}), undefined, undefined, signal),
       validate:body => {
         if (!(seq === state.photoSeq && state.albumViewSeq === albumSeq && state.person &&
           Number(state.person.person_id) === Number(personId) && state.searching && state.searchSession === session &&
@@ -2678,7 +2680,7 @@
     return live.reduce((prior, entry) => prior.then(async () => {
       if (state.photoWindow !== owner || seq !== state.photoSeq) throw new Error("搜索范围已变化");
       const body = await api("/search/sessions/" + encodeURIComponent(session) + (timeMode ? "/time" : "/rank-window") +
-        params({anchor:entry.start, limit:entry.assets.length, include_locations:true, ...(timeMode ? {windowed:true} : {})}));
+        params({anchor:entry.start, limit:entry.assets.length, include_locations:true, ...(timeMode ? {windowed:true, basis:"effective"} : {})}));
       if (state.photoWindow !== owner || Number(body.catalog_filter_revision) !== revision ||
           body.start_cursor !== entry.start || body.end_cursor !== entry.end || body.assets.length !== entry.assets.length ||
           body.assets.some((item, index) => String(item.asset_id) !== String(entry.assets[index].asset_id))) throw new Error("搜索结果已变化，请重新搜索");
@@ -2718,7 +2720,7 @@
         if (more && state.photoCursor) { body.cursor = state.photoCursor; body.search_session_id = state.searchSession; }
         page = await api("/search?include_locations=true", body);
       } else {
-        const values = { limit: 60, include_locations: true }; if (more && state.photoCursor) values.cursor = state.photoCursor;
+        const values = { limit: 60, include_locations: true, order: "effective_desc" }; if (more && state.photoCursor) values.cursor = state.photoCursor;
         page = collectionId
           ? await api(collectionPath(state.collection, "/photos") + params(values))
           : await api("/persons/" + personId + "/photos" + params(values));

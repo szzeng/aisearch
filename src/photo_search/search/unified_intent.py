@@ -217,13 +217,22 @@ def parse_unified_intent(
     # A bare year embedded in quoted OCR/visual content is not a time constraint.
     if hit and not re.search(r"(?:写着|写有|标着|编号|文字)[^，,。；;]*$", raw[:raw.find(hit[0])]):
         span = _span(raw, hit[0])
-        if span and (not re.fullmatch(r"20\d{2}年?", hit[0]) or re.search(r"(?:照片|图片|拍|的|年)$", raw[span[1]:]) or span[0] == 0):
+        if span and (not re.fullmatch(r"20\d{2}年?", hit[0]) or re.search(r"(?:照片|图片|拍|的|年)$", raw[span[1]:]) or span[0] == 0
+                     or re.search(r"(?:真实|原始|明确|实际)(?:的)?(?:拍摄|拍照)(?:时间|日期)?(?:为|是|在|的)?\s*$", raw[:span[0]])):
             suffix = raw[span[1]:span[1] + 12]
             prefix = raw[max(0, span[0] - 12):span[0]]
             library_time = bool(re.match(r"\s*(?:入库|导入|加入图库)(?:时间)?", suffix)
                                 or re.search(r"(?:入库|导入|加入图库)(?:时间)?的\s*$", prefix))
+            strict_capture = bool(re.search(r"(?:真实|原始|明确|实际).{0,4}(?:拍摄|拍照)|(?:拍摄|拍照).{0,4}(?:真实|原始|明确|实际)", raw))
+            if strict_capture:
+                after = re.match(r"\s*(?:的)?(?:真实|原始|明确|实际)(?:的)?(?:拍摄|拍照)(?:时间|日期)?", suffix)
+                before = re.search(r"(?:真实|原始|明确|实际)(?:的)?(?:拍摄|拍照)(?:时间|日期)?(?:为|是|在|的)?\s*$", prefix)
+                if after:
+                    span = (span[0], span[1] + after.end())
+                elif before:
+                    span = (span[0] - (len(prefix) - before.start()), span[1])
             candidates.append({"type": "time", "value": [hit[1], hit[2]],
-                               "time_basis": "library" if library_time else "capture",
+                               "time_basis": "library" if library_time else "capture" if strict_capture else "effective",
                                "capture_status": None, "start": span[0], "end": span[1],
                                "status": "confirmed"})
 

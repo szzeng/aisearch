@@ -322,3 +322,35 @@ def test_video_favorites_are_writable_and_listed_with_capture_pagination(api_env
         state = await client.get("/api/v1/favorites/states", params=[("asset_ids", "2")])
         assert state.json()["favorite_asset_ids"] == []
     api_env.scenario(scenario)
+
+
+def test_effective_time_favorites_keyset_and_reverse(api_env):
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
+    root = api_env.tmp_path / "favorites-source"
+    root.mkdir()
+    source_id = int(api_env.register_source("favorites", root)["source_id"])
+    for asset_id in range(1, 7):
+        _seed(api_env.service.catalog, source_id, asset_id, path=f"{asset_id}.jpg")
+    catalog = api_env.service.catalog
+    with catalog.write() as connection:
+        connection.executemany("INSERT INTO asset_favorites(asset_id,added_at_ms) VALUES (?,1)", [(i,) for i in range(1, 7)])
+        initialize_state(connection, offset_minutes=0)
+        backfill_batch(connection, now_ms=1)
+        backfill_batch(connection, now_ms=2)
+        connection.execute("UPDATE asset_effective_times SET effective_time_sort=CASE WHEN asset_id>=5 THEN NULL ELSE 100+asset_id%2 END, "
+                           "effective_time_source=CASE WHEN asset_id>=5 THEN 'UNKNOWN' ELSE 'FILE_MTIME' END")
+    async def scenario(client):
+        await api_env.authenticate(client)
+        query = {"order": "effective_desc", "limit": 2}
+        first = await client.get("/api/v1/favorites", params=query)
+        assert first.status_code == 200, first.text
+        second = await client.get("/api/v1/favorites", params={**query, "cursor": first.json()["next_cursor"]})
+        assert second.status_code == 200, second.text
+        third = await client.get("/api/v1/favorites", params={**query, "cursor": second.json()["next_cursor"]})
+        assert third.status_code == 200, third.text
+        assert [x["asset_id"] for body in (first, second, third) for x in body.json()["assets"]] == [3,1,4,2,6,5]
+        previous = await client.get("/api/v1/favorites", params={**query, "before_cursor": third.json()["start_cursor"]})
+        assert [x["asset_id"] for x in previous.json()["assets"]] == [4,2]
+        assert first.json()["assets"][0]["effective_time"]["source"] == "FILE_MTIME"
+    api_env.scenario(scenario)

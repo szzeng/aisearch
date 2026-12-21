@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from time import perf_counter
 
 import pytest
 
@@ -10,6 +11,95 @@ from photo_search.api.errors import ApiError
 from photo_search.api.timeline import timeline_page, timeline_periods
 from photo_search.places import revision
 from photo_search.taken_time.contract import parse_bound
+
+
+def test_effective_time_backfill_and_indexed_page_on_synthetic_library(api_env, record_property):
+    """A paired small-fixture observation, not a production capacity guarantee."""
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
+    catalog = api_env.service.catalog
+    with catalog.write() as db:
+        source = db.execute("INSERT INTO source_roots(display_name,root_path,status) VALUES ('synthetic','synthetic://effective-perf','ONLINE')").lastrowid
+        db.executemany("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES (?,?,1,?,'ACTIVE')",
+                       [(i, f'{i:064x}', i) for i in range(1, 2501)])
+        db.executemany("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES (?,?,?,?,1,?,'PRESENT')",
+                       [(source, f'{i}.jpg', f'{i}.jpg', i, 1_600_000_000_000_000_000 + i * 1_000_000) for i in range(1, 2501)])
+        initialize_state(db, offset_minutes=0)
+    writes = []
+    while True:
+        started = perf_counter()
+        with catalog.write() as db:
+            result = backfill_batch(db, now_ms=1)
+        writes.append(perf_counter() - started)
+        if result['complete']:
+            break
+    assert len(writes) == 10
+    timings = {}
+    for basis in ('capture', 'effective'):
+        started = perf_counter()
+        page = timeline_page(catalog, time_basis=basis, limit=50)
+        timings[basis] = perf_counter() - started
+        assert len(page['assets']) == 50
+    plan = ' '.join(str(row[3]) for row in catalog.connection.execute(
+        "EXPLAIN QUERY PLAN SELECT asset_id FROM asset_effective_times WHERE effective_time_sort>=? ORDER BY effective_time_sort DESC,asset_id DESC LIMIT 50", (1,)))
+    assert 'idx_effective_time_sort' in plan
+    record_property('fixture_assets', 2500)
+    record_property('backfill_max_transaction_ms', round(max(writes) * 1000, 2))
+    record_property('capture_page_ms', round(timings['capture'] * 1000, 2))
+    record_property('effective_page_ms', round(timings['effective'] * 1000, 2))
+
+
+def test_paired_effective_map_search_and_memories_synthetic(api_env, record_property):
+    """Observe old/new paths on the same synthetic catalog; not a latency guarantee."""
+    from photo_search.api import map_api, memories
+    from photo_search.taken_time.contract import civil_key
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
+    catalog = api_env.service.catalog
+    low, high = civil_key(2020, 1, 1), civil_key(2021, 1, 1)
+    with catalog.write() as db:
+        source = db.execute("INSERT INTO source_roots(display_name,root_path,status) VALUES ('synthetic','synthetic://paired-times','ONLINE')").lastrowid
+        db.executemany("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES (?,?,1,?,'ACTIVE')",
+                       [(i, f'{i:064x}', i) for i in range(1, 501)])
+        db.executemany("INSERT INTO file_locations(location_id,source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES (?,?,?,?,?,1,?,'PRESENT')",
+                       [(i, source, f'{i}.jpg', f'{i}.jpg', i, 1_590_000_000_000_000_000 + i * 1_000_000) for i in range(1, 501)])
+        db.executemany("INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) VALUES (?,?,'EXIF_ORIGINAL','HIGH')",
+                       [(i, low + i) for i in range(1, 251)])
+        db.executemany("INSERT INTO asset_geo_facts(asset_id,geo_fact_id,location_id,input_revision,fact_revision,status,source,processor_id,raw_fields_checksum_sha256,raw_gps_json,latitude,longitude,datum_status,created_at,updated_at) VALUES (?,?,?,?,1,'VALID','EXIF_GPS','synthetic',?,'{}',30,120,'WGS84',1,1)",
+                       [(i, f'geo-{i}', i, f'{i:064x}', 'a' * 64) for i in range(1, 501)])
+        initialize_state(db, offset_minutes=0)
+
+    timings = {}
+    def measure(name, call):
+        started = perf_counter()
+        answer = call()
+        timings[name] = round((perf_counter() - started) * 1000, 2)
+        return answer
+
+    old_map = measure('map_capture_ms', lambda: map_api._map_assets(catalog, order='capture_time_desc', limit=50))
+    old_memory = measure('memory_capture_ms', lambda: memories._range_rows(catalog.connection, low, high, 50))
+    async def search_once(client, request_id):
+        csrf = await api_env.authenticate(client)
+        started = perf_counter()
+        response = await client.post('/api/v1/search/place-aware', headers=api_env.post_headers(csrf), json={
+            'request_id': request_id, 'original_query': '2020年照片', 'page_size': 50,
+        })
+        timings[request_id] = round((perf_counter() - started) * 1000, 2)
+        assert response.status_code == 200, response.text
+        return response.json()
+    old_search = api_env.scenario(lambda client: search_once(client, 'search_capture_ms'))
+    with catalog.write() as db:
+        while not backfill_batch(db, now_ms=1)['complete']:
+            pass
+    new_map = measure('map_effective_ms', lambda: map_api._map_assets(catalog, order='effective_time_desc', limit=50))
+    new_memory = measure('memory_effective_ms', lambda: memories._range_rows(catalog.connection, low, high, 50))
+    new_search = api_env.scenario(lambda client: search_once(client, 'search_effective_ms'))
+    assert len(old_map['assets']) == len(new_map['assets']) == 50
+    assert len(old_memory) == len(new_memory) == 50
+    assert old_search['total_candidates'] == 250 and new_search['total_candidates'] == 500
+    for key, value in timings.items():
+        record_property(key, value)
+    record_property('fixture_assets', 500)
 
 
 def test_deep_folder_target_window_and_revision(api_env, record_property):

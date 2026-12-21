@@ -33,6 +33,9 @@ CORE_TABLES = {
     "baidu_coordinate_revision",
     # P4-00B: the derived taken-time fact of every already-processed asset (ADR-0011 §2), plus
     # the library-level ``taken_time_rules_version`` key inside ``metadata``.
+    "asset_effective_times",
+    "effective_time_backfill",
+    "effective_time_pending_locations",
     "asset_metadata",
     "asset_video_metadata",
     "asset_live_photo_pairs",
@@ -1032,7 +1035,7 @@ def test_photo_smart_policy_migration_preserves_legacy_rule_exclusions_and_cache
     _create_historical_catalog(db_path, 42)
     _seed_legacy_smart_cache(db_path)
     migrated = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert migrated.previous_version == 42 and migrated.applied == (43, 44, 45, 46, 47, 48, 49, 50, 51)
+    assert migrated.previous_version == 42 and migrated.applied == tuple(range(43, SUPPORTED + 1))
     connection = open_readonly(db_path)
     try:
         cache = connection.execute(
@@ -1097,7 +1100,7 @@ def test_retention_scope_0044_upgrade_and_failure_rollback(tmp_path: Path, monke
         assert failure.value.code == MIGRATION_FAILED
         assert inspect_database(db_path) == 43
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 43 and upgraded.applied == (44, 45, 46, 47, 48, 49, 50, 51)
+    assert upgraded.previous_version == 43 and upgraded.applied == tuple(range(44, SUPPORTED + 1))
     connection = open_readonly(db_path)
     try:
         assert connection.execute("SELECT cleanup_scope FROM library_retention_runs WHERE run_id='old-run'").fetchone()[0] == "MISSING"
@@ -1201,7 +1204,7 @@ def test_baidu_0045_upgrade_and_failure_rollback(tmp_path: Path, monkeypatch: py
         finally:
             old.close()
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 44 and upgraded.applied == (45, 46, 47, 48, 49, 50, 51)
+    assert upgraded.previous_version == 44 and upgraded.applied == tuple(range(45, SUPPORTED + 1))
     connection = open_readonly(db_path)
     try:
         assert connection.execute("SELECT COUNT(*) FROM photo_smart_exclusions WHERE smart_id=1").fetchone()[0] == 1
@@ -1232,7 +1235,7 @@ def test_video_0046_upgrade_and_failure_rollback(tmp_path: Path, monkeypatch: py
         finally:
             old.close()
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 45 and upgraded.applied == (46, 47, 48, 49, 50, 51)
+    assert upgraded.previous_version == 45 and upgraded.applied == tuple(range(46, SUPPORTED + 1))
     connection = open_readonly(db_path)
     try:
         assert connection.execute("SELECT COUNT(*) FROM photo_smart_exclusions WHERE smart_id=1").fetchone()[0] == 1
@@ -1267,7 +1270,7 @@ def test_live_photo_0047_failure_rolls_back_and_preserves_favorite(
     finally:
         old.close()
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 46 and upgraded.applied == (47, 48, 49, 50, 51)
+    assert upgraded.previous_version == 46 and upgraded.applied == tuple(range(47, SUPPORTED + 1))
     new = open_readonly(db_path)
     try:
         assert new.execute('SELECT count(*) FROM asset_favorites WHERE asset_id=1').fetchone()[0] == 1
@@ -1300,7 +1303,7 @@ def test_creation_times_0048_upgrade_and_rollback(tmp_path: Path, monkeypatch: p
     finally:
         conn.close()
     result = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert result.previous_version == 47 and result.applied == (48, 49, 50, 51)
+    assert result.previous_version == 47 and result.applied == tuple(range(48, SUPPORTED + 1))
     conn = open_readonly(db_path)
     try:
         assert conn.execute("SELECT count(*) FROM asset_favorites WHERE asset_id=1").fetchone()[0] == 1
@@ -1333,7 +1336,7 @@ def test_retention_0049_old_authority_and_failed_upgrade(tmp_path: Path, monkeyp
     assert conn.execute("SELECT COUNT(*) FROM asset_favorites").fetchone()[0] == 1
     conn.close()
     upgraded = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert upgraded.previous_version == 48 and upgraded.applied == (49, 50, 51)
+    assert upgraded.previous_version == 48 and upgraded.applied == tuple(range(49, SUPPORTED + 1))
     conn = open_readonly(db_path)
     assert conn.execute("SELECT candidate_kind FROM library_retention_run_candidates").fetchone()[0] == "ZERO_LOCATION"
     assert conn.execute("SELECT authorization_key FROM library_retention_runs").fetchone()[0] == "PRE51:LEGACY"
@@ -1364,7 +1367,7 @@ def test_retention_place_0050_upgrade_and_failure_rollback(tmp_path: Path, monke
     assert conn.execute("SELECT COUNT(*) FROM asset_favorites").fetchone()[0] == 1
     conn.close()
     result = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert result.previous_version == 49 and result.applied == (50, 51)
+    assert result.previous_version == 49 and result.applied == tuple(range(50, SUPPORTED + 1))
     conn = open_readonly(db_path)
     assert conn.execute("SELECT COUNT(*) FROM asset_favorites").fetchone()[0] == 1
     assert not list(conn.execute("PRAGMA foreign_key_check"))
@@ -1395,10 +1398,43 @@ def test_retention_place_0051_upgrade_and_failure_rollback(tmp_path: Path, monke
     assert conn.execute("SELECT COUNT(*) FROM asset_favorites").fetchone()[0] == 1
     conn.close()
     result = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert result.previous_version == 50 and result.applied == (51,)
+    assert result.previous_version == 50 and result.applied == tuple(range(51, SUPPORTED + 1))
     conn = open_readonly(db_path)
     assert conn.execute("SELECT automatic_enabled FROM library_retention_settings").fetchone()[0] == 0
     assert conn.execute("SELECT authorization_key FROM library_retention_runs WHERE run_id='old-manual'").fetchone()[0] == 'PRE51:UNIFIED'
     assert conn.execute("SELECT COUNT(*) FROM asset_favorites").fetchone()[0] == 1
     assert not list(conn.execute("PRAGMA foreign_key_check"))
+    conn.close()
+
+
+def test_effective_time_0052_upgrade_and_failure_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = _db_path(tmp_path)
+    _create_historical_catalog(db_path, 51)
+    conn = connect_rw(db_path)
+    conn.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(1,?,1,1,'ACTIVE')", ("a" * 64,))
+    conn.execute("INSERT INTO asset_favorites(asset_id,added_at_ms) VALUES(1,1)")
+    conn.close()
+    broken = tmp_path / "migrations-0052-broken"
+    shutil.copytree(schema.MIGRATIONS_DIR, broken)
+    migration = broken / "0052_asset_effective_times.sql"
+    migration.write_text(migration.read_text(encoding="utf-8") + "\nSELECT injected_failure;\n", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, "MIGRATIONS_DIR", broken)
+        with pytest.raises(CatalogError) as failure:
+            migrate_database(db_path, data_root=_data_root(tmp_path))
+        assert failure.value.code == MIGRATION_FAILED
+        assert inspect_database(db_path) == 51
+    conn = open_readonly(db_path)
+    assert "asset_effective_times" not in schema.business_tables(conn)
+    assert conn.execute("SELECT COUNT(*) FROM asset_favorites").fetchone()[0] == 1
+    conn.close()
+    result = migrate_database(db_path, data_root=_data_root(tmp_path))
+    assert result.previous_version == 51 and result.applied == (52,)
+    conn = connect_rw(db_path)
+    assert conn.execute("SELECT COUNT(*) FROM asset_favorites").fetchone()[0] == 1
+    assert not list(conn.execute("PRAGMA foreign_key_check"))
+    conn.execute("DELETE FROM asset_favorites WHERE asset_id=1")
+    conn.execute("INSERT INTO asset_effective_times VALUES (1,?,?)", (100, "FILE_MTIME"))
+    conn.execute("DELETE FROM assets WHERE asset_id=1")
+    assert conn.execute("SELECT COUNT(*) FROM asset_effective_times").fetchone()[0] == 0
     conn.close()

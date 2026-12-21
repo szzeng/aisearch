@@ -21,6 +21,7 @@ from photo_search.api.queries import location_summaries_by_asset
 from photo_search.api.routes import _read_bounded_body, service_of
 from photo_search.places import cn_facets
 from photo_search.taken_time import contract as time_contract
+from photo_search.taken_time import effective_catalog
 from photo_search.taken_time import read as time_read
 
 router = APIRouter(prefix="/api/v1/map", tags=["map"])
@@ -734,9 +735,11 @@ def _map_assets(
     if focus_asset_id is not None and ((focus_asset_id < 1 or focus_asset_id > 9223372036854775807) or asset_id is not None or
             any(value is not None for value in (cursor, before_cursor, anchor, before_anchor))):
         raise HTTPException(status_code=422, detail="invalid focus asset")
-    if order not in {"asset_id_desc", "capture_time_desc", "capture_time_asc"}:
+    time_orders = {"capture_time_desc", "capture_time_asc", "effective_time_desc", "effective_time_asc"}
+    effective_order = order in {"effective_time_desc", "effective_time_asc"}
+    if order not in {"asset_id_desc", *time_orders}:
         raise HTTPException(status_code=422, detail="unsupported map asset order")
-    if order in {"capture_time_desc", "capture_time_asc"} and asset_id is not None:
+    if order in time_orders and asset_id is not None:
         raise HTTPException(
             status_code=422,
             detail="capture-time browsing is unavailable for a single asset",
@@ -803,10 +806,11 @@ def _map_assets(
         ).fetchone()
         catalog_revision = int(catalog_revision_row[0]) if catalog_revision_row else 0
         time_rules_version = time_read.rules_version(conn)
+        effective_ready = effective_catalog.is_ready(conn) if effective_order else False
         fingerprint = json.dumps(
             ([bbox, asset_id, cell_id, grid_zoom, size, version] if order == "asset_id_desc"
-             else [bbox, asset_id, cell_id, grid_zoom, size, version, order, "effective-time-v2",
-                   catalog_revision, time_rules_version])
+             else [bbox, asset_id, cell_id, grid_zoom, size, version, order, "effective-time-v3",
+                   catalog_revision, time_rules_version, effective_ready])
             + ([coordinate_mode, derived_revision] if coordinate_mode == "baidu" else [])
             + (["cells", cells_digest] if cells_digest is not None else []),
             separators=(",", ":"),
@@ -819,18 +823,23 @@ def _map_assets(
         inclusive = anchor is not None or before_anchor is not None
         after = 0
         after_time: int | None = None
+        after_rank = 0
         if token_value:
             try:
                 token = json.loads(base64.urlsafe_b64decode(token_value + "=="))
                 if token["q"] != fingerprint or int(token["v"]) != version:
                     raise ValueError("stale cursor")
-                if order in {"capture_time_desc", "capture_time_asc"}:
+                if order in time_orders:
                     if (int(token["cv"]) != catalog_revision
                             or token.get("tr") != time_rules_version):
                         raise ValueError("stale capture-time cursor")
                     if isinstance(token.get("t"), bool) or not isinstance(token.get("t"), int):
                         raise ValueError("invalid time cursor")
                     after_time = token["t"]
+                    if effective_order:
+                        if type(token.get("k")) is not int or token["k"] not in (0, 1):
+                            raise ValueError("invalid effective-time cursor")
+                        after_rank = token["k"]
                     if after_time < -9223372036854775808 or after_time > 9223372036854775807:
                         raise ValueError("invalid time cursor")
                 if isinstance(token.get("a"), bool) or not isinstance(token.get("a"), int):
@@ -850,7 +859,35 @@ def _map_assets(
                 raise HTTPException(status_code=404, detail="focus asset outside map scope")
             after = int(found[0])
             inclusive = True
-        if order in {"capture_time_desc", "capture_time_asc"}:
+        if effective_order and effective_ready:
+            source_with_time = source + " JOIN asset_effective_times et ON et.asset_id=a.asset_id"
+            rank_sql = "CASE WHEN et.effective_time_sort IS NULL THEN 1 ELSE 0 END"
+            time_sort = "COALESCE(et.effective_time_sort,0)"
+            if focus_asset_id is not None:
+                found = conn.execute(
+                    f"SELECT a.asset_id,{time_sort},{rank_sql} FROM {source_with_time} WHERE {where} AND a.asset_id=?",
+                    [*args, focus_asset_id],
+                ).fetchone()
+                if found is None:
+                    raise HTTPException(status_code=404, detail="focus asset outside map scope")
+                after, after_time, after_rank, inclusive = int(found[0]), int(found[1]), int(found[2]), True
+            ascending = (order == "effective_time_asc") != reverse
+            time_direction = "ASC" if ascending else "DESC"
+            rank_direction = "DESC" if reverse else "ASC"
+            rank_operator = "<" if reverse else ">"
+            strict = ">" if ascending else "<"
+            id_operator = (">=" if inclusive else ">") if ascending else ("<=" if inclusive else "<")
+            time_where, time_args = where, list(args)
+            if (token_value or focus_asset_id is not None) and after_time is not None:
+                time_where += (f" AND ({rank_sql}{rank_operator}? OR ({rank_sql}=? AND "
+                               f"({time_sort}{strict}? OR ({time_sort}=? AND a.asset_id{id_operator}?))))")
+                time_args.extend([after_rank, after_rank, after_time, after_time, after])
+            rows = conn.execute(
+                f"SELECT a.asset_id,a.created_at,g.latitude,g.longitude,{time_sort} AS time_sort,{rank_sql} AS time_rank "
+                f"FROM {source_with_time} WHERE {time_where} ORDER BY time_rank {rank_direction},"
+                f"time_sort {time_direction},a.asset_id {time_direction} LIMIT ?", [*time_args, size + 1],
+            ).fetchall()
+        elif order in time_orders:
             trusted_time = time_read.rules_version_matches(conn)
             if trusted_time:
                 # Match asset_media_time_facts: a current READY/UNSUPPORTED video
@@ -883,7 +920,7 @@ def _map_assets(
                 after, after_time, inclusive = int(found[0]), int(found[1]), True
             time_where = where
             time_args = list(args)
-            ascending = (order == "capture_time_asc") != reverse
+            ascending = (order in {"capture_time_asc", "effective_time_asc"}) != reverse
             direction = "ASC" if ascending else "DESC"
             comparison = (">=" if inclusive else ">") if ascending else ("<=" if inclusive else "<")
             if (token_value or focus_asset_id is not None) and after_time is not None:
@@ -947,9 +984,17 @@ def _map_assets(
                     display_time_sources[asset_id_value] = "capture"
                 else:
                     needs_creation_time.append(asset_id_value)
-            creation_times = _creation_times(conn, needs_creation_time)
+            effective_views = effective_catalog.published_views(conn, page_ids)
+            creation_times = _creation_times(conn, [value for value in needs_creation_time if value not in effective_views])
             display_times.update(creation_times)
             display_time_sources.update({asset_id: "creation" for asset_id in creation_times})
+            for current_id, view in effective_views.items():
+                if view["value"] is None:
+                    display_times.pop(current_id, None)
+                    display_time_sources[current_id] = "pending" if view["state"] == "PENDING" else "unknown"
+                else:
+                    display_times[current_id] = view["value"]
+                    display_time_sources[current_id] = {"CAPTURE": "capture", "FILE_CREATION": "creation", "FILE_MTIME": "mtime"}[view["source"]]
         location_summaries = location_summaries_by_asset(db, page_ids)
         admin = _admin_labels(conn, page_ids)
         assets = [
@@ -963,12 +1008,12 @@ def _map_assets(
                 "detail": f"/#/asset/{int(r[0])}",
                 "latitude": float(r[2]),
                 "longitude": float(r[3]),
-                **({"display_time": display_times[int(r[0])], "display_time_source": display_time_sources[int(r[0])]}
-                   if int(r[0]) in display_times else {}),
+                **({"display_time": display_times.get(int(r[0])), "display_time_source": display_time_sources[int(r[0])]}
+                   if int(r[0]) in display_time_sources else {}),
                 **(
                     {"time_order": order,
                      "capture_time": capture_times.get(int(r[0]))}
-                    if order in {"capture_time_desc", "capture_time_asc"} else {}
+                    if order in time_orders else {}
                 ),
             }
             for r in rows
@@ -977,8 +1022,10 @@ def _map_assets(
             if row is None:
                 return None
             token_body = {"q": fingerprint, "v": version, "a": int(row[0])}
-            if order in {"capture_time_desc", "capture_time_asc"}:
+            if order in time_orders:
                 token_body.update({"cv": catalog_revision, "tr": time_rules_version, "t": int(row[4])})
+                if effective_order:
+                    token_body["k"] = int(row[5]) if effective_ready else 0
             return base64.urlsafe_b64encode(json.dumps(token_body, separators=(",", ":")).encode()).decode().rstrip("=")
         first = rows[0] if rows else None
         last = rows[-1] if rows else None
@@ -992,11 +1039,12 @@ def _map_assets(
             "member_version": version,
             "catalog_filter_revision": catalog_revision,
             "time_rules_version": time_rules_version,
+            **({"time_organizing": not effective_ready} if effective_order else {}),
             **({"baidu_coordinate_revision": derived_revision, "coordinate_mode": coordinate_mode} if coordinate_mode == "baidu" else {}),
             **(
                 {"order": order,
                  "candidate_scope": "grid_cell" if cell_id is not None else "complete_current_viewport"}
-                if order in {"capture_time_desc", "capture_time_asc"} else {}
+                if order in time_orders else {}
             ),
         }
 
@@ -1062,14 +1110,28 @@ def _map_points(
             point_display_times: dict[int, str] = {}
             point_display_sources: dict[int, str] = {}
             if include_display_time:
+                point_effective: dict[int, dict] = {}
+                point_ids = [int(row[0]) for row in rows]
+                for start in range(0, len(point_ids), effective_catalog.MAX_BATCH_SIZE):
+                    point_effective.update(effective_catalog.published_views(
+                        conn, point_ids[start:start + effective_catalog.MAX_BATCH_SIZE],
+                    ))
                 sort_index = 7 if baidu_candidates else 5
                 needs_creation_time = [
                     int(row[0]) for row in rows
-                    if _display_time_value(row[sort_index], row[sort_index + 1], None) is None
+                    if int(row[0]) not in point_effective and _display_time_value(row[sort_index], row[sort_index + 1], None) is None
                 ]
                 file_creation_times = _creation_times(conn, needs_creation_time)
                 for row in rows:
                     asset_id_value = int(row[0])
+                    effective = point_effective.get(asset_id_value)
+                    if effective is not None:
+                        if effective["value"] is not None:
+                            point_display_times[asset_id_value] = effective["value"]
+                            point_display_sources[asset_id_value] = {"CAPTURE": "capture", "FILE_CREATION": "creation", "FILE_MTIME": "mtime"}[effective["source"]]
+                        else:
+                            point_display_sources[asset_id_value] = "pending" if effective["state"] == "PENDING" else "unknown"
+                        continue
                     display_time = _display_time_value(
                         row[sort_index], row[sort_index + 1], file_creation_times.get(asset_id_value)
                     )
@@ -1090,9 +1152,9 @@ def _map_points(
                         **({"capture_sort": None if r[4] is None else int(r[4]),
                             "capture_time": None if r[4] is None else time_contract.normalize_bound(int(r[4]))}
                            if include_capture or include_display_time else {}),
-                        **({"display_time": point_display_times[int(r[0])],
+                        **({"display_time": point_display_times.get(int(r[0])),
                             "display_time_source": point_display_sources[int(r[0])]}
-                           if int(r[0]) in point_display_times else {}),
+                           if int(r[0]) in point_display_sources else {}),
                     },
                 }
                 for r in rows

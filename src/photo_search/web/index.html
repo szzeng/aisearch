@@ -16,13 +16,13 @@
     <script src="/web/map-config.js?v=p4-dual-engine-b-baidu-only-a-1" defer></script>
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1-baidu-only-a-1-context-menu-f1-4" />
     <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1-viewer-map-interaction-a-1-coordinate-fix-a-1-address-a-2-reverse-lite-a-2-baidu-only-a-1-context-menu-f1-3" defer></script>
-    <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-1-personal-album-b-1" defer></script>
-    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-memories-timeline-a-1-context-folder-a-f1-1" defer></script>
+    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1-viewer-map-interaction-a-1-coordinate-fix-a-1-address-a-2-reverse-lite-a-2-baidu-only-a-1-context-menu-f1-3-effective-time-a-1" defer></script>
+    <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-1-personal-album-b-1-effective-time-a-1" defer></script>
+    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-memories-timeline-a-1-context-folder-a-f1-1-effective-time-a-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
-    <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1" defer></script>
-    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1-context-folder-a-f1-2" defer></script>
+    <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1-effective-time-a-1" defer></script>
+    <script src="/web/app.js?v=p4-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1-context-folder-a-f1-2-effective-time-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1" defer></script>
   </head>
 <body class="app-shell">
@@ -217,8 +217,8 @@
         <details id="browse-time-policy" class="browse-time-policy hint">
           <summary>时间字段说明</summary>
           <p>
-            “加入时间”是照片进入本机图库的时间，来自图库记录；“拍摄时间”只来自文件自身声明的时间（EXIF 原始/数字化时间）。
-            文件系统修改时间与 EXIF 根时间显示为“文件时间”，不参与拍摄时间范围筛选。
+            “加入时间”是照片进入本机图库的时间；“拍摄时间”来自可信的照片或视频元数据。
+            没有拍摄时间时，使用文件创建时间和修改时间中较早的有效值作为“推定时间”。
           </p>
         </details>
         <div class="browse-toolbar">
@@ -242,7 +242,7 @@
           <input id="browse-duration-max" type="number" min="0" step="any" placeholder="最长" aria-label="最长时长（秒）" />
           <label for="browse-resolution">分辨率</label>
           <select id="browse-resolution"><option value="all">不限</option><option value="sd">低于高清</option><option value="hd">高清</option><option value="fhd">全高清</option><option value="4k">4K 及以上</option></select>
-          <label for="browse-capture-from">拍摄日期从</label>
+          <label for="browse-capture-from">日期从</label>
           <input
             id="browse-capture-from"
             type="date"
@@ -284,7 +284,7 @@
           <label id="favorites-order-label" for="favorites-order" class="visually-hidden" hidden>排序</label>
           <select id="favorites-order" hidden aria-label="排序">
             <option value="recent">最近收藏</option>
-            <option value="capture_desc">按拍摄时间（未知时间置尾）</option>
+            <option value="effective_desc">按时间（未知时间置尾）</option>
           </select>
         </div>
         <div id="browse-random-controls" class="browse-controls browse-random-controls" hidden>
@@ -388,7 +388,7 @@
       <section id="view-photo-collection" class="view gallery-management-page" hidden aria-labelledby="photo-collection-detail-title">
         <p><a href="/?view=photo-collections">返回照片合集</a></p>
         <h2 id="photo-collection-detail-title">照片合集</h2>
-        <p class="home-actions"><label for="photo-collection-order">排序</label><select id="photo-collection-order"><option value="list">收录顺序</option><option value="timeline">拍摄时间</option></select><button id="photo-collection-show-list" type="button" style="display:none" aria-pressed="true">按收录顺序</button><button id="photo-collection-show-timeline" type="button" style="display:none" aria-pressed="false">按时间轴</button><button id="photo-collection-search" type="button">搜索此合集</button></p>
+        <p class="home-actions"><label for="photo-collection-order">排序</label><select id="photo-collection-order"><option value="list">收录顺序</option><option value="timeline">时间</option></select><button id="photo-collection-show-list" type="button" style="display:none" aria-pressed="true">按收录顺序</button><button id="photo-collection-show-timeline" type="button" style="display:none" aria-pressed="false">按时间轴</button><button id="photo-collection-search" type="button">搜索此合集</button></p>
         <p id="photo-collection-detail-status" class="state-block" role="status" aria-live="polite"></p>
         <div id="photo-collection-assets" aria-label="照片合集照片"></div>
         <button id="photo-collection-more" type="button" hidden>加载更多</button>
@@ -404,7 +404,7 @@
           <button id="photo-smart-show-results" type="button" aria-pressed="true">匹配结果</button>
           <button id="photo-smart-show-exclusions" type="button" aria-pressed="false">已排除</button>
           <label for="photo-smart-order">排序</label>
-          <select id="photo-smart-order"><option value="rank">相关度</option><option value="capture_desc">拍摄时间</option></select>
+          <select id="photo-smart-order"><option value="rank">相关度</option><option value="effective_desc">时间降序</option></select>
           <details><summary>更多操作</summary>
             <button id="photo-smart-save-static" type="button">另存为普通合集</button>
             <button id="photo-smart-replace-rule" type="button">修改匹配条件</button>

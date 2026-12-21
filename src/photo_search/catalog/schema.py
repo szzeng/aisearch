@@ -92,7 +92,8 @@ from photo_search.catalog.errors import SCHEMA_INCONSISTENT, CatalogError
 # 0047 adds location-scoped derived Live Photo facts.
 # 0048 records file creation times; 0049 preserves per-candidate retention authority.
 # 0050 permits guarded retention cleanup of machine-only place resolutions.
-SUPPORTED_SCHEMA_VERSION = 51
+# 0052 adds derived asset effective time and resumable backfill state.
+SUPPORTED_SCHEMA_VERSION = 52
 SCHEMA_VERSION_KEY = "schema_version"
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

@@ -68,7 +68,7 @@ def _schema_reference_issue(connection: sqlite3.Connection, tables: set[str]) ->
 
 def _compute_unknown_asset_reference_schema(connection: sqlite3.Connection, tables: set[str]) -> str | None:
     recognized = {
-        "assets", "file_locations", "file_location_creation_times", "asset_metadata", "asset_video_metadata", "asset_live_photo_pairs", "asset_geo_baidu_coordinates", "asset_favorites", "photo_collection_members",
+        "assets", "file_locations", "file_location_creation_times", "asset_effective_times", "effective_time_pending_locations", "asset_metadata", "asset_video_metadata", "asset_live_photo_pairs", "asset_geo_baidu_coordinates", "asset_favorites", "photo_collection_members",
         "asset_retention_source_evidence", "asset_retention_state", "retention_source_anomalies",
         "asset_retention_barriers",
         "library_retention_settings", "library_retention_runs", "library_retention_run_items",
@@ -120,6 +120,24 @@ def _compute_unknown_asset_reference_schema(connection: sqlite3.Connection, tabl
             for row in references["file_location_creation_times"]
         ):
             return "file_location_creation_times.location_id → file_locations.location_id 缺少级联关系"
+        if "asset_effective_times" in tables and not any(
+            str(row[2]).casefold() == "assets"
+            and str(row[3]).casefold() == "asset_id"
+            and str(row[4]).casefold() == "asset_id"
+            and str(row[6]).upper() == "CASCADE"
+            for row in references["asset_effective_times"]
+        ):
+            return "asset_effective_times.asset_id → assets.asset_id 缺少级联关系"
+        if "effective_time_pending_locations" in tables:
+            for column, target in (("asset_id", "assets"), ("location_id", "file_locations")):
+                if not any(
+                    str(row[2]).casefold() == target
+                    and str(row[3]).casefold() == column
+                    and str(row[4]).casefold() == column
+                    and str(row[6]).upper() == "CASCADE"
+                    for row in references["effective_time_pending_locations"]
+                ):
+                    return f"effective_time_pending_locations.{column} → {target}.{column} 缺少级联关系"
         changed = True
         while changed:
             changed = False

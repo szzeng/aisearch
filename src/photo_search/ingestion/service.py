@@ -305,9 +305,22 @@ class CatalogService:
                     (source_id,),
                 ).fetchall()
             ]
+            time_affected = [int(row[0]) for row in connection.execute(
+                "SELECT asset_id FROM file_locations WHERE source_id=? AND asset_id IS NOT NULL "
+                "UNION SELECT p.asset_id FROM effective_time_pending_locations p "
+                "JOIN file_locations l ON l.location_id=p.location_id WHERE l.source_id=?",
+                (source_id, source_id),
+            )]
             result = store.delete_source(
                 connection, source_id=source_id, now_ms=self.catalog.now_ms()
             )
+            if time_affected:
+                from photo_search.taken_time.effective_catalog import refresh_assets_in_transaction
+
+                refresh_assets_in_transaction(
+                    connection, time_affected, now_ms=self.catalog.now_ms(),
+                    already_notified=bool(affected),
+                )
             from photo_search.source_statistics import invalidate_for_business_operation
             invalidate_for_business_operation(connection, removed_source_id=source_id)
             if affected:

@@ -365,10 +365,73 @@ class ApiContext:
                 from photo_search.api.place_cover_warmer import PlaceCoverWarmer
 
                 self._place_cover_warmer = PlaceCoverWarmer(
-                    self._service_factory, stop=self.shutdown_requested
+                    self._service_factory, stop=self.shutdown_requested,
+                    after_warm=self._run_effective_time_backfill,
                 )
             self._place_cover_warmer.request()
         self.start_automatic_retention_cleanup()
+
+    def _run_effective_time_backfill(self) -> None:
+        """Schedule resumable batches through the existing optional-write lane."""
+        from concurrent.futures import TimeoutError as FutureTimeout
+
+        from photo_search.api.errors import ApiError
+        from photo_search.catalog.errors import CatalogError
+
+        batch_size = 300
+        while not self.shutdown_requested.is_set():
+            refresher = self._refresher
+            if refresher is not None and refresher.is_running() and refresher._pause.requested():
+                self.shutdown_requested.wait(0.1)
+                continue
+            worker = self._person_write_worker
+            if worker is None:
+                return
+            try:
+                started = time.monotonic()
+                future = worker.submit("effective_time_backfill_batch", limit=batch_size)
+            except ApiError:
+                self.shutdown_requested.wait(0.1)
+                continue
+            except RuntimeError:
+                return
+            try:
+                while not self.shutdown_requested.is_set():
+                    try:
+                        result = future.result(timeout=0.1)
+                        break
+                    except FutureTimeout:
+                        continue
+                else:
+                    return
+            except CatalogError as error:
+                if error.details and error.details.get("phase") == "begin_immediate":
+                    self.shutdown_requested.wait(0.1)
+                    continue
+                logger.warning("effective-time backfill deferred: %s", error)
+                return
+            except Exception:  # noqa: BLE001 - preserve app availability and retry on next startup
+                logger.exception("effective-time backfill deferred")
+                return
+            if result["complete"]:
+                return
+            elapsed = time.monotonic() - started
+            if elapsed > 0.2:
+                batch_size = max(25, batch_size // 2)
+            elif elapsed < 0.05:
+                batch_size = min(400, batch_size + 25)
+            self.shutdown_requested.wait(0.01)
+
+    def initialize_effective_time_after_lock(self) -> bool:
+        """Fix the time conversion basis before scan workers can start."""
+        try:
+            from photo_search.taken_time.effective_catalog import initialize_catalog
+
+            initialize_catalog(self.service().catalog)
+            return True
+        except Exception:  # noqa: BLE001 - startup remains usable and initialization can retry
+            logger.exception("effective-time initialization deferred")
+            return False
 
     def start_automatic_retention_cleanup(self) -> None:
         """Check the persisted opt-in policy at startup and after a successful scan."""

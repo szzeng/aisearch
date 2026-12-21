@@ -19,12 +19,12 @@ from photo_search.catalog.image_policy import image_location_sql
 from photo_search.catalog.video import photo_asset_sql
 from photo_search.favorites import _revision as favorites_revision
 from photo_search.places.revision import read_filter_revision
-from photo_search.taken_time import contract
+from photo_search.taken_time import contract, effective_catalog
 from photo_search.taken_time import read as taken_time_read
 
 logger = logging.getLogger("photo_search.api.memories")
 
-ALGORITHM_VERSION = "memories-v1"
+ALGORITHM_VERSION = "memories-v2-effective"
 MAX_CACHE_ENTRIES = 32
 PERSIST_LIMIT_BYTES = 65536
 MAX_PREVIEW = 24
@@ -107,6 +107,37 @@ def _cursor_decode(value: str | None, day: dt.date, revision: tuple[int, ...], k
 def _range_rows(connection: sqlite3.Connection, low: int, high: int, limit: int, *,
                 cancelled: threading.Event | None = None) -> list[sqlite3.Row]:
     photo_sql, photo_params = photo_asset_sql(asset_alias="a")
+    if effective_catalog.is_ready(connection):
+        deadline = time.perf_counter() + 0.075
+        timed_out = threading.Event()
+
+        def stop_effective_range() -> int:
+            if cancelled is not None and cancelled.is_set():
+                return 1
+            if time.perf_counter() >= deadline:
+                timed_out.set()
+                return 1
+            return 0
+
+        connection.set_progress_handler(stop_effective_range, 1000)
+        try:
+            return connection.execute(
+                "SELECT e.asset_id,e.effective_time_sort AS taken_at_sort FROM asset_effective_times e "
+                "INDEXED BY idx_effective_time_sort CROSS JOIN assets a ON a.asset_id=e.asset_id "
+                "WHERE e.effective_time_sort>=? AND e.effective_time_sort<? AND a.state='ACTIVE' "
+                "AND EXISTS (SELECT 1 FROM file_locations p INDEXED BY idx_file_locations_present_asset "
+                "WHERE p.asset_id=a.asset_id AND p.availability='PRESENT' AND " + image_location_sql("p") + ") AND "
+                + photo_sql + " ORDER BY e.effective_time_sort,e.asset_id LIMIT ?",
+                (low, high, *photo_params, int(limit)),
+            ).fetchall()
+        except sqlite3.OperationalError as error:
+            if cancelled is not None and cancelled.is_set():
+                raise MemoriesCancelled() from error
+            if timed_out.is_set():
+                raise MemoriesBudgetExceeded() from error
+            raise
+        finally:
+            connection.set_progress_handler(None, 0)
     rows: list[sqlite3.Row] = []
     for source in contract.CAPTURE_SOURCES:
         if cancelled is not None and cancelled.is_set():
@@ -153,6 +184,43 @@ def _month_candidates(connection: sqlite3.Connection, year: int, month: int, *,
     days = (dt.date(year + (month == 12), 1 if month == 12 else month + 1, 1) - dt.date(year, month, 1)).days
     photo_sql, photo_params = photo_asset_sql(asset_alias="a")
     rows: dict[int, sqlite3.Row] = {}
+    if effective_catalog.is_ready(connection):
+        ctes, params = [], []
+        for day in range(1, days + 1):
+            start = contract.civil_key(year, month, day)
+            end = high if day == days else contract.civil_key(year, month, day + 1)
+            ctes.append(
+                f"d{day} AS (SELECT e.asset_id,e.effective_time_sort AS taken_at_sort FROM asset_effective_times e "
+                "INDEXED BY idx_effective_time_sort CROSS JOIN assets a ON a.asset_id=e.asset_id "
+                "WHERE e.effective_time_sort>=? AND e.effective_time_sort<? AND a.state='ACTIVE' "
+                "AND EXISTS (SELECT 1 FROM file_locations p INDEXED BY idx_file_locations_present_asset "
+                "WHERE p.asset_id=a.asset_id AND p.availability='PRESENT' AND " + image_location_sql("p") + ") AND "
+                + photo_sql + " ORDER BY e.effective_time_sort,e.asset_id LIMIT 1)"
+            )
+            params.extend((start, end, *photo_params))
+        union = " UNION ALL ".join(f"SELECT * FROM d{day}" for day in range(1, days + 1))
+        deadline = time.perf_counter() + 0.075
+        timed_out = threading.Event()
+
+        def stop_effective_month() -> int:
+            if cancelled is not None and cancelled.is_set():
+                return 1
+            if time.perf_counter() >= deadline:
+                timed_out.set()
+                return 1
+            return 0
+
+        connection.set_progress_handler(stop_effective_month, 1000)
+        try:
+            return connection.execute(f"WITH {','.join(ctes)} {union} ORDER BY taken_at_sort,asset_id", params).fetchall()
+        except sqlite3.OperationalError as error:
+            if cancelled is not None and cancelled.is_set():
+                raise MemoriesCancelled() from error
+            if timed_out.is_set():
+                raise MemoriesBudgetExceeded() from error
+            raise
+        finally:
+            connection.set_progress_handler(None, 0)
     # One indexed, limited range seek per civil day and trusted source. This keeps
     # a burst on one date from consuming the month's candidate budget.
     for source in contract.CAPTURE_SOURCES:
@@ -476,17 +544,27 @@ class MemoriesCache:
                         self._remember(preview_key, preview)
             locations = location_summaries_by_asset(catalog, ids)
             times = asset_views(connection, ids)
+            effective_ready = effective_catalog.is_ready(connection)
+            effective = effective_catalog.published_views(connection, ids)
             assets = []
             for item in preview:
                 asset_id = int(item["asset_id"])
                 view = times.get(asset_id) or {}
                 capture = view.get("taken_at") if view.get("label") == "capture" else None
+                derived = effective.get(asset_id)
+                display = {"source": "capture" if capture else "unknown", "value": capture}
+                if derived is not None:
+                    display = {"source": {"CAPTURE": "capture", "FILE_CREATION": "creation", "FILE_MTIME": "mtime",
+                                          "UNKNOWN": "pending" if derived["state"] == "PENDING" else "unknown"}[derived["source"]],
+                               "value": derived["value"]}
                 assets.append({**item, **locations[asset_id],
-                    "display_time": {"source": "capture" if capture else "unknown", "value": capture}})
+                    "display_time": display})
         with self._condition:
             self._persist(today, revision)
         return {"status": "READY", "memory_type": memory_type, "year": int(year), "title": card["title"],
                 "selected_count": len(ids), "assets": assets,
+                "estimated_count": sum(item["display_time"]["source"] in ("creation", "mtime") for item in assets),
+                "effective_time_ready": effective_ready,
                 "all_range": {"capture_from": (f"{year:04d}-{today.month:02d}-{today.day:02d}" if memory_type == "day"
                     else f"{year:04d}-{today.month:02d}-01"),
                     "capture_to_exclusive": _all_range_end(today, int(year), memory_type)},
@@ -496,6 +574,12 @@ class MemoriesCache:
 def _populated_year(connection: sqlite3.Connection, latest_year: int) -> int | None:
     """Seek the next year containing a trusted capture timestamp, without scanning empty years."""
     upper = contract.civil_key(latest_year + 1, 1, 1)
+    if effective_catalog.is_ready(connection):
+        row = connection.execute(
+            "SELECT effective_time_sort FROM asset_effective_times INDEXED BY idx_effective_time_sort "
+            "WHERE effective_time_sort<? ORDER BY effective_time_sort DESC LIMIT 1", (upper,),
+        ).fetchone()
+        return None if row is None else int(contract.normalize_bound(int(row[0]))[:4])
     values = []
     for source in contract.CAPTURE_SOURCES:
         row = connection.execute(

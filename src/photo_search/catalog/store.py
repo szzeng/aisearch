@@ -351,7 +351,26 @@ def observe_location_detailed(
     restored = str(row["availability"]) == "MISSING"
     kept_asset_id = None if row["asset_id"] is None else int(row["asset_id"])
     changed = int(row["size"]) != int(size) or int(row["mtime_ns"]) != int(mtime_ns)
+    if restored and kept_asset_id is not None:
+        # A formerly missing path has not yet been content-confirmed. Mark it
+        # pending without reviving its previously invalid file timestamps.
+        connection.execute(
+            "INSERT OR IGNORE INTO effective_time_pending_locations(location_id,asset_id,created_ns,mtime_ns) "
+            "SELECT ?,?,NULL,0 WHERE EXISTS (SELECT 1 FROM effective_time_backfill WHERE singleton=1)",
+            (location_id, kept_asset_id),
+        )
     if changed:
+        # Preserve the last confirmed observation while a changed file is awaiting
+        # content hashing. An interrupted scan must not revise the old asset's time.
+        if kept_asset_id is not None:
+            connection.execute(
+                "INSERT OR IGNORE INTO effective_time_pending_locations"
+                "(location_id,asset_id,created_ns,mtime_ns) "
+                "SELECT l.location_id,l.asset_id,c.created_ns,l.mtime_ns FROM file_locations l "
+                "LEFT JOIN file_location_creation_times c ON c.location_id=l.location_id "
+                "WHERE l.location_id=? AND EXISTS (SELECT 1 FROM effective_time_backfill WHERE singleton=1)",
+                (location_id,),
+            )
         connection.execute(
             "UPDATE file_locations SET relative_path = ?, size = ?, mtime_ns = ?, asset_id = NULL, "
             "last_seen_scan_id = ?, availability = 'PRESENT' WHERE location_id = ?",
@@ -486,6 +505,22 @@ def iter_unbound_seen_locations(
             (source_id, scan_id, *batch),
         ).fetchall()
         yield from rows
+    # A restored position may survive an interrupted scan with its previous
+    # binding still attached. Resume only the small pending set, separately
+    # from the indexed unbound scan below.
+    last_pending = 0
+    while True:
+        rows = connection.execute(
+            f"SELECT {', '.join('l.' + field for field in SEEN_LOCATION_FIELDS)} "
+            "FROM effective_time_pending_locations p JOIN file_locations l ON l.location_id=p.location_id "
+            "WHERE l.source_id=? AND l.last_seen_scan_id=? AND l.asset_id IS NOT NULL "
+            "AND p.location_id>? ORDER BY p.location_id LIMIT ?",
+            (source_id, scan_id, last_pending, size),
+        ).fetchall()
+        if not rows:
+            break
+        yield from rows
+        last_pending = int(rows[-1]["location_id"])
     last_id = 0
     while True:
         rows = connection.execute(
@@ -654,13 +689,16 @@ def count_unbound_locations(
     connection: sqlite3.Connection, *, source_id: int, scan_id: int
 ) -> int:
     """Positions this scan still has to confirm content for (ADR-0002 §5.2)."""
-    return int(
-        connection.execute(
-            "SELECT COUNT(*) FROM file_locations "
-            "WHERE source_id = ? AND last_seen_scan_id = ? AND asset_id IS NULL",
-            (source_id, scan_id),
-        ).fetchone()[0]
-    )
+    unbound = connection.execute(
+        "SELECT COUNT(*) FROM file_locations WHERE source_id=? AND last_seen_scan_id=? AND asset_id IS NULL",
+        (source_id, scan_id),
+    ).fetchone()[0]
+    recovering = connection.execute(
+        "SELECT COUNT(*) FROM effective_time_pending_locations p JOIN file_locations l ON l.location_id=p.location_id "
+        "WHERE l.source_id=? AND l.last_seen_scan_id=? AND l.asset_id IS NOT NULL",
+        (source_id, scan_id),
+    ).fetchone()[0]
+    return int(unbound) + int(recovering)
 
 
 def delete_source(

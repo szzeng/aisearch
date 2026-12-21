@@ -17,6 +17,20 @@ class FakeService:
         self.closed = True
 
 
+def test_post_warm_work_runs_even_if_cover_warming_fails(monkeypatch) -> None:
+    called = threading.Event()
+    def fail(_self):
+        raise RuntimeError("synthetic failure")
+    monkeypatch.setattr(PlaceCoverWarmer, "_warm_once", fail)
+    warmer = PlaceCoverWarmer(FakeService, after_warm=called.set)
+    try:
+        assert warmer.request()
+        assert warmer.wait_idle(timeout=5)
+        assert called.is_set()
+    finally:
+        warmer.close()
+
+
 def test_place_cover_warmer_uses_top_four_covers_per_kind_and_deduplicates(monkeypatch) -> None:
     service = FakeService()
     generated: list[tuple[int, str, int]] = []

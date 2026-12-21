@@ -34,6 +34,7 @@ from photo_search.places import revision
 from photo_search.places import timeline as place_timeline
 from photo_search.search.retrieval import SearchScope, person_condition
 from photo_search.taken_time import contract as time_contract
+from photo_search.taken_time import effective_catalog
 from photo_search.taken_time import read as time_read
 
 CURSOR_PREFIX = "tl1"
@@ -44,8 +45,8 @@ UNKNOWN_SOURCES = ("EXIF_ROOT", "FILE_MTIME")
 # For tiny collections, walking their ordered members avoids probing the entire
 # catalog capture index. Above this measured crossover, start from capture time.
 PHOTO_COLLECTION_MEMBER_DRIVEN_MAX = 1_000
-BUCKETS = ("all", "capture", "unknown", "pending")
-BASES = ("capture", "library")
+BUCKETS = ("all", "capture", "estimated", "unknown", "pending")
+BASES = ("capture", "effective", "library")
 GROUPS = ("day", "month", "year")
 SCOPES = ("all", "source", "person", "collection", "photo_collection", "place")
 
@@ -200,7 +201,7 @@ def _params(*, kind: str, scope: dict[str, Any], time_basis: str, group_by: str,
     return {"kind": kind, **_cursor_scope(scope), "time_basis": time_basis, "group_by": group_by,
             "bucket": bucket, "year": year, "month": month,
             "rules_version": rules_version,
-            "calendar_timezone": "system-local"}
+            "calendar_timezone": "library-fixed" if time_basis == "effective" else "system-local"}
 
 
 def _fingerprint(parameters: dict[str, Any]) -> str:
@@ -310,6 +311,23 @@ def _where_for_bucket(where: str, params: list[Any], *, bucket: str,
             values.append(1 if rules_match else 0)
         elif bucket not in ("all",):
             clauses.append("0")
+    elif time_basis == "effective":
+        processed = "EXISTS (SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id)"
+        if bucket == "capture":
+            clauses.append("e.effective_time_source='CAPTURE'")
+        elif bucket == "estimated":
+            clauses.append("e.effective_time_source IN ('FILE_CREATION','FILE_MTIME')")
+        elif bucket in ("unknown", "pending"):
+            clauses.append("e.effective_time_source='UNKNOWN'")
+            clauses.append(processed if bucket == "unknown" else "NOT " + processed)
+        if year is not None:
+            low = time_contract.civil_key(int(year), int(month or 1), 1)
+            next_year = int(year) + (month is None or int(month) == 12)
+            next_month = 1 if month is None or int(month) == 12 else int(month) + 1
+            high = (time_contract.civil_key(next_year, next_month, 1)
+                    if next_year <= 9999 else time_contract.MAX_SORT_KEY + 1)
+            clauses.append("e.effective_time_sort>=? AND e.effective_time_sort<?")
+            values.extend([low, high])
     elif bucket != "all":
         raise _fail("bucket is only valid for capture time", field="bucket")
     if year is not None and time_basis == "library":
@@ -335,8 +353,10 @@ def _validate(time_basis: str, group_by: str, bucket: str,
         raise _fail("month requires a year and must be 1..12", field="month")
     if time_basis == "library" and bucket != "all":
         raise _fail("date buckets are only available for capture time", field="bucket")
-    if time_basis == "capture" and bucket in ("unknown", "pending") and (year is not None or month is not None):
+    if time_basis in ("capture", "effective") and bucket in ("unknown", "pending") and (year is not None or month is not None):
         raise _fail("unknown and pending buckets cannot be filtered by year or month", field="year")
+    if time_basis == "capture" and bucket == "estimated":
+        raise _fail("estimated bucket requires effective time", field="bucket")
 
 
 def _seek_position(time_basis: str, year: int | None, month: int | None) -> list[int] | None:
@@ -346,7 +366,7 @@ def _seek_position(time_basis: str, year: int | None, month: int | None) -> list
         return None
     if not 1 <= int(year) <= 9999 or (month is not None and not 1 <= int(month) <= 12):
         raise _fail("invalid seek year or month", field="seek_year")
-    if time_basis == "capture":
+    if time_basis in ("capture", "effective"):
         if month is None:
             next_year, next_month = int(year) + 1, 1
         else:
@@ -379,6 +399,11 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
     capture order without sorting all capture rows across both sources. Unknown/pending
     buckets use the asset creation index and are visited only if earlier buckets run out.
     """
+    if time_basis == "effective":
+        return _effective_timeline_rows(
+            connection, where, params, after=after, inclusive=inclusive, size=size,
+            before=before, photo_collection_id=photo_collection_id, folder_scope=folder_scope,
+        )
     if time_basis == "library":
         ranks = [0]
     elif not rules_match:
@@ -498,6 +523,51 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
         result.extend(candidates[:remaining])
         if len(result) == size:
             break
+    return _project_timeline_rows(connection, result, folder_scope=folder_scope)
+
+
+def _effective_timeline_rows(
+    connection: Any, where: str, params: list[Any], *, after: list[int] | None,
+    inclusive: bool, size: int, before: bool, photo_collection_id: int | None,
+    folder_scope: tuple[int, str, bool] | None,
+) -> list[dict[str, Any]]:
+    """Seek known dates and then unknown dates; never sort only the loaded page."""
+    ranks = [1, 0] if before else [0, 1]
+    result: list[dict[str, Any]] = []
+    for rank in ranks:
+        if after is not None and (rank > after[0] if before else rank < after[0]):
+            continue
+        conditions = [where, "e.effective_time_sort IS NOT NULL" if rank == 0
+                      else "e.effective_time_sort IS NULL"]
+        values = list(params)
+        if photo_collection_id is not None:
+            conditions.append("EXISTS (SELECT 1 FROM photo_collection_members pcm "
+                              "WHERE pcm.asset_id=a.asset_id AND pcm.collection_id=?)")
+            values.append(int(photo_collection_id))
+        if after is not None and rank == after[0]:
+            operator = (">=" if inclusive else ">") if before else ("<=" if inclusive else "<")
+            if rank == 0:
+                conditions.append(f"(e.effective_time_sort,e.asset_id) {operator} (?,?)")
+                values.extend(after[1:])
+            else:
+                conditions.append(f"e.asset_id {operator} ?")
+                values.append(after[2])
+        direction = "ASC" if before else "DESC"
+        order = f"e.effective_time_sort {direction},e.asset_id {direction}" if rank == 0 else f"e.asset_id {direction}"
+        sql = ("SELECT a.asset_id,a.sha256,a.created_at,e.effective_time_sort AS sort_value,"
+               "e.effective_time_source AS time_source,NULL AS time_confidence,NULL AS timezone_offset,"
+               f"{rank} AS timeline_rank,COALESCE(e.effective_time_sort,0) AS timeline_sort "
+               "FROM asset_effective_times e JOIN assets a ON a.asset_id=e.asset_id "
+               f"WHERE {' AND '.join(f'({condition})' for condition in conditions)} "
+               f"ORDER BY {order} LIMIT ?")
+        result.extend(dict(row) for row in connection.execute(sql, (*values, size - len(result))))
+        if len(result) >= size:
+            break
+    return _project_timeline_rows(connection, result, folder_scope=folder_scope)
+
+
+def _project_timeline_rows(connection: Any, result: list[dict[str, Any]], *,
+                           folder_scope: tuple[int, str, bool] | None) -> list[dict[str, Any]]:
     if result:
         # Resolve the preferred file only for the selected page, not for every asset
         # considered by an ordered SQL scan. The PRESENT/lowest-location-id rule is unchanged.
@@ -540,7 +610,7 @@ def _memory_eligibility(where: str, params: list[Any]) -> tuple[str, list[Any]]:
 
 def _memory_timeline_rows(connection: Any, where: str, params: list[Any], *, today: date,
                           memory_type: str, after: list[int] | None, inclusive: bool,
-                          size: int, before: bool) -> tuple[list[dict[str, Any]], int | None]:
+                          size: int, before: bool, effective: bool = False) -> tuple[list[dict[str, Any]], int | None]:
     """Seek populated years with the capture index, then read only each matching range."""
     from photo_search.api import memories
 
@@ -555,13 +625,22 @@ def _memory_timeline_rows(connection: Any, where: str, params: list[Any], *, tod
     while len(rows) < size and 0 <= boundary < upper and years_visited < 10:
         op, direction = (">=", "ASC") if before else ("<=", "DESC")
         candidates = []
-        for source in sources:
+        if effective:
             row = connection.execute(
-                "SELECT taken_at_sort FROM asset_metadata INDEXED BY idx_asset_metadata_capture "
-                f"WHERE time_source=? AND taken_at_sort {op} ? AND taken_at_sort < ? "
-                f"ORDER BY taken_at_sort {direction} LIMIT 1", (source, boundary, upper)).fetchone()
+                "SELECT effective_time_sort FROM asset_effective_times INDEXED BY idx_effective_time_sort "
+                f"WHERE effective_time_sort {op} ? AND effective_time_sort < ? "
+                f"ORDER BY effective_time_sort {direction} LIMIT 1", (boundary, upper),
+            ).fetchone()
             if row is not None:
                 candidates.append(int(row[0]))
+        else:
+            for source in sources:
+                row = connection.execute(
+                    "SELECT taken_at_sort FROM asset_metadata INDEXED BY idx_asset_metadata_capture "
+                    f"WHERE time_source=? AND taken_at_sort {op} ? AND taken_at_sort < ? "
+                    f"ORDER BY taken_at_sort {direction} LIMIT 1", (source, boundary, upper)).fetchone()
+                if row is not None:
+                    candidates.append(int(row[0]))
         if not candidates:
             boundary = upper if before else -1
             break
@@ -571,8 +650,9 @@ def _memory_timeline_rows(connection: Any, where: str, params: list[Any], *, tod
         span = memories._day_range(year, today.month, today.day) if memory_type == "day" else memories._month_range(year, today.month)
         if span is not None:
             low, high = span
-            rows.extend(_timeline_rows(connection, where + " AND m.taken_at_sort>=? AND m.taken_at_sort<?",
-                [*params, low, high], time_basis="capture", bucket="capture", rules_match=True,
+            time_column = "e.effective_time_sort" if effective else "m.taken_at_sort"
+            rows.extend(_timeline_rows(connection, where + f" AND {time_column}>=? AND {time_column}<?",
+                [*params, low, high], time_basis="effective" if effective else "capture", bucket="all" if effective else "capture", rules_match=True,
                 after=after, inclusive=inclusive, size=size-len(rows), before=before, memory_only=True))
         if before:
             if year >= today.year - 1:
@@ -600,12 +680,14 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                   cursor: str | None = None, anchor: str | None = None,
                   before_cursor: str | None = None, before_anchor: str | None = None, limit: int | None = None,
                   media_type: str = "all", capture_from: str | None = None,
-                  capture_to_exclusive: str | None = None, video_codec: str = "all",
+                  capture_to_exclusive: str | None = None, effective_from: str | None = None,
+                  effective_to_exclusive: str | None = None, video_codec: str = "all",
                   duration_min_ms: int | None = None, duration_max_ms: int | None = None,
                   resolution: str = "all", memory_type: str | None = None,
                   memory_range: bool = False, target_asset_id: int | None = None,
                   directory_path: str | None = None, include_descendants: bool = False) -> dict[str, Any]:
     """Return one read-snapshot page with date projections and a scope-bound continuation."""
+    requested_basis = time_basis
     _validate(time_basis, group_by, bucket, year, month)
     if memory_type is not None and (
         memory_type not in ("day", "month") or kind != "all" or time_basis != "capture"
@@ -619,13 +701,20 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
     if memory_type is not None:
         bucket = "capture"
     capture = time_contract.parse_capture_range(capture_from, capture_to_exclusive)
-    if memory_range and (memory_type is not None or kind not in ("all", "source") or time_basis != "capture" or capture is None):
+    effective_range = time_contract.parse_capture_range(effective_from, effective_to_exclusive)
+    if effective_range is not None and requested_basis != "effective":
+        raise _fail("effective range requires effective time", field="effective_from")
+    if bucket in ("unknown", "pending"):
+        effective_range = None
+    if memory_range and (memory_type is not None or kind not in ("all", "source") or
+                         not ((time_basis == "capture" and capture is not None) or
+                              (time_basis == "effective" and effective_range is not None))):
         raise _fail("memory range requires a photo capture range", field="memory_range")
     advanced = capture is not None or video_codec != "all" or duration_min_ms is not None or duration_max_ms is not None or resolution != "all"
     if advanced and kind not in ("all", "source"):
         raise _fail("advanced filters require all or source scope", field="kind")
     if capture is not None:
-        if time_basis != "capture" or bucket in ("unknown", "pending"):
+        if time_basis not in ("capture", "effective") or bucket in ("unknown", "pending", "estimated"):
             raise _fail("capture range requires trusted capture dates", field="capture_from")
         bucket = "capture"
     if time_basis == "capture" and bucket == "all" and year is not None:
@@ -649,23 +738,43 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                            if kind == "place" else revision_value)
         rules = time_read.rules_version(connection)
         rules_match = rules == time_contract.RULES_VERSION
+        effective_ready = effective_catalog.is_ready(connection) if requested_basis == "effective" else False
+        memory_effective = memory_type is not None and effective_catalog.is_ready(connection)
+        if memory_effective:
+            time_basis = "effective"
+            bucket = "all"
+        if requested_basis == "effective" and not effective_ready:
+            if bucket in ("estimated", "unknown"):
+                raise ApiError("EFFECTIVE_TIME_PENDING", "正在整理照片时间，请稍后再筛选", status=409)
+            time_basis = "capture"
+            if effective_range is not None and capture is None:
+                capture = effective_range
+                bucket = "capture"
         if memory_type is not None:
             from photo_search.api import memories
             memories._check_trusted(connection)
             today = memories._service_day()
             scope.update(memory_type=memory_type, memory_date=(today.isoformat() if memory_type == "day" else today.isoformat()[:7]))
+            if memory_effective:
+                scope["effective_rules_version"] = effective_catalog.EFFECTIVE_RULES_VERSION
             where, params = _memory_eligibility(where, params)
         if memory_range:
             from photo_search.api import memories
             memories._check_trusted(connection)
             where, params = _memory_eligibility(where, params)
-            where += " AND m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED')"
+            if time_basis == "capture":
+                where += " AND m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED')"
             scope.update(memory_range=True)
         if capture is not None:
             scope.update(capture_from=capture.from_text, capture_to_exclusive=capture.to_text)
+        if effective_range is not None:
+            scope.update(effective_from=effective_range.from_text, effective_to_exclusive=effective_range.to_text)
         binding_parameters = _params(kind=kind, scope=scope, time_basis=time_basis,
                                      group_by=group_by, bucket=bucket, year=year, month=month,
                                       rules_version=rules)
+        if requested_basis == "effective":
+            binding_parameters.update(requested_time_basis="effective", effective_rules_version=1,
+                                      effective_ready=effective_ready)
         fingerprint = _fingerprint(binding_parameters)
         if before_cursor == "" or before_anchor == "":
             raise ApiError(INVALID_CURSOR, "时间轴游标无效或与当前筛选不匹配", status=409)
@@ -680,7 +789,19 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         where, params = _where_for_bucket(where, params, bucket=bucket, time_basis=time_basis,
                                          rules_match=rules_match, year=year, month=month,
                                          capture_source_scoped=kind == "photo_collection")
-        where, params = _capture_filter(where, params, capture, rules_match)
+        if time_basis == "effective" and effective_range is not None:
+            if effective_range.from_key is not None:
+                where += " AND e.effective_time_sort>=?"
+                params.append(effective_range.from_key)
+            if effective_range.to_key is not None:
+                where += " AND e.effective_time_sort<?"
+                params.append(effective_range.to_key)
+        if time_basis == "effective" and capture is not None:
+            strict, strict_params = time_read.capture_predicate(connection, capture, alias="a")
+            where += " AND (" + strict + ")"
+            params.extend(strict_params)
+        else:
+            where, params = _capture_filter(where, params, capture, rules_match)
         reverse = before_cursor is not None or before_anchor is not None
         continuation = None
         target_status = None
@@ -712,7 +833,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         if memory_type is not None:
             rows, continuation = _memory_timeline_rows(connection, where, params, today=today, memory_type=memory_type,
                 after=after, inclusive=anchor is not None or before_anchor is not None,
-                size=page_limit + 1, before=reverse)
+                size=page_limit + 1, before=reverse, effective=memory_effective)
         else:
             rows = _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
                                   rules_match=rules_match, after=after, inclusive=anchor is not None or before_anchor is not None or target_status == "found",
@@ -726,6 +847,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         if before_cursor is not None or before_anchor is not None:
             page.reverse()
         assets: list[dict[str, Any]] = []
+        effective_views = (effective_catalog.published_views(connection, [int(row["asset_id"]) for row in page])
+                           if time_basis == "effective" else {})
         location_summaries = location_summaries_by_asset(catalog, [int(row["asset_id"]) for row in page])
         if folder_scope is not None and page:
             marks = ",".join("?" for _ in page)
@@ -751,6 +874,15 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 day_key = _library_day(int(row["created_at"]))
                 display_time = datetime.fromtimestamp(int(row["created_at"]) / 1000).astimezone().isoformat(timespec="milliseconds")
                 sort_value = int(row["created_at"])
+            elif time_basis == "effective":
+                view = effective_views.get(asset_id)
+                state = ("pending" if view is None or view["state"] == "PENDING" else
+                         "capture" if source == "CAPTURE" else "estimated" if source in ("FILE_CREATION", "FILE_MTIME") else "unknown")
+                if sort_value is not None:
+                    day_key, _ = _date_parts(sort_value, group_by)
+                    display_time = time_contract.normalize_bound(sort_value)
+                else:
+                    day_key, display_time = None, None
             elif is_capture and sort_value is not None:
                 day_key, _ = _date_parts(sort_value, group_by)
                 display_time = time_contract.normalize_bound(sort_value)
@@ -781,9 +913,11 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 "directory_path": directory_path,
                 "display_time": display_time,
                 "time_basis": time_basis,
-                "time_source": source if time_basis == "capture" else "LIBRARY_ADDED",
+                "time_source": source if time_basis in ("capture", "effective") else "LIBRARY_ADDED",
                 "time_confidence": None if row["time_confidence"] is None or not rules_match else str(row["time_confidence"]),
-                "time_label": time_contract.label_for(source) if source else ("日期待就绪" if time_basis == "capture" else "加入图库时间"),
+                "time_label": ({"capture": "拍摄时间", "estimated": "推定时间", "unknown": "时间未知", "pending": "时间待处理"}[state]
+                               if time_basis == "effective" else time_contract.label_for(source) if source else
+                               ("日期待就绪" if time_basis == "capture" else "加入图库时间")),
                 "date_state": state,
                 "group_key": group_key,
                 "created_at": int(row["created_at"]),
@@ -806,7 +940,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             "has_more": has_more, "scope": binding_parameters,
             "catalog_filter_revision": revision_value, "rules_version": rules,
             "rules_version_matches": rules_match, "read_version": fingerprint,
-            "calendar_timezone": "system-local",
+            **({"time_organizing": not effective_ready} if requested_basis == "effective" else {}),
+            "calendar_timezone": "library-fixed" if time_basis == "effective" else "system-local",
             **({"place_revisions": scope["place_revisions"]} if kind == "place" else {}),
         }
 
@@ -819,7 +954,8 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
                      data_root: Any = None,
                      time_basis: str = "capture", year: int | None = None,
                      media_type: str = "all", capture_from: str | None = None,
-                     capture_to_exclusive: str | None = None, video_codec: str = "all",
+                     capture_to_exclusive: str | None = None, effective_from: str | None = None,
+                     effective_to_exclusive: str | None = None, video_codec: str = "all",
                      duration_min_ms: int | None = None, duration_max_ms: int | None = None,
                      resolution: str = "all", memory_range: bool = False,
                      directory_path: str | None = None, include_descendants: bool = False) -> dict[str, Any]:
@@ -829,12 +965,17 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
     if year is not None and not 1 <= int(year) <= 9999:
         raise _fail("year is outside 0001..9999", field="year")
     capture = time_contract.parse_capture_range(capture_from, capture_to_exclusive)
-    if memory_range and (kind not in ("all", "source") or time_basis != "capture" or capture is None):
+    effective_range = time_contract.parse_capture_range(effective_from, effective_to_exclusive)
+    if effective_range is not None and time_basis != "effective":
+        raise _fail("effective range requires effective time", field="effective_from")
+    if memory_range and (kind not in ("all", "source") or
+                         not ((time_basis == "capture" and capture is not None) or
+                              (time_basis == "effective" and effective_range is not None))):
         raise _fail("memory range requires a photo capture range", field="memory_range")
     advanced = capture is not None or video_codec != "all" or duration_min_ms is not None or duration_max_ms is not None or resolution != "all"
     if advanced and kind not in ("all", "source"):
         raise _fail("advanced filters require all or source scope", field="kind")
-    if capture is not None and time_basis != "capture":
+    if capture is not None and time_basis not in ("capture", "effective"):
         raise _fail("capture range requires capture time", field="capture_from")
     with catalog.read_snapshot() as connection:
         base, params, scope = _scope(catalog, kind, source_id, person_id, collection_id,
@@ -847,11 +988,33 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
             from photo_search.api import memories
             memories._check_trusted(connection)
             base, params = _memory_eligibility(base, params)
-            base += " AND m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED')"
+            if time_basis == "capture":
+                base += " AND m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED')"
             scope.update(memory_range=True)
         revision_value = revision.read_filter_revision(connection)
         rules = time_read.rules_version(connection)
         rules_match = rules == time_contract.RULES_VERSION
+        if time_basis == "effective" and effective_catalog.is_ready(connection):
+            if effective_range is not None:
+                if effective_range.from_key is not None:
+                    base += " AND e.effective_time_sort>=?"
+                    params.append(effective_range.from_key)
+                if effective_range.to_key is not None:
+                    base += " AND e.effective_time_sort<?"
+                    params.append(effective_range.to_key)
+                scope.update(effective_from=effective_range.from_text, effective_to_exclusive=effective_range.to_text)
+            if capture is not None:
+                strict, strict_params = time_read.capture_predicate(connection, capture, alias="a")
+                base += " AND (" + strict + ")"
+                params.extend(strict_params)
+                scope.update(capture_from=capture.from_text, capture_to_exclusive=capture.to_text)
+            return _effective_timeline_periods(connection, base, params, scope=scope, kind=kind,
+                                               year=year, revision_value=revision_value, rules=rules)
+        organizing = time_basis == "effective"
+        if organizing:
+            time_basis = "capture"
+            if effective_range is not None and capture is None:
+                capture = effective_range
         trusted_sql = "m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') AND m.taken_at_sort IS NOT NULL"
         rank_sql = (f"CASE WHEN {trusted_sql} THEN 0 WHEN m.time_source IN ('EXIF_ROOT','FILE_MTIME') "
                     "THEN 1 ELSE 2 END") if rules_match else "2"
@@ -953,8 +1116,49 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
             "counts_conserve": base_count == trusted + unknown + pending,
             "catalog_filter_revision": revision_value, "rules_version": rules,
             "rules_version_matches": rules_match,
+            **({"time_organizing": True} if organizing else {}),
             **({"place_revisions": scope["place_revisions"]} if kind == "place" else {}),
         }
+
+
+def _effective_timeline_periods(connection: Any, base: str, params: list[Any], *,
+                                scope: dict[str, Any], kind: str, year: int | None,
+                                revision_value: int, rules: int | None) -> dict[str, Any]:
+    day = "date('0001-01-01', '+' || CAST(e.effective_time_sort / 86400000 AS INTEGER) || ' days')"
+    if year is None:
+        period = f"strftime('%Y', {day})"
+        period_params: list[Any] = []
+    else:
+        low = time_contract.civil_key(int(year), 1, 1)
+        high = time_contract.civil_key(int(year) + 1, 1, 1) if year < 9999 else time_contract.MAX_SORT_KEY + 1
+        period = f"CASE WHEN e.effective_time_sort>=? AND e.effective_time_sort<? THEN strftime('%m', {day}) END"
+        period_params = [low, high]
+    rows = connection.execute(
+        "SELECT e.effective_time_source AS source,"
+        "CASE WHEN e.effective_time_source='UNKNOWN' THEN "
+        "EXISTS(SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id) ELSE 1 END AS processed,"
+        f"{period} AS period, COUNT(*) AS count "
+        "FROM assets a JOIN asset_effective_times e ON e.asset_id=a.asset_id "
+        f"WHERE {base} GROUP BY source,processed,period", (*period_params, *params),
+    ).fetchall()
+    counts = {"trusted": 0, "estimated": 0, "unknown": 0, "pending": 0}
+    periods: dict[int, int] = {}
+    for row in rows:
+        source, processed, key, count = tuple(row)
+        category = ("trusted" if source == "CAPTURE" else "estimated" if source in ("FILE_CREATION", "FILE_MTIME")
+                    else "unknown" if processed else "pending")
+        counts[category] += int(count)
+        if key is not None:
+            periods[int(key)] = periods.get(int(key), 0) + int(count)
+    entries = [{"year" if year is None else "month": key, "count": periods[key]}
+               for key in sorted(periods, reverse=True)]
+    total = sum(counts.values())
+    return {"scope": {"kind": kind, **scope}, "time_basis": "effective", "calendar_timezone": "library-fixed",
+            "years": entries if year is None else [], "months": [] if year is None else entries,
+            "counts": {"effective_total": total, **counts}, "counts_conserve": True,
+            "catalog_filter_revision": revision_value, "rules_version": rules,
+            "rules_version_matches": True, "time_organizing": False,
+            **({"place_revisions": scope["place_revisions"]} if kind == "place" else {})}
 
 
 __all__ = ["timeline_page", "timeline_periods"]

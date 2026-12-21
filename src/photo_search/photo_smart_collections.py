@@ -697,7 +697,7 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
     from photo_search.catalog.video import photo_asset_sql
 
     limit = max(1, min(int(limit), int(limit_ceiling)))
-    if order not in {"rank", "capture_desc"}:
+    if order not in {"rank", "capture_desc", "effective_desc"}:
         raise _fail("智能合集排序无效")
     with catalog.read_snapshot():
         collection = _get(catalog, smart_id, instance_token)
@@ -734,7 +734,7 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
         if after is not None and (not isinstance(after, list) or len(after) != (2 if order == "rank" else 4) or
                 any(not isinstance(value, int) or isinstance(value, bool) or
                     value < -9223372036854775808 or value > 9223372036854775807 for value in after) or
-                (order == "capture_desc" and after[0] not in (0, 1))):
+                (order in {"capture_desc", "effective_desc"} and after[0] not in (0, 1))):
             raise _fail("智能合集游标无效，请刷新", status=409, code=INVALID_CURSOR)
         photo_sql, photo_params = photo_asset_sql(asset_alias="a")
         where = ["e.smart_id=?", "e.build_id=?", "a.state='ACTIVE'", photo_sql,
@@ -746,8 +746,13 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
                 params.extend(eligible)
             else:
                 where.append("0")
-        time_source = "CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END"
-        time_sort = "CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END"
+        from photo_search.taken_time import effective_catalog
+
+        effective_ready = order == "effective_desc" and effective_catalog.is_ready(catalog.connection)
+        time_source = ("et.effective_time_source" if effective_ready else
+                       "CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END")
+        time_sort = ("et.effective_time_sort" if effective_ready else
+                     "CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END")
         if order == "rank":
             if after is not None:
                 operator = ("<=" if inclusive else "<") if reverse else (">=" if inclusive else ">")
@@ -756,10 +761,10 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             sort = "e.rank DESC" if reverse else "e.rank ASC"
             selected = "e.rank AS smart_rank,NULL AS capture_sort"
         else:
-            trusted_capture = (
+            trusted_capture = (f"(({time_sort}) IS NOT NULL)" if effective_ready else (
                 f"COALESCE((({time_source}) IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') "
                 f"AND ({time_sort}) IS NOT NULL), 0)"
-            )
+            ))
             if after is not None:
                 known, sort_key, asset_id, _rank = after
                 operator = (">=" if inclusive else ">") if reverse else ("<=" if inclusive else "<")
@@ -783,6 +788,7 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             f"SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,e.rank,({time_sort}) AS taken_at_sort,({time_source}) AS time_source,"
             "v.asset_id AS video_asset_id,v.duration_ms,v.poster_time_ms,v.processor_id,"
             + selected + " FROM photo_smart_cache_entries e JOIN assets a ON a.asset_id=e.asset_id "
+            + ("JOIN asset_effective_times et ON et.asset_id=a.asset_id " if effective_ready else "") +
             "LEFT JOIN asset_metadata m ON m.asset_id=a.asset_id "
             "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
             "AND v.probe_status IN ('READY','UNSUPPORTED') WHERE " + " AND ".join(where) +
@@ -799,10 +805,12 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             video=row if row["video_asset_id"] is not None else None) for row in rows]
         from photo_search.taken_time import read as time_read
         time_views = time_read.asset_views(catalog.connection, ids)
+        effective_views = effective_catalog.published_views_batched(catalog.connection, ids)
         time_pending = not time_read.rules_version_matches(catalog.connection)
         for asset in assets:
             asset.update(summarize_registered_locations(locations.get(int(asset["asset_id"]), [])))
             asset["taken_time"] = time_views.get(int(asset["asset_id"]))
+            asset["effective_time"] = effective_views.get(int(asset["asset_id"]))
             asset["time_pending"] = time_pending
         for asset, row in zip(assets, rows, strict=True):
             asset["smart_rank"] = int(row["rank"])
@@ -812,7 +820,7 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             if row is None:
                 return None
             position = ([int(row["rank"]), int(row["asset_id"])] if order == "rank" else
-                        [int(row["time_source"] in {"EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER"}
+                        [int((effective_ready or row["time_source"] in {"EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER"})
                              and row["taken_at_sort"] is not None), int(row["taken_at_sort"] or 0),
                          int(row["asset_id"]), int(row["rank"])])
             return _cursor_encode("psr1", binding, position)

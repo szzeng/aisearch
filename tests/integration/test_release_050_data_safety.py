@@ -91,10 +91,23 @@ def test_schema43_backup_restore_preserves_human_facts_vectors_and_originals(
     # Start from a real schema 41 database and scan only synthetic source photos.
     monkeypatch.setattr(schema, "SUPPORTED_SCHEMA_VERSION", 41)
     monkeypatch.setattr(schema, "MIGRATIONS_DIR", migrations_upto(tmp_path, 41))
-    # Emulate the pre-48 scanner while constructing the historical catalog.
+    # Emulate pre-48 creation-time behavior and provide connection-local empty
+    # adapters for the new scanner's 52-only bookkeeping. TEMP tables never
+    # become part of the historical database being migrated and backed up.
     from photo_search.ingestion import scanner
+    from photo_search.ingestion.service import CatalogService
     with monkeypatch.context() as old_scanner:
-        old_scanner.setattr(scanner, "_record_creation_time", lambda *args: None)
+        original_run_scan = CatalogService.run_scan
+        def historical_run_scan(service, *args, **kwargs):
+            service.catalog.connection.executescript(
+                "CREATE TEMP TABLE IF NOT EXISTS effective_time_pending_locations "
+                "(location_id INTEGER PRIMARY KEY, asset_id INTEGER, created_ns INTEGER, mtime_ns INTEGER);"
+                "CREATE TEMP TABLE IF NOT EXISTS effective_time_backfill "
+                "(singleton INTEGER PRIMARY KEY, rules_version INTEGER, offset_minutes INTEGER, complete INTEGER);"
+            )
+            return original_run_scan(service, *args, **kwargs)
+        old_scanner.setattr(CatalogService, "run_scan", historical_run_scan)
+        old_scanner.setattr(scanner, "_record_creation_time", lambda *args, **kwargs: False)
         library = build_library(tmp_path, ("release one.jpg", "release two.jpg"))
     data_root = library.data_root
     source_paths = sorted(library.root.glob("*.jpg"))

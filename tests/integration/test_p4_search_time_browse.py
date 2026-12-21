@@ -248,3 +248,39 @@ def test_semantic_time_browse_sorts_only_frozen_candidates_and_rejects_stale_rev
         assert stale_binding.json()["code"] == "PROFILE_GENERATION_MISMATCH"
 
     api_env.scenario(scenario)
+
+
+def test_effective_order_is_bounded_to_the_frozen_semantic_session(api_env):
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
+    for i in range(4):
+        api_env.add_photo(f"effective-session-{i}.jpg", color=(i * 45, 30, 40))
+    source = api_env.register_source()
+    api_env.scan(source["source_id"])
+    catalog = api_env.service.catalog
+    ids = [int(row[0]) for row in catalog.read_all("SELECT asset_id FROM assets ORDER BY asset_id")]
+    with catalog.write() as connection:
+        initialize_state(connection, offset_minutes=0)
+        backfill_batch(connection, now_ms=1)
+        backfill_batch(connection, now_ms=2)
+        connection.execute("UPDATE asset_effective_times SET effective_time_sort=asset_id * 100,effective_time_source='FILE_MTIME'")
+        revision = int(connection.execute("SELECT revision FROM catalog_filter_revision").fetchone()[0])
+        suggestion = int(connection.execute("SELECT revision FROM place_suggestion_revision").fetchone()[0])
+    session = api_env.context.search_sessions.create(
+        query_hash="effective-session", entries=[SessionEntry(value, score=1.0, matched_by={"vector": 1},
+            hit_reason="SEMANTIC", semantic_ready=True) for value in ids[:3]],
+        profile_id=None, image_generation_id=None, space_id=None, dimension=None,
+        catalog_filter_revision=revision, suggestion_revision=suggestion, fusion_config={},
+        query={"text":"fixture"}, filters={"availability":"present"}, channels={"vector":{"engaged": True}},
+        pending_semantic=None, search_projection={}, state="OK",
+        extra={"search_scope": SearchScope.build(availability="present"), "requested_profile_id": None})
+    async def scenario(client):
+        await api_env.authenticate(client)
+        first = await client.get(f"/api/v1/search/sessions/{session.session_id}/time", params={"basis":"effective", "limit":2})
+        assert first.status_code == 200, first.text
+        assert [item["asset_id"] for item in first.json()["assets"]] == [ids[2], ids[1]]
+        second = await client.get(f"/api/v1/search/sessions/{session.session_id}/time", params={"basis":"effective", "limit":2, "cursor":first.json()["next_cursor"]})
+        assert [item["asset_id"] for item in second.json()["assets"]] == [ids[0]]
+        wrong = await client.get(f"/api/v1/search/sessions/{session.session_id}/time", params={"basis":"capture", "limit":2, "cursor":first.json()["next_cursor"]})
+        assert wrong.status_code in (409, 422)
+    api_env.scenario(scenario)

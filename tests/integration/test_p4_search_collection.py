@@ -388,7 +388,9 @@ def test_collection_parse_scope_paging_empty_over_100_and_stale_cursor(api_env: 
         })
         assert dated.status_code == 200, dated.text
         assert [hit["asset_id"] for hit in dated.json()["hits"]] == [seeded["first.jpg"]["asset_id"]]
-        assert dated.json()["filters"]["capture_from"].startswith("2024-01-01")
+        assert dated.json()["intent_plan"]["time_basis"] == "effective"
+        assert dated.json()["intent_plan"]["capture_from"].startswith("2024-01-01")
+        assert dated.json()["filters"]["capture_from"] is None
 
         # The place album and person collection are intersected inside the same SQLite scope.
         from photo_search.api import routes

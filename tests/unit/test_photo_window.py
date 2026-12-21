@@ -32,7 +32,7 @@ vm.runInContext(fs.readFileSync("src/photo_search/web/media-time.js","utf8"),con
 for(const input of ["2026-12-08T07:12:57.123+00:00", "2026-12-08T07:12:57.123+08:00", "2026-12-08T07:12:57Z"])
  assert.equal(window.AIPhotoTime.format(input,true),"2026-12-08 07:12:57");
 const source=fs.readFileSync("src/photo_search/web/app.js","utf8");
-assert.match(source,/asset\.display_time\.source === "capture" \? "" : "文件创建时间 "/);
+assert.match(source,/asset\.display_time\.source === "capture" \? "" : " · 推定"/);
 assert.match(source,/AIPhotoTime\.format\(asset\.display_time\.value, true\)/);
 '''
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
@@ -78,7 +78,7 @@ const ctx={element,window,observeThumbnail(){},openSearchPreview(){},number:x=>S
 const source=fs.readFileSync("src/photo_search/web/search.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("  function buildHit(hit)"),source.indexOf("  function invalidateSearchPreview()")),ctx);
 for(const [display,label] of [[{source:"capture",value:"2024-01-01"},"2024-01-01"],
- [{source:"creation",value:"2023-02-01"},"文件创建时间：2023-02-01"],[{source:"unknown",value:null},"时间未知"]]){
+ [{source:"creation",value:"2023-02-01"},"2023-02-01 · 推定"],[{source:"unknown",value:null},"时间未知"]]){
  const card=ctx.buildHit({asset_id:1,rank:1,hit_reason:"X",display_time:display,match_time_ms:1000,matched_text:["ocr_text"],
  current_location:{relative_path:"照片/样本.jpg"}});
  const caption=card.children.at(-1), text=caption.children.map(x=>x.textContent).join("|");
@@ -141,10 +141,10 @@ window.PhotoWindow={create(value){options=value;return {reset:async()=>{let body
  disposed=false;window.__request=path=>{calls.push(path);return Promise.resolve({body:{collection,assets:[{asset_id:9,smart_rank:1}],next_cursor:null,has_more:false,start_cursor:"a",end_cursor:"a",freshness:"CURRENT",coverage:"BOUNDED"}});};
  assert.equal(await ui.loadPhotoSmartAssets(false),true);assert(calls.at(-1).includes("/assets?"));
  assert.equal(options.validate({collection:{...collection,build_id:"other"},freshness:"CURRENT"}),false,"another ranked build cannot enter the window");
- ui.resetPhotoSmartView("results","capture_desc");assert(disposed);
+ ui.resetPhotoSmartView("results","effective_desc");assert(disposed);
  const dynamic={...collection,execution_kind:"FILTER",build_id:null};ui.state.photoSmart.collection=dynamic;
  window.__request=path=>{calls.push(path);return Promise.resolve({body:{collection:dynamic,assets:[{asset_id:9}],next_cursor:null,has_more:false,start_cursor:"a",end_cursor:"a",freshness:"CURRENT",coverage:"DYNAMIC"}});};
- assert.equal(await ui.loadPhotoSmartAssets(false),true);assert(calls.at(-1).includes("order=capture_desc"),"dynamic filter keeps capture ordering");
+ assert.equal(await ui.loadPhotoSmartAssets(false),true);assert(calls.at(-1).includes("order=effective_desc"),"dynamic filter keeps effective ordering");
 })().catch(e=>{console.error(e);process.exitCode=1;});
 '''
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
@@ -608,8 +608,8 @@ vm.runInContext(source.slice(source.indexOf("  function validateSavedRankWindow(
  await ctx.validateSavedRankWindow(saved);assert.equal(calls.length,2);assert(calls.some(call=>call.path.includes("/time?")));assert(calls.some(call=>call.path.includes("/rank-window?")));
  saved.search_session_id="filter-only";saved.lastRequestBody={original_query:""};calls=[];
  await ctx.validateSavedRankWindow(saved);assert.equal(calls.length,2);
- assert(calls.some(call=>call.path.includes("order=capture_desc") && call.opts.method==="POST"));
- assert(calls.some(call=>!call.path.includes("order=capture_desc") && call.opts.method==="POST"));
+ assert(calls.some(call=>call.path.includes("order=effective_desc") && call.opts.method==="POST"));
+ assert(calls.some(call=>!call.path.includes("order=effective_desc") && call.opts.method==="POST"));
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
