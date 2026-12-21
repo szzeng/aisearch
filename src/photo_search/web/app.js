@@ -2280,7 +2280,24 @@
         (waiting ? "正在等待模型资源" : (REFRESH_ACTIVITY_TITLE[activity.phase] || "")));
     if (!title) return null;
     var lines = [title];
-    if (status.pause_state === "PAUSING") lines.push("正在等待当前建库操作到达安全暂停点。");
+    if (status.pause_state === "PAUSING") {
+      var operationText = {
+        reading_candidate_page: "正在读取当前批次的候选照片。",
+        checking_image_format: "正在检查当前照片格式。",
+        checking_video_poster: "正在检查视频封面。",
+        checking_alternate_location: "正在检查照片副本。",
+        registering_candidates: "正在登记当前批次的待编码任务。",
+        marking_source_built: "正在记录图库建库状态。",
+        counting_backlog: "正在统计待编码任务。"
+      };
+      var currentOperation = operationText[activity.current_operation];
+      lines.push(currentOperation || "正在等待当前建库操作到达安全暂停点。");
+      var operationStarted = Number(activity.operation_started_at_ms);
+      if (currentOperation && isFinite(operationStarted) && operationStarted > 0) {
+        var operationSeconds = Math.max(0, Math.floor((Date.now() - operationStarted) / 1000));
+        lines.push("当前操作已持续：" + (operationSeconds >= 60 ? Math.floor(operationSeconds / 60) + " 分 " : "") + (operationSeconds % 60) + " 秒");
+      }
+    }
     var detail = REFRESH_DETAIL_TEXT[activity.detail] || "";
     if (!waiting && detail) lines.push("当前阶段：" + detail);
     var completed = Number(activity.completed);

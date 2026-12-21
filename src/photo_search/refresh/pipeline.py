@@ -27,7 +27,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -144,6 +144,27 @@ def _release_encoder_under_slot(
             # The shared worker remains owned by the application for later cleanup.
             return
         release()
+
+
+class _ClassificationOperation:
+    """Reuse one non-nested context per operation in the hot classification path."""
+
+    def __init__(self, status: Any, name: str) -> None:
+        self.status = status
+        self.name = name
+        self.started = 0.0
+
+    def __enter__(self) -> None:
+        self.status.set_current_operation(self.name)
+        self.started = time.monotonic()
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        self.status.set_current_operation(None)
+        elapsed = time.monotonic() - self.started
+        if elapsed >= 5.0:
+            logging.getLogger(__name__).warning(
+                "Slow classification operation %s: %.3fs", self.name, elapsed
+            )
 
 
 def _release_at_pause_boundary(
@@ -1495,6 +1516,29 @@ def _semantic_build_stage_impl(
         cycle=semantic_cycle,
         rate_count=0,
     )
+    operation_contexts = {
+        name: _ClassificationOperation(status, name)
+        for name in (
+            "reading_candidate_page", "checking_image_format", "checking_video_poster",
+            "checking_alternate_location", "registering_candidates", "marking_source_built",
+            "counting_backlog",
+        )
+    }
+
+    def classification_operation(name: str) -> _ClassificationOperation:
+        return operation_contexts[name]
+
+    def wait_for_classification_pause() -> None:
+        while pause_control is not None and pause_control.requested():
+            _release_at_pause_boundary(pause_control, preflight_resources.close, cancel_check)
+            pause_control.checkpoint()
+            if cancel_check is not None and cancel_check():
+                break
+
+    def classification_boundary() -> bool:
+        wait_for_classification_pause()
+        return not (cancel_check is not None and cancel_check())
+
     for scope in scopes:
         cursor = 0
         scope_complete = False
@@ -1503,19 +1547,22 @@ def _semantic_build_stage_impl(
 
         def flush_classified_targets() -> None:
             if pending_targets:
-                semantic.enqueue_targets(
-                    catalog, pending_targets, space_id=space_id, processor_id=processor_id,
-                    now_ms=catalog.now_ms(), device=semantic.job_device(device), source_id=scope,
-                )
-                pending_targets.clear()
+                with classification_operation("registering_candidates"):
+                    semantic.enqueue_targets(
+                        catalog, pending_targets, space_id=space_id, processor_id=processor_id,
+                        now_ms=catalog.now_ms(), device=semantic.job_device(device), source_id=scope,
+                    )
+                    pending_targets.clear()
 
         def classification_checkpoint() -> None:
             if pause_control is not None and pause_control.requested():
-                _release_at_pause_boundary(pause_control, preflight_resources.close, cancel_check)
-                pause_control.checkpoint()
-                # Unsubmitted targets remain in this bounded list while paused. Persist
-                # them after wake, including on cancellation, before leaving the stage.
+                wait_for_classification_pause()
+                # Preserve the existing shutdown wake-up flush; a new pause must wait
+                # before starting ordinary registration after a resume.
                 flush_classified_targets()
+                # A request can arrive while that transaction is in flight. Do not
+                # return to candidate selection until its new pause is observed.
+                wait_for_classification_pause()
 
         while pages < page_cap:
             classification_checkpoint()
@@ -1531,15 +1578,15 @@ def _semantic_build_stage_impl(
                 scan_limit=selection_page,
                 cancel_check=cancel_check,
                 checkpoint=classification_checkpoint,
+                progress_callback=lambda n, targets, excluded: status.set_activity(
+                    phase="semantic", detail="classifying_images", completed=checked + n,
+                    total=None, cycle=semantic_cycle, candidates=classified + targets,
+                    excluded=out_of_scope + excluded, rate_count=checked + n,
+                ),
+                operation=classification_operation,
             )
             targets = list(selection["targets"])
             pending_targets.extend(targets)
-            if len(pending_targets) >= enqueue_limit:
-                classification_checkpoint()
-                flush_classified_targets()
-                if cancel_check is not None and cancel_check():
-                    cancelled = True
-                    break
             checked += int(selection["checked"])
             out_of_scope += int(selection["out_of_scope"]["count"])
             classified += len(targets)
@@ -1554,6 +1601,16 @@ def _semantic_build_stage_impl(
                 excluded=out_of_scope,
                 rate_count=checked,
             )
+            if len(pending_targets) >= enqueue_limit:
+                classification_checkpoint()
+                if cancel_check is not None and cancel_check():
+                    cancelled = True
+                    break
+                flush_classified_targets()
+                classification_checkpoint()
+                if cancel_check is not None and cancel_check():
+                    cancelled = True
+                    break
             last_asset = int(selection["after_asset_id"])
             if selection["coverage_complete"]:
                 scope_complete = True
@@ -1567,7 +1624,11 @@ def _semantic_build_stage_impl(
             cancelled = True
             break
         classification_checkpoint()
+        if cancel_check is not None and cancel_check():
+            cancelled = True
+            break
         flush_classified_targets()
+        classification_checkpoint()
         if cancel_check is not None and cancel_check():
             cancelled = True
             break
@@ -1577,16 +1638,37 @@ def _semantic_build_stage_impl(
     if not cancelled and classification_complete:
         # The whole classification sweep finished: from now on "this scope has been looked at"
         # is a durable fact, which is what lets the card tell 未建库 from 已扫描但无可索引图片.
-        _mark_scopes_built(catalog, scopes=scopes)
+        if not _mark_scopes_built(
+            catalog, scopes=scopes, checkpoint=classification_boundary,
+            operation=classification_operation,
+        ):
+            cancelled = True
     report["classified"] = classified
     report["checked"] = checked
     report["classification_excluded"] = out_of_scope
     report["pages"] = pages
-    if cancelled or not classification_complete:
-        return {"state": STAGE_FAILED, "reason": "CANCELLED" if cancelled else "CLASSIFICATION_INCOMPLETE",
-                "targets": 0, "encoded": 0, "batches": 0, **report,
-                **_backlog_report(catalog, space_id, processor_id, scopes)}
-    initial_backlog = _backlog_report(catalog, space_id, processor_id, scopes)
+    if cancelled:
+        return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": 0,
+                "encoded": 0, "batches": 0, **report}
+    if not classification_complete:
+        if not classification_boundary():
+            return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": 0,
+                    "encoded": 0, "batches": 0, **report}
+        with classification_operation("counting_backlog"):
+            backlog = _backlog_report(catalog, space_id, processor_id, scopes)
+        if not classification_boundary():
+            return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": 0,
+                    "encoded": 0, "batches": 0, **report}
+        return {"state": STAGE_FAILED, "reason": "CLASSIFICATION_INCOMPLETE",
+                "targets": 0, "encoded": 0, "batches": 0, **report, **backlog}
+    if not classification_boundary():
+        return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": 0,
+                "encoded": 0, "batches": 0, **report}
+    with classification_operation("counting_backlog"):
+        initial_backlog = _backlog_report(catalog, space_id, processor_id, scopes)
+    if not classification_boundary():
+        return {"state": STAGE_FAILED, "reason": "CANCELLED", "targets": 0,
+                "encoded": 0, "batches": 0, **report}
     semantic_total = int(initial_backlog["backlog_total"])
     semantic_completed = min(
         semantic_total, int(initial_backlog["backlog_confirmed"])
@@ -1910,7 +1992,11 @@ def _semantic_build_stage_impl(
         }
 
 
-def _mark_scopes_built(catalog: Any, *, scopes: Sequence[int | None]) -> None:
+def _mark_scopes_built(
+    catalog: Any, *, scopes: Sequence[int | None],
+    checkpoint: Callable[[], bool] | None = None,
+    operation: Callable[[str], Any] | None = None,
+) -> bool:
     """Record durably that a build has classified these scopes (P4-02Y-I review F2).
 
     One additive ``metadata`` key per source (``source_build:<id>``), written only after the
@@ -1921,17 +2007,24 @@ def _mark_scopes_built(catalog: Any, *, scopes: Sequence[int | None]) -> None:
     """
     from photo_search.refresh import progress as progress_module
 
+    if checkpoint is not None and not checkpoint():
+        return False
     if scopes == [None] or None in scopes:
-        identifiers = [
-            int(row["source_id"])
-            for row in catalog.read_all("SELECT source_id FROM source_roots ORDER BY source_id")
-        ]
+        with operation("marking_source_built") if operation is not None else nullcontext():
+            identifiers = [
+                int(row["source_id"])
+                for row in catalog.read_all("SELECT source_id FROM source_roots ORDER BY source_id")
+            ]
     else:
         identifiers = [int(scope) for scope in scopes if scope is not None]
     for source_id in identifiers:
-        progress_module.mark_source_built(
-            catalog, source_id=int(source_id), value=str(catalog.now_ms())
-        )
+        if checkpoint is not None and not checkpoint():
+            return False
+        with operation("marking_source_built") if operation is not None else nullcontext():
+            progress_module.mark_source_built(
+                catalog, source_id=int(source_id), value=str(catalog.now_ms())
+            )
+    return checkpoint is None or checkpoint()
 
 
 def _backlog_report(

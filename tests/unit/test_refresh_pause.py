@@ -565,7 +565,7 @@ let timers = new Map(), nextTimer = 1;
 const ctx = {document:{readyState:'loading',addEventListener(){},createElement:element},
   Date, setTimeout(fn){let id=nextTimer++;timers.set(id,fn);return id;},
   clearTimeout(id){timers.delete(id);}};
-vm.createContext(ctx); vm.runInContext(source,ctx);
+ctx.window = ctx; vm.createContext(ctx); vm.runInContext(source,ctx);
 let ui=ctx.testUI, requests=[];
 let pauseButton=element();
 pauseButton.hasAttribute=name=>name==='data-pause-source';

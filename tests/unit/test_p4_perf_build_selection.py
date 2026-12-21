@@ -289,3 +289,19 @@ def test_duplicate_location_pages_cancel_without_skipping_asset_and_resume(
         assert resumed["targets"][0]["asset_id"] == asset_id
     finally:
         library.close()
+
+
+def test_selection_progress_is_cumulative_and_not_duplicated(tmp_path, monkeypatch):
+    names = tuple(f"candidate-{index:03d}.jpg" for index in range(70))
+    library = build_library(tmp_path, names)
+    try:
+        monkeypatch.setattr(semantic, "image_eligibility", lambda path: (True, "JPEG"))
+        updates = []
+        result = semantic.semantic_selection(
+            library.catalog, space_id="new", processor_id="new", scan_limit=70,
+            progress_callback=lambda *values: updates.append(values),
+        )
+        assert updates == [(32, 32, 0), (64, 64, 0), (70, 70, 0)]
+        assert result["checked"] == len(result["targets"]) == 70
+    finally:
+        library.close()

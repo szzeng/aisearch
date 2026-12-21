@@ -2870,3 +2870,363 @@ def test_classification_close_persists_buffered_targets_without_encoding(env, mo
         assert len(env.adapter.image_calls) == 0
     finally:
         refresher._pause.close()
+
+
+def test_classification_pause_waits_for_current_image_then_stops_before_next(env, monkeypatch):
+    """A blocked file operation is visible and never interrupted by pause."""
+    from photo_search.indexing import semantic
+
+    refresher = env.context.refresher()
+    entered, release, paused = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+    original = semantic.image_eligibility
+    monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 4)
+
+    def eligibility(path):
+        calls.append(path)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(15)
+        return original(path)
+
+    monkeypatch.setattr(semantic, "image_eligibility", eligibility)
+    try:
+        refresher.start([1], mode="build")
+        assert entered.wait(30)
+        original_wait = refresher._pause._condition.wait
+        def pause_wait(timeout=None):
+            paused.set()
+            return original_wait(timeout)
+        monkeypatch.setattr(refresher._pause._condition, "wait", pause_wait)
+        async def request_pause(client):
+            csrf = await env.authenticate(client)
+            response = await client.post(
+                "/api/v1/library/refresh/pause", json={"source_id": 1},
+                headers=env.post_headers(csrf), timeout=5,
+            )
+            assert response.status_code == 200
+            return response.json()
+        snapshot = env.scenario(request_pause)
+        assert snapshot["pause_state"] == "PAUSING"
+        assert snapshot["activity"]["current_operation"] == "checking_image_format"
+        assert snapshot["activity"]["operation_started_at_ms"] > 0
+        assert len(calls) == 1
+        release.set()
+        assert paused.wait(10)
+        assert refresher._pause.state() == "PAUSED"
+        assert len(calls) == 1
+        refresher.set_paused(1, paused=False)
+        assert refresher.wait_idle(60)
+        assert refresher.status()["stages"]["semantic"]["state"] == "OK"
+        assert len(env.adapter.image_calls) == 3
+    finally:
+        release.set()
+        refresher._pause.close()
+
+
+@pytest.mark.parametrize("blocked", ["enqueue", "mark", "backlog"])
+def test_classification_pause_after_current_database_operation(env, monkeypatch, blocked):
+    """Registration, marking and statistics finish before the next build operation."""
+    from photo_search.indexing import semantic
+    from photo_search.refresh import pipeline, progress
+
+    refresher = env.context.refresher()
+    entered, release, paused = threading.Event(), threading.Event(), threading.Event()
+    if blocked == "enqueue":
+        owner, name, operation = semantic, "enqueue_targets", "registering_candidates"
+    elif blocked == "mark":
+        owner, name, operation = progress, "mark_source_built", "marking_source_built"
+    else:
+        owner, name, operation = pipeline, "_backlog_report", "counting_backlog"
+    original = getattr(owner, name)
+    calls = []
+
+    def wrapped(*args, **kwargs):
+        calls.append(1)
+        # Other backlog calls can precede classification; only block the observed one.
+        activity = refresher.status().get("activity") or {}
+        if activity.get("current_operation") == operation and not entered.is_set():
+            entered.set()
+            assert release.wait(15)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, wrapped)
+    try:
+        refresher.start([1], mode="build")
+        assert entered.wait(30)
+        original_wait = refresher._pause._condition.wait
+        def pause_wait(timeout=None):
+            paused.set()
+            return original_wait(timeout)
+        monkeypatch.setattr(refresher._pause._condition, "wait", pause_wait)
+        snapshot = refresher.set_paused(1, paused=True)
+        assert snapshot["pause_state"] == "PAUSING"
+        assert snapshot["activity"]["current_operation"] == operation
+        release.set()
+        assert paused.wait(10)
+        assert refresher._pause.state() == "PAUSED"
+        assert not env.adapter.image_calls
+        if blocked in ("mark", "backlog"):
+            assert env.service().catalog.read_one(
+                "SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding'"
+            )["n"] == 3
+        refresher.set_paused(1, paused=False)
+        assert refresher.wait_idle(60)
+        assert refresher.status()["stages"]["semantic"]["state"] == "OK"
+        assert len(env.adapter.image_calls) == 3
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding'"
+        )["n"] == 3
+    finally:
+        release.set()
+        refresher._pause.close()
+
+
+def test_mark_scopes_pause_between_commits(monkeypatch):
+    from photo_search.refresh import pipeline, progress
+    from photo_search.refresh.pause import RefreshPause
+
+    class Catalog:
+        def read_all(self, sql):
+            return [{"source_id": 1}, {"source_id": 2}]
+        def now_ms(self):
+            return 1
+
+    pause = RefreshPause()
+    first_entered, release, waiting = threading.Event(), threading.Event(), threading.Event()
+    original_wait = pause._condition.wait
+    def wait(timeout=None):
+        waiting.set()
+        return original_wait(timeout)
+    monkeypatch.setattr(pause._condition, "wait", wait)
+    completed = []
+    def mark(catalog, *, source_id, value):
+        if source_id == 1:
+            first_entered.set()
+            assert release.wait(10)
+        completed.append(source_id)
+    monkeypatch.setattr(progress, "mark_source_built", mark)
+    def checkpoint():
+        pause.checkpoint()
+        return True
+    result = []
+    worker = threading.Thread(target=lambda: result.append(
+        pipeline._mark_scopes_built(Catalog(), scopes=[None], checkpoint=checkpoint)
+    ))
+    worker.start()
+    try:
+        assert first_entered.wait(10)
+        pause.pause()
+        release.set()
+        assert waiting.wait(10)
+        assert completed == [1] and pause.state() == "PAUSED"
+        pause.resume()
+        worker.join(10)
+        assert not worker.is_alive()
+        assert completed == [1, 2] and result == [True]
+    finally:
+        release.set()
+        pause.close()
+        worker.join(10)
+
+
+def test_classification_quick_repause_does_not_flush_buffer(env, monkeypatch):
+    refresher = env.context.refresher()
+    selected, release, first_wait, second_wait = (threading.Event() for _ in range(4))
+    original_selection = semantic.semantic_selection
+    monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 1)
+    seen = []
+    def selection(*args, **kwargs):
+        result = original_selection(*args, **kwargs)
+        if not seen:
+            seen.append(True)
+            selected.set()
+            assert release.wait(10)
+        return result
+    monkeypatch.setattr(semantic, "semantic_selection", selection)
+    try:
+        refresher.start([1], mode="build")
+        assert selected.wait(30)
+        pause = refresher._pause
+        original_wait = pause._condition.wait
+        wait_count = []
+        def condition_wait(timeout=None):
+            wait_count.append(True)
+            (first_wait if len(wait_count) == 1 else second_wait).set()
+            return original_wait(timeout)
+        original_checkpoint = pause.checkpoint
+        repaused = []
+        def checkpoint(**kwargs):
+            original_checkpoint(**kwargs)
+            if not repaused:
+                repaused.append(True)
+                pause.pause()
+        monkeypatch.setattr(pause._condition, "wait", condition_wait)
+        monkeypatch.setattr(pause, "checkpoint", checkpoint)
+        refresher.set_paused(1, paused=True)
+        release.set()
+        assert first_wait.wait(10)
+        refresher.set_paused(1, paused=False)
+        assert second_wait.wait(10)
+        assert pause.state() == "PAUSED"
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding'"
+        )["n"] == 0
+        refresher.set_paused(1, paused=False)
+        assert refresher.wait_idle(60)
+        assert len(env.adapter.image_calls) == 3
+    finally:
+        release.set()
+        refresher._pause.close()
+
+
+def test_pause_during_real_registration_transaction_commits_before_paused(env, monkeypatch):
+    from contextlib import contextmanager
+
+    from photo_search.catalog.db import Catalog
+
+    refresher = env.context.refresher()
+    entered, release, paused = threading.Event(), threading.Event(), threading.Event()
+    original_write = Catalog.write
+    once = []
+    @contextmanager
+    def write(catalog, *args, **kwargs):
+        with original_write(catalog, *args, **kwargs) as connection:
+            activity = refresher.status().get("activity") or {}
+            if activity.get("current_operation") == "registering_candidates" and not once:
+                once.append(True)
+                entered.set()
+                assert release.wait(10)
+            yield connection
+    monkeypatch.setattr(Catalog, "write", write)
+    try:
+        refresher.start([1], mode="build")
+        assert entered.wait(30)
+        pause = refresher._pause
+        original_wait = pause._condition.wait
+        def wait(timeout=None):
+            paused.set()
+            return original_wait(timeout)
+        monkeypatch.setattr(pause._condition, "wait", wait)
+        assert refresher.set_paused(1, paused=True)["pause_state"] == "PAUSING"
+        release.set()
+        assert paused.wait(10)
+        assert pause.state() == "PAUSED"
+        assert env.service().catalog.read_one(
+            "SELECT COUNT(*) AS n FROM jobs WHERE task_type='image_embedding'"
+        )["n"] == 3
+        assert not env.adapter.image_calls
+        refresher.set_paused(1, paused=False)
+        assert refresher.wait_idle(60)
+        assert len(env.adapter.image_calls) == 3
+    finally:
+        release.set()
+        refresher._pause.close()
+
+
+@pytest.mark.parametrize("boundary", ["full_batch", "mark"])
+def test_classification_close_after_commit_keeps_counts_without_new_statistics(env, monkeypatch, boundary):
+    from photo_search.refresh import pipeline, progress
+
+    refresher = env.context.refresher()
+    committed, release, paused = threading.Event(), threading.Event(), threading.Event()
+    after_commit = []
+    stats_after_commit = []
+    original_backlog = pipeline._backlog_report
+    def backlog(*args, **kwargs):
+        if after_commit:
+            stats_after_commit.append(True)
+        return original_backlog(*args, **kwargs)
+    monkeypatch.setattr(pipeline, "_backlog_report", backlog)
+    if boundary == "full_batch":
+        monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 2)
+        monkeypatch.setattr(pipeline, "BUILD_PAGE_SIZE", 2)
+        owner, name = semantic, "enqueue_targets"
+    else:
+        owner, name = progress, "mark_source_built"
+    original = getattr(owner, name)
+    def blocked(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if not after_commit:
+            after_commit.append(True)
+            committed.set()
+            assert release.wait(10)
+        return result
+    monkeypatch.setattr(owner, name, blocked)
+    try:
+        refresher.start([1], mode="build")
+        assert committed.wait(30)
+        pause = refresher._pause
+        original_wait = pause._condition.wait
+        def wait(timeout=None):
+            paused.set()
+            return original_wait(timeout)
+        monkeypatch.setattr(pause._condition, "wait", wait)
+        assert refresher.set_paused(1, paused=True)["pause_state"] == "PAUSING"
+        release.set()
+        assert paused.wait(10)
+        assert refresher.close(timeout=10)
+        result = refresher.status()["stages"]["semantic"]
+        assert result["reason"] == "CANCELLED"
+        assert result["checked"] == (2 if boundary == "full_batch" else 3)
+        assert stats_after_commit == []
+        assert not env.adapter.image_calls
+    finally:
+        release.set()
+        refresher._pause.close()
+
+
+def test_repause_during_resume_flush_stops_before_next_candidate(env, monkeypatch):
+    refresher = env.context.refresher()
+    selected, release_selection, flushing, release_flush, first_wait, second_wait = (
+        threading.Event() for _ in range(6)
+    )
+    original_selection, original_enqueue = semantic.semantic_selection, semantic.enqueue_targets
+    original_eligibility = semantic.image_eligibility
+    monkeypatch.setattr(semantic, "SELECTION_PAGE_SIZE", 2)
+    checked, pages = [], []
+    def eligibility(path):
+        checked.append(path)
+        return original_eligibility(path)
+    def selection(*args, **kwargs):
+        result = original_selection(*args, **kwargs)
+        if not pages:
+            pages.append(True)
+            selected.set()
+            assert release_selection.wait(10)
+        return result
+    def enqueue(*args, **kwargs):
+        if not flushing.is_set():
+            flushing.set()
+            assert release_flush.wait(10)
+        return original_enqueue(*args, **kwargs)
+    monkeypatch.setattr(semantic, "image_eligibility", eligibility)
+    monkeypatch.setattr(semantic, "semantic_selection", selection)
+    monkeypatch.setattr(semantic, "enqueue_targets", enqueue)
+    try:
+        refresher.start([1], mode="build")
+        assert selected.wait(30)
+        pause = refresher._pause
+        original_wait = pause._condition.wait
+        waits = []
+        def wait(timeout=None):
+            waits.append(True)
+            (first_wait if len(waits) == 1 else second_wait).set()
+            return original_wait(timeout)
+        monkeypatch.setattr(pause._condition, "wait", wait)
+        refresher.set_paused(1, paused=True)
+        release_selection.set()
+        assert first_wait.wait(10)
+        refresher.set_paused(1, paused=False)
+        assert flushing.wait(10)
+        refresher.set_paused(1, paused=True)
+        release_flush.set()
+        assert second_wait.wait(10)
+        assert pause.state() == "PAUSED" and len(checked) == 2
+        refresher.set_paused(1, paused=False)
+        assert refresher.wait_idle(60)
+        assert len(env.adapter.image_calls) == 3
+    finally:
+        release_selection.set()
+        release_flush.set()
+        refresher._pause.close()

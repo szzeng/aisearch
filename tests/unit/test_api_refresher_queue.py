@@ -47,6 +47,7 @@ const context = {
   document: {readyState: "loading", addEventListener() {}, createElement: node, createElementNS: (_ns, tag) => node(tag)},
   Date: {now: () => 100000}, setTimeout() { return 1; }, clearTimeout() {}
 };
+context.window = context;
 vm.createContext(context);
 vm.runInContext(source, context);
 const ui = context.queueUI;
@@ -190,6 +191,7 @@ const context = {
   document: {readyState: "loading", addEventListener() {}, createElement: node, createElementNS: (_ns, tag) => node(tag)},
   Date: {now: () => 100000}
 };
+context.window = context;
 vm.createContext(context);
 vm.runInContext(source, context);
 const ui = context.summaryUI;
@@ -299,6 +301,12 @@ assert.match(classificationActivity, /不支持或异常：26/);
 assert.match(classificationActivity, /速度：2.0 张\/秒/);
 assert.match(classificationActivity, /阶段耗时：1 分 0 秒/);
 assert.doesNotMatch(classificationActivity, /画面索引覆盖/);
+const pausingOperation = render({state:"INDEXING",running:true,mode:"build",pause_state:"PAUSING",
+  activity:{phase:"semantic",detail:"classifying_images",current_operation:"checking_image_format",
+    operation_started_at_ms:95000},counters:{}}, []);
+assert.match(pausingOperation, /正在检查当前照片格式/);
+assert.match(pausingOperation, /当前操作已持续：5 秒/);
+assert.doesNotMatch(pausingOperation, /安全暂停点/);
 assert.match(semanticActivity, /最近进度：35 秒前/);
 assert.match(semanticActivity, /暂未报告新的处理进度，请检查运行状态/);
 

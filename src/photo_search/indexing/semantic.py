@@ -33,6 +33,7 @@ import logging
 import sqlite3
 import stat
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -202,6 +203,7 @@ def image_eligibility(path: str | Path) -> tuple[bool, str]:
 def _iter_present_locations(
     catalog: Catalog, asset_id: int, revision: str, source_id: int | None,
     *, cancel_check: Callable[[], bool] | None, checkpoint: Callable[[], None] | None,
+    operation: Callable[[str], Any] | None = None,
 ) -> Iterator[sqlite3.Row]:
     """Read duplicate positions in bounded pages without holding a write transaction."""
     source_predicate = "AND l.source_id = ? " if source_id is not None else ""
@@ -215,7 +217,8 @@ def _iter_present_locations(
             checkpoint()
         if cancel_check is not None and cancel_check():
             return
-        rows = catalog.read_all(sql, (*base, cursor, LOCATION_PROBE_PAGE_SIZE))
+        with operation("checking_alternate_location") if operation is not None else nullcontext():
+            rows = catalog.read_all(sql, (*base, cursor, LOCATION_PROBE_PAGE_SIZE))
         if not rows:
             return
         yield from rows
@@ -260,6 +263,7 @@ def semantic_selection(
     progress_callback: Callable[[int, int, int], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     checkpoint: Callable[[], None] | None = None,
+    operation: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
     """Split the pending assets into embeddable targets and out-of-scope files.
 
@@ -299,6 +303,21 @@ def semantic_selection(
     checked = 0
     complete = False
     progress_active = progress_callback is not None
+    last_progress = -1
+
+    def notify_selection_progress() -> None:
+        nonlocal progress_active, last_progress
+        if progress_active and progress_callback is not None and checked != last_progress:
+            try:
+                progress_callback(checked, len(targets), out_of_scope)
+                last_progress = checked
+            except Exception:  # noqa: BLE001 - status display cannot abort classification
+                progress_active = False
+                logger.exception("semantic selection progress callback failed; further updates disabled")
+
+    def observed(name: str) -> Any:
+        return operation(name) if operation is not None else nullcontext()
+
     while True:
         if checkpoint is not None:
             checkpoint()
@@ -311,34 +330,46 @@ def semantic_selection(
             page_size = min(page_size, max(1, wanted - len(targets)))
         if scan_budget is not None:
             page_size = min(page_size, scan_budget - checked)
-        rows = catalog.read_all(
-            sql,
-            (str(processor_id), cursor, *source_parameters, str(space_id), generation_id, page_size + 1),
-        )
+        with observed("reading_candidate_page"):
+            rows = catalog.read_all(
+                sql,
+                (str(processor_id), cursor, *source_parameters, str(space_id), generation_id, page_size + 1),
+            )
         page = rows[:page_size]
         has_more = len(rows) > page_size
         reached_limit = False
         for row in page:
+            if checkpoint is not None:
+                checkpoint()
+            if cancel_check is not None and cancel_check():
+                break
             previous_cursor = cursor
             checked += 1
             cursor = int(row["asset_id"])
             path = Path(str(row["root_path"])) / str(row["relative_path"])
             if path.suffix.casefold() == ".mp4":
-                poster = _video_poster(catalog, cursor, str(row["sha256"]))
+                with observed("checking_video_poster"):
+                    poster = _video_poster(catalog, cursor, str(row["sha256"]))
                 eligible, label = poster is not None, "VIDEO_POSTER"
             else:
-                eligible, label = image_eligibility(path)
+                with observed("checking_image_format"):
+                    eligible, label = image_eligibility(path)
             if label == "UNREADABLE" and row["job_state"] in REWINDABLE_STATES:
                 # A restored duplicate may be usable even while the first registered
                 # path is gone. An already-refused asset with no readable copy stays put.
                 for location in _iter_present_locations(
                     catalog, cursor, str(row["sha256"]), source_id,
-                    cancel_check=cancel_check, checkpoint=checkpoint,
+                    cancel_check=cancel_check, checkpoint=checkpoint, operation=operation,
                 ):
                     alternate = Path(str(location["root_path"])) / str(location["relative_path"])
                     if alternate == path:
                         continue
-                    eligible, label = image_eligibility(alternate)
+                    if checkpoint is not None:
+                        checkpoint()
+                    if cancel_check is not None and cancel_check():
+                        break
+                    with observed("checking_alternate_location"):
+                        eligible, label = image_eligibility(alternate)
                     if eligible:
                         break
             if label == "UNREADABLE" and row["job_state"] not in REWINDABLE_STATES:
@@ -348,11 +379,19 @@ def semantic_selection(
             if row["job_state"] == "FAILED" and row["job_error"] == INPUT_UNSTABLE:
                 # A scan may rebind the same SHA. Require a current disk/scan match before
                 # reopening its existing failure, so unchanged failures stay settled.
+                def location_matches(location: sqlite3.Row) -> bool:
+                    if checkpoint is not None:
+                        checkpoint()
+                    if cancel_check is not None and cancel_check():
+                        return False
+                    with observed("checking_alternate_location"):
+                        return _location_matches_catalog(location)
+
                 if not any(
-                    _location_matches_catalog(location)
+                    location_matches(location)
                     for location in _iter_present_locations(
                         catalog, cursor, str(row["sha256"]), source_id,
-                        cancel_check=cancel_check, checkpoint=checkpoint,
+                        cancel_check=cancel_check, checkpoint=checkpoint, operation=operation,
                     )
                 ):
                     eligible, label = False, INPUT_UNSTABLE
@@ -368,18 +407,17 @@ def semantic_selection(
                     )
                 if wanted is not None and len(targets) >= wanted:
                     reached_limit = True
-                    break
-                continue
-            out_of_scope += 1
-            labels[label] = labels.get(label, 0) + 1
-            if len(sample) < 20:
-                sample.append({"asset_id": cursor, "label": label})
-        if page and progress_active and progress_callback is not None:
-            try:
-                progress_callback(checked, len(targets), out_of_scope)
-            except Exception:  # noqa: BLE001 - status display cannot abort classification
-                progress_active = False
-                logger.exception("semantic selection progress callback failed; further updates disabled")
+            else:
+                out_of_scope += 1
+                labels[label] = labels.get(label, 0) + 1
+                if len(sample) < 20:
+                    sample.append({"asset_id": cursor, "label": label})
+            if checked % 32 == 0:
+                notify_selection_progress()
+            if reached_limit:
+                break
+        if page:
+            notify_selection_progress()
         if cancel_check is not None and cancel_check():
             break
         if reached_limit or not has_more or checked == scan_budget:

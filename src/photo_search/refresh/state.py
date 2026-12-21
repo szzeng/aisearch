@@ -184,6 +184,11 @@ class RefreshStatus:
                 "total": total,
                 "waiting_reason": None if waiting_reason is None else str(waiting_reason),
             }
+            if (phase == previous.get("phase") and detail == previous.get("detail")
+                    and cycle == previous.get("cycle")):
+                for key in ("current_operation", "operation_started_at_ms"):
+                    if key in previous:
+                        activity[key] = previous[key]
             activity_key = (str(phase), str(detail), cycle, source_index, source_id, waiting_reason)
             previous_key = (previous.get("phase"), previous.get("detail"), previous.get("cycle"),
                             previous.get("source_index"), previous.get("source_id"),
@@ -240,6 +245,26 @@ class RefreshStatus:
                 self._data["progress_updated_at_ms"] = observed
             if self._now_ms is not None:
                 self._data["updated_at_ms"] = observed
+
+    def set_current_operation(self, operation: str | None) -> None:
+        """Publish only the active bounded operation; never a file or asset identity."""
+        allowed = {
+            "reading_candidate_page", "checking_image_format", "checking_video_poster",
+            "checking_alternate_location", "registering_candidates", "marking_source_built",
+            "counting_backlog",
+        }
+        if operation is not None and operation not in allowed:
+            raise ValueError("unknown refresh operation")
+        with self._lock:
+            activity = self._data.get("activity")
+            if not isinstance(activity, dict):
+                return
+            if operation is None:
+                activity.pop("current_operation", None)
+                activity.pop("operation_started_at_ms", None)
+            else:
+                activity["current_operation"] = operation
+                activity["operation_started_at_ms"] = int(time.time_ns() // 1_000_000)
 
     def reset_activity_rate(self) -> None:
         """Discard throughput across pause/resume without changing actual progress time."""
