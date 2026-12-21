@@ -450,8 +450,31 @@ def test_a_build_drains_the_backlog_beyond_the_batch_and_delta_ceilings(
         monkeypatch.setattr(pipeline, "PROJECTION_BATCH_SIZE", 2)
         monkeypatch.setattr(pipeline, "DELTA_LIMIT", 1)
 
+        from photo_search.taken_time import service as time_service
+
+        original_targets = time_service.taken_time_targets
+        queried_pages = []
+
+        def track_targets(catalog, **kwargs):
+            requested = set(kwargs["asset_ids"])
+            original_read = catalog.read_all
+
+            def track_read(sql, parameters=()):
+                rows = original_read(sql, parameters)
+                if "l.mtime_ns AS mtime_ns" in sql:
+                    assert {int(row["asset_id"]) for row in rows} <= requested
+                    queried_pages.append(requested)
+                return rows
+
+            with monkeypatch.context() as patch:
+                patch.setattr(catalog, "read_all", track_read)
+                return original_targets(catalog, **kwargs)
+
+        monkeypatch.setattr(time_service, "taken_time_targets", track_targets)
         status = run(env, mode="build", source_ids=[1])
 
+        assert len(queried_pages) >= 3
+        assert all(len(page) <= 2 for page in queried_pages)
         assert status["state"] == "COMPLETE"
         assert status["search_ready"] is True
         assert status["stages"]["semantic"]["batches"] >= 3

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from typing import Any
 
 from photo_search.catalog.db import Catalog
@@ -85,7 +86,7 @@ _TARGET_SQL = (
     "l.availability AS availability, l.size AS size, l.mtime_ns AS mtime_ns "
     "FROM assets AS a "
     "LEFT JOIN file_locations AS l ON l.asset_id = a.asset_id "
-    "{source_filter}"
+    "{target_filter}"
     "ORDER BY a.asset_id, l.location_id"
 )
 
@@ -98,23 +99,49 @@ def taken_time_targets(
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """Every catalogued asset - the extraction work set, in stable ``asset_id`` order."""
-    wanted = None if asset_ids is None else {int(value) for value in asset_ids}
-    source_filter = ""
-    parameters: tuple[Any, ...] = ()
-    if source_id is not None:
-        source_filter = (
-            "WHERE a.asset_id IN (SELECT asset_id FROM file_locations WHERE source_id = ?) "
-        )
-        parameters = (int(source_id),)
-    rows = catalog.read_all(_TARGET_SQL.format(source_filter=source_filter), parameters)
+    wanted = None if asset_ids is None else sorted(
+        value for value in {int(item) for item in asset_ids}
+        if -(1 << 63) <= value < (1 << 63)
+    )
+    if wanted == []:
+        return []
+
+    # Reserve space for the optional source parameter, including on SQLite builds with
+    # the historical 999-variable limit. Keep each asset and all its observations together.
+    batches = [None] if wanted is None else (
+        wanted[start : start + 900] for start in range(0, len(wanted), 900)
+    )
     grouped: dict[int, dict[str, Any]] = {}
-    for row in rows:
-        asset_id = int(row["asset_id"])
-        entry = grouped.setdefault(
-            asset_id, {"sha256": str(row["sha256"]), "locations": []}
-        )
-        if row["location_id"] is not None:
-            entry["locations"].append(row)
+    # A single original SELECT saw one snapshot; multiple batches must see the same
+    # catalog state as well. Release the read transaction before digesting/enqueueing.
+    snapshot = catalog.read_snapshot() if wanted is not None and len(wanted) > 900 else nullcontext()
+    with snapshot:
+        for batch in batches:
+            predicates: list[str] = []
+            parameters: list[Any] = []
+            if batch is not None:
+                predicates.append(f"a.asset_id IN ({','.join('?' for _ in batch)})")
+                parameters.extend(batch)
+            if source_id is not None:
+                if batch is None:
+                    predicates.append(
+                        "a.asset_id IN (SELECT asset_id FROM file_locations WHERE source_id = ?)"
+                    )
+                else:
+                    predicates.append(
+                        "EXISTS (SELECT 1 FROM file_locations AS source_location "
+                        "WHERE source_location.asset_id = a.asset_id AND source_location.source_id = ?)"
+                    )
+                parameters.append(int(source_id))
+            target_filter = "WHERE " + " AND ".join(predicates) + " " if predicates else ""
+            rows = catalog.read_all(_TARGET_SQL.format(target_filter=target_filter), tuple(parameters))
+            for row in rows:
+                asset_id = int(row["asset_id"])
+                entry = grouped.setdefault(
+                    asset_id, {"sha256": str(row["sha256"]), "locations": []}
+                )
+                if row["location_id"] is not None:
+                    entry["locations"].append(row)
     targets = [
         {
             "asset_id": asset_id,
@@ -123,7 +150,6 @@ def taken_time_targets(
             ),
         }
         for asset_id, entry in sorted(grouped.items())
-        if wanted is None or asset_id in wanted
     ]
     if limit is not None:
         targets = targets[: max(0, int(limit))]

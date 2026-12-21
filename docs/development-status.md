@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-BUILD-REDUNDANT-WORK-A — IMPLEMENTED / VALIDATION PENDING**：拍摄时间候选按 ID 分批并保持单快照及全部位置，合成对照和 286 项测试通过、独立 Sol / low 复核完成；用户真实图库、暂停继续及浏览器验收待反馈。[任务卡](tasks/P4-BUILD-REDUNDANT-WORK-A.md) · [报告](reports/P4-BUILD-REDUNDANT-WORK-A.md)。
+
 - **P4-PHOTO-EFFECTIVE-TIME-A — IMPLEMENTED / VALIDATION PENDING**：Schema 52、自动回填及主要时间入口已接入；全量失败已对账，独立 Sol / low 复核问题已修并复看，最后受影响组合 313 项通过；用户浏览器、真实图库及规模性能待验。[任务卡](tasks/P4-PHOTO-EFFECTIVE-TIME-A.md) · [报告](reports/P4-PHOTO-EFFECTIVE-TIME-A.md)。
 
 - **P4-PERSON-AVATAR-AFTER-FACE-WRITE-A — IMPLEMENTED / VALIDATION PENDING**：单独人脸整理后以有效相册摘要刷新头像，53 项 CLI 通过、独立复看无阻断，用户浏览器待验。[任务卡](tasks/P4-PERSON-AVATAR-AFTER-FACE-WRITE-A.md) · [报告](reports/P4-PERSON-AVATAR-AFTER-FACE-WRITE-A.md)。
