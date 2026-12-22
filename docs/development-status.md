@@ -12,7 +12,7 @@
 
 ## 2. 当前任务
 
-- **P4-PHOTO-BATCH-EXPORT-A — IMPLEMENTED / VALIDATION PENDING**：Windows 原生目录导出、断点恢复及 ZIP 已接入；受影响分组 204 项通过，独立 Sol / low 复核问题已修并复看；用户浏览器、真实图库和实际选择窗口待验。[任务卡](tasks/P4-PHOTO-BATCH-EXPORT-A.md) · [报告](reports/P4-PHOTO-BATCH-EXPORT-A.md)。
+- **P4-PHOTO-BATCH-EXPORT-A — IMPLEMENTED / VALIDATION PENDING**：窗口改为可终止的独立进程，目录及 ZIP 按日期命名；148 项受影响测试及增量通过，独立复核完成；用户反馈实测可以（未逐项说明覆盖），冻结包及其他未明确覆盖项待验。[任务卡](tasks/P4-PHOTO-BATCH-EXPORT-A.md) · [报告](reports/P4-PHOTO-BATCH-EXPORT-A.md)。
 
 - **P4-RAW-FOREGROUND-PROMOTION-A — IMPLEMENTED / VALIDATION PENDING**：同任务前台提升媒体等待与 RAW ticket，独立 GPT-6.2-Sol / low 复核问题已修并复看，定向组合 132 项通过；用户浏览器及真实 RAW 体验待验。[任务卡](tasks/P4-RAW-FOREGROUND-PROMOTION-A.md) · [报告](reports/P4-RAW-FOREGROUND-PROMOTION-A.md)。
 

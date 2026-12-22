@@ -7,6 +7,7 @@ import shutil
 import threading
 import time
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 from photo_search.api.errors import ApiError
@@ -166,6 +167,7 @@ class ExportManager:
                    'total_files': len(plan['files']), 'completed_bytes': 0,
                    'total_bytes': sum(item['size'] for item in plan['files']),
                    'current_file': '', 'error': '', 'updated': time.monotonic(),
+                   'download_name': datetime.now().strftime('%Y-%m-%d.zip'),
                    'path': self.directory / ('ps-export-' + secrets.token_hex(20) + '.zip'),
                    'cancel': threading.Event(), 'downloads': 0, 'cleanup_pending': False}
             self.jobs[key] = job

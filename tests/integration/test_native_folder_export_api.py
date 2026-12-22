@@ -260,7 +260,7 @@ def test_native_task_session_isolation_and_idempotency(api_env, monkeypatch, tmp
             await asyncio.sleep(.01)
         assert status['state'] == 'COMPLETED', status
         assert len(list(parent.iterdir())) == 1
-        assert not list(api_env.library.glob('相册导出_*'))
+        assert not (api_env.library / status['directory_name']).exists()
     api_env.scenario(scenario)
 
 
@@ -549,3 +549,62 @@ def test_identity_accepts_numbered_parent_and_leaf_without_path_escape():
     assert _identity(saved, fresh)
     saved['relative_path'] = 'library/unrelated/folder (3).jpg'
     assert not _identity(saved, fresh)
+
+
+
+def _picker_test_worker(connection, resume, parent_pid, ready_event):
+    import os
+
+    from photo_search.native_export_files import acquire_directory
+
+    if os.environ['PHOTO_TEST_PICKER_CANCEL'] == '1':
+        connection.send(('cancelled',))
+        return
+    grant = acquire_directory(os.environ['PHOTO_TEST_PICKER_PATH'])
+    try:
+        connection.send(('selected', str(grant.path), grant.identity))
+        connection.recv()
+    finally:
+        grant.close()
+        connection.close()
+
+
+@pytest.mark.parametrize('cancel', [True, False])
+def test_picker_thread_gc_does_not_break_following_requests(api_env, monkeypatch, tmp_path, cancel):
+    import gc
+
+    from photo_search import native_export_picker
+
+    parent = tmp_path / 'selected'
+    parent.mkdir()
+    photo = api_env.add_photo('photo.jpg')
+    expected = photo.read_bytes()
+    api_env.scan(api_env.register_source()['source_id'])
+    asset = api_env.first_asset_id()
+    monkeypatch.setenv('PHOTO_TEST_PICKER_PATH', str(parent))
+    monkeypatch.setenv('PHOTO_TEST_PICKER_CANCEL', '1' if cancel else '0')
+    monkeypatch.setattr(native_export_picker, 'choose_directory',
+                        lambda *, resume=False, cancel_event=None: native_export_picker._choose_directory(
+                            resume=resume, cancel_event=cancel_event, worker=_picker_test_worker))
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        plan = (await client.post('/api/v1/photo-exports/preview', json={'asset_ids': [asset]}, headers=headers)).json()
+        started = await client.post('/api/v1/photo-exports/folder/start',
+                                    json={'preview_id': plan['preview_id'], 'request_id': 'picker-lifetime'}, headers=headers)
+        assert started.status_code == 200, started.text
+        if cancel:
+            assert started.json()['state'] == 'CANCELLED_SELECTION'
+        else:
+            for _ in range(500):
+                response = await client.get(f"/api/v1/photo-exports/folder/status/{started.json()['export_id']}")
+                status = response.json()
+                if status['state'] != 'RUNNING':
+                    break
+                await asyncio.sleep(.01)
+            assert status['state'] == 'COMPLETED', status
+            assert (next(parent.iterdir()) / 'library/photo.jpg').read_bytes() == expected
+        await asyncio.to_thread(gc.collect)
+        assert (await client.get('/search?q=test')).status_code == 200
+    api_env.scenario(scenario)

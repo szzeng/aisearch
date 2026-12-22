@@ -211,6 +211,34 @@ def test_held_directory_grant_prevents_replacement(tmp_path):
         grant.close()
 
 
+def test_export_directories_use_date_and_preserve_existing_names(tmp_path, monkeypatch):
+    import datetime
+
+    from photo_search.native_export_files import acquire_directory, make_export_directory
+
+    class ExportDay(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 22)
+
+    monkeypatch.setattr(datetime, 'datetime', ExportDay)
+    date = '2026-12-22'
+    (tmp_path / date).mkdir()
+    (tmp_path / date / 'keep').write_text('original')
+    (tmp_path / f'{date} (2)').write_text('existing file')
+    parent = acquire_directory(tmp_path)
+    try:
+        child = make_export_directory(parent)
+        try:
+            assert child.path.name == f'{date} (3)'
+            assert (tmp_path / date / 'keep').read_text() == 'original'
+            assert (tmp_path / f'{date} (2)').read_text() == 'existing file'
+        finally:
+            child.close()
+    finally:
+        parent.close()
+
+
 def test_in_place_reparse_after_grant_is_rejected(tmp_path):
     import ctypes
     import struct

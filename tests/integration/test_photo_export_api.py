@@ -6,7 +6,22 @@ import io
 import zipfile
 
 
-def test_export_preview_stream_and_zip(api_env):
+def test_export_preview_stream_and_zip(api_env, monkeypatch):
+    from datetime import datetime
+
+    from photo_search.api import photo_export_manager
+
+    class ExportDay(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 22)
+
+    class NextDay(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 23)
+
+    monkeypatch.setattr(photo_export_manager, 'datetime', ExportDay)
     original = api_env.add_photo('folder/example.jpg')
     expected = original.read_bytes()
     api_env.scan(api_env.register_source()['source_id'])
@@ -42,9 +57,11 @@ def test_export_preview_stream_and_zip(api_env):
                 break
             await asyncio.sleep(.01)
         assert status['state'] == 'READY', status
+        monkeypatch.setattr(photo_export_manager, 'datetime', NextDay)
         download = await client.get(f'/api/v1/photo-exports/zip/{export_id}/download')
         assert download.status_code == 200
         assert download.headers['cache-control'] == 'no-store'
+        assert download.headers['content-disposition'] == 'attachment; filename=\"2026-12-22.zip\"'
         with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
             assert archive.namelist() == ['library/folder/example.jpg']
             assert archive.read(archive.namelist()[0]) == expected

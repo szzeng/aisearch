@@ -69,8 +69,10 @@ def native_folder_available() -> bool:
     if sys.platform != 'win32':
         return False
     try:
-        import _tkinter  # noqa: F401
-    except ImportError:
+        import ctypes
+        ctypes.WinDLL('ole32')
+        ctypes.WinDLL('user32')
+    except OSError:
         return False
     return True
 
@@ -193,7 +195,9 @@ async def zip_download(request: Request, export_id: str):
     mgr = manager(request)
     path = mgr.acquire_download(owner(request), export_id)
     try:
-        return ExportZipResponse(path, export_manager=mgr, export_id=export_id, filename='photo-export.zip',
+        with mgr.lock:
+            filename = mgr.job(owner(request), export_id)['download_name']
+        return ExportZipResponse(path, export_manager=mgr, export_id=export_id, filename=filename,
                                  media_type='application/zip', headers={'Cache-Control': 'no-store'})
     except BaseException:
         mgr.release_download(export_id)

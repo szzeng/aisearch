@@ -255,8 +255,17 @@ def make_export_directory(parent: DirectoryGrant) -> DirectoryGrant:
     """Atomically create the task directory relative to the held selected directory."""
     from datetime import datetime
 
-    name = '相册导出_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + secrets.token_hex(16)
-    handle = _directory_relative(parent.handle, name, disposition=2)
+    date = datetime.now().strftime('%Y-%m-%d')
+    for number in range(1, 10001):
+        name = date if number == 1 else f'{date} ({number})'
+        try:
+            handle = _directory_relative(parent.handle, name, disposition=2)
+            break
+        except OSError as error:
+            if getattr(error, 'winerror', None) not in (80, 183):
+                raise
+    else:
+        raise FileExistsError('too many export directories for this date')
     stack = ExitStack()
     stack.callback(parent.close)
     stack.callback(_CLOSE, handle)
