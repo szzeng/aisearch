@@ -45,6 +45,10 @@ def create_app(
     refresh_batch_size: int | None = None,
     refresh_enrich: bool = True,
     startup_lease: Any | None = None,
+    startup_owner: Any | None = None,
+    workspace_generation: str | None = None,
+    workspace_id: str | None = None,
+    workspace_legacy_storage: bool = False,
 ) -> FastAPI:
     """Build one application instance over the given local settings."""
     resolved = settings or ApiSettings.create()
@@ -104,9 +108,13 @@ def create_app(
                     api.set_data_root_lease(None)
                     if owns_lease:
                         lease.close()
+                    elif startup_owner is not None:
+                        startup_owner.close()
                 else:
                     # This also transfers a startup lease: its original owner must not close it.
-                    api.defer_data_root_lease_release(lease)
+                    if startup_owner is not None:
+                        startup_owner.mark_deferred_release()
+                    api.defer_data_root_lease_release(startup_owner or lease)
 
     application = FastAPI(
         title="Photo Search",
@@ -117,6 +125,11 @@ def create_app(
         lifespan=lifespan,
     )
     application.state.api = api
+    if workspace_generation is not None:
+        from photo_search.api.workspace_isolation import WorkspaceIsolationMiddleware
+
+        application.add_middleware(WorkspaceIsolationMiddleware, generation=workspace_generation,
+                                   workspace_id=workspace_id or "", legacy_storage=workspace_legacy_storage)
     application.add_middleware(SecurityMiddleware, settings=resolved, sessions=api.sessions)
     install_exception_handlers(application)
     application.include_router(router)
@@ -128,5 +141,15 @@ def create_app(
     return application
 
 
-#: The application the packaged launcher and ``uvicorn --factory`` style callers import.
+#: A direct module-level ASGI launch cannot choose or lock a workspace. Keep imports
+#: and schema inspection side-effect free, but require the managed launcher to serve it.
 app = create_app()
+
+
+@asynccontextmanager
+async def _require_managed_launcher(_: FastAPI) -> AsyncIterator[None]:
+    raise RuntimeError("start Photo Search through its workspace-aware launcher")
+    yield  # pragma: no cover
+
+
+app.router.lifespan_context = _require_managed_launcher

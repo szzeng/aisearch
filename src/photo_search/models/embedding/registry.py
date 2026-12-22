@@ -283,8 +283,10 @@ def registry_for(
     include_shipped: bool = True,
 ) -> EmbeddingRegistry:
     """Convenience constructor used by the CLI, the startup entry and the refresh."""
+    from photo_search.config import resolve_model_data_root
+
     return EmbeddingRegistry.discover(
-        data_root, extra_manifest_dirs=extra_manifest_dirs, include_shipped=include_shipped
+        resolve_model_data_root(data_root), extra_manifest_dirs=extra_manifest_dirs, include_shipped=include_shipped
     )
 
 

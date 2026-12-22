@@ -11,6 +11,7 @@ import logging
 import multiprocessing
 import os
 import re
+import secrets
 import signal
 import socket
 import sqlite3
@@ -29,12 +30,10 @@ from photo_search.api.session import bootstrap_session_credential
 from photo_search.api.settings import ApiSettings, BindNotAllowed
 from photo_search.backup import create_backup, restore_backup
 from photo_search.catalog.errors import CatalogError
-from photo_search.config import resolve_data_root
 from photo_search.ingestion.cli import add_catalog_parser, run_catalog_command
 from photo_search.models.embedding.cli import add_embedding_parser, run_embedding_command
 from photo_search.models.embedding.registry import registry_for
 from photo_search.runtime.data_root_lease import (
-    DataRootLease,
     DataRootLeaseBusy,
     acquire_data_root_lease,
 )
@@ -61,7 +60,7 @@ MODEL_MANIFEST_ENV = "PHOTO_SEARCH_MODEL_MANIFEST"
 MODEL_DEVICE_ENV = "PHOTO_SEARCH_MODEL_DEVICE"
 
 #: Query parameters that must never reach a log file, even in an access log line.
-_SECRET_QUERY = re.compile(r"(?i)([?&](?:token|csrf_token)=)[^&\s\"]*")
+_SECRET_QUERY = re.compile(r"(?i)([?&](?:token|csrf_token|mws_generation)=)[^&\s\"]*")
 
 
 def redact_token_query(text: str) -> str:
@@ -204,118 +203,120 @@ class _ShutdownAwareServer(uvicorn.Server):
 
 
 def _serve(args: argparse.Namespace) -> int:
-    """Start the local API behind a fresh one-time session credential."""
-    settings = ApiSettings.create(
-        data_root=args.data_root,
-        bind_host=args.host,
-        bind_port=args.port,
-        allow_non_loopback=args.allow_non_loopback,
-    )
+    """Start a guarded chooser before opening the selected library."""
+    from photo_search.config import catalog_db_path
+    from photo_search.workspaces import WorkspaceRegistry, WorkspaceRegistryError
+
+    settings = ApiSettings.create(data_root=args.data_root, bind_host=args.host, bind_port=args.port,
+                                  allow_non_loopback=args.allow_non_loopback)
     try:
         settings.validate_bind()
     except BindNotAllowed as error:
         print(f"error: BIND_NOT_ALLOWED: {error}", file=sys.stderr)
         return 2
-    # Model transitions use a separate offline entry that keeps the real OS lease continuously
-    # through selection and the application lifespan. Ordinary storage maintenance retains its
-    # existing independent lock behavior.
-    from photo_search.storage_ui import execute_pending_maintenance
-
-    startup_lease: DataRootLease | None = None
-    transition_path = settings.data_root / "runtime" / "embedding-offline-transition.json"
-    consuming_transition_path = settings.data_root / "runtime" / "embedding-offline-transition-consuming.json"
-    storage_path = settings.data_root / "runtime" / "storage-maintenance-request.json"
-    transition_pending = transition_path.is_file() or consuming_transition_path.is_file()
-    storage_pending = storage_path.is_file()
-    transition_result: dict[str, Any] | None = None
-    if transition_pending and storage_pending:
-        print("photo-search: offline request conflict; no maintenance or model transition was consumed", file=sys.stderr)
+    try:
+        registry = WorkspaceRegistry(settings.data_root)
+        first_use = not registry.path.exists()
+        records = registry.read()
+        if first_use and not records and catalog_db_path(settings.data_root).is_file():
+            registry.register_existing(settings.data_root, "默认图库")
+    except (WorkspaceRegistryError, OSError, DataRootLeaseBusy) as error:
+        print(f"photo-search: workspace startup failed: {error}", file=sys.stderr)
         return 2
-    if transition_pending:
-        try:
-            startup_lease = acquire_data_root_lease(settings.data_root)
-        except DataRootLeaseBusy as error:
-            print(f"photo-search: offline embedding transition is waiting for exclusive ownership: {error}", file=sys.stderr)
-            return 2
-        from photo_search.models.embedding.offline_transition import execute_pending_transition
-
-        try:
-            transition_result = execute_pending_transition(settings.data_root, startup_lease)
-        except Exception as error:  # noqa: BLE001 - keep the old active profile serving on pre-commit failures.
-            transition_result = {"status": "error", "reason": type(error).__name__, "message": str(error)[:400]}
-        if transition_result is not None:
-            print("photo-search: offline embedding transition " + json.dumps(transition_result, ensure_ascii=False, sort_keys=True))
 
     try:
-        maintenance = None if transition_pending else execute_pending_maintenance(settings.data_root)
-    except Exception as error:  # noqa: BLE001 - consumed authorizations are never replayed.
-        maintenance = {"status": "error", "reason": type(error).__name__}
-    if maintenance is not None:
-        print("photo-search: offline maintenance " + json.dumps(maintenance, ensure_ascii=False, sort_keys=True))
+        server_lease = acquire_data_root_lease(registry.root / "server")
+    except DataRootLeaseBusy as error:
+        print(f"photo-search: another application instance is running: {error}", file=sys.stderr)
+        return 2
+    try:
+        return _run_workspace_server(args, settings, registry)
+    finally:
+        server_lease.close()
+
+
+def _run_workspace_server(args: argparse.Namespace, settings: ApiSettings, registry: Any) -> int:
+    from photo_search.api.workspace_startup import WorkspaceDispatcher, create_workspace_startup
+
     bootstrap = bootstrap_session_credential(settings)
-    # Importing the ASGI module constructs a default application context; defer it until
-    # after the pre-start maintenance boundary and the one-time request has been consumed.
-    from photo_search.app import create_app
+    settings = dataclasses.replace(settings, session_token=bootstrap.token)
+    stop = threading.Event()
 
-    # P4-02N: the running application gets the real, worker-backed query encoder when this
-    # machine has the pinned model; without it the factory stays ``None`` and every semantic
-    # request keeps its documented structured refusal.
-    wiring = _encoder_wiring(args, settings.data_root)
-    api = ApiContext(
-        dataclasses.replace(settings, session_token=bootstrap.token),
-        encoder_factory=wiring.factory,
-        # P4-02Y: the one-click refresh embeds new content in the *same* pinned space the
-        # query path already serves, so the manifest the encoder was resolved from is the
-        # manifest the refresh must use.
-        refresh_manifest_path=str(wiring.manifest) if wiring.available else None,
-    )
-    if startup_lease is not None and transition_result and transition_result.get("status") == "activated":
-        # Selection committed. Resolve the new serving adapter while the same exclusive lease
-        # is still held; a failure is reported honestly and does not roll the pointer back.
-        resolved = api.query_encoder()
-        transition_result["serving_state"] = "READY" if resolved is not None else "ACTIVE_MODEL_UNAVAILABLE"
-        if resolved is None:
-            transition_result["serving_error"] = wiring.reason
-        from photo_search.storage_ui import _atomic_json, _state_path
+    async def on_activate(activation, sessions):
+        root = Path(activation.record.data_root)
+        from photo_search.config import SHARED_MODEL_DATA_ROOT_ENV
 
-        _atomic_json(
-            _state_path(settings.data_root, "embedding-offline-transition-result.json"),
-            transition_result,
-        )
-    application = create_app(settings=api.settings, context=api, startup_lease=startup_lease)
-    # The credential is printed to the console on purpose: it is the only bootstrap channel
-    # the user has, and the access-log filter above keeps it out of every log line.
+        os.environ[SHARED_MODEL_DATA_ROOT_ENV] = str(settings.data_root)
+        transition = root / "runtime" / "embedding-offline-transition.json"
+        consuming = root / "runtime" / "embedding-offline-transition-consuming.json"
+        maintenance = root / "runtime" / "storage-maintenance-request.json"
+        if (transition.is_file() or consuming.is_file()) and maintenance.is_file():
+            raise RuntimeError("存在冲突的离线维护请求，请先处理")
+        transition_result = None
+        if transition.is_file() or consuming.is_file():
+            from photo_search.models.embedding.offline_transition import execute_pending_transition
+
+            try:
+                transition_result = await asyncio.to_thread(
+                    execute_pending_transition, root, activation._root_lease
+                )
+            except Exception as error:  # preserve the current profile on pre-commit failure
+                transition_result = {"status": "error", "reason": type(error).__name__,
+                                     "message": str(error)[:400]}
+            if transition_result is not None:
+                print("photo-search: offline embedding transition " +
+                      json.dumps(transition_result, ensure_ascii=False, sort_keys=True))
+        else:
+            try:
+                maintenance_result = await asyncio.to_thread(activation.run_startup_maintenance)
+            except Exception as error:
+                maintenance_result = {"status": "error", "reason": type(error).__name__}
+            if maintenance_result is not None:
+                print("photo-search: offline maintenance " +
+                      json.dumps(maintenance_result, ensure_ascii=False, sort_keys=True))
+
+        from photo_search.app import create_app
+
+        selected = dataclasses.replace(settings, data_root=root)
+        wiring = _encoder_wiring(args, root)
+        api = ApiContext(selected, service_factory=activation.open_service,
+                         encoder_factory=wiring.factory,
+                         refresh_manifest_path=str(wiring.manifest) if wiring.available else None)
+        api.sessions = sessions
+        api.shutdown_requested = stop
+        if transition_result and transition_result.get("status") == "activated":
+            resolved_encoder = api.query_encoder()
+            transition_result["serving_state"] = "READY" if resolved_encoder is not None else "ACTIVE_MODEL_UNAVAILABLE"
+            if resolved_encoder is None:
+                transition_result["serving_error"] = wiring.reason
+            from photo_search.storage_ui import _atomic_json, _state_path
+
+            _atomic_json(_state_path(root, "embedding-offline-transition-result.json"), transition_result)
+        generation = secrets.token_urlsafe(24)
+        app = create_app(settings=selected, context=api, startup_lease=activation._root_lease,
+                         startup_owner=activation, workspace_generation=generation,
+                         workspace_id=activation.record.workspace_id,
+                         workspace_legacy_storage=root.resolve() == settings.data_root.resolve())
+        lifespan = app.router.lifespan_context(app)
+        await lifespan.__aenter__()
+        try:
+            registry.mark_opened(activation.record.workspace_id)
+        except (OSError, ValueError, RuntimeError):
+            logging.getLogger("photo_search").exception("could not update last opened workspace")
+        return app, lifespan, generation
+
+    startup = create_workspace_startup(settings, registry, on_activate=on_activate)
+    application = WorkspaceDispatcher(startup)
+    session_url = (f"http://{settings.browser_host()}:{settings.bind_port}/api/v1/session"
+                   f"?next=/&token={bootstrap.token}")
     print(f"photo-search: listening on http://{settings.bind_host}:{settings.bind_port}")
-    print(f"photo-search: loopback_only={settings.loopback_only}")
-    print(
-        "photo-search: semantic channel "
-        f"{wiring.reason} (model_dir={wiring.model_dir}, manifest={wiring.manifest})"
-    )
-    session_url = (
-        f"http://{settings.browser_host()}:{settings.bind_port}/api/v1/session"
-        f"?next=/&token={bootstrap.token}"
-    )
-    print(
-        "photo-search: open this single-use session URL to start the local session:\n"
-        f"  {session_url}"
-    )
+    print(f"photo-search: open this single-use session URL to start the local session:\n  {session_url}")
     if args.open_browser:
         _open_browser_when_ready(session_url, settings.browser_host(), settings.bind_port)
-    if bootstrap.path is not None:
-        print(f"photo-search: credential file {bootstrap.path} ({bootstrap.permission})")
     sys.stdout.flush()
-    try:
-        config = uvicorn.Config(
-            application,
-            host=settings.bind_host,
-            port=settings.bind_port,
-            log_config=_log_config(),
-        )
-        _ShutdownAwareServer(config, api.shutdown_requested).run()
-    finally:
-        if startup_lease is not None and not api._lease_release_deferred:
-            api.set_data_root_lease(None)
-            startup_lease.close()
+    config = uvicorn.Config(application, host=settings.bind_host, port=settings.bind_port,
+                            log_config=_log_config())
+    _ShutdownAwareServer(config, stop).run()
     return 0
 
 
@@ -384,7 +385,9 @@ def active_provider_id(data_root: Path) -> str | None:
 
 def _default_model_dir(data_root: Path | None = None) -> Path:
     """The pinned model directory under the resolved application data root (P0-04)."""
-    return default_model_dir(data_root if data_root is not None else resolve_data_root())
+    from photo_search.config import resolve_model_data_root
+
+    return default_model_dir(resolve_model_data_root(data_root))
 
 
 def _default_manifest() -> Path:
@@ -457,6 +460,10 @@ def main() -> None:
     )
     add_catalog_parser(subparsers)
     add_embedding_parser(subparsers)
+    workspaces = subparsers.add_parser("workspaces", help="recover the workspace registry")
+    workspace_commands = workspaces.add_subparsers(dest="workspaces_command")
+    recover_workspaces = workspace_commands.add_parser("recover", help="restore the previous registry")
+    recover_workspaces.add_argument("--data-root", type=Path, required=True)
     models = subparsers.add_parser("models", help="inspect or explicitly prepare first-use AI models")
     model_commands = models.add_subparsers(dest="models_command")
     model_status = model_commands.add_parser("status", help="read lightweight model status")
@@ -565,6 +572,18 @@ def main() -> None:
         ),
     )
     args = parser.parse_args()
+    if args.command == "workspaces":
+        from photo_search.workspaces import WorkspaceRegistry, WorkspaceRegistryError
+
+        try:
+            if args.workspaces_command != "recover":
+                raise WorkspaceRegistryError("choose workspaces recover")
+            WorkspaceRegistry(args.data_root).recover_previous()
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f"workspace recovery failed: {error}", file=sys.stderr)
+            raise SystemExit(1)
+        print("workspace registry recovered")
+        raise SystemExit(0)
     if args.command == "catalog":
         raise SystemExit(run_catalog_command(args))
     if args.command == "embedding":

@@ -18,8 +18,12 @@ class DataRootLeaseBusy(RuntimeError):
 class DataRootLease:
     """An advisory, OS-released exclusive lease held by managed processes only."""
 
-    def __init__(self, stream: BinaryIO) -> None:
+    def __init__(self, stream: BinaryIO, data_root: Path) -> None:
         self._stream = stream
+        self._data_root = data_root.resolve()
+
+    def is_live_for(self, data_root: str | Path) -> bool:
+        return self._stream is not None and not self._stream.closed and self._data_root == Path(data_root).resolve()
 
     def close(self) -> None:
         stream, self._stream = self._stream, None  # type: ignore[assignment]
@@ -70,4 +74,4 @@ def acquire_data_root_lease(data_root: str | Path) -> DataRootLease:
     except OSError as error:
         stream.close()
         raise DataRootLeaseBusy(str(path)) from error
-    return DataRootLease(stream)
+    return DataRootLease(stream, Path(data_root))

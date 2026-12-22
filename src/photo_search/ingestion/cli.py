@@ -154,6 +154,24 @@ def _emit_error(args: argparse.Namespace, error: CatalogError) -> None:
 
 
 def run_catalog_command(args: argparse.Namespace) -> int:
+    """Keep command-line catalog operations out of an active application's library."""
+    command = getattr(args, "catalog_command", None)
+    if command is None or command == "info":
+        return _run_catalog_command(args)
+    from photo_search.runtime.data_root_lease import DataRootLeaseBusy, acquire_data_root_lease
+
+    try:
+        lease = acquire_data_root_lease(resolve_data_root(args.data_root))
+    except DataRootLeaseBusy:
+        _emit_error(args, CatalogError("DATA_ROOT_BUSY", "the library is already open"))
+        return 1
+    try:
+        return _run_catalog_command(args)
+    finally:
+        lease.close()
+
+
+def _run_catalog_command(args: argparse.Namespace) -> int:
     """Execute one ``catalog`` subcommand and return its process exit code."""
     command = getattr(args, "catalog_command", None)
     if command is None:

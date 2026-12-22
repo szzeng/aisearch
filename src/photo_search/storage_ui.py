@@ -341,9 +341,14 @@ def cancel_maintenance(data_root: str | Path) -> dict[str, Any]:
     return {"status": "cancelled", "request_id": pending.get("request_id")}
 
 
-def execute_pending_maintenance(data_root: str | Path) -> dict[str, Any] | None:
+def execute_pending_maintenance(data_root: str | Path, *, borrowed_lease: Any | None = None) -> dict[str, Any] | None:
     """Consume a pending authorization before action; an interrupted operation never replays."""
     root = resolve_data_root(data_root).resolve()
+    if borrowed_lease is not None:
+        from photo_search.runtime.data_root_lease import DataRootLease
+
+        if not isinstance(borrowed_lease, DataRootLease) or not borrowed_lease.is_live_for(root):
+            return {"status": "error", "code": "DATA_ROOT_BUSY"}
     path = _state_path(root, "storage-maintenance-request.json")
     consumed = path.with_name(f"storage-maintenance-consuming-{uuid.uuid4().hex}.json")
     try:
@@ -385,7 +390,9 @@ def execute_pending_maintenance(data_root: str | Path) -> dict[str, Any] | None:
         _atomic_json(result_path, result)
         for operation in operations:
             try:
-                item = {**_run_maintenance(root, operation), "operation": operation}
+                result_item = (_run_maintenance(root, operation) if borrowed_lease is None
+                               else _run_maintenance(root, operation, borrowed_lease=borrowed_lease))
+                item = {**result_item, "operation": operation}
             except Exception as error:  # noqa: BLE001 - one failed item does not suppress the remaining selections.
                 item = {"operation": operation, "status": "error", "reason": type(error).__name__, "message": str(error)}
             result["items"].append(item)
@@ -411,14 +418,14 @@ def execute_pending_maintenance(data_root: str | Path) -> dict[str, Any] | None:
     return result
 
 
-def _run_maintenance(root: Path, operation: str) -> dict[str, Any]:
+def _run_maintenance(root: Path, operation: str, *, borrowed_lease: Any | None = None) -> dict[str, Any]:
     if operation.startswith("clean:"):
         scope = operation.split(":", 1)[1]
-        result = storage_clean(root, scopes=(scope,), apply=True, stopped=True)
+        result = storage_clean(root, scopes=(scope,), apply=True, stopped=True, borrowed_lease=borrowed_lease)
     elif operation == "optimize-vectors":
-        result = storage_optimize_vectors(root, apply=True, stopped=True)
+        result = storage_optimize_vectors(root, apply=True, stopped=True, borrowed_lease=borrowed_lease)
     elif operation == "vacuum":
-        result = storage_vacuum(root, apply=True, stopped=True)
+        result = storage_vacuum(root, apply=True, stopped=True, borrowed_lease=borrowed_lease)
     else:  # pragma: no cover - whitelist checked at both trust boundaries.
         return {"status": "error", "reason": "unsupported_operation"}
     return dict(result)

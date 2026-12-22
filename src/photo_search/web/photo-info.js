@@ -1058,6 +1058,9 @@
     var openOriginal = element("p");
     var link = element("a", null, "打开原图");
     link.href = API + "/assets/" + encodeURIComponent(assetId) + "/original";
+    var workspaceGenerationMatch = String((window.location && window.location.search) || "").match(/(?:^|[?&])mws_generation=([^&]*)/);
+    var workspaceGeneration = workspaceGenerationMatch ? decodeURIComponent(workspaceGenerationMatch[1]) : "";
+    if (workspaceGeneration) link.href += "?mws_generation=" + encodeURIComponent(workspaceGeneration);
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     openOriginal.appendChild(link);

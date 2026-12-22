@@ -953,7 +953,7 @@ def _checkpoint_stopped_catalog(root: Path) -> None:
         raise RuntimeError("catalog_unavailable") from error
 
 
-def storage_clean(data_root: str | Path | None, *, scopes: tuple[str, ...], apply: bool = False, stopped: bool = False, now_ms: int | None = None) -> dict[str, Any]:
+def storage_clean(data_root: str | Path | None, *, scopes: tuple[str, ...], apply: bool = False, stopped: bool = False, now_ms: int | None = None, borrowed_lease: Any | None = None) -> dict[str, Any]:
     """Preview or execute a fresh, identity-checked file GC under the shared lease."""
     root = resolve_data_root(data_root).resolve()
     allowed = {"artifacts", "media-cache", "previews", "face-crops"}
@@ -998,15 +998,25 @@ def storage_clean(data_root: str | Path | None, *, scopes: tuple[str, ...], appl
                 estimated_bytes += report["candidate_bytes_by_scope"].get(scope, 0)
         return {"status": "preview", "scopes": list(scopes), "eligible_files": estimated_files, "eligible_bytes": estimated_bytes, "preview_batch_files": len(selected), "partial": report["partial"], "report": report}
 
-    from photo_search.runtime.data_root_lease import DataRootLeaseBusy, acquire_data_root_lease
+    from photo_search.runtime.data_root_lease import (
+        DataRootLease,
+        DataRootLeaseBusy,
+        acquire_data_root_lease,
+    )
 
-    try:
-        lease = acquire_data_root_lease(root)
-    except DataRootLeaseBusy:
-        return {"status": "error", "code": "DATA_ROOT_BUSY", "deleted_files": 0, "freed_bytes": 0}
+    if borrowed_lease is not None:
+        if not isinstance(borrowed_lease, DataRootLease) or not borrowed_lease.is_live_for(root):
+            return {"status": "error", "code": "DATA_ROOT_BUSY", "deleted_files": 0, "freed_bytes": 0}
+        lease = None
+    else:
+        try:
+            lease = acquire_data_root_lease(root)
+        except DataRootLeaseBusy:
+            return {"status": "error", "code": "DATA_ROOT_BUSY", "deleted_files": 0, "freed_bytes": 0}
     scan_stream = _try_scan_lock(root)
     if scan_stream is None:
-        lease.close()
+        if lease is not None:
+            lease.close()
         return {"status": "error", "code": "STORAGE_SCAN_BUSY", "deleted_files": 0, "freed_bytes": 0}
     try:
         try:
@@ -1056,5 +1066,6 @@ def storage_clean(data_root: str | Path | None, *, scopes: tuple[str, ...], appl
             remaining += max(0, int(total) - batch)
         return {"status": "ok", "scopes": list(scopes), "deleted_files": removed, "freed_bytes": freed, "skipped_changed_or_referenced": skipped, "failed_files": failures, "remaining_estimate": remaining, "partial": skipped > 0 or failures > 0 or remaining > 0}
     finally:
-        lease.close()
+        if lease is not None:
+            lease.close()
         _release_scan_lock(scan_stream)

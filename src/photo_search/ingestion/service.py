@@ -75,6 +75,7 @@ class CatalogService:
         *,
         data_root: Path,
         disk_usage: Callable[[str | Path], Any] | None = None,
+        reserved_data_roots: tuple[Path, ...] = (),
         retry_backoff_ms: int = jobs.DEFAULT_RETRY_BACKOFF_MS,
         stability_window_ms: int | None = None,
         stability_wait_limit_ms: int | None = None,
@@ -83,6 +84,7 @@ class CatalogService:
     ) -> None:
         self.catalog = catalog
         self.data_root = Path(data_root)
+        self.reserved_data_roots = tuple(Path(path) for path in reserved_data_roots)
         self.disk_usage = disk_usage or shutil.disk_usage
         self.retry_backoff_ms = int(retry_backoff_ms)
         self.stability_window_ms = int(
@@ -105,6 +107,9 @@ class CatalogService:
         clock: Callable[[], int] | None = None,
         lease_seconds: int = DEFAULT_LEASE_SECONDS,
         disk_usage: Callable[[str | Path], Any] | None = None,
+        create: bool = True,
+        expected_identity: tuple[int, int] | None = None,
+        reserved_data_roots: tuple[Path, ...] = (),
         retry_backoff_ms: int = jobs.DEFAULT_RETRY_BACKOFF_MS,
         stability_window_ms: int | None = None,
         stability_wait_limit_ms: int | None = None,
@@ -118,6 +123,8 @@ class CatalogService:
             clock=clock,
             lease_seconds=lease_seconds,
             disk_usage=disk_usage,
+            create=create,
+            expected_identity=expected_identity,
         )
         try:
             from photo_search.places.datasets import restore_surviving_dataset
@@ -147,6 +154,7 @@ class CatalogService:
             catalog,
             data_root=root,
             disk_usage=disk_usage,
+            reserved_data_roots=reserved_data_roots,
             retry_backoff_ms=retry_backoff_ms,
             stability_window_ms=stability_window_ms,
             stability_wait_limit_ms=stability_wait_limit_ms,
@@ -190,6 +198,13 @@ class CatalogService:
         )
 
     # ----------------------------------------------------------------- writes
+    def _reject_workspace_overlap(self, root: str | Path) -> None:
+        for reserved in self.reserved_data_roots:
+            if (is_same_or_ancestor(root, reserved)
+                or is_same_or_ancestor(Path(root).resolve(strict=False), reserved.resolve(strict=False))
+                or is_same_or_ancestor(reserved.resolve(strict=False), Path(root).resolve(strict=False))):
+                raise CatalogError(DATA_ROOT_INSIDE_SOURCE, "source overlaps a workspace data directory")
+
     def register_source(
         self,
         *,
@@ -213,6 +228,7 @@ class CatalogService:
                 "the application data directory is inside this source root",
                 details={"root_path": root, "data_root": str(self.data_root)},
             )
+        self._reject_workspace_overlap(root)
         status = "ONLINE" if os.path.isdir(root) else "OFFLINE"
         hint = volume_hint if volume_hint is not None else (ntpath.splitdrive(root)[0] or None)
         # A committed conflict can be refused without waiting for a scan's writer.
@@ -244,6 +260,8 @@ class CatalogService:
     def start_scan(self, source_id: int) -> dict[str, Any]:
         """Create or reuse the single non-terminal scan request of one source."""
         source_id = int(source_id)
+        if self.reserved_data_roots:
+            self._reject_workspace_overlap(str(store.get_source_row(self.catalog.connection, source_id)["root_path"]))
         now_ms = self.catalog.now_ms()
         with self.catalog.write() as connection:
             store.get_source_row(connection, source_id)

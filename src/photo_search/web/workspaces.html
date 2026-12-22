@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>选择图库 · Photo Search</title>
+  <script src="/web/theme.js?v=mws-style-1"></script>
+  <link rel="stylesheet" href="/web/styles.css?v=mws-style-1">
+  <style>
+    .workspace-page main{max-width:46rem;margin:clamp(1.5rem,6vh,4rem) auto 0}
+    .workspace-page h1{margin-bottom:.3rem}
+    .workspace-page .intro{color:var(--fg-muted);margin:0 0 1.25rem}
+    .workspace-page section{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius-lg);box-shadow:var(--shadow-soft);padding:1.25rem;margin:1rem 0}
+    .workspace-page section h2{margin:0 0 .75rem}
+    .workspace-page .item{padding:1rem 0;border-bottom:1px solid var(--line)}
+    .workspace-page .item:first-child{padding-top:0}.workspace-page .item:last-child{padding-bottom:0;border-bottom:0}
+    .workspace-page small{display:block;color:var(--fg-muted);overflow-wrap:anywhere;margin:.25rem 0}
+    .workspace-page label{display:block;margin:.75rem 0 .25rem;font-weight:600}
+    .workspace-page input{width:100%;min-height:2.5rem}
+    .workspace-page button{min-height:2.5rem;margin-top:.75rem}
+    .workspace-page .primary{background:var(--accent);border-color:var(--accent);color:var(--panel)}
+    .workspace-page .primary:hover:not(:disabled){background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 20%,transparent)}
+    .workspace-page #error:empty{display:none}
+    @media(max-width:32rem){.workspace-page section{padding:1rem}.workspace-page .item button{margin-right:.5rem}}
+  </style>
+</head>
+<body class="workspace-page"><main>
+  <h1>选择图库</h1><p class="intro">每次启动使用一套图库。更换图库时请先退出应用。</p>
+  <p id="error" class="error" role="alert"></p><section id="list" aria-label="已有图库">正在读取图库…</section>
+  <section><h2>创建新图库</h2><form id="create">
+    <label for="name">图库名称</label><input id="name" required maxlength="100">
+    <label for="root">新数据目录的完整路径</label><input id="root" required autocomplete="off">
+    <small>请指定尚不存在的专用目录；原照片不会被移动或复制。</small>
+    <button class="primary" type="submit">创建图库</button>
+  </form></section>
+  <section><h2>添加已有图库</h2><form id="register">
+    <label for="existing-name">图库名称</label><input id="existing-name" required maxlength="100">
+    <label for="existing-root">已有图库数据目录的完整路径</label><input id="existing-root" required autocomplete="off">
+    <small>只登记现有目录，不移动、复制或重建图库。</small>
+    <button type="submit">添加到列表</button>
+  </form></section>
+</main><script>
+  const error = document.getElementById('error'), list = document.getElementById('list');
+  function csrf(){return decodeURIComponent((document.cookie.match(/(?:^|;\s*)ps_csrf=([^;]+)/)||[])[1]||'');}
+  async function api(path, options={}){
+    const response=await fetch('/api/v1/workspaces'+path,{credentials:'same-origin',cache:'no-store',...options,
+      headers:{'Content-Type':'application/json','x-csrf-token':csrf(),...(options.headers||{})}});
+    const data=await response.json(); if(!response.ok) throw new Error(data.error||'操作失败'); return data;
+  }
+  async function load(){
+    try{const data=await api('');list.replaceChildren();
+      const rows=data.workspaces.sort((a,b)=>(b.last_opened_at||'').localeCompare(a.last_opened_at||''));
+      if(window.PhotoSearchAppearance){try{
+        const mode=rows.length && rows[0].last_opened_at
+          ? localStorage.getItem('mws:'+rows[0].id+':photosearch-appearance') : null;
+        window.PhotoSearchAppearance.set(['system','light','dark'].includes(mode) ? mode : 'system');
+      }catch(_){}}
+      if(!rows.length){list.textContent='还没有登记图库。';return;}
+      for(const row of rows){const item=document.createElement('div');item.className='item';
+        const name=document.createElement('strong');name.textContent=row.name;item.append(name);
+        for(const text of ['数据库：'+row.database_path,'数据目录：'+row.data_root,
+          '最近使用：'+(row.last_opened_at||'尚未打开'),'状态：进入时检查']){
+          const note=document.createElement('small');note.textContent=text;item.append(note);}
+        const button=document.createElement('button');button.className='primary';button.textContent='进入图库';
+        button.addEventListener('click',()=>select(row.id));item.append(button);
+        const remove=document.createElement('button');remove.textContent='从列表移除';remove.style.marginLeft='8px';
+        remove.addEventListener('click',async()=>{if(!confirm('仅从列表移除“'+row.name+'”，不会删除图库数据或原照片。继续吗？'))return;
+          try{await api('/'+encodeURIComponent(row.id),{method:'DELETE'});await load();}catch(e){error.textContent=e.message;}});
+        item.append(remove);list.append(item);}
+    }catch(e){error.textContent=e.message;}}
+  async function select(id){try{error.textContent='';const selected=await api('/'+encodeURIComponent(id)+'/activate',{method:'POST'});
+    list.textContent='图库已选择，正在启动…';if(selected.generation) location.assign('/?mws_generation='+encodeURIComponent(selected.generation));
+    }catch(e){error.textContent=e.message;}}
+  document.getElementById('create').addEventListener('submit',async event=>{event.preventDefault();try{
+    error.textContent='';const row=await api('',{method:'POST',body:JSON.stringify({name:document.getElementById('name').value,
+      data_root:document.getElementById('root').value})});await load();await select(row.id);
+  }catch(e){error.textContent=e.message;}});
+  document.getElementById('register').addEventListener('submit',async event=>{event.preventDefault();try{
+    error.textContent='';await api('/register',{method:'POST',body:JSON.stringify({name:document.getElementById('existing-name').value,
+      data_root:document.getElementById('existing-root').value})});await load();
+  }catch(e){error.textContent=e.message;}});load();
+</script></body></html>

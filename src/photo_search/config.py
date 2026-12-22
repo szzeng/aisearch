@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 
 DATA_ROOT_ENV = "PHOTO_SEARCH_DATA_ROOT"
+SHARED_MODEL_DATA_ROOT_ENV = "PHOTO_SEARCH_SHARED_MODEL_DATA_ROOT"
 DATA_ROOT_DIRNAME = "PhotoSearchData"
 CATALOG_DIRNAME = "catalog"
 CATALOG_FILENAME = "catalog.db"
@@ -52,6 +53,12 @@ def default_data_root() -> Path:
 
 def resolve_data_root(data_root: str | Path | None = None) -> Path:
     return Path(data_root) if data_root is not None else default_data_root()
+
+
+def resolve_model_data_root(data_root: str | Path | None = None) -> Path:
+    """Use the launcher's shared model location without moving existing weights."""
+    shared = os.environ.get(SHARED_MODEL_DATA_ROOT_ENV)
+    return Path(shared) if shared else resolve_data_root(data_root)
 
 
 def catalog_dir(data_root: str | Path | None = None) -> Path:

@@ -14,6 +14,8 @@
 
 - **P4-PHOTO-BATCH-EXPORT-RESUME-CLOSEOUT-A — IMPLEMENTED / VALIDATION PENDING**：图库改名和目标缺失续导已修复；118 项受影响测试通过（含 ZIP），独立复核及限制见报告；浏览器及真实图库由用户验收。[任务卡](tasks/P4-PHOTO-BATCH-EXPORT-RESUME-CLOSEOUT-A.md) · [报告](reports/P4-PHOTO-BATCH-EXPORT-RESUME-CLOSEOUT-A.md)。
 
+- **MWS — 多图库工作空间 — IMPLEMENTED / VALIDATION PENDING**：启动选择、原库原地登记、新库独立目录、任务退出和基本隔离已接入；选择页已复用相册主题样式，定向 8 项通过。合成双库启动/重启通过，独立复核发现的兼容问题已修复并复看；用户反馈简单浏览器测试可以（覆盖未说明），真实图库、冻结包待验。[任务卡](tasks/MWS-IMPLEMENTATION.md) · [报告](reports/MWS-MULTI-WORKSPACE.md)
+
 - **P4-PHOTO-BATCH-EXPORT-A — IMPLEMENTED / VALIDATION PENDING**：窗口改为可终止的独立进程，目录及 ZIP 按日期命名；148 项受影响测试及增量通过，独立复核完成；用户反馈实测可以（未逐项说明覆盖），冻结包及其他未明确覆盖项待验。[任务卡](tasks/P4-PHOTO-BATCH-EXPORT-A.md) · [报告](reports/P4-PHOTO-BATCH-EXPORT-A.md)。
 
 - **P4-RAW-FOREGROUND-PROMOTION-A — IMPLEMENTED / VALIDATION PENDING**：同任务前台提升媒体等待与 RAW ticket，独立 GPT-6.2-Sol / low 复核问题已修并复看，定向组合 132 项通过；用户浏览器及真实 RAW 体验待验。[任务卡](tasks/P4-RAW-FOREGROUND-PROMOTION-A.md) · [报告](reports/P4-RAW-FOREGROUND-PROMOTION-A.md)。

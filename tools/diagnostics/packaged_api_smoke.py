@@ -526,6 +526,12 @@ def run_smoke(
     library = work_dir / "照片 库 中文 空格"
     fixtures = seed_library(library)
     photo = fixtures["offline"]
+    initialized = subprocess.run(
+        [str(executable), "catalog", "init", "--data-root", str(data_root), "--json"],
+        cwd=str(installation), capture_output=True, text=True, timeout=timeout,
+    )
+    if initialized.returncode != 0:
+        raise SystemExit("packaged synthetic catalog initialization failed")
     port = free_port()
     stdout: list[str] = []
     stderr: list[str] = []
@@ -592,8 +598,29 @@ def run_smoke(
         checks["health_body"] = health.json()
         checks["credential_file"] = (data_root / "runtime" / "session.json").is_file()
 
-        with httpx.Client(base_url=base, timeout=180.0) as client:
-            shell = client.get("/")
+        with httpx.Client(base_url=base, timeout=180.0, follow_redirects=True) as client:
+            checks["stats_without_session"] = client.get("/api/v1/stats").status_code
+            session = client.get(f"{bootstrap_url.path}?{bootstrap_url.query}", follow_redirects=False)
+            checks["session_exchange"] = session.status_code
+            checks["session_redirect_location"] = session.headers.get("Location")
+            cookie_header = " | ".join(value for value in session.headers.get_list("set-cookie"))
+            checks["session_cookie_httponly"] = "HttpOnly" in cookie_header
+            checks["session_cookie_path_root"] = "Path=/" in cookie_header
+            checks["session_token_reused"] = client.get("/api/v1/session", params={"token": token}).status_code
+            csrf = client.cookies.get("ps_csrf") or ""
+            checks["csrf_cookie_readable"] = bool(csrf)
+            headers = {"Origin": base, "X-CSRF-Token": csrf}
+            workspaces = client.get("/api/v1/workspaces")
+            if workspaces.status_code != 200 or len(workspaces.json().get("workspaces", [])) != 1:
+                raise SystemExit("packaged chooser did not expose the synthetic catalog")
+            workspace_id = workspaces.json()["workspaces"][0]["id"]
+            selected = client.post(f"/api/v1/workspaces/{workspace_id}/activate", headers=headers)
+            if selected.status_code != 200:
+                raise SystemExit("packaged chooser could not activate the synthetic catalog")
+            generation = selected.json()["generation"]
+            client.headers["X-Workspace-Generation"] = generation
+            client.headers["Referer"] = f"{base}/?mws_generation={generation}"
+            shell = client.get("/", params={"mws_generation": generation})
             checks["shell_status"] = shell.status_code
             checks["shell_content_type"] = shell.headers.get("Content-Type")
             checks["shell_cache_control"] = shell.headers.get("Cache-Control")
@@ -697,25 +724,6 @@ def run_smoke(
                 for document in (shell, places_page, search_page)
             )
             checks["web_missing_status"] = client.get("/web/does-not-exist.js").status_code
-            checks["stats_without_session"] = client.get("/api/v1/stats").status_code
-            # Follow the launcher's own single-use link: it must set both cookies and
-            # redirect (303) onto the shell.
-            session = client.get(f"{bootstrap_url.path}?{bootstrap_url.query}")
-            checks["session_exchange"] = session.status_code
-            checks["session_redirect_location"] = session.headers.get("Location")
-            cookie_header = " | ".join(
-                value for value in session.headers.get_list("set-cookie")
-            )
-            checks["session_cookie_httponly"] = "HttpOnly" in cookie_header
-            checks["session_cookie_path_root"] = "Path=/" in cookie_header
-            checks["session_token_reused"] = client.get(
-                "/api/v1/session", params={"token": token}
-            ).status_code
-            # The front end reads the double-submit value from the non-HttpOnly cookie.
-            csrf = client.cookies.get("ps_csrf") or ""
-            checks["csrf_cookie_readable"] = bool(csrf)
-            headers = {"Origin": base, "X-CSRF-Token": csrf}
-
             place_picker = client.get(
                 "/api/v1/places/search-picker", params={"name": "测试", "source": "cn", "limit": 1}
             )
@@ -1412,7 +1420,7 @@ def summarize(report: dict[str, Any]) -> list[str]:
         checks.get("search_page_content_type")
     ):
         problems.append("packaged search page")
-    if checks.get("search_page_cache_control") != "no-cache":
+    if checks.get("search_page_cache_control") != "no-store":
         problems.append("search page cache control")
     if not checks.get("search_page_has_no_external_reference"):
         problems.append("search page external references")
@@ -1453,7 +1461,7 @@ def summarize(report: dict[str, Any]) -> list[str]:
         checks.get("persons_page_content_type")
     ):
         problems.append("packaged persons page")
-    if checks.get("persons_page_cache_control") != "no-cache":
+    if checks.get("persons_page_cache_control") != "no-store":
         problems.append("persons page cache control")
     if not checks.get("persons_page_has_no_external_reference"):
         problems.append("persons page external references")

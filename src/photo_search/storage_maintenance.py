@@ -15,7 +15,11 @@ from typing import Any
 from photo_search.catalog.sqlite_io import open_readonly
 from photo_search.config import catalog_db_path, resolve_data_root
 from photo_search.indexing.store import ASSET_SCALAR_INDEX, LanceVectorIndex, _table_name
-from photo_search.runtime.data_root_lease import DataRootLeaseBusy, acquire_data_root_lease
+from photo_search.runtime.data_root_lease import (
+    DataRootLease,
+    DataRootLeaseBusy,
+    acquire_data_root_lease,
+)
 from photo_search.storage import (
     _checkpoint_stopped_catalog,
     _release_scan_lock,
@@ -61,14 +65,20 @@ def _elapsed(started: float) -> int:
     return max(0, int((time.monotonic() - started) * 1000))
 
 
-def _storage_lock(root: Path) -> tuple[Any | None, dict[str, Any] | None]:
-    try:
-        lease = acquire_data_root_lease(root)
-    except DataRootLeaseBusy:
-        return None, {"status": "error", "code": "DATA_ROOT_BUSY"}
+def _storage_lock(root: Path, borrowed_lease: DataRootLease | None = None) -> tuple[Any | None, dict[str, Any] | None]:
+    if borrowed_lease is not None:
+        if not isinstance(borrowed_lease, DataRootLease) or not borrowed_lease.is_live_for(root):
+            return None, {"status": "error", "code": "DATA_ROOT_BUSY"}
+        lease = None
+    else:
+        try:
+            lease = acquire_data_root_lease(root)
+        except DataRootLeaseBusy:
+            return None, {"status": "error", "code": "DATA_ROOT_BUSY"}
     scan = _try_scan_lock(root)
     if scan is None:
-        lease.close()
+        if lease is not None:
+            lease.close()
         return None, {"status": "error", "code": "STORAGE_SCAN_BUSY"}
     return (lease, scan), None
 
@@ -78,7 +88,8 @@ def _release_storage_lock(lock: tuple[Any, Any]) -> None:
     try:
         _release_scan_lock(scan)
     finally:
-        lease.close()
+        if lease is not None:
+            lease.close()
 
 
 def _table_names(connection: sqlite3.Connection) -> set[str]:
@@ -384,14 +395,15 @@ def _generation_diagnostics(
 
 
 def storage_optimize_vectors(
-    data_root: str | Path | None, *, apply: bool = False, stopped: bool = False
+    data_root: str | Path | None, *, apply: bool = False, stopped: bool = False,
+    borrowed_lease: DataRootLease | None = None,
 ) -> dict[str, Any]:
     """Inspect active image vectors; optionally repair, compact, and age-clean them offline."""
     root = resolve_data_root(data_root).resolve()
     if apply and not stopped:
         return {"status": "error", "code": "STOPPED_CONFIRMATION_REQUIRED", "stages": []}
     if apply:
-        lock, error = _storage_lock(root)
+        lock, error = _storage_lock(root, borrowed_lease)
         if error:
             return {**error, "stages": []}
     else:
@@ -890,7 +902,8 @@ def _integrity_check(connection: sqlite3.Connection) -> str:
 
 
 def storage_vacuum(
-    data_root: str | Path | None, *, apply: bool = False, stopped: bool = False
+    data_root: str | Path | None, *, apply: bool = False, stopped: bool = False,
+    borrowed_lease: DataRootLease | None = None,
 ) -> dict[str, Any]:
     """Preview or run a guarded SQLite VACUUM without changing logical catalog facts."""
     root = resolve_data_root(data_root).resolve()
@@ -931,7 +944,7 @@ def storage_vacuum(
             else ("integrity_check_failed" if integrity != "ok" else "little_reusable_space"),
         }
 
-    lock, error = _storage_lock(root)
+    lock, error = _storage_lock(root, borrowed_lease)
     if error:
         return {**error, "stages": []}
     try:

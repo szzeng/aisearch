@@ -25,7 +25,7 @@ from photo_search.catalog.errors import (
     FACE_WEIGHTS_MISSING,
     CatalogError,
 )
-from photo_search.config import resolve_data_root
+from photo_search.config import resolve_model_data_root
 from photo_search.face import contract
 
 #: Read size for the verification hash: the pinned graphs are 17 MB and 174 MB, so one
@@ -35,7 +35,7 @@ HASH_CHUNK_BYTES = 1024 * 1024
 
 def model_root(data_root: str | Path | None = None) -> Path:
     """``<data_root>/models`` - the P0-04 model root, outside the install directory."""
-    return resolve_data_root(data_root) / contract.MODELS_DIRNAME
+    return resolve_model_data_root(data_root) / contract.MODELS_DIRNAME
 
 
 def sha256_file(path: str | Path) -> str:

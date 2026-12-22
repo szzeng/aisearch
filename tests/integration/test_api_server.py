@@ -13,6 +13,8 @@ from pathlib import Path
 
 import httpx
 
+from photo_search.catalog.db import Catalog
+
 MODULE = [sys.executable, "-m", "photo_search"]
 # Run the real launcher in its own interpreter while isolating only the OS ACL
 # side effect; credential persistence, one-time exchange and HTTP protections stay real.
@@ -21,8 +23,10 @@ ISOLATED_LAUNCHER = [
     "-c",
     "import runpy\n"
     "from unittest.mock import patch\n"
+    "from pathlib import Path\n"
     "with patch('photo_search.api.session.restrict_credential_file', "
-    "return_value='test-permission-hook'):\n"
+    "return_value='test-permission-hook'), "
+    "patch('photo_search.workspaces._application_root', return_value=Path.cwd() / '.tmp' / 'fake-install'):\n"
     "    runpy.run_module('photo_search', run_name='__main__')\n",
 ]
 START_TIMEOUT_SECONDS = 60.0
@@ -52,6 +56,8 @@ def _wait_for(sink: list[str], predicate, *, timeout: float) -> str | None:
 def test_launcher_serves_the_api_on_loopback_and_redacts_the_credential(tmp_path: Path) -> None:
     port = _free_port()
     data_root = tmp_path / "PhotoSearchData"
+    with Catalog.open(data_root=data_root):
+        pass
     stdout: list[str] = []
     stderr: list[str] = []
     process = subprocess.Popen(
@@ -112,6 +118,16 @@ def test_launcher_serves_the_api_on_loopback_and_redacts_the_credential(tmp_path
             assert "Path=/" in session_cookie
             assert "HttpOnly" not in csrf_cookie
             csrf = session.json()["csrf_token"]
+
+            workspaces = client.get("/api/v1/workspaces").json()["workspaces"]
+            assert len(workspaces) == 1
+            selection = client.post(
+                f"/api/v1/workspaces/{workspaces[0]['id']}/activate",
+                headers={"Origin": base, "X-CSRF-Token": csrf},
+            )
+            assert selection.status_code == 200, selection.text
+            generation = selection.json()["generation"]
+            client.headers["Referer"] = f"{base}/?mws_generation={generation}"
 
             stats = client.get("/api/v1/stats")
             assert stats.status_code == 200, stats.text

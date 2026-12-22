@@ -15,6 +15,7 @@ from pathlib import Path
 
 from photo_search.catalog import schema
 from photo_search.catalog.errors import (
+    CATALOG_UNREADABLE,
     DISK_SPACE_INSUFFICIENT,
     MIGRATION_FAILED,
     SCHEMA_INCONSISTENT,
@@ -177,6 +178,20 @@ def _backup_database(db_path: Path, data_root: Path, *, now_ms: int) -> Path:
     return destination
 
 
+def _backup_open_connection(source: sqlite3.Connection, data_root: Path, *, now_ms: int) -> Path:
+    """Back up the already validated connection, without reopening its pathname."""
+    stamp = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    destination = backups_dir(data_root) / f"catalog-{stamp}.db"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    target = sqlite3.connect(str(destination), isolation_level=None, timeout=30.0)
+    try:
+        source.backup(target)
+        target.execute("PRAGMA journal_mode = DELETE")
+    finally:
+        target.close()
+    return destination
+
+
 def _apply_migration(connection: sqlite3.Connection, version: int, path: Path) -> None:
     """Apply one migration and its version bump inside a single transaction."""
     script = path.read_text(encoding="utf-8")
@@ -209,6 +224,8 @@ def migrate_database(
     *,
     data_root: str | Path | None = None,
     disk_usage: Callable[[str | Path], object] | None = None,
+    create: bool = True,
+    expected_identity: tuple[int, int] | None = None,
 ) -> MigrationResult:
     """Bring the catalog database to the supported schema version."""
     root = resolve_data_root(data_root)
@@ -218,17 +235,46 @@ def migrate_database(
     # section. Otherwise a second opener can inspect an intermediate schema or replay
     # migrations based on a stale previous version. Nested inspection uses this RLock.
     with _database_lock(path):
+        identity = None
+        if not create:
+            try:
+                stat = path.stat()
+                identity = (stat.st_dev, stat.st_ino)
+                if expected_identity is not None and identity != expected_identity:
+                    raise CatalogError(CATALOG_UNREADABLE, "registered catalog identity changed")
+            except OSError as error:
+                raise CatalogError(CATALOG_UNREADABLE, "registered catalog is unavailable") from error
         previous = inspect_database(path)
+        if not create and (not path.is_file() or previous == 0):
+            raise CatalogError(
+                CATALOG_UNREADABLE,
+                "registered catalog is missing or uninitialised; refusing to create it",
+                details={"db_path": str(path)},
+            )
         supported = _supported_version()
         if previous == supported and path.exists():
             return MigrationResult(path, previous, supported, (), None)
         path.parent.mkdir(parents=True, exist_ok=True)
         _check_disk_space(path, root, usage)
         backup_path = None
-        if previous > 0 and path.exists():
+        if create and previous > 0 and path.exists():
             backup_path = _backup_database(path, root, now_ms=time.time_ns() // 1_000_000)
-        connection = connect_rw(path)
+        connection = connect_rw(path, create=create)
         try:
+            if not create:
+                stat = path.stat()
+                if identity != (stat.st_dev, stat.st_ino):
+                    raise CatalogError(CATALOG_UNREADABLE, "registered catalog identity changed")
+                try:
+                    connected_version = schema.read_schema_version(connection)
+                except sqlite3.Error as error:
+                    raise CatalogError(CATALOG_UNREADABLE, "registered catalog is invalid") from error
+                if connected_version != previous:
+                    raise CatalogError(CATALOG_UNREADABLE, "registered catalog version changed")
+                schema.verify_schema(connection, connected_version)
+                backup_path = _backup_open_connection(
+                    connection, root, now_ms=time.time_ns() // 1_000_000
+                )
             ensure_wal(connection)
             applied: list[int] = []
             for version, migration_path in schema.migration_files():

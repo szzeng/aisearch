@@ -64,6 +64,8 @@ class Catalog:
         clock: Callable[[], int] | None = None,
         lease_seconds: int = DEFAULT_LEASE_SECONDS,
         disk_usage: Callable[[str | Path], object] | None = None,
+        create: bool = True,
+        expected_identity: tuple[int, int] | None = None,
     ) -> Catalog:
         """Open the catalog for business use.
 
@@ -73,9 +75,38 @@ class Catalog:
         """
         data_root = resolve_data_root(data_root)
         path = Path(db_path) if db_path is not None else catalog_db_path(data_root)
-        migrate_database(path, data_root=data_root, disk_usage=disk_usage)
-        connection = connect_rw(path)
+        identity = None
+        if not create:
+            try:
+                stat = path.stat()
+                identity = (stat.st_dev, stat.st_ino)
+                if expected_identity is not None and identity != expected_identity:
+                    raise CatalogError(CATALOG_UNREADABLE, "registered catalog identity changed")
+            except OSError as error:
+                raise CatalogError(
+                    CATALOG_UNREADABLE, "registered catalog is unavailable; refusing to create"
+                ) from error
+        if create and expected_identity is not None:
+            raise ValueError("expected identity requires create=False")
+        migrate_database(
+            path, data_root=data_root, disk_usage=disk_usage, create=create,
+            expected_identity=identity,
+        )
+        connection = connect_rw(path, create=create)
         try:
+            if not create:
+                from photo_search.catalog import schema
+
+                stat = path.stat()
+                if identity != (stat.st_dev, stat.st_ino):
+                    raise CatalogError(CATALOG_UNREADABLE, "registered catalog identity changed")
+                try:
+                    version = schema.read_schema_version(connection)
+                except sqlite3.Error as error:
+                    raise CatalogError(CATALOG_UNREADABLE, "registered catalog is invalid") from error
+                if version != schema.SUPPORTED_SCHEMA_VERSION:
+                    raise CatalogError(CATALOG_UNREADABLE, "registered catalog version changed")
+                schema.verify_schema(connection, version)
             ensure_wal(connection)
         except BaseException:
             connection.close()
