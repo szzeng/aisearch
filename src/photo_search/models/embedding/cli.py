@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sqlite3
+import tempfile
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -34,7 +36,12 @@ from PIL import Image
 from photo_search.artifacts.store import ArtifactStore
 from photo_search.catalog.db import Catalog
 from photo_search.catalog.errors import SELECTION_WRITER_ACTIVE, CatalogError
-from photo_search.config import catalog_db_path, resolve_data_root, vectors_dir
+from photo_search.config import (
+    catalog_db_path,
+    resolve_data_root,
+    resolve_model_data_root,
+    vectors_dir,
+)
 from photo_search.indexing import selection as selection_module
 from photo_search.indexing import semantic
 from photo_search.models.embedding.base import (
@@ -160,16 +167,15 @@ def run_embedding_command(args: argparse.Namespace) -> int:
 
 def _download_qwen(args: argparse.Namespace) -> dict[str, Any]:
     from photo_search.models.embedding.download import download_qwen
+    from photo_search.models.install_guard import install_guard
 
-    result = download_qwen(
-        args.data_root,
-        confirmed=bool(args.confirm_large_download),
-    )
-    if result.get("status") in {"ok", "already_ready"}:
-        from photo_search.models.first_run import record_qwen_verified
+    with install_guard(args.data_root):
+        result = download_qwen(args.data_root, confirmed=bool(args.confirm_large_download))
+        if result.get("status") in {"ok", "already_ready"}:
+            from photo_search.models.first_run import record_qwen_verified
 
-        record_qwen_verified(args.data_root)
-    return result
+            record_qwen_verified(args.data_root)
+        return result
 
 
 def _list_providers(args: argparse.Namespace) -> dict[str, Any]:
@@ -178,7 +184,7 @@ def _list_providers(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "status": "ok",
         "data_root": str(data_root),
-        "manifests_dir": str(model_manifests_dir(data_root)),
+        "manifests_dir": str(model_manifests_dir(resolve_model_data_root(data_root))),
         "providers": [entry.to_dict() for entry in registry.providers()],
         "skipped_manifests": list(registry.skipped),
         "active_profile": read_active_profile(data_root),
@@ -218,9 +224,25 @@ def read_active_profile(data_root: Path) -> dict[str, Any] | None:
 
 
 def _prepare_local(args: argparse.Namespace) -> dict[str, Any]:
-    data_root = resolve_data_root(args.data_root)
-    registry = registry_for(data_root)
+    from photo_search.models.install_guard import install_guard
+
+    with install_guard(args.data_root):
+        return _prepare_local_locked(args)
+
+
+def _prepare_local_locked(args: argparse.Namespace) -> dict[str, Any]:
+    data_root = resolve_model_data_root(args.data_root)
+    from photo_search.models.embedding.registry import EmbeddingRegistry
+
+    registry = EmbeddingRegistry.discover(data_root)
     entry = registry.get(str(args.provider))
+    from photo_search.models.install_guard import model_target_guard
+
+    with model_target_guard(data_root, entry.model_dir):
+        return _prepare_local_target_locked(args, data_root, registry, entry)
+
+
+def _prepare_local_target_locked(args, data_root, registry, entry):
     source = Path(args.source)
     if not source.is_dir():
         raise CatalogError(
@@ -228,12 +250,29 @@ def _prepare_local(args: argparse.Namespace) -> dict[str, Any]:
         )
     template = read_manifest(entry.manifest_path)
     block = provider_block(template)
+    if str(block["adapter"]) == "qwen3_vl":
+        from photo_search.models.embedding.download import _same_pinned_provider
+        from photo_search.models.embedding.registry import shipped_manifest_dir
+
+        pinned_path = shipped_manifest_dir() / f"{entry.provider_id}.json"
+        if pinned_path.is_file() and not _same_pinned_provider(template, read_manifest(pinned_path)):
+            raise CatalogError("EMBEDDING_MANIFEST_INVALID", "installed provider differs from its shipped pin")
+    target_manifest = model_manifests_dir(data_root) / f"{entry.provider_id}.json"
+    from photo_search.models.install_guard import (
+        ensure_safe_path,
+        pending_affects,
+        pending_path,
+        validate_model_target,
+    )
+
+    names = required_artifact_names(template)
+    validate_model_target(data_root, entry.model_dir, names)
+    ensure_safe_path(data_root, target_manifest)
     verification = (
         verify_pinned_files(source, template)
         if str(block["adapter"]) == "qwen3_vl"
         else _verify_local_source(source, template)
     )
-    target_manifest = model_manifests_dir(data_root) / f"{entry.provider_id}.json"
     installed = json.loads(json.dumps(template))
     # The installed manifest always describes its provider explicitly, so the data root is
     # self-describing even though the shipped Chinese-CLIP template predates provider blocks.
@@ -245,6 +284,8 @@ def _prepare_local(args: argparse.Namespace) -> dict[str, Any]:
         "device_policy": str(block["device_policy"]),
     }
     if args.revision:
+        if str(block["adapter"]) == "qwen3_vl" and str(args.revision) != str(template["model"]["resolved_revision"]):
+            raise CatalogError("EMBEDDING_MANIFEST_INVALID", "Qwen revision must match its fixed pin")
         installed["model"]["resolved_revision"] = str(args.revision)
     installed["installed_from"] = str(source)
     replaced_revision = None
@@ -261,20 +302,87 @@ def _prepare_local(args: argparse.Namespace) -> dict[str, Any]:
                     "hint": "pass --force to install the new revision (a new space)",
                 },
             )
-    entry.model_dir.mkdir(parents=True, exist_ok=True)
-    copied: list[str] = []
-    for name in required_artifact_names(template):
-        destination = entry.model_dir / name
-        if destination.is_file() and _same_content(source / name, destination):
+    if not verification.get("hashes_verified", False):
+        raise CatalogError("EMBEDDING_MANIFEST_INVALID", "all model files require pinned checksums")
+    desired_hashes = _recorded_checksums(template)
+    for sibling in registry.providers():
+        if sibling.provider_id == entry.provider_id:
             continue
-        shutil.copy2(source / name, destination)
-        copied.append(name)
-    target_manifest.parent.mkdir(parents=True, exist_ok=True)
-    target_manifest.write_text(
-        json.dumps(installed, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
+        sibling_dir = sibling.model_dir.absolute()
+        current_dir = entry.model_dir.absolute()
+        if sibling_dir != current_dir:
+            if sibling_dir.is_relative_to(current_dir) or current_dir.is_relative_to(sibling_dir):
+                raise CatalogError("MODEL_INSTALL_CONFLICT", "installed model directories overlap")
+            continue
+        other = read_manifest(sibling.manifest_path)
+        if _recorded_checksums(other) != desired_hashes:
+            raise CatalogError("MODEL_INSTALL_CONFLICT", "another installed provider uses different model files")
+    if replaced_revision is not None and replaced_revision != str(installed["model"]["resolved_revision"]):
+        raise CatalogError("EMBEDDING_MANIFEST_INVALID", "an installed revision will not be replaced")
+    entry.model_dir.parent.mkdir(parents=True, exist_ok=True)
+    unchanged = entry.model_dir.is_dir() and all(
+        (entry.model_dir / name).is_file() and _same_content(source / name, entry.model_dir / name)
+        for name in names
     )
+    pending = pending_path(data_root, entry.model_dir)
+    if pending.exists():
+        try:
+            pending_data = json.loads(pending.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise CatalogError("MODEL_INSTALL_INCOMPLETE", "invalid model install recovery record") from error
+        recorded_dir = pending_data.get("model_dir") if isinstance(pending_data, dict) else None
+        if not isinstance(recorded_dir, str) or os.path.normcase(str(Path(recorded_dir).resolve(strict=False))) != os.path.normcase(str(entry.model_dir.resolve(strict=False))):
+            raise CatalogError("MODEL_INSTALL_INCOMPLETE", "finish the interrupted model repair first")
+    copied: list[str] = []
+    if not unchanged:
+        if entry.model_dir.exists() and not target_manifest.is_file():
+            raise CatalogError("MODEL_INSTALL_CONFLICT", "existing unverified model directory is preserved")
+        stage_parent = data_root / "models" / ".managed-install-staging"
+        stage_parent.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix="model-", dir=stage_parent))
+        try:
+            for name in names:
+                target = stage / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source / name, target)
+            if str(block["adapter"]) == "qwen3_vl":
+                verify_pinned_files(stage, template)
+            elif not _verify_local_source(stage, template)["hashes_verified"]:
+                raise CatalogError("EMBEDDING_MANIFEST_INVALID", "all model files require pinned checksums")
+            if not entry.model_dir.exists():
+                os.replace(stage, entry.model_dir)
+                copied.extend(names)
+            else:
+                pending.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=pending.parent, delete=False) as stream:
+                    tmp_marker = Path(stream.name)
+                    json.dump({"model_dir": str(entry.model_dir)}, stream)
+                try:
+                    os.replace(tmp_marker, pending)
+                finally:
+                    tmp_marker.unlink(missing_ok=True)
+                for name in names:
+                    destination = entry.model_dir / name
+                    if destination.is_file() and _same_content(stage / name, destination):
+                        continue
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(stage / name, destination)
+                    copied.append(name)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+    target_manifest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                     dir=target_manifest.parent, delete=False) as stream:
+        temporary_manifest = Path(stream.name)
+        json.dump(installed, stream, ensure_ascii=False, indent=2, sort_keys=True)
+        stream.write("\n")
+    try:
+        os.replace(temporary_manifest, target_manifest)
+        pending.unlink(missing_ok=True)
+    finally:
+        temporary_manifest.unlink(missing_ok=True)
+    if pending_affects(data_root, entry.model_dir):
+        raise CatalogError("MODEL_INSTALL_INCOMPLETE", "model installation requires manual recovery")
     installed_entry = registry_for(data_root).get(entry.provider_id)
     return {
         "status": "ok",

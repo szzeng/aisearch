@@ -95,6 +95,7 @@ class ChineseClipOnnxAdapter:
         runtime_config: RuntimeConfig | None = None,
     ) -> None:
         self.model_dir = model_dir
+        self.manifest_path = Path(manifest_path)
         self.manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self._config = runtime_config or RuntimeConfig()
         self._provider, self._identity = analyze_manifest(self.manifest)
@@ -146,6 +147,12 @@ class ChineseClipOnnxAdapter:
         return self._resolution
 
     def load(self) -> None:
+        from photo_search.models.install_guard import model_read_guard
+
+        with model_read_guard(self.model_dir, self.manifest, self.manifest_path):
+            self._load_under_model_guard()
+
+    def _load_under_model_guard(self) -> None:
         for path in (self._image_path, self._text_path, self._tokenizer_path):
             if not path.is_file():
                 raise FileNotFoundError(f"required model artifact not found: {path}")

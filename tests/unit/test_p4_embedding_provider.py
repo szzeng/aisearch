@@ -811,7 +811,7 @@ def test_strong_match_uses_exact_manifest_provider_thresholds() -> None:
 
 
 @pytest.fixture(params=[CLIP_MANIFEST, QWEN_MANIFEST], ids=["clip", "qwen"])
-def local_model_install(request: Any, tmp_path: Path) -> tuple[Any, Path, str]:
+def local_model_install(request: Any, tmp_path: Path, monkeypatch: Any) -> tuple[Any, Path, str]:
     """Pinned synthetic files exercise the real installer without model downloads."""
     manifest = read(request.param)
     names = base.required_artifact_names(manifest)
@@ -835,6 +835,11 @@ def local_model_install(request: Any, tmp_path: Path) -> tuple[Any, Path, str]:
     manifest_dir = data_root / "models" / "manifests"
     manifest_dir.mkdir(parents=True)
     provider = str(base.provider_block(manifest)["provider_id"])
+    shipped = tmp_path / "shipped"
+    shipped.mkdir()
+    write_manifest(shipped, manifest, provider + ".json")
+    from photo_search.models.embedding import registry as registry_module
+    monkeypatch.setattr(registry_module, "shipped_manifest_dir", lambda: shipped)
     write_manifest(manifest_dir, manifest, provider + ".json")
     args = SimpleNamespace(data_root=data_root, provider=provider, source=source,
                            revision=None, force=False)
@@ -969,3 +974,62 @@ def test_qwen_fp32_health_rejects_fp16_parameter(tmp_path: Path) -> None:
     with pytest.raises(CatalogError) as refused:
         adapter.health()
     assert refused.value.details["parameter"] == "wrong"
+
+
+def test_interrupted_model_repair_blocks_load_until_retry(local_model_install):
+    import os
+    import subprocess
+    import sys
+
+    from photo_search.models.install_guard import model_read_guard, pending_path
+
+    args, source, _ = local_model_install
+    first = embedding_cli._prepare_local(args)
+    model_dir = Path(first["model_dir"])
+    manifest = Path(first["manifest"])
+    names = base.required_artifact_names(base.read_manifest(manifest))
+    for name in names[:2]:
+        (model_dir / name).write_bytes(b"damaged")
+    script = """
+import os, sys
+from pathlib import Path
+from types import SimpleNamespace
+from photo_search.models.embedding import cli, registry
+registry.shipped_manifest_dir = lambda: Path(sys.argv[4])
+root, source, model = map(Path, sys.argv[1:4])
+original = os.replace
+def crash_after_publish(src, dst):
+    original(src, dst)
+    if Path(dst).parent == model:
+        os._exit(37)
+os.replace = crash_after_publish
+cli._prepare_local(SimpleNamespace(data_root=root, source=source, provider=sys.argv[5], revision=None, force=False))
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(args.data_root), str(source),
+                             str(model_dir), str(source.parent / "shipped"), args.provider],
+                            env=dict(os.environ), capture_output=True, text=True, timeout=30)
+    assert result.returncode == 37, result.stderr
+    assert pending_path(args.data_root, model_dir).exists()
+    with pytest.raises(CatalogError, match="interrupted"):
+        with model_read_guard(model_dir, base.read_manifest(manifest)):
+            pass
+    repaired = embedding_cli._prepare_local(args)
+    assert repaired["status"] == "ok"
+    assert not pending_path(args.data_root, model_dir).exists()
+    with model_read_guard(model_dir, base.read_manifest(manifest)):
+        pass
+    for name in names:
+        assert embedding_cli._same_content(source / name, model_dir / name)
+
+
+def test_qwen_prepare_rejects_revision_override_before_publication(local_model_install):
+    args, _, _ = local_model_install
+    entry = embedding_cli.registry_for(args.data_root).get(args.provider)
+    if entry.adapter != "qwen3_vl":
+        return
+    manifest_before = entry.manifest_path.read_bytes()
+    args.revision = "incorrect-revision"
+    with pytest.raises(CatalogError, match="fixed pin"):
+        embedding_cli._prepare_local(args)
+    assert not entry.model_dir.exists()
+    assert entry.manifest_path.read_bytes() == manifest_before

@@ -12,11 +12,11 @@ import sys
 import threading
 import uuid
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from photo_search.config import catalog_db_path
+from photo_search.config import MODEL_ROOT_POINTER, catalog_db_path
 from photo_search.runtime.data_root_lease import DataRootLease, acquire_data_root_lease
 
 
@@ -70,8 +70,9 @@ def validate_workspace(record: WorkspaceRecord) -> None:
     root = Path(record.data_root)
     catalog = record.catalog_path
     try:
-        if (not root.is_dir() or not catalog.is_file()
-            or root.resolve(strict=True) != root
+        if not root.is_dir() or not catalog.is_file():
+            raise WorkspaceRegistryError("registered workspace is unavailable")
+        if (root.resolve(strict=True) != root
             or catalog.resolve(strict=True) != catalog
             or catalog.stat().st_nlink != 1
             or _identity(root) != tuple(record.root_identity or ())
@@ -173,6 +174,69 @@ class WorkspaceRegistry:
             raise WorkspaceRegistryError("workspace registry entries are invalid") from error
         return records
 
+    def _model_pointer_matches(self, record: WorkspaceRecord) -> bool:
+        root = Path(record.data_root)
+        pointer = root / "runtime" / MODEL_ROOT_POINTER
+        if pointer.parent.is_symlink() or pointer.parent.is_junction() or pointer.is_symlink() or pointer.is_junction():
+            raise WorkspaceRegistryError("workspace model pointer is a link")
+        if not pointer.exists():
+            return False
+        if not pointer.is_file() or pointer.stat().st_nlink != 1:
+            raise WorkspaceRegistryError("workspace model pointer is invalid")
+        try:
+            return json.loads(pointer.read_text(encoding="utf-8")) == {"global_root": str(self.root.parent)}
+        except (OSError, ValueError) as error:
+            raise WorkspaceRegistryError("workspace model pointer is invalid") from error
+
+    def _check_binding_path(self, root: Path) -> None:
+        from photo_search.catalog.errors import CatalogError
+        from photo_search.models.install_guard import ensure_safe_path
+
+        try:
+            ensure_safe_path(root, root / "runtime" / ".model-binding" / "runtime" / "service.lease")
+        except CatalogError as error:
+            raise WorkspaceRegistryError("workspace model binding path is unsafe") from error
+
+    def _write_model_root_pointer(self, record: WorkspaceRecord) -> None:
+        """Persist the control root for standalone model commands, without touching models."""
+        root = Path(record.data_root)
+        runtime = root / "runtime"
+        pointer = runtime / MODEL_ROOT_POINTER
+        if runtime.is_symlink() or runtime.is_junction() or pointer.is_symlink() or pointer.is_junction():
+            raise WorkspaceRegistryError("workspace model pointer is a link")
+        if pointer.exists():
+            if not pointer.is_file() or pointer.stat().st_nlink != 1:
+                raise WorkspaceRegistryError("workspace model pointer is invalid")
+            try:
+                existing = json.loads(pointer.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise WorkspaceRegistryError("workspace model pointer is invalid") from error
+            if existing == {"global_root": str(self.root.parent)}:
+                return
+            try:
+                old_root = Path(existing["global_root"])
+                if not old_root.is_absolute():
+                    raise ValueError("invalid control root")
+                old_registry = WorkspaceRegistry(old_root)
+                if not old_registry.root.is_dir():
+                    raise ValueError("previous control root is unavailable")
+                old_registry._validate_control_paths()
+                with acquire_data_root_lease(old_registry.root):
+                    if any(Path(item.data_root) == root for item in old_registry.read()):
+                        raise WorkspaceRegistryError("workspace belongs to a different model control root")
+            except (OSError, KeyError, TypeError, ValueError) as error:
+                raise WorkspaceRegistryError("cannot validate previous model control root") from error
+        runtime.mkdir(parents=True, exist_ok=True)
+        temporary = runtime / f".model-root-{uuid.uuid4().hex}.tmp"
+        try:
+            with temporary.open("x", encoding="utf-8") as stream:
+                json.dump({"global_root": str(self.root.parent)}, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, pointer)
+        finally:
+            temporary.unlink(missing_ok=True)
+
     def register_existing(self, data_root: str | Path, display_name: str) -> WorkspaceRecord:
         self._validate_control_paths()
         with acquire_data_root_lease(self.root / "active-instance"):
@@ -230,7 +294,12 @@ class WorkspaceRegistry:
                                         raise WorkspaceRegistryError("photo source overlaps another workspace")
                         finally:
                             connection.close()
-            self._write([*records, record])
+            self._check_binding_path(root)
+            with acquire_data_root_lease(root / "runtime" / ".model-binding"):
+                with acquire_data_root_lease(root):
+                    validate_workspace(record)
+                    self._write_model_root_pointer(record)
+                    self._write([*records, record])
             return record
 
     def mark_opened(self, workspace_id: str) -> WorkspaceRecord:
@@ -248,6 +317,23 @@ class WorkspaceRegistry:
                     self._write(records)
                     return updated
             raise WorkspaceRegistryError("workspace is not registered")
+
+    def rename(self, workspace_id: str, display_name: str) -> WorkspaceRecord:
+        """Rename a registry entry without opening or modifying its library."""
+        name = display_name.strip()
+        if not name or len(name) > 100:
+            raise WorkspaceRegistryError("图库名称不能为空，且不能超过 100 个字符")
+        self._validate_control_paths()
+        with acquire_data_root_lease(self.root / "active-instance"):
+            with acquire_data_root_lease(self.root):
+                records = list(self.read())
+                for index, record in enumerate(records):
+                    if record.workspace_id == workspace_id:
+                        updated = replace(record, display_name=name)
+                        records[index] = updated
+                        self._write(records)
+                        return updated
+                raise WorkspaceRegistryError("图库未登记")
 
     def unregister(self, workspace_id: str) -> None:
         """Forget a library without deleting any data or original photographs."""
@@ -272,6 +358,10 @@ class WorkspaceRegistry:
             validate_workspace(record)
             root_lease = acquire_data_root_lease(record.data_root)
             validate_workspace(record)
+            if not self._model_pointer_matches(record):
+                self._check_binding_path(Path(record.data_root))
+                with acquire_data_root_lease(Path(record.data_root) / "runtime" / ".model-binding"):
+                    self._write_model_root_pointer(record)
             from photo_search.catalog.migrate import inspect_database
 
             if inspect_database(record.catalog_path) == 0:

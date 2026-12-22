@@ -342,6 +342,15 @@ def _encoder_wiring(args: argparse.Namespace, data_root: Path) -> Any:
     registry = registry_for(data_root)
     activated = active_provider_id(data_root)
     provider = registry.find(activated) if activated is not None else registry.default()
+    if activated is not None:
+        from photo_search.models.embedding.cli import read_active_profile
+
+        profile = read_active_profile(data_root)
+        if profile and profile.get("processor_id"):
+            try:
+                provider = registry.for_processor(profile["processor_id"])
+            except CatalogError:
+                provider = None
     if provider is None:
         return EncoderWiring("PROVIDER_UNKNOWN", "", "", None, activated or "")
     return resolve_provider_encoder(provider=provider, device=requested)

@@ -9,11 +9,17 @@ never changes where a normal run keeps its data.
 
 from __future__ import annotations
 
+import json
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 DATA_ROOT_ENV = "PHOTO_SEARCH_DATA_ROOT"
 SHARED_MODEL_DATA_ROOT_ENV = "PHOTO_SEARCH_SHARED_MODEL_DATA_ROOT"
+MODEL_ROOT_POINTER = "shared-model-root.json"
+_MODEL_ROOT_CONTEXT: ContextVar[Path | None] = ContextVar("model_root", default=None)
+_CONTROL_ROOT_CONTEXT: ContextVar[Path | None] = ContextVar("model_control_root", default=None)
 DATA_ROOT_DIRNAME = "PhotoSearchData"
 CATALOG_DIRNAME = "catalog"
 CATALOG_FILENAME = "catalog.db"
@@ -56,9 +62,95 @@ def resolve_data_root(data_root: str | Path | None = None) -> Path:
 
 
 def resolve_model_data_root(data_root: str | Path | None = None) -> Path:
-    """Use the launcher's shared model location without moving existing weights."""
+    """Resolve the launcher's shared root, retaining standalone legacy roots."""
+    frozen = _MODEL_ROOT_CONTEXT.get()
+    if frozen is not None:
+        return frozen
     shared = os.environ.get(SHARED_MODEL_DATA_ROOT_ENV)
-    return Path(shared) if shared else resolve_data_root(data_root)
+    if shared:
+        return Path(shared).expanduser().absolute()
+    root = resolve_data_root(data_root).absolute()
+    pointer = root / RUNTIME_DIRNAME / MODEL_ROOT_POINTER
+    if pointer.parent.is_symlink() or pointer.parent.is_junction():
+        raise ValueError("shared model root pointer parent must not be a link")
+    if pointer.is_symlink() or pointer.is_junction():
+        raise ValueError("shared model root pointer must not be a link")
+    if pointer.exists():
+        if not pointer.is_file() or pointer.stat().st_nlink != 1:
+            raise ValueError("invalid shared model root pointer")
+        try:
+            payload = json.loads(pointer.read_text(encoding="utf-8"))
+            global_root = Path(payload["global_root"])
+            if not global_root.is_absolute():
+                raise ValueError("invalid shared model root pointer")
+            from photo_search.workspaces import WorkspaceRegistry, validate_workspace
+
+            registry = WorkspaceRegistry(global_root)
+            if not registry.root.is_dir():
+                raise ValueError("shared model control root is unavailable")
+            registry._validate_control_paths()
+            records = registry.read()
+            match = next((record for record in records if Path(record.data_root) == root), None)
+            if match is None:
+                return root
+            validate_workspace(match)
+            return global_root
+        except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
+            raise ValueError("invalid shared model root pointer") from error
+    global_root = default_data_root()
+    if (global_root / "workspace-registry" / "registry.json").is_file():
+        from photo_search.workspaces import WorkspaceRegistry, validate_workspace
+
+        registry = WorkspaceRegistry(global_root)
+        registry._validate_control_paths()
+        match = next((record for record in registry.read() if Path(record.data_root) == root), None)
+        if match is not None:
+            validate_workspace(match)
+            return global_root
+    return root
+
+
+@contextmanager
+def hold_model_root_binding(data_root: str | Path | None):
+    """Hold the registry ownership while installing into its resolved shared root."""
+    initial = resolve_model_data_root(data_root)
+    if os.environ.get(SHARED_MODEL_DATA_ROOT_ENV) or _MODEL_ROOT_CONTEXT.get() is not None:
+        yield initial
+        return
+    root = resolve_data_root(data_root).absolute()
+    pointer = root / RUNTIME_DIRNAME / MODEL_ROOT_POINTER
+    if pointer.is_file():
+        payload = json.loads(pointer.read_text(encoding="utf-8"))
+        global_root = Path(payload["global_root"])
+    else:
+        global_root = default_data_root()
+    from photo_search.runtime.data_root_lease import acquire_data_root_lease
+    from photo_search.workspaces import WorkspaceRegistry
+
+    registry = WorkspaceRegistry(global_root)
+    if not registry.root.is_dir():
+        yield initial
+        return
+    registry._validate_control_paths()
+    with acquire_data_root_lease(registry.root):
+        token = _CONTROL_ROOT_CONTEXT.set(registry.root)
+        try:
+            current = resolve_model_data_root(data_root)
+            if current != initial:
+                raise ValueError("shared model root changed while acquiring registry ownership")
+            yield current
+        finally:
+            _CONTROL_ROOT_CONTEXT.reset(token)
+
+
+@contextmanager
+def freeze_model_data_root(root: str | Path):
+    """Keep all paths in one install operation bound to its leased root."""
+    token = _MODEL_ROOT_CONTEXT.set(Path(root).absolute())
+    try:
+        yield
+    finally:
+        _MODEL_ROOT_CONTEXT.reset(token)
 
 
 def catalog_dir(data_root: str | Path | None = None) -> Path:

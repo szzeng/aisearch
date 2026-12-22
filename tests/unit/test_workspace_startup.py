@@ -178,3 +178,67 @@ def test_cancelled_business_start_keeps_owner_until_cleanup(tmp_path, monkeypatc
         assert closed.is_set()
 
     asyncio.run(run())
+
+
+def test_rename_requires_csrf_and_updates_registry(tmp_path):
+    root = tmp_path / "old"
+    with Catalog.open(data_root=root):
+        pass
+    registry = WorkspaceRegistry(tmp_path / "global")
+    row = registry.register_existing(root, "old")
+    app = create_workspace_startup(ApiSettings.create(data_root=tmp_path / "global", session_token="test-token"), registry)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        client.get("/api/v1/session?token=test-token")
+        path = f"/api/v1/workspaces/{row.workspace_id}"
+        assert client.patch(path, json={"name": "new"}).status_code == 403
+        headers = {"origin": "http://127.0.0.1:8000", "x-csrf-token": client.cookies["ps_csrf"]}
+        assert client.patch(path, headers=headers, json={"name": "new"}).json()["name"] == "new"
+        assert registry.read()[0].display_name == "new"
+        assert client.patch(path, headers=headers, json={"name": " "}).status_code == 400
+        assert client.patch(path, headers=headers, json={"name": None}).status_code == 400
+        assert registry.read()[0].display_name == "new"
+
+
+def test_missing_workspace_fails_without_preventing_other_selection(tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        with Catalog.open(data_root=root):
+            pass
+    registry = WorkspaceRegistry(tmp_path / "global")
+    offline = registry.register_existing(first, "offline")
+    online = registry.register_existing(second, "online")
+    offline.catalog_path.rename(offline.catalog_path.with_suffix(".offline"))
+    app = create_workspace_startup(ApiSettings.create(data_root=tmp_path / "global", session_token="test-token"), registry)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        client.get("/api/v1/session?token=test-token")
+        headers = {"origin": "http://127.0.0.1:8000", "x-csrf-token": client.cookies["ps_csrf"]}
+        response = client.post(f"/api/v1/workspaces/{offline.workspace_id}/activate", headers=headers)
+        assert response.status_code == 400
+        assert response.json()["error"] == "registered workspace is unavailable"
+        assert client.post(f"/api/v1/workspaces/{online.workspace_id}/activate", headers=headers).status_code == 200
+
+
+def test_chooser_migrates_latest_theme_only_once():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required")
+    page = Path("src/photo_search/web/workspaces.html").read_text(encoding="utf-8")
+    snippet = page.split("      if(window.PhotoSearchAppearance){try{", 1)[1].split("      if(!rows.length)", 1)[0]
+    snippet = "if(window.PhotoSearchAppearance){try{" + snippet
+    script = r"""
+const assert=require('assert/strict');const values=new Map([
+ ['photosearch-appearance','system'],['mws:latest:photosearch-appearance','dark']]);
+const localStorage={getItem(k){return values.has(k)?values.get(k):null},setItem(k,v){values.set(k,v)}};
+const window={PhotoSearchAppearance:{set(v){localStorage.setItem('photosearch-appearance',v)}}};
+const rows=[{id:'latest',last_opened_at:'2026'}];
+function run(){SNIPPET}
+run();assert.equal(localStorage.getItem('photosearch-appearance'),'dark');
+localStorage.setItem('photosearch-appearance','light');run();
+assert.equal(localStorage.getItem('photosearch-appearance'),'light');
+""".replace("SNIPPET", snippet)
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr

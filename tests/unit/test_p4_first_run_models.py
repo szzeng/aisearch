@@ -380,7 +380,8 @@ def test_qwen_status_requires_success_marker_and_matching_stat_signature(monkeyp
     monkeypatch.setattr(
         registry,
         "registry_for",
-        lambda _root: SimpleNamespace(find=lambda _provider: SimpleNamespace(installed=True)),
+        lambda _root: SimpleNamespace(find=lambda _provider: SimpleNamespace(
+            installed=True, model_dir=tmp_path / "models" / "qwen3_vl_embedding")),
     )
     marker = tmp_path / "models/.setup-state/qwen.json"
     marker.parent.mkdir(parents=True)

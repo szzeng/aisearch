@@ -112,8 +112,10 @@ class ProviderEntry:
 class EmbeddingRegistry:
     """The immutable set of providers one data root can build or serve."""
 
-    def __init__(self, entries: Sequence[ProviderEntry], *, skipped: Sequence[str] = ()) -> None:
+    def __init__(self, entries: Sequence[ProviderEntry], *, skipped: Sequence[str] = (),
+                 alternatives: Sequence[ProviderEntry] = ()) -> None:
         self._entries = tuple(entries)
+        self._alternatives = tuple(alternatives)
         self._by_id = {entry.provider_id: entry for entry in self._entries}
         #: Manifests that were present but could not describe a provider (reported, not used).
         self.skipped = tuple(str(item) for item in skipped)
@@ -173,6 +175,9 @@ class EmbeddingRegistry:
         """Resolve the identity the catalog persists back to its installed description."""
         entry = self.get(provider_id_of_processor(processor_id))
         if str(entry.identity.processor_id) != str(processor_id):
+            for alternative in self._alternatives:
+                if alternative.installed and alternative.identity.processor_id == str(processor_id):
+                    return alternative
             raise CatalogError(
                 EMBEDDING_PROVIDER_UNKNOWN,
                 "the installed provider is not the exact revision this catalog references",
@@ -183,6 +188,12 @@ class EmbeddingRegistry:
                 },
             )
         return entry
+
+    def for_space(self, space_id: str) -> ProviderEntry | None:
+        """Return the installed description matching the served space exactly."""
+        matches = [entry for entry in (*self._entries, *self._alternatives)
+                   if entry.identity.space_id == str(space_id)]
+        return next((entry for entry in matches if entry.installed), matches[0] if matches else None)
 
     def default(self) -> ProviderEntry | None:
         """The provider a *new* library uses when nothing is configured yet.
@@ -242,6 +253,7 @@ def _validate_qwen_1024d_trial_override(manifest_path: Path) -> None:
     to the shipped manifest, whose pinned-file verification still gates model loading.
     """
     document = read_manifest(manifest_path)
+    document.pop("installed_from", None)
     provider = document.get("provider")
     if not isinstance(provider, dict) or provider.get("provider_id") != QWEN_1024D_TRIAL_PROVIDER_ID:
         return
@@ -285,9 +297,25 @@ def registry_for(
     """Convenience constructor used by the CLI, the startup entry and the refresh."""
     from photo_search.config import resolve_model_data_root
 
-    return EmbeddingRegistry.discover(
-        resolve_model_data_root(data_root), extra_manifest_dirs=extra_manifest_dirs, include_shipped=include_shipped
+    shared_root = resolve_model_data_root(data_root)
+    shared = EmbeddingRegistry.discover(
+        shared_root, extra_manifest_dirs=extra_manifest_dirs, include_shipped=include_shipped
     )
+    legacy_root = Path(data_root)
+    if legacy_root.resolve(strict=False) == shared_root.resolve(strict=False):
+        return shared
+    legacy = EmbeddingRegistry.discover(legacy_root, include_shipped=include_shipped)
+    chosen = {entry.provider_id: entry for entry in shared.providers()}
+    for entry in legacy.providers():
+        current = chosen.get(entry.provider_id)
+        if entry.installed and (current is None or not current.installed):
+            from dataclasses import replace
+            chosen[entry.provider_id] = replace(entry, source="legacy_data_root")
+    from dataclasses import replace
+
+    alternatives = [replace(entry, source="legacy_data_root") for entry in legacy.providers() if entry.installed]
+    return EmbeddingRegistry(sorted(chosen.values(), key=lambda item: item.provider_id),
+                             skipped=(*shared.skipped, *legacy.skipped), alternatives=alternatives)
 
 
 __all__ = [

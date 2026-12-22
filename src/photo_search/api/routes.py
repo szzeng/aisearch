@@ -667,7 +667,21 @@ def active_embedding_model(context: Any, profile: Any) -> dict[str, Any] | None:
     if not space_id:
         return None
     provider_id = space_id.split(":", 1)[0]
-    entry = registry_for(context.settings.data_root).find(provider_id)
+    registry = registry_for(context.settings.data_root)
+    from photo_search.models.embedding.cli import read_active_profile
+
+    active = read_active_profile(context.settings.data_root)
+    entry = None
+    if active and active.get("processor_id"):
+        if str(active.get("generation_id") or "") == active_generation_id:
+            try:
+                exact = registry.for_processor(active["processor_id"])
+                if exact.identity.space_id == space_id:
+                    entry = exact
+            except CatalogError:
+                pass
+    else:
+        entry = registry.for_space(space_id)
     return {
         "provider_id": provider_id,
         "space_id": space_id,

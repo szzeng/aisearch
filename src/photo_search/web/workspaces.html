@@ -45,15 +45,17 @@
   async function api(path, options={}){
     const response=await fetch('/api/v1/workspaces'+path,{credentials:'same-origin',cache:'no-store',...options,
       headers:{'Content-Type':'application/json','x-csrf-token':csrf(),...(options.headers||{})}});
-    const data=await response.json(); if(!response.ok) throw new Error(data.error||'操作失败'); return data;
+    const data=await response.json(); if(!response.ok){const message=typeof data.error==='string' ? data.error : (data.error && data.error.message); throw new Error(message==='registered workspace is unavailable' ? '图库不可用，请检查数据目录或连接相应磁盘后重试。' : (message||'操作失败'));} return data;
   }
   async function load(){
     try{const data=await api('');list.replaceChildren();
       const rows=data.workspaces.sort((a,b)=>(b.last_opened_at||'').localeCompare(a.last_opened_at||''));
       if(window.PhotoSearchAppearance){try{
-        const mode=rows.length && rows[0].last_opened_at
-          ? localStorage.getItem('mws:'+rows[0].id+':photosearch-appearance') : null;
-        window.PhotoSearchAppearance.set(['system','light','dark'].includes(mode) ? mode : 'system');
+        if(localStorage.getItem('mws:global-appearance-migrated')===null){
+          const mode=rows.length && rows[0].last_opened_at ? localStorage.getItem('mws:'+rows[0].id+':photosearch-appearance') : null;
+          if(['system','light','dark'].includes(mode)) window.PhotoSearchAppearance.set(mode);
+          localStorage.setItem('mws:global-appearance-migrated','1');
+        }
       }catch(_){}}
       if(!rows.length){list.textContent='还没有登记图库。';return;}
       for(const row of rows){const item=document.createElement('div');item.className='item';
@@ -63,6 +65,9 @@
           const note=document.createElement('small');note.textContent=text;item.append(note);}
         const button=document.createElement('button');button.className='primary';button.textContent='进入图库';
         button.addEventListener('click',()=>select(row.id));item.append(button);
+        const rename=document.createElement('button');rename.textContent='改名';rename.style.marginLeft='8px';
+        rename.addEventListener('click',async()=>{const name=prompt('图库名称',row.name);if(name===null)return;
+          try{error.textContent='';await api('/'+encodeURIComponent(row.id),{method:'PATCH',body:JSON.stringify({name})});await load();}catch(e){error.textContent=e.message;}});item.append(rename);
         const remove=document.createElement('button');remove.textContent='从列表移除';remove.style.marginLeft='8px';
         remove.addEventListener('click',async()=>{if(!confirm('仅从列表移除“'+row.name+'”，不会删除图库数据或原照片。继续吗？'))return;
           try{await api('/'+encodeURIComponent(row.id),{method:'DELETE'});await load();}catch(e){error.textContent=e.message;}});

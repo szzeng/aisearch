@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from photo_search.catalog.errors import CatalogError
-from photo_search.config import resolve_data_root
+from photo_search.config import resolve_model_data_root
 from photo_search.models.embedding import cli as embedding_cli
 from photo_search.models.embedding.base import (
     model_dir_for,
@@ -43,7 +43,15 @@ def download_qwen(
             "confirm the fixed Qwen model download and its disk requirement before continuing",
         )
 
-    root = resolve_data_root(data_root).resolve()
+    from photo_search.models.install_guard import install_guard
+
+    with install_guard(data_root):
+        return _download_qwen_locked(data_root, snapshot_download_fn=snapshot_download_fn,
+                                     disk_usage_fn=disk_usage_fn)
+
+
+def _download_qwen_locked(data_root, *, snapshot_download_fn, disk_usage_fn):
+    root = resolve_model_data_root(data_root).resolve()
     # Download trust always comes from the read-only shipped manifest. A data-root manifest
     # may describe an installed provider, but it cannot redirect this download to another repo.
     template_path = shipped_manifest_dir() / f"{QWEN_PROVIDER_ID}.json"
@@ -65,6 +73,7 @@ def download_qwen(
     names = required_artifact_names(template)
     shipped_dir = shipped_manifest_dir()
     installed_dir = root / "models" / "manifests"
+    ready = False
     for provider_id in (
         QWEN_PROVIDER_ID,
         "qwen3-vl-embedding-2b-1024d-exif-v2",
@@ -90,13 +99,34 @@ def download_qwen(
                 # snapshot has passed every pinned hash; _prepare_local performs that copy.
                 pass
             else:
-                return {
-                    "status": "already_ready",
-                    "provider_id": QWEN_PROVIDER_ID,
-                    "revision": revision,
-                    "model_dir": str(model_dir),
-                    "downloaded": False,
-                }
+                ready = True
+
+    if ready:
+        from photo_search.models.install_guard import pending_affects
+
+        if pending_affects(root, model_dir):
+            embedding_cli._prepare_local(SimpleNamespace(
+                data_root=root, provider=QWEN_PROVIDER_ID, source=model_dir,
+                revision=revision, force=False,
+            ))
+            if pending_affects(root, model_dir):
+                raise CatalogError("MODEL_INSTALL_INCOMPLETE", "model installation requires manual recovery")
+        return {"status": "already_ready", "provider_id": QWEN_PROVIDER_ID,
+                "revision": revision, "model_dir": str(model_dir), "downloaded": False}
+
+
+    if model_dir.is_dir():
+        try:
+            verify_pinned_files(model_dir, template)
+        except CatalogError:
+            if not (installed_dir / f"{QWEN_PROVIDER_ID}.json").is_file():
+                raise CatalogError("MODEL_INSTALL_CONFLICT", "existing unverified model directory is preserved")
+        else:
+            install_args = SimpleNamespace(data_root=root, provider=QWEN_PROVIDER_ID, source=model_dir,
+                                           revision=revision, force=False)
+            embedding_cli._prepare_local(install_args)
+            return {"status": "already_ready", "provider_id": QWEN_PROVIDER_ID,
+                    "revision": revision, "model_dir": str(model_dir), "downloaded": False}
 
     expected_bytes = sum(int(item["bytes"]) for item in template.get("weights", []))
     # One complete staged download plus one verified publish copy, with a small reserve.
@@ -162,7 +192,7 @@ def download_qwen(
     except KeyboardInterrupt as error:
         raise CatalogError(
             "MODEL_DOWNLOAD_CANCELLED",
-            "Qwen download cancelled; the staged files were discarded and no model was published",
+            "Qwen installation was cancelled; retry if recovery is required",
         ) from error
     except CatalogError:
         raise
@@ -180,24 +210,14 @@ __all__ = ["MIN_FREE_RESERVE_BYTES", "QWEN_PROVIDER_ID", "download_qwen"]
 
 
 def _same_pinned_provider(installed: dict[str, Any], expected: dict[str, Any]) -> bool:
-    """Ensure existing data-root metadata cannot redirect shared files or identity."""
-    try:
-        expected_model = expected["model"]
-        installed_model = installed["model"]
-        expected_files = [
-            (str(item["name"]), int(item["bytes"]), str(item["sha256"]))
-            for item in expected.get("weights", [])
-        ]
-        installed_files = [
-            (str(item["name"]), int(item["bytes"]), str(item["sha256"]))
-            for item in installed.get("weights", [])
-        ]
-        return (
-            provider_block(installed) == provider_block(expected)
-            and str(installed_model["id"]) == str(expected_model["id"])
-            and str(installed_model["resolved_revision"])
-            == str(expected_model["resolved_revision"])
-            and installed_files == expected_files
-        )
-    except (CatalogError, KeyError, TypeError, ValueError):
-        return False
+    """The complete shipped semantics must match; installation provenance is cosmetic."""
+    import copy
+
+    installed = copy.deepcopy(installed)
+    expected = copy.deepcopy(expected)
+    installed.pop("installed_from", None)
+    expected.pop("installed_from", None)
+    for document in (installed, expected):
+        if isinstance(document.get("provider"), dict):
+            document["provider"].pop("display_name", None)
+    return installed == expected

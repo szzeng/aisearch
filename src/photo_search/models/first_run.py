@@ -6,13 +6,14 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from photo_search.config import resolve_data_root
+from photo_search.config import resolve_data_root, resolve_model_data_root
 
 FACE_URL = "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip"
 FACE_LICENSE_URL = "https://github.com/deepinsight/insightface/tree/master/python-package"
@@ -30,7 +31,7 @@ OCR_FILES = {
 
 
 def _marker_path(root: Path, name: str) -> Path:
-    return root / "models" / ".setup-state" / f"{name}.json"
+    return resolve_model_data_root(root) / "models" / ".setup-state" / f"{name}.json"
 
 
 def _cheap_component(data_root: Path, kind: str) -> dict[str, Any]:
@@ -65,7 +66,7 @@ def _cheap_component(data_root: Path, kind: str) -> dict[str, Any]:
         state = "weights_validated_at_install"
     else:
         state = "present_unverified"
-    return {"state": state, "files": entries}
+    return {"state": state, "files": entries, "model_root": str(resolver(data_root).root)}
 
 
 def _qwen_snapshot(data_root: Path) -> tuple[str, list[dict[str, Any]], bool]:
@@ -89,18 +90,30 @@ def _qwen_snapshot(data_root: Path) -> tuple[str, list[dict[str, Any]], bool]:
         if path.is_file():
             present += 1
             files.append({"path": name, "bytes": info.st_size, "mtime_ns": info.st_mtime_ns})
+    from photo_search.models.embedding.download import _same_pinned_provider
+
     fingerprint = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    if not _same_pinned_provider(read_manifest(entry.manifest_path), document):
+        fingerprint = "manifest-mismatch"
     return fingerprint, files, bool(entry.installed or present)
 
 
 def record_qwen_verified(data_root: str | Path) -> None:
-    """Record cheap file signatures only after the existing pinned downloader verified Qwen."""
+    """Record signatures after checking pinned files and manifest under the install lease."""
+    from photo_search.models.install_guard import install_guard
+
+    with install_guard(data_root):
+        _record_qwen_verified_locked(data_root)
+
+
+def _record_qwen_verified_locked(data_root: str | Path) -> None:
     root = resolve_data_root(data_root)
     fingerprint, files, present = _qwen_snapshot(root)
     from photo_search.models.embedding.registry import registry_for
 
     entry = registry_for(root).find(QWEN_PROVIDER_ID)
-    if not present or entry is None or not entry.installed or not files:
+    if (not present or entry is None or not entry.installed or not files
+        or entry.source == "legacy_data_root"):
         return
     required = len(files)
     from photo_search.models.embedding.base import read_manifest, required_artifact_names
@@ -109,18 +122,38 @@ def record_qwen_verified(data_root: str | Path) -> None:
     pinned = read_manifest(shipped_manifest_dir() / f"{QWEN_PROVIDER_ID}.json")
     if required != len(required_artifact_names(pinned)):
         return
+    from photo_search.models.embedding.download import _same_pinned_provider
+    from photo_search.models.embedding.qwen3_vl import verify_pinned_files
+
+    if not _same_pinned_provider(read_manifest(entry.manifest_path), pinned):
+        return
+    verify_pinned_files(entry.model_dir, pinned)
     marker = _marker_path(root, "qwen")
     marker.parent.mkdir(parents=True, exist_ok=True)
-    tmp = marker.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"fingerprint": fingerprint, "files": files}, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, marker)
+    from photo_search.models.install_guard import ensure_safe_path
+
+    ensure_safe_path(resolve_model_data_root(root), marker)
+    _atomic_marker(marker, {"fingerprint": fingerprint, "files": files})
 
 
 def status(data_root: str | Path | None = None) -> dict[str, Any]:
     """Cheap status only: file stat, installed manifests and small marker reads."""
+    from photo_search.config import freeze_model_data_root
+
+    shared = resolve_model_data_root(data_root)
+    with freeze_model_data_root(shared):
+        return _status_for_frozen_root(data_root)
+
+
+def _status_for_frozen_root(data_root: str | Path | None) -> dict[str, Any]:
     root = resolve_data_root(data_root)
 
     qwen_fingerprint, qwen_files, qwen_present = _qwen_snapshot(root)
+    from photo_search.models.embedding.registry import registry_for
+    from photo_search.models.install_guard import pending_affects
+
+    qwen_entry = registry_for(root).find(QWEN_PROVIDER_ID)
+    incomplete = bool(qwen_entry and pending_affects(resolve_model_data_root(root), qwen_entry.model_dir))
     qwen_marker_matches = False
     try:
         qwen_marker = json.loads(_marker_path(root, "qwen").read_text(encoding="utf-8"))
@@ -128,24 +161,38 @@ def status(data_root: str | Path | None = None) -> dict[str, Any]:
             qwen_marker.get("fingerprint") == qwen_fingerprint
             and qwen_marker.get("files") == qwen_files
             and bool(qwen_files)
+            and not incomplete
         )
     except (OSError, ValueError, TypeError):
         pass
     return {
         "status": "ok",
         "data_root": str(root),
+        "model_data_root": str(resolve_model_data_root(root)),
+        "legacy_model_data_root": str(root) if root.absolute() != resolve_model_data_root(root).absolute() else None,
         "components": {
-            "qwen": {"state": "weights_validated_at_install" if qwen_marker_matches else "present_unverified" if qwen_present else "missing"},
+            "qwen": {"state": "weights_validated_at_install" if qwen_marker_matches else "present_unverified" if qwen_present or incomplete else "missing", "recovery_required": incomplete,
+                     "model_dir": str(qwen_entry.model_dir) if qwen_entry else None},
             "ocr": _cheap_component(root, "ocr"),
             "face": _cheap_component(root, "face"),
         },
     }
 
 
+def _atomic_marker(marker: Path, payload: dict[str, Any]) -> None:
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=marker.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        json.dump(payload, stream, sort_keys=True)
+        stream.write("\n")
+    try:
+        os.replace(temporary, marker)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _write_marker(data_root: Path, kind: str, fingerprint: str) -> None:
     marker = _marker_path(data_root, kind)
     marker.parent.mkdir(parents=True, exist_ok=True)
-    tmp = marker.with_suffix(".tmp")
     from photo_search.face import weights as face_weights
     from photo_search.ocr import weights as ocr_weights
 
@@ -155,11 +202,47 @@ def _write_marker(data_root: Path, kind: str, fingerprint: str) -> None:
          "mtime_ns": item.absolute_path.stat().st_mtime_ns}
         for item in resolved.files
     ]
-    tmp.write_text(json.dumps({"fingerprint": fingerprint, "files": files}, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, marker)
+    _atomic_marker(marker, {"fingerprint": fingerprint, "files": files})
 
 
 def prepare_ocr(data_root: str | Path | None = None, *, package_root: Path | None = None) -> dict[str, Any]:
+    from photo_search.models.install_guard import install_guard
+
+    with install_guard(data_root) as root:
+        from photo_search.models.install_guard import ensure_safe_path
+
+        ensure_safe_path(root, root / "models" / "ocr" / "ppocr-v4-mobile")
+        ensure_safe_path(root, root / "models" / ".setup-state" / "ocr.json")
+        ensure_safe_path(root, root / "models" / ".setup-state" / "ocr.tmp")
+        return _prepare_ocr_locked(data_root, package_root=package_root)
+
+
+def prepare_face(data_root: str | Path | None = None, **kwargs: Any) -> dict[str, Any]:
+    from photo_search.face import weights
+    from photo_search.models.install_guard import install_guard
+
+    if not kwargs.get("license_accepted", False):
+        raise ValueError("Face license acknowledgement is required")
+    shared = resolve_model_data_root(data_root)
+    source = kwargs.get("source_zip")
+    if not shared.exists() and source is not None:
+        archive_bytes = Path(source).stat().st_size
+        required = archive_bytes + 2 * sum(item.expected_bytes for item in weights.resolve(data_root).files) + FACE_PUBLISH_RESERVE_BYTES
+        probe = shared
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        if int(shutil.disk_usage(probe).free) < required:
+            raise ValueError(f"not enough free space for Face staging and verified publish ({required} bytes required)")
+    with install_guard(data_root) as root:
+        from photo_search.models.install_guard import ensure_safe_path
+
+        ensure_safe_path(root, root / "models" / "face" / "buffalo_l")
+        ensure_safe_path(root, root / "models" / ".setup-state" / "face.json")
+        ensure_safe_path(root, root / "models" / ".setup-state" / "face.tmp")
+        return _prepare_face_locked(data_root, **kwargs)
+
+
+def _prepare_ocr_locked(data_root: str | Path | None = None, *, package_root: Path | None = None) -> dict[str, Any]:
     """Copy bundled RapidOCR 1.4.4 files through a verified sibling staging directory."""
     from photo_search.ocr import weights
 
@@ -214,7 +297,7 @@ def prepare_ocr(data_root: str | Path | None = None, *, package_root: Path | Non
         shutil.rmtree(target.root / ".ppocr-v4-mobile-publish", ignore_errors=True)
 
 
-def prepare_face(
+def _prepare_face_locked(
     data_root: str | Path | None = None,
     *,
     source_zip: str | Path | None = None,
@@ -244,7 +327,7 @@ def prepare_face(
     if archive_bytes > FACE_ARCHIVE_MAX_BYTES:
         raise ValueError("Face ZIP exceeds the archive-size limit")
     required_free = archive_bytes + (expected_weight_bytes * 2) + FACE_PUBLISH_RESERVE_BYTES
-    volume_probe = root
+    volume_probe = resolve_model_data_root(root)
     while not volume_probe.exists() and volume_probe.parent != volume_probe:
         volume_probe = volume_probe.parent
     if int(shutil.disk_usage(volume_probe).free) < required_free:

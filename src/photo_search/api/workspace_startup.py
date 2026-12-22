@@ -213,6 +213,25 @@ def create_workspace_startup(settings: ApiSettings, registry: WorkspaceRegistry,
                 return JSONResponse({"error": str(error)}, status_code=400)
             return {"id": record.workspace_id}
 
+    @app.patch("/api/v1/workspaces/{workspace_id}")
+    async def rename_workspace(workspace_id: str, payload: dict[str, Any] = Body(...)) -> Any:
+        async with app.state.selection_lock:
+            if app.state.activation is not None:
+                return JSONResponse({"error": "ALREADY_SELECTED"}, status_code=409)
+            name = payload.get("name")
+            if not isinstance(name, str):
+                return JSONResponse({"error": "图库名称必须是文字"}, status_code=400)
+            try:
+                task = asyncio.create_task(asyncio.to_thread(
+                    registry.rename, workspace_id, name
+                ))
+                app.state.pending_activations.add(task)
+                task.add_done_callback(worker_finished)
+                record = await asyncio.shield(task)
+            except (OSError, ValueError, RuntimeError) as error:
+                return JSONResponse({"error": str(error)}, status_code=400)
+            return {"id": record.workspace_id, "name": record.display_name}
+
     @app.delete("/api/v1/workspaces/{workspace_id}")
     async def unregister_workspace(workspace_id: str) -> Any:
         async with app.state.selection_lock:

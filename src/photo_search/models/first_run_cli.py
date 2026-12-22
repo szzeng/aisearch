@@ -66,9 +66,11 @@ def run_models_command(args: Namespace) -> int:
         if should_prepare:
             try:
                 from photo_search.models.embedding.download import download_qwen
+                from photo_search.models.install_guard import install_guard
 
-                result = download_qwen(args.data_root, confirmed=True)
-                first_run.record_qwen_verified(args.data_root)
+                with install_guard(args.data_root):
+                    result = download_qwen(args.data_root, confirmed=True)
+                    first_run.record_qwen_verified(args.data_root)
                 outcomes["qwen"] = str(result.get("status"))
                 print("Qwen: " + str(result.get("status")))
             except Exception as error:  # noqa: BLE001 - report and continue other models

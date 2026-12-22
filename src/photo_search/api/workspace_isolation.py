@@ -26,14 +26,14 @@ def _guard_script(generation: str, workspace_id: str, legacy_storage: bool = Fal
         + ("try{for(const store of [localStorage,sessionStorage]){try{"
            "if(g.call(store,prefix+'__legacy_migrated__')!==null)continue;const keys=[];"
            "for(let i=0;i<store.length;i++){const x=k.call(store,i);"
-           "if(x&&(x.startsWith('aisearch.')||x==='photosearch-appearance'||"
+           "if(x&&(x.startsWith('aisearch.')||"
            "x==='photo-timeline.preferences.v1'||x==='memories.mode.v1'))keys.push(x);}"
            "for(const x of keys)if(g.call(store,prefix+x)===null)s.call(store,prefix+x,g.call(store,x));"
            "s.call(store,prefix+'__legacy_migrated__','1');"
            "}catch(_){}}}catch(_){}" if legacy_storage else "") +
-        "p.getItem=function(key){return g.call(this,prefix+key);};"
-        "p.setItem=function(key,value){return s.call(this,prefix+key,value);};"
-        "p.removeItem=function(key){return r.call(this,prefix+key);};"
+        "p.getItem=function(key){return g.call(this,key==='photosearch-appearance'?key:prefix+key);};"
+        "p.setItem=function(key,value){return s.call(this,key==='photosearch-appearance'?key:prefix+key,value);};"
+        "p.removeItem=function(key){return r.call(this,key==='photosearch-appearance'?key:prefix+key);};"
         "p.key=function(index){let n=0;for(let i=0;i<this.length;i++){const x=k.call(this,i);"
         "if(x&&x.startsWith(prefix)){if(n++===index)return x.slice(prefix.length);}}return null;};"
         "})();</script>").encode("utf-8")

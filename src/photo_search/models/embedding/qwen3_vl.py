@@ -242,6 +242,12 @@ class Qwen3VLEmbeddingAdapter:
         return self._identity
 
     def load(self) -> None:
+        from photo_search.models.install_guard import model_read_guard
+
+        with model_read_guard(self.model_dir, self.manifest, self.manifest_path):
+            self._load_under_model_guard()
+
+    def _load_under_model_guard(self) -> None:
         """Verify the pinned files, resolve a real CUDA device and load the model once."""
         self._verification = verify_pinned_files(
             self.model_dir, self.manifest, verify_hashes=self._config.verify_hashes

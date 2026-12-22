@@ -516,3 +516,22 @@ def test_create_allows_unrelated_offline_source(tmp_path, isolated_install):
     registry.register_existing(first, "first")
     record = registry.create(tmp_path / "new-library", "new")
     assert record.catalog_path.is_file()
+
+
+def test_rename_offline_workspace_changes_only_registry(tmp_path):
+    root = tmp_path / "old"
+    _library(root)
+    registry = WorkspaceRegistry(tmp_path / "global")
+    row = registry.register_existing(root, "old")
+    before = row.catalog_path.stat()
+    renamed = registry.rename(row.workspace_id, "  新名称  ")
+    after = row.catalog_path.stat()
+    assert renamed.display_name == "新名称"
+    assert (before.st_ino, before.st_size, before.st_mtime_ns) == (after.st_ino, after.st_size, after.st_mtime_ns)
+    with pytest.raises(WorkspaceRegistryError):
+        registry.rename(row.workspace_id, " ")
+    assert registry.read() == (renamed,)
+    row.catalog_path.rename(row.catalog_path.with_suffix(".offline"))
+    with pytest.raises(WorkspaceRegistryError, match="unavailable"):
+        validate_workspace(renamed)
+    assert registry.rename(row.workspace_id, "离线图库").display_name == "离线图库"

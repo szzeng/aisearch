@@ -75,6 +75,8 @@ const context={Storage,history:h,location:{href:'http://127.0.0.1:8000/?mws_gene
 vm.createContext(context);vm.runInContext(INJECTED,context);
 const s=new Storage();s.setItem('asset','9');assert.equal(s.getItem('asset'),'9');
 assert.equal(s.m.get('mws:library-B:asset'),'9');assert.equal(s.key(0),'asset');
+s.setItem('photosearch-appearance','dark');assert.equal(s.m.get('photosearch-appearance'),'dark');
+assert.equal(s.getItem('photosearch-appearance'),'dark');
 h.replaceState({},'','/search?q=x');assert.equal(new URL(url).searchParams.get('mws_generation'),'epoch-B');
 '''.replace("INJECTED", repr(injected))
     completed = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=10)
