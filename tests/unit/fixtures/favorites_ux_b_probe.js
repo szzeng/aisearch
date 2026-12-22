@@ -78,7 +78,7 @@ async function selectionLimitProbe() {
   clickItem(root.children[499]);
   assert.equal(selection.selected.size, 500, "the 501st selection leaves the prior 500 unchanged");
   assert.deepEqual(selection.selected, selectedBeforeOverflow, "the overflow attempt preserves every previously selected ID");
-  assert.match(controls.count.textContent, /最多选择 500 张/);
+  assert.match(controls.count.textContent, /最多选择 500 项/);
 }
 
 async function nestedWindowSelectionProbe() {

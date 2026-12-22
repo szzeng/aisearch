@@ -72,6 +72,7 @@ class ApiContext:
         #: restart drops them, and a continuation token then answers SEARCH_SESSION_EXPIRED.
         self.search_sessions = SearchSessionStore()
         self.source_detail_reads = SourceDetailReads()
+        self._photo_export_manager: Any | None = None
         self.place_index_read_lock = asyncio.Lock()
         self._photo_collection_sources: dict[str, dict[str, Any]] = {}
         self._photo_collection_sources_lock = threading.RLock()
@@ -732,6 +733,7 @@ class ApiContext:
         self.source_detail_reads.close()
         workers = (
             ("_person_write_worker", self._person_write_worker),
+            ("_photo_export_manager", self._photo_export_manager),
             ("_embedding_candidate_manager", self._embedding_candidate_manager),
             ("_refresher", self._refresher),
             ("_face_detail_runner", self._face_detail_runner),

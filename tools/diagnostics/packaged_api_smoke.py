@@ -609,6 +609,8 @@ def run_smoke(
             checks["web_script_content_type"] = script.headers.get("Content-Type")
             checks["web_script_bytes"] = len(script.content)
             checks["web_style_status"] = client.get("/web/styles.css").status_code
+            checks["photo_export_script_status"] = client.get("/web/photo-export.js").status_code
+            checks["shell_has_photo_export_script"] = "/web/photo-export.js" in shell.text
             # P2-03C: the place-curation page must be inside the frozen bundle too.
             places_page = client.get("/places")
             checks["places_page_status"] = places_page.status_code
@@ -779,6 +781,17 @@ def run_smoke(
                 )
             asset_id = assets["assets"][0]["asset_id"]
             checks["availability"] = assets["assets"][0]["availability"]
+            export_preview = client.post("/api/v1/photo-exports/preview", json={"asset_ids": [asset_id]}, headers=headers)
+            export_body = export_preview.json() if export_preview.status_code == 200 else {}
+            export_files = export_body.get("files", [])
+            export_response = (client.get(f"/api/v1/photo-exports/{export_body['preview_id']}/files/{export_files[0]['file_id']}")
+                               if export_files else None)
+            checks["photo_export_contract"] = bool(export_response is not None and export_response.status_code == 200
+                                                   and len(export_response.content) == export_files[0]["size"]
+                                                   and str(library) not in export_preview.text)
+            native_capability = client.get("/api/v1/photo-exports/folder/capabilities")
+            checks["photo_export_native_capability"] = bool(native_capability.status_code == 200 and
+                                                            native_capability.json().get("available") is True)
 
             folder_response = client.get(f"/api/v1/assets/{asset_id}/folders")
             folder_options = folder_response.json().get("folders", []) if folder_response.status_code == 200 else []
@@ -1377,6 +1390,12 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("packaged script")
     if checks.get("web_style_status") != 200:
         problems.append("packaged stylesheet")
+    if checks.get("photo_export_script_status") != 200 or not checks.get("shell_has_photo_export_script"):
+        problems.append("packaged photo export script")
+    if not checks.get("photo_export_contract"):
+        problems.append("photo export API contract")
+    if not checks.get("photo_export_native_capability"):
+        problems.append("native folder picker capability")
     if checks.get("places_page_status") != 200 or "text/html" not in str(
         checks.get("places_page_content_type")
     ):

@@ -187,6 +187,18 @@
   function createBatchSelection(root, controls, onSuccess, options) {
     var state = { root: root, controls: controls, ids: new Set(), anchor: null, active: false, busy: false, observer: null, message: "" };
     selectionRoots.set(root, state);
+    var exportButton = null;
+    if (window.PhotoExport) {
+      exportButton = document.createElement("button"); exportButton.type = "button";
+      exportButton.textContent = "导出原文件"; exportButton.disabled = true;
+      controls.toolbar.appendChild(exportButton);
+      exportButton.addEventListener("click", function () { if (state.ids.size) window.PhotoExport.open(Array.from(state.ids, Number)); });
+      var resumeButton = document.createElement("button"); resumeButton.type = "button";
+      resumeButton.textContent = "恢复未完成导出"; resumeButton.hidden = true;
+      controls.toggle.parentNode.appendChild(resumeButton);
+      resumeButton.addEventListener("click", window.PhotoExport.resume);
+      window.PhotoExport.onAvailability(function (available) { resumeButton.hidden = !available; });
+    }
     function invalidateSelectionRoots() {
       (options && options.invalidateRoots || [root]).forEach(invalidate);
     }
@@ -220,11 +232,12 @@
       controls.toggle.setAttribute("aria-pressed", String(state.active));
       controls.toggle.textContent = state.active ? "完成选择" : "选择照片";
       controls.toolbar.hidden = !state.active;
-      controls.count.textContent = state.message || ("已选 " + state.ids.size + " / 500 张");
+      controls.count.textContent = state.message || ("已选 " + state.ids.size + " / 500 项");
       [controls.all, controls.invert, controls.clear, controls.add, controls.remove].forEach(function (button) {
         button.disabled = state.busy || ((button === controls.add || button === controls.remove) && state.ids.size === 0);
       });
       controls.toggle.disabled = state.busy;
+      if (exportButton) exportButton.disabled = state.busy || state.ids.size === 0;
       if (options && typeof options.onSelectionChange === "function") options.onSelectionChange(state.ids.size);
     }
     function toggle(id, shift, explicit) {
@@ -237,15 +250,15 @@
         if (anchorIndex >= 0) {
           var range = items.slice(Math.min(index, anchorIndex), Math.max(index, anchorIndex) + 1).map(function (item) { return String(item.dataset.assetId); });
           var additions = range.filter(function (assetId) { return !state.ids.has(assetId); });
-          if (state.ids.size + additions.length > 500) { state.message = "这次选择会超过 500 张，已有选择未更改。"; sync(); return; }
+          if (state.ids.size + additions.length > 500) { state.message = "这次选择会超过 500 项，已有选择未更改。"; sync(); return; }
           additions.forEach(function (assetId) { state.ids.add(assetId); });
         } else if (!state.ids.has(id)) {
-          if (state.ids.size >= 500) { state.message = "一次最多选择 500 张，已有选择未更改。"; sync(); return; }
+          if (state.ids.size >= 500) { state.message = "一次最多选择 500 项，已有选择未更改。"; sync(); return; }
           state.ids.add(id);
         }
       } else {
         var want = typeof explicit === "boolean" ? explicit : !state.ids.has(id);
-        if (want && !state.ids.has(id) && state.ids.size >= 500) { state.message = "一次最多选择 500 张，已有选择未更改。"; sync(); return; }
+        if (want && !state.ids.has(id) && state.ids.size >= 500) { state.message = "一次最多选择 500 项，已有选择未更改。"; sync(); return; }
         if (want) state.ids.add(id); else state.ids.delete(id);
       }
       state.anchor = id; sync();
@@ -279,14 +292,14 @@
       state.message = "";
       var ids = currentItems().map(function (item) { return String(item.dataset.assetId); });
       var additions = ids.filter(function (id) { return !state.ids.has(id); });
-      if (state.ids.size + additions.length > 500) { state.message = "全选当前项会超过 500 张，已有选择未更改。"; sync(); return; }
+      if (state.ids.size + additions.length > 500) { state.message = "全选当前项会超过 500 项，已有选择未更改。"; sync(); return; }
       additions.forEach(function (id) { state.ids.add(id); }); sync();
     });
     controls.invert.addEventListener("click", function () {
       state.message = "";
       var ids = currentItems().map(function (item) { return String(item.dataset.assetId); });
       var next = new Set(state.ids); ids.forEach(function (id) { if (next.has(id)) next.delete(id); else next.add(id); });
-      if (next.size > 500) { state.message = "反选当前项会超过 500 张，已有选择未更改。"; sync(); return; }
+      if (next.size > 500) { state.message = "反选当前项会超过 500 项，已有选择未更改。"; sync(); return; }
       state.ids = next; sync();
     });
     controls.clear.addEventListener("click", function () { state.ids.clear(); state.anchor = null; state.message = ""; sync(); });
@@ -298,7 +311,7 @@
         .then(function (body) {
           latestRevision = Math.max(latestRevision, Number(body.favorites_revision) || 0);
           state.ids.clear(); state.anchor = null;
-          state.message = (body.is_favorite ? "已加入收藏 " : "已取消收藏 ") + body.changed + " 张，" + body.unchanged + " 张已是目标状态。";
+          state.message = (body.is_favorite ? "已加入收藏 " : "已取消收藏 ") + body.changed + " 项，" + body.unchanged + " 项已是目标状态。";
           if (typeof onSuccess === "function") onSuccess(body);
           invalidateSelectionRoots();
         }).catch(function (error) {

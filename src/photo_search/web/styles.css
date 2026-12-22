@@ -1651,3 +1651,7 @@ body.app-shell:not(.map-page) .app-workspace > main:has(> #view-memories:not([hi
 .gallery-management-page .first-use-guide[open] .guide-chevron-right { display:none; }
 .gallery-management-page .first-use-guide[open] .guide-chevron-down { display:inline-block; }
 .semantic-state-value { display:inline-flex; align-items:baseline; gap:.25rem; } .semantic-state-icon { width:.9rem; height:.9rem; color:var(--accent); vertical-align:middle; flex:none; }
+
+.photo-export-dialog { max-width: min(42rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow: auto; }
+.photo-export-dialog > div { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .75rem; }
+.photo-export-dialog p { overflow-wrap: anywhere; }

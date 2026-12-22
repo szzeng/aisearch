@@ -2118,7 +2118,7 @@
     if (els.browseModeControls) els.browseModeControls.hidden = favorites;
     if (els.favoritesOrderLabel) els.favoritesOrderLabel.hidden = !favorites;
     if (els.favoritesOrder) { els.favoritesOrder.hidden = !favorites; els.favoritesOrder.value = state.browse.favoritesOrder; }
-    if (els.photoSelectionWrap) els.photoSelectionWrap.hidden = !favorites && state.browse.mode !== "list";
+    if (els.photoSelectionWrap) els.photoSelectionWrap.hidden = !favorites && state.browse.mode === "random";
     if (els.favoritesReload) els.favoritesReload.hidden = !favorites;
     if (els.browseControls) els.browseControls.hidden = favorites;
     if (els.browseScope) els.browseScope.hidden = favorites;
@@ -6853,7 +6853,7 @@
       if (state.browse.scope === "favorites" && !body.is_favorite) loadBrowse(true);
     }, {subtree: true, observeElements: [els.assetGrid, els.browseTimeline],
       invalidateRoots: [els.assetGrid, els.browseTimeline], currentItems: function () {
-      if (state.browse.scope !== "favorites" && state.browse.mode === "timeline")
+      if (state.browse.scope !== "favorites" && (state.browse.mode === "timeline" || state.browse.mode === "folder"))
         return Array.from(els.browseTimeline.querySelectorAll(".photo-timeline__item[data-asset-id]"));
       return Array.from(els.assetGrid.children).flatMap(function (item) {
         if (item.classList.contains("photo-window-page")) {
