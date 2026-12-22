@@ -16,6 +16,7 @@ from photo_search.catalog.errors import CatalogError
 from photo_search.catalog.sqlite_io import open_readonly
 from photo_search.photo_export import (
     OutputNames,
+    SourceUnavailableError,
     create_plan,
     current_file,
     validate_asset_ids,
@@ -45,14 +46,15 @@ def _public_file(item):
 def _identity(file, fresh):
     if any(file.get(key) != fresh.get(key) for key in ('asset_id', 'kind', 'size', 'sha256', 'pair_identity')):
         return False
-    canonical = fresh['relative_path']
-    base = file.get('base_relative_path')
-    if base is None:
-        return file['relative_path'] == canonical
-    if base != canonical:
-        return False
-    original = validate_output_path(canonical)
+    canonical = validate_output_path(fresh['relative_path'])
     candidate = validate_output_path(file['relative_path'])
+    base = file.get('base_relative_path')
+    original = validate_output_path(base) if base is not None else candidate
+    # Only the first output component is derived from the mutable source name.
+    if len(canonical) < 2 or len(original) != len(canonical) or original[1:] != canonical[1:]:
+        return False
+    if base is None:
+        return True
     if len(original) != len(candidate):
         return False
     number = r' \((?:[2-9]|[1-9][0-9]+)\)'
@@ -62,6 +64,32 @@ def _identity(file, fresh):
     stem, extension = os.path.splitext(original[-1])
     return (candidate[-1] == original[-1] or
             bool(re.fullmatch(re.escape(stem) + number + re.escape(extension), candidate[-1])))
+
+
+class _RestoreSourceError(Exception):
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def _source_reason(error):
+    if isinstance(error, SourceUnavailableError):
+        return 'SOURCE_UNAVAILABLE'
+    if isinstance(error, ValueError):
+        return 'IDENTITY_CHANGED'
+    code = getattr(error, 'code', None)
+    if code in ('INPUT_UNSTABLE', 'ASSET_SIZE_MISMATCH', 'STALE_INPUT_REVISION'):
+        return 'IDENTITY_CHANGED'
+    return 'SOURCE_UNAVAILABLE'
+
+
+def _restore_source_chunks(chunks):
+    try:
+        yield from chunks
+    except InterruptedError:
+        raise
+    except (ApiError, CatalogError, ValueError, OSError) as error:
+        raise _RestoreSourceError(_source_reason(error)) from error
 
 
 def _manifest_read(root, root_identity):
@@ -129,6 +157,8 @@ def _manifest_read(root, root_identity):
             raise ValueError('导出清单状态无效')
         if type(file.get('size')) is not int or file['size'] < 0 or not isinstance(file.get('sha256'), str) or not re.fullmatch(r'[0-9a-f]{64}', file['sha256']):
             raise ValueError('导出清单文件身份无效')
+        if 'restore_missing' in file and type(file['restore_missing']) is not bool:
+            raise ValueError('导出清单恢复状态无效')
         if file['kind'] == 'apple_motion' and (
             not isinstance(file.get('pair_identity'), str) or not re.fullmatch(r'[0-9a-f]{64}', file['pair_identity'])
         ):
@@ -325,19 +355,24 @@ class NativeFolderManager:
                         if current is None:
                             unresolved.append({'asset_id': file['asset_id'], 'reason': 'SOURCE_UNAVAILABLE'})
                         continue
+                    except FileNotFoundError:
+                        file['restore_missing'] = True
+                        file['state'] = 'PENDING'
+                        for key in ('target_size', 'target_mtime_ns', 'reason'):
+                            file.pop(key, None)
                     except (OSError, ValueError) as error:
-                        file['state'], file['reason'] = 'CONFLICT', str(error) if isinstance(error, ValueError) else '已完成文件缺失或不可读取'
-                if not matches:
-                    if file['state'] != 'CONFLICT':
-                        file['state'], file['reason'] = 'SKIPPED', '原始文件或配对身份已变化或不可用'
-                    unresolved.append({'asset_id': file['asset_id'], 'reason': 'IDENTITY_CHANGED'})
-                    continue
+                        file['state'], file['reason'] = 'CONFLICT', str(error) if isinstance(error, ValueError) else '已完成文件不可读取'
                 if file['state'] == 'WRITING':
                     try:
                         observation = _observed(root, identity, file, digest=True, cancel_check=job['stop'].is_set)
                         if observation.st_size == file['size']:
+                            if current is not None and not matches:
+                                raise ValueError('原始身份或目标路径已变化')
                             file.update(state='COMPLETE', target_size=observation.st_size, target_mtime_ns=observation.st_mtime_ns)
                             file.pop('reason', None)
+                            file.pop('restore_missing', None)
+                            if current is None:
+                                unresolved.append({'asset_id': file['asset_id'], 'reason': 'SOURCE_UNAVAILABLE'})
                             continue
                     except InterruptedError:
                         raise
@@ -345,6 +380,12 @@ class NativeFolderManager:
                         pass
                     except (OSError, ValueError):
                         file['state'], file['reason'] = 'CONFLICT', '未完成目标已存在或发生变化'
+                if not matches:
+                    if file['state'] != 'CONFLICT':
+                        file['state'], file['reason'] = 'SKIPPED', '原始文件或配对身份已变化或不可用'
+                    unresolved.append({'asset_id': file['asset_id'],
+                                       'reason': 'SOURCE_UNAVAILABLE' if current is None else 'IDENTITY_CHANGED'})
+                    continue
                 if file['state'] == 'CONFLICT' and copy_conflicts:
                     _copy_name(file, occupied, root, identity)
                     file['state'] = 'PENDING'
@@ -383,8 +424,17 @@ class NativeFolderManager:
                 _save(root, identity, manifest, job)
                 self._progress(job, manifest, file['relative_path'])
                 try:
-                    current = current_file(worker, planned, job['stop'].is_set)
+                    try:
+                        current = current_file(worker, planned, job['stop'].is_set)
+                    except InterruptedError:
+                        raise
+                    except (ApiError, CatalogError, ValueError, OSError) as error:
+                        if file.get('restore_missing') is True:
+                            raise _RestoreSourceError(_source_reason(error)) from error
+                        raise
                     chunks = verified_controlled_chunks(current['location'], current['sha256'], job['stop'].is_set)
+                    if file.get('restore_missing') is True:
+                        chunks = _restore_source_chunks(chunks)
                     complete_bytes = sum(item['size'] for item in manifest['files'] if item['state'] == 'COMPLETE')
                     def progress_chunks():
                         count = 0
@@ -396,11 +446,19 @@ class NativeFolderManager:
                     result = publish_new(root, file['relative_path'], progress_chunks(),
                                          cancel_check=job['stop'].is_set, root_identity=identity)
                     file.update(state='COMPLETE', target_size=result.st_size, target_mtime_ns=result.st_mtime_ns)
+                    file.pop('restore_missing', None)
                 except InterruptedError:
                     file['state'], file['reason'] = 'PENDING', '已暂停'
                     break
-                except (ApiError, CatalogError, ValueError):
-                    file['state'], file['reason'] = 'FAILED', '原文件或配对身份不可用或已变化'
+                except _RestoreSourceError as error:
+                    file['state'], file['reason'] = 'SKIPPED', '原文件或配对身份不可用或已变化'
+                    manifest['skipped'] = _aggregate_skipped(
+                        manifest['skipped'] + [{'asset_id': file['asset_id'], 'reason': error.reason}])
+                except (ApiError, CatalogError, ValueError) as error:
+                    file['state'] = 'FAILED'
+                    file['reason'] = ('目标目录身份或目标路径已变化'
+                                      if file.get('restore_missing') is True and isinstance(error, ValueError)
+                                      else '原文件或配对身份不可用或已变化')
                 except OSError as error:
                     if getattr(error, 'winerror', None) in (80, 183):
                         file['state'], file['reason'] = 'CONFLICT', '目标已存在，未覆盖'

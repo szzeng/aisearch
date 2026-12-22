@@ -11,6 +11,10 @@ _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED = re.compile(r'^(CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$', re.I)
 
 
+class SourceUnavailableError(ValueError):
+    "A selected source is no longer available during export."
+
+
 def safe_component(value: str) -> str:
     """Make a single portable output component without changing its extension."""
     name = _INVALID.sub('_', value).rstrip(' .')
@@ -416,8 +420,9 @@ def current_file(catalog, planned: dict, cancel_check=None) -> dict:
             WHERE l.location_id=? AND l.asset_id=?""",
         (old.location_id, planned['asset_id']),
     )
-    if (row is None or row['availability'] != 'PRESENT' or row['source_status'] != 'ONLINE'
-            or int(row['size']) != int(row['byte_size'])):
+    if row is None or row['availability'] != 'PRESENT' or row['source_status'] != 'ONLINE':
+        raise SourceUnavailableError('source unavailable')
+    if int(row['size']) != int(row['byte_size']):
         raise ValueError('source identity or pairing changed')
     still = resolve_observed_location_row(row)
     if planned['kind'] == 'original':
