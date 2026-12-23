@@ -1,0 +1,430 @@
+"""On-demand, revision-bound photo-event scanning; no background work."""
+from __future__ import annotations
+
+import base64
+import copy
+import datetime as dt
+import hashlib
+import json
+import math
+import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from photo_search.api import photo_events_accumulator as accumulator
+from photo_search.api.errors import ApiError
+from photo_search.api.photo_events_cache import EventCacheFile, EventTimeNotReady, snapshot_binding
+from photo_search.api.photo_events_scan import (
+    EventScanBudgetExceeded,
+    EventScanInterrupted,
+    next_scan_candidate,
+    read_location_chunk,
+    read_scan_batch,
+)
+from photo_search.taken_time import contract
+
+WINDOW_DAYS = 90
+MAX_DAYS = 1095
+
+
+@contextmanager
+def _member_read_budget(connection: sqlite3.Connection):
+    previous = int(connection.execute('PRAGMA busy_timeout').fetchone()[0])
+    connection.execute('PRAGMA busy_timeout=75')
+    try:
+        yield
+    except EventTimeNotReady as error:
+        raise ApiError('PHOTO_EVENTS_TIME_PENDING', '拍摄时间尚未整理完成', status=409) from error
+    except EventScanInterrupted as error:
+        raise ApiError('PHOTO_EVENTS_CANCELLED', '读取已取消', status=499) from error
+    except sqlite3.OperationalError as error:
+        if 'busy' in str(error).lower() or 'locked' in str(error).lower():
+            raise ApiError('PHOTO_EVENTS_BUSY', '数据库繁忙，请稍后重试', status=503) from error
+        raise
+    finally:
+        connection.execute(f'PRAGMA busy_timeout={previous}')
+
+
+def _civil(date: dt.date) -> int:
+    return contract.civil_key(date.year, date.month, date.day)
+
+
+def _new_state(today: dt.date) -> dict[str, Any]:
+    high_date = today + dt.timedelta(days=1)
+    return {'format': 2, 'today': today.isoformat(), 'low': _civil(high_date - dt.timedelta(days=WINDOW_DAYS)),
+            'high': _civil(high_date), 'cursor': None, 'fallback': None, 'complete': False,
+            'progress': {'checked_assets': 0, 'eligible_photos': 0, 'earlier_unknown': False},
+            'accumulator': accumulator.initial_state()}
+
+
+def _valid_state(state: Any, today: dt.date) -> bool:
+    """Reject malformed derived data without discarding valid progress at midnight."""
+    try:
+        if not isinstance(state, dict) or state.get('format') != 2:
+            return False
+        anchored_day = dt.date.fromisoformat(state['today'])
+        if anchored_day > today:
+            return False
+        high = _civil(anchored_day + dt.timedelta(days=1))
+        floor = high - MAX_DAYS * 86_400_000
+        low = state['low']
+        if type(low) is not int or not floor <= low < high or state['high'] != high or type(state['complete']) is not bool:
+            return False
+        def key_ok(key: Any) -> bool:
+            return (isinstance(key, list) and len(key) == 2 and all(type(v) is int for v in key)
+                    and low <= key[0] < high and 0 < key[1] <= 2**63 - 1)
+        def preview_ok(value: Any) -> bool:
+            return (isinstance(value, list) and len(value) <= 24
+                    and all(type(v) is int and 0 < v <= 2**63 - 1 for v in value)
+                    and len(value) == len(set(value)))
+        def gps_ok(value: Any) -> bool:
+            return (value is None or (isinstance(value, list) and len(value) == 2
+                    and all(type(v) in (int, float) and math.isfinite(v) for v in value)
+                    and -90 <= value[0] <= 90 and -180 <= value[1] <= 180))
+        def buckets_ok(day_number: int, buckets: Any, limit: int) -> bool:
+            if not isinstance(buckets, dict) or len(buckets) > limit:
+                return False
+            for bucket, value in buckets.items():
+                if (not isinstance(bucket, str) or not bucket.isdecimal() or str(int(bucket)) != bucket
+                        or not 0 <= int(bucket) < limit or not isinstance(value, list) or len(value) != 4
+                        or any(type(v) is not int for v in value) or value[0] <= 0
+                        or not day_number * 86_400_000 <= value[1] <= value[2] < (day_number + 1) * 86_400_000
+                        or (value[1] % 86_400_000) // 600_000 != int(bucket)
+                        or (value[2] % 86_400_000) // 600_000 != int(bucket)
+                        or not 0 < value[3] <= 2**63 - 1):
+                    return False
+            return True
+        if state['cursor'] is not None and not key_ok(state['cursor']):
+            return False
+        fallback = state['fallback']
+        if fallback is not None and (not isinstance(fallback, dict) or set(fallback) != {'after_location_id'}
+                                     or type(fallback['after_location_id']) is not int
+                                     or not 0 <= fallback['after_location_id'] <= 2**63 - 1):
+            return False
+        accum = state['accumulator']
+        if not isinstance(accum, dict) or set(accum) != {'day', 'group', 'edge', 'events', 'last_key'}:
+            return False
+        if accum['last_key'] is not None and not key_ok(accum['last_key']):
+            return False
+        events = accum['events']
+        if not isinstance(events, list) or len(events) > MAX_DAYS * 3:
+            return False
+        for event in events:
+            if (not isinstance(event, dict) or event.get('kind') not in {'activity', 'travel', 'multiday'}
+                    or type(event.get('start')) is not int or type(event.get('end')) is not int
+                    or not low <= event['start'] < event['end'] <= high
+                    or ('gps_clustered' in event and type(event['gps_clustered']) is not bool)
+                    or type(event.get('count')) is not int or event['count'] <= 0
+                    or not preview_ok(event.get('preview')) or not event['preview']):
+                return False
+        day = accum['day']
+        if day is not None:
+            if (not isinstance(day, dict) or set(day) != {'day', 'count', 'first', 'last', 'buckets',
+                    'gps_count', 'gps_anchor', 'gps_far', 'gps_sample', 'gps_buckets', 'preview'} or type(day['day']) is not int
+                    or not low <= day['day'] * 86_400_000 < high
+                    or type(day['count']) is not int or day['count'] <= 0
+                    or type(day['first']) is not int or type(day['last']) is not int
+                    or not day['day'] * 86_400_000 <= day['first'] <= day['last'] < (day['day'] + 1) * 86_400_000
+                    or type(day['gps_count']) is not int or not 0 <= day['gps_count'] <= day['count']
+                    or not gps_ok(day['gps_anchor']) or not gps_ok(day['gps_far'])
+                    or (day['gps_count'] > 0) != (day['gps_anchor'] is not None and day['gps_far'] is not None)
+                    or not isinstance(day['gps_sample'], list) or len(day['gps_sample']) > 15
+                    or len(day['gps_sample']) != min(day['gps_count'], 15)
+                    or any(point is None or not gps_ok(point) for point in day['gps_sample'])
+                    or not preview_ok(day['preview']) or not day['preview']
+                    or not buckets_ok(day['day'], day['buckets'], 144)
+                    or sum(value[0] for value in day['buckets'].values()) != day['count']):
+                return False
+            gps_buckets = day['gps_buckets']
+            if not isinstance(gps_buckets, dict) or len(gps_buckets) > 144:
+                return False
+            gps_total = 0
+            for bucket, value in gps_buckets.items():
+                if (bucket not in day['buckets'] or not isinstance(value, list) or len(value) != 3
+                        or type(value[0]) is not int or not 0 < value[0] <= day['buckets'][bucket][0]
+                        or value[1] is None or value[2] is None or not gps_ok(value[1]) or not gps_ok(value[2])):
+                    return False
+                gps_total += value[0]
+            if gps_total != day['gps_count']:
+                return False
+        group = accum['group']
+        if group is not None:
+            if (not isinstance(group, dict) or set(group) != {'low_day', 'high_day', 'days', 'count',
+                    'gps_count', 'gps_days', 'gps_centers', 'gps_displacement_km', 'all_dense', 'preview',
+                    'earliest_key', 'latest_key'}
+                    or any(type(group[k]) is not int for k in ('low_day', 'high_day', 'days', 'count', 'gps_count', 'gps_days'))
+                    or not low <= group['low_day'] * 86_400_000 <= group['high_day'] * 86_400_000 < high
+                    or type(group['earliest_key']) is not int or type(group['latest_key']) is not int
+                    or not group['low_day'] * 86_400_000 <= group['earliest_key'] < (group['low_day'] + 1) * 86_400_000
+                    or not group['high_day'] * 86_400_000 <= group['latest_key'] < (group['high_day'] + 1) * 86_400_000
+                    or group['days'] != group['high_day'] - group['low_day'] + 1
+                    or group['count'] < group['days'] or not 0 <= group['gps_days'] <= group['days']
+                    or not 0 <= group['gps_count'] <= group['count']
+                    or not isinstance(group['gps_centers'], list) or len(group['gps_centers']) != group['gps_days']
+                    or len(group['gps_centers']) > 14
+                    or any(point is None or not gps_ok(point) for point in group['gps_centers'])
+                    or type(group['gps_displacement_km']) not in (int, float)
+                    or not math.isfinite(group['gps_displacement_km']) or group['gps_displacement_km'] < 0
+                    or type(group['all_dense']) is not bool or not preview_ok(group['preview']) or not group['preview']):
+                return False
+        edge = accum['edge']
+        if edge is not None and (not isinstance(edge, dict) or set(edge) != {'day', 'buckets'}
+                                 or type(edge['day']) is not int or not low <= edge['day'] * 86_400_000 < high
+                                 or not buckets_ok(edge['day'], edge['buckets'], 25)):
+            return False
+        return True
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def _prepare_progress(state: dict[str, Any]) -> None:
+    """Keep legacy scan state without inventing counts for work already completed."""
+    progress = state.get('progress')
+    valid = (isinstance(progress, dict)
+             and set(progress) == {'checked_assets', 'eligible_photos', 'earlier_unknown'}
+             and type(progress['checked_assets']) is int and 0 <= progress['checked_assets'] <= 2**63 - 1
+             and type(progress['eligible_photos']) is int
+             and 0 <= progress['eligible_photos'] <= progress['checked_assets']
+             and type(progress['earlier_unknown']) is bool)
+    if not valid:
+        state['progress'] = {'checked_assets': 0, 'eligible_photos': 0,
+                             'earlier_unknown': progress is not None or state['cursor'] is not None}
+
+
+def _progress_view(state: dict[str, Any]) -> dict[str, Any]:
+    progress = state['progress']
+    position = state['low'] if state['complete'] else state['cursor'][0] if state['cursor'] else None
+    return {**progress, 'position_date': None if position is None else contract.normalize_bound(position)[:10],
+            'range_start_date': contract.normalize_bound(state['low'])[:10],
+            'range_end_date': contract.normalize_bound(state['high'] - 1)[:10]}
+
+
+def _event_id(binding: dict[str, Any], event: dict[str, Any]) -> str:
+    raw = json.dumps([binding, event['kind'], event['start'], event['end'], event['count']],
+                     sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _display(state: dict[str, Any], binding: dict[str, Any]) -> dict[str, Any]:
+    visible = copy.deepcopy(state['accumulator'])
+    if state['complete']:
+        accumulator.finish(visible)
+    ordered = sorted(visible['events'], key=lambda item: (bool(item.get('gps_clustered')), item['start']), reverse=True)
+    events = [{**item, 'event_id': _event_id(binding, item),
+               'start_date': contract.normalize_bound(item['start'])[:10],
+               'end_date': contract.normalize_bound(item['end'] - 1)[:10]} for item in ordered]
+    return {'events': events, 'complete': state['complete'], 'progress': _progress_view(state),
+            'range_start': contract.normalize_bound(state['low']),
+            'range_end': contract.normalize_bound(state['high']),
+            'can_scan_older': state['low'] > state['high'] - MAX_DAYS * 86_400_000,
+            'fallback': state['fallback'] is not None}
+
+
+class EventDiscovery:
+    """One instance per workspace, serialized without creating a worker or queue."""
+
+    def __init__(self, database: Path, data_root: Path):
+        self.database = Path(database)
+        self.data_root = Path(data_root)
+        self.cache = EventCacheFile(self.data_root)
+        self.lock = threading.Lock()
+
+    def run(self, catalog: Any, *, action: str = 'read', today: dt.date | None = None) -> dict[str, Any]:
+        if action not in {'read', 'scan', 'older'}:
+            raise ApiError('PHOTO_EVENTS_INVALID', '整理请求无效', status=422)
+        today = today or dt.date.today()
+        cancelled = getattr(catalog, '_catalog_cancel_event', None)
+        if not self.lock.acquire(blocking=False):
+            raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
+        try:
+            connection = catalog.connection
+            previous_busy = int(connection.execute('PRAGMA busy_timeout').fetchone()[0])
+            connection.execute('PRAGMA busy_timeout=75')
+            try:
+                with catalog.read_snapshot() as connection:
+                    binding = snapshot_binding(connection, self.database, self.data_root)
+                    state = self.cache.load(binding)
+                    if not _valid_state(state, today):
+                        state = _new_state(today)
+                    _prepare_progress(state)
+                    if action == 'older':
+                        if not state['complete']:
+                            raise ApiError('PHOTO_EVENTS_INCOMPLETE', '请先完成当前范围整理', status=409)
+                        state['low'] = max(state['high'] - MAX_DAYS * 86_400_000,
+                                           state['low'] - WINDOW_DAYS * 86_400_000)
+                        state['complete'] = False
+                    paused = False
+                    if action in {'scan', 'older'} and not state['complete']:
+                        paused = self._step(connection, state, cancelled)
+                if cancelled is not None and cancelled.is_set():
+                    raise EventScanInterrupted()
+                # A new transaction checks revisions after the batch snapshot is released.
+                with catalog.read_snapshot() as connection:
+                    if snapshot_binding(connection, self.database, self.data_root) != binding:
+                        raise ApiError('PHOTO_EVENTS_STALE', '图库已变化，请重新整理', status=409)
+                if action != 'read' and not self.cache.save(binding, state):
+                    raise ApiError('PHOTO_EVENTS_CACHE_WRITE', '整理进度无法保存，请重试', status=503)
+                result = _display(state, binding)
+                result['paused_reason'] = 'budget' if paused else None
+                return result
+            finally:
+                connection.execute(f'PRAGMA busy_timeout={previous_busy}')
+        except EventTimeNotReady as error:
+            raise ApiError('PHOTO_EVENTS_TIME_PENDING', '拍摄时间尚未整理完成', status=409) from error
+        except EventScanInterrupted as error:
+            raise ApiError('PHOTO_EVENTS_CANCELLED', '整理已取消', status=499) from error
+        except sqlite3.OperationalError as error:
+            if 'busy' in str(error).lower() or 'locked' in str(error).lower():
+                raise ApiError('PHOTO_EVENTS_BUSY', '数据库繁忙，请稍后重试', status=503) from error
+            raise
+        finally:
+            self.lock.release()
+
+    def members(self, catalog: Any, event_id: str, *, cursor: str | None = None,
+                today: dt.date | None = None) -> dict[str, Any]:
+        listing = self.run(catalog, action='read', today=today)
+        event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
+        if event is None:
+            raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+        position = None
+        path_after = -1
+        if cursor is not None:
+            try:
+                raw = base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4))
+                decoded = json.loads(raw)
+                if (not isinstance(decoded, list) or len(decoded) != 3 or decoded[0] != event_id
+                        or type(decoded[2]) is not int or not -1 <= decoded[2] <= 2**63 - 1):
+                    raise ValueError('invalid cursor')
+                path_after = decoded[2]
+                if decoded[1] is not None:
+                    if (not isinstance(decoded[1], list) or len(decoded[1]) != 2
+                            or any(type(v) is not int for v in decoded[1])
+                            or not event['start'] <= decoded[1][0] < event['end']
+                            or not 1 <= decoded[1][1] <= 2**63 - 1):
+                        raise ValueError('invalid position')
+                    position = tuple(decoded[1])
+            except (ValueError, TypeError, UnicodeError, json.JSONDecodeError) as error:
+                raise ApiError('PHOTO_EVENTS_CURSOR_STALE', '事件分页已失效，请重新打开', status=409) from error
+        cancelled = getattr(catalog, '_catalog_cancel_event', None)
+        result_rows = ()
+        next_position = position
+        more = True
+        with _member_read_budget(catalog.connection), catalog.read_snapshot() as connection:
+            binding = snapshot_binding(connection, self.database, self.data_root)
+            if _event_id(binding, event) != event_id:
+                raise ApiError('PHOTO_EVENTS_STALE', '图库已变化，请重新整理', status=409)
+            if path_after < 0:
+                try:
+                    batch = read_scan_batch(connection, event['start'], event['end'], cursor=position,
+                                            limit=100, cancelled=cancelled)
+                    result_rows, next_position, more = batch.eligible, batch.cursor, not batch.exhausted
+                except EventScanBudgetExceeded:
+                    # Preserve the time cursor; resume the first candidate's paths in bounded pages.
+                    path_after = 0
+            else:
+                try:
+                    row = next_scan_candidate(connection, event['start'], event['end'], position, cancelled=cancelled)
+                except EventScanBudgetExceeded as error:
+                    raise ApiError('PHOTO_EVENTS_BUSY', '读取照片超时，请重试', status=503) from error
+                if row is None:
+                    more = False
+                else:
+                    asset_id, sort_key, source, asset_state, latitude, longitude = tuple(row)
+                    done = source != 'CAPTURE' or asset_state != 'ACTIVE'
+                    eligible = False
+                    if not done:
+                        try:
+                            chunk = read_location_chunk(connection, int(asset_id), path_after, cancelled=cancelled)
+                        except EventScanBudgetExceeded as error:
+                            raise ApiError('PHOTO_EVENTS_BUSY', '读取照片超时，请重试', status=503) from error
+                        eligible, done = chunk.has_present_image, chunk.has_present_image or chunk.exhausted
+                        if not done:
+                            path_after = chunk.next_location_id
+                    if done:
+                        if eligible:
+                            result_rows = ((int(asset_id), int(sort_key), latitude, longitude),)
+                        next_position, path_after = (int(sort_key), int(asset_id)), -1
+        next_cursor = None
+        if more:
+            raw = json.dumps([event_id, next_position, path_after], separators=(',', ':')).encode()
+            next_cursor = base64.urlsafe_b64encode(raw).decode().rstrip('=')
+        return {'event': event, 'assets': [
+            {'asset_id': asset_id, 'media_type': 'photo',
+             'display_time': {'source': 'capture', 'value': contract.normalize_bound(sort_key)}}
+            for asset_id, sort_key, _lat, _lon in result_rows], 'next_cursor': next_cursor}
+
+    def prepare_save(self, catalog: Any, event_id: str) -> dict[str, Any]:
+        """Re-read complete event membership in bounded, revision-checked pages."""
+        listing = self.run(catalog, action='read')
+        event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
+        if event is None:
+            raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+        if event['count'] > 5000:
+            raise ApiError('PHOTO_EVENTS_TOO_LARGE', '事件超过 5000 张，暂不支持一次保存', status=409)
+        ids = []
+        cursor = None
+        for _ in range(10_000):
+            page = self.members(catalog, event_id, cursor=cursor)
+            ids.extend(item['asset_id'] for item in page['assets'])
+            if len(ids) > 5000:
+                raise ApiError('PHOTO_EVENTS_TOO_LARGE', '事件超过 5000 张，暂不支持一次保存', status=409)
+            cursor = page['next_cursor']
+            if cursor is None:
+                break
+        else:
+            raise ApiError('PHOTO_EVENTS_BUSY', '事件成员过多，请稍后重试', status=503)
+        if len(ids) != event['count'] or len(set(ids)) != len(ids):
+            raise ApiError('PHOTO_EVENTS_STALE', '事件照片已变化，请重新整理', status=409)
+        with catalog.read_snapshot() as connection:
+            binding = snapshot_binding(connection, self.database, self.data_root)
+            if _event_id(binding, event) != event_id:
+                raise ApiError('PHOTO_EVENTS_STALE', '图库已变化，请重新整理', status=409)
+        return {'asset_ids': ids, 'binding': binding}
+
+    @staticmethod
+    def _step(connection: sqlite3.Connection, state: dict[str, Any], cancelled: Any) -> bool:
+        cursor = tuple(state['cursor']) if state['cursor'] is not None else None
+        if state['fallback'] is None:
+            try:
+                batch = read_scan_batch(connection, state['low'], state['high'], cursor=cursor, cancelled=cancelled)
+            except EventScanBudgetExceeded:
+                # No cursor advances on the unfinished batch. Retry through bounded path pages.
+                state['fallback'] = {'after_location_id': 0}
+                return True
+            accumulator.add_rows(state['accumulator'], batch.eligible)
+            state['progress']['checked_assets'] += batch.scanned
+            state['progress']['eligible_photos'] += len(batch.eligible)
+            state['cursor'] = list(batch.cursor) if batch.cursor is not None else None
+            state['complete'] = batch.exhausted
+            return False
+        try:
+            row = next_scan_candidate(connection, state['low'], state['high'], cursor, cancelled=cancelled)
+        except EventScanBudgetExceeded:
+            return True
+        if row is None:
+            state['complete'] = True
+            state['fallback'] = None
+            return False
+        asset_id, sort_key, source, asset_state, latitude, longitude = tuple(row)
+        eligible = False
+        done = source != 'CAPTURE' or asset_state != 'ACTIVE'
+        if not done:
+            try:
+                chunk = read_location_chunk(connection, int(asset_id),
+                                            int(state['fallback']['after_location_id']), cancelled=cancelled)
+            except EventScanBudgetExceeded:
+                return True
+            eligible = chunk.has_present_image
+            done = eligible or chunk.exhausted
+            if not done:
+                state['fallback']['after_location_id'] = chunk.next_location_id
+        if done:
+            if eligible:
+                accumulator.add_rows(state['accumulator'], ((int(asset_id), int(sort_key), latitude, longitude),))
+            state['progress']['checked_assets'] += 1
+            state['progress']['eligible_photos'] += int(eligible)
+            state['cursor'] = [int(sort_key), int(asset_id)]
+            state['fallback'] = None
+        return False

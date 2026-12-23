@@ -638,6 +638,8 @@ def run_smoke(
             checks["web_style_status"] = client.get("/web/styles.css").status_code
             checks["photo_export_script_status"] = client.get("/web/photo-export.js").status_code
             checks["shell_has_photo_export_script"] = "/web/photo-export.js" in shell.text
+            checks["photo_events_script_status"] = client.get("/web/photo-events.js").status_code
+            checks["shell_has_photo_events_script"] = "/web/photo-events.js" in shell.text
             # P2-03C: the place-curation page must be inside the frozen bundle too.
             places_page = client.get("/places")
             checks["places_page_status"] = places_page.status_code
@@ -1400,6 +1402,8 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("packaged stylesheet")
     if checks.get("photo_export_script_status") != 200 or not checks.get("shell_has_photo_export_script"):
         problems.append("packaged photo export script")
+    if checks.get("photo_events_script_status") != 200 or not checks.get("shell_has_photo_events_script"):
+        problems.append("packaged photo events script")
     if not checks.get("photo_export_contract"):
         problems.append("photo export API contract")
     if not checks.get("photo_export_native_capability"):

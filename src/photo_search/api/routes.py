@@ -1448,6 +1448,52 @@ async def get_memory_preview(
         memory_type=memory_type, year=year)
 
 
+@router.get("/memories/events", summary="Read discovered photo events")
+async def list_photo_events(request: Request) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().run, action="read")
+
+
+@router.post("/memories/events/scan", summary="Inspect one bounded photo-event batch")
+async def scan_photo_events(request: Request, older: bool = Query(default=False)) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().run,
+                                             action="older" if older else "scan")
+
+
+@router.get("/memories/events/{event_id}/assets", summary="Page a photo event")
+async def photo_event_assets(request: Request, event_id: str,
+                             cursor: str | None = Query(default=None, max_length=2048)) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().members,
+                                             event_id=event_id, cursor=cursor)
+
+
+@router.post("/memories/events/{event_id}/save", summary="Save a photo event as an ordinary collection")
+async def save_photo_event(payload: PhotoCollectionCreateRequest, request: Request, event_id: str) -> dict[str, Any]:
+    if payload.asset_ids is not None:
+        raise ApiError("PHOTO_EVENTS_INVALID", "事件成员由服务端确认", status=422)
+    context = context_of(request)
+    session = request.cookies.get(SESSION_COOKIE)
+    if not session:
+        raise ApiError(SESSION_INVALID, "application session is required", status=401)
+    name, _ = photo_collections._name(payload.name)
+    auth_hash = hashlib.sha256(session.encode()).hexdigest()
+    base_hash = hashlib.sha256(json.dumps(["photo-event", event_id, name, auth_hash],
+                                          ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    payload_hash = hashlib.sha256(json.dumps([base_hash, "require_present", True],
+                                             separators=(",", ":")).encode()).hexdigest()
+    replay = await run_catalog_read(context.service().catalog, photo_collections.replay_create_request,
+                                    payload.create_request_id, payload_hash=payload_hash,
+                                    auth_session_hash=auth_hash)
+    if replay is not None:
+        return replay
+    prepared = await _memory_disconnectable_read(request, context.photo_events().prepare_save, event_id=event_id)
+    if isinstance(prepared, Response):
+        return prepared
+    return await context.run_foreground_write("photo_collection_create", name=name,
+        request_id=payload.create_request_id, asset_ids=prepared['asset_ids'], require_present=True,
+        request_payload_hash=base_hash, auth_session_hash=auth_hash,
+        expected_event_binding=prepared['binding'])
+
+
 @router.get("/favorites/states", response_model=FavoriteStatesResponse, summary="Batch favorite states")
 async def get_favorite_states(
     request: Request,

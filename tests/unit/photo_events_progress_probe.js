@@ -1,0 +1,50 @@
+"use strict";
+const fs = require("fs"), vm = require("vm"), assert = require("assert");
+const listeners = {}, elements = {};
+function element() {
+  return {hidden:false, disabled:false, textContent:"", children:[], listeners:{},
+    replaceChildren(){this.children=[];}, appendChild(item){this.children.push(item);}, append(...items){this.children.push(...items);},
+    addEventListener(type, fn){this.listeners[type]=fn;}, setAttribute(){}, querySelector(){return null;}};
+}
+const document = {hidden:false, addEventListener(type, fn){listeners[type]=fn;},
+  getElementById(name){return elements[name] || (elements[name]=element());}, createElement(){return element();}};
+const window = {scrollY:0, scrollTo(){}, requestAnimationFrame(fn){fn();}, location:{href:"http://127.0.0.1/?view=memories&section=events"},
+  history:{pushState(){}}, PhotoMemoriesUI:{tile(){return element();}}, crypto:{randomUUID(){return "id";}}};
+vm.runInNewContext(fs.readFileSync("src/photo_search/web/photo-events.js", "utf8"),
+  {window, document, AbortController, URL, setTimeout, clearTimeout, console});
+listeners.DOMContentLoaded();
+let progress={checked_assets:28,eligible_photos:25,earlier_unknown:false,
+              position_date:'2024-02-03',range_start_date:'2024-02-03',range_end_date:'2024-05-02'};
+let complete=true, paused=null;
+const request=()=>Promise.resolve({body:{events:[],complete,can_scan_older:true,progress,paused_reason:paused}});
+window.PhotoEventsUI.enter(request,()=>true,null);
+setTimeout(()=>{
+  const output=elements['photo-events-progress'];
+  assert.strictEqual(output.hidden,false);
+  assert(output.textContent.includes('28 个带时间的资产'));
+  assert(output.textContent.includes('照片 25 张'));
+  assert(output.textContent.includes('已覆盖至：2024-02-03'));
+  assert(output.textContent.includes('2024-05-02'));
+  progress={...progress,checked_assets:0,eligible_photos:0,earlier_unknown:true};
+  window.PhotoEventsUI.enter(request,()=>true,null);
+  setTimeout(()=>{
+    assert(output.textContent.includes('此前检查数量未记录'));
+    assert(!output.textContent.includes('已检查 0 个'));
+    progress={...progress,checked_assets:7,eligible_photos:5};
+    window.PhotoEventsUI.enter(request,()=>true,null);
+    setTimeout(()=>{
+      assert(output.textContent.includes('自更新后检查 7 个'));
+      assert(output.textContent.includes('照片 5 张'));
+      assert(output.textContent.includes('此前数量未记录'));
+      complete=false; paused='budget';
+      progress={...progress,checked_assets:1000,eligible_photos:675,earlier_unknown:false,position_date:'2024-04-25'};
+      window.PhotoEventsUI.enter(request,()=>true,null);
+      setTimeout(()=>{
+        assert(output.textContent.includes('1,000 个带时间的资产'));
+        assert(output.textContent.includes('照片 675 张'));
+        assert(output.textContent.includes('当前检查位置：2024-04-25'));
+        assert(elements['photo-events-status'].textContent.includes('超时'));
+      },15);
+    },15);
+  },15);
+},15);

@@ -117,6 +117,7 @@ class ApiContext:
         self._face_detail_recovery_started = False
         self._photo_smart_refresh_runner: Any | None = None
         self._memories_cache: Any | None = None
+        self._photo_events: Any | None = None
         self._data_root_lease_acquired = False
         self._smart_refresh_recovery_complete = False
         self._smart_refresh_recovery_lock = threading.Lock()
@@ -286,6 +287,13 @@ class ApiContext:
             from photo_search.api.memories import MemoriesCache
             self._memories_cache = MemoriesCache(self.service().catalog)
         return self._memories_cache
+
+    def photo_events(self) -> Any:
+        if self._photo_events is None:
+            from photo_search.api.photo_events import EventDiscovery
+            catalog = self.service().catalog
+            self._photo_events = EventDiscovery(catalog.db_path, catalog.data_root)
+        return self._photo_events
 
     def recover_smart_refreshes_after_lock(self) -> bool:
         """Confirm exclusive data-root ownership, then recover prior-process work."""

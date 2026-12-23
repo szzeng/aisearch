@@ -18,12 +18,13 @@
     <script src="/web/photo-export.js?v=p4-photo-batch-export-native-a-1" defer></script>
     <script src="/web/favorites-ui.js?v=p4-photo-batch-export-native-a-1-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1" defer></script>
     <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1-viewer-map-interaction-a-1-coordinate-fix-a-1-address-a-2-reverse-lite-a-2-baidu-only-a-1-context-menu-f1-3-effective-time-a-1" defer></script>
+    <script src="/web/photo-events.js?v=p4-photo-events-a-progress-1" defer></script>
     <script src="/web/memories.js?v=p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-1-personal-album-b-1-effective-time-a-1" defer></script>
     <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-memories-timeline-a-1-context-folder-a-f1-1-effective-time-a-1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1-effective-time-a-1" defer></script>
-    <script src="/web/app.js?v=p4-photo-batch-export-a-1-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1-context-folder-a-f1-2-effective-time-a-1-favorites-layout-2-pause-diagnostics-f1-1" defer></script>
+    <script src="/web/app.js?v=p4-photo-batch-export-a-1-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1-context-folder-a-f1-2-effective-time-a-1-favorites-layout-2-pause-diagnostics-f1-1-photo-events-a-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1-page-title-13" defer></script>
   </head>
 <body class="app-shell">
@@ -365,6 +366,23 @@
         <div id="memories-switcher" class="memories-switcher" role="group" aria-label="选择回忆类型">
           <button id="memories-section-day" type="button" aria-pressed="true">往年今日</button>
           <button id="memories-section-month" type="button" aria-pressed="false">那年这个月</button>
+          <button id="memories-section-events" type="button" aria-pressed="false">精彩事件</button>
+        </div>
+        <div id="photo-events-panel" hidden>
+          <p id="photo-events-status" class="state-block" role="status" aria-live="polite"></p>
+          <p id="photo-events-progress" class="hint" hidden></p>
+          <div id="photo-events-cards">
+            <div id="photo-events-list" class="memories-grid"></div>
+            <p class="home-actions"><button id="photo-events-continue" type="button" hidden>继续整理</button><button id="photo-events-older" type="button" hidden>扫描更早的照片</button></p>
+          </div>
+          <div id="photo-events-detail" hidden>
+            <p><button id="photo-events-back" type="button">返回精彩事件</button></p>
+            <p id="photo-events-detail-title" class="page-intro"></p>
+            <p class="home-actions"><button id="photo-events-save" type="button">保存为照片合集</button></p>
+            <div id="photo-events-assets" class="grid memories-assets" aria-label="事件中的全部照片"></div>
+            <p class="hint">按拍摄时间从近到远排序。</p>
+            <p class="home-actions"><button id="photo-events-first" type="button" hidden>回到第一页</button><button id="photo-events-previous" type="button" hidden>上一页</button><button id="photo-events-more" type="button" hidden>下一页</button></p>
+          </div>
         </div>
         <div id="memories-mode-controls" class="browse-mode-controls" role="group" aria-label="回忆浏览方式">
           <button id="memories-mode-cards" type="button" aria-pressed="true">聚合</button>

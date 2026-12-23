@@ -146,6 +146,7 @@ def create_collection(catalog: Any, name: Any, request_id: str, *, source_hash: 
                      auth_session_hash: str | None = None,
                      source_token_hash: str | None = None,
                      expected_catalog_filter_revision: int | None = None,
+                     expected_event_binding: dict[str, Any] | None = None,
                      expected_favorites_revision: int | None = None,
                      expected_photo_collection: tuple[int, str, int] | None = None,
                      expected_person_collection: tuple[int, str, int] | None = None,
@@ -174,6 +175,15 @@ def create_collection(catalog: Any, name: Any, request_id: str, *, source_hash: 
 
             if read_filter_revision(connection) != int(expected_catalog_filter_revision):
                 raise _fail("搜索范围已变化，请重新搜索后保存", status=409, code="CATALOG_FILTER_REVISION_STALE")
+        if expected_event_binding is not None:
+            from photo_search.api.photo_events_cache import EventTimeNotReady, snapshot_binding
+
+            try:
+                event_binding = snapshot_binding(connection, catalog.db_path, catalog.data_root)
+            except (EventTimeNotReady, OSError) as error:
+                raise _fail("事件范围无法验证，请重新整理", status=409, code="PHOTO_EVENTS_STALE") from error
+            if event_binding != expected_event_binding:
+                raise _fail("事件范围已变化，请重新整理", status=409, code="PHOTO_EVENTS_STALE")
         _check_place_scope(connection, expected_place_scope)
         if expected_smart_collection is not None:
             smart_id, smart_token, smart_revision, rule_revision, exclusions_revision, build_id = expected_smart_collection

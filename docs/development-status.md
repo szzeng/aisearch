@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-EVENTS-A — IMPLEMENTED / VALIDATION PENDING**：事件发现、分批缓存、分页和普通合集保存已接入；新增扫描数量和日期显示，受影响组合 324 项通过，独立复核问题已修复并复看通过，用户浏览器验收待完成。[任务卡](tasks/P4-PHOTO-EVENTS-A.md) · [报告](reports/P4-PHOTO-EVENTS-A.md)。
+
 - **MWS-CLOSEOUT-A — IMPLEMENTED / VALIDATION PENDING**：共享模型路径、安装保护及管理界面已实施；独立复核完成，受影响测试通过；完整回归 15 项失败均在基线复现，最终状态修正已增量复验。用户浏览器、真实模型与冻结包待验。[任务卡](tasks/MWS-CLOSEOUT-A.md) · [报告](reports/MWS-CLOSEOUT-A.md)。
 
 - **P4-PHOTO-BATCH-EXPORT-RESUME-CLOSEOUT-A — IMPLEMENTED / VALIDATION PENDING**：图库改名和目标缺失续导已修复；118 项受影响测试通过（含 ZIP），独立复核及限制见报告；浏览器及真实图库由用户验收。[任务卡](tasks/P4-PHOTO-BATCH-EXPORT-RESUME-CLOSEOUT-A.md) · [报告](reports/P4-PHOTO-BATCH-EXPORT-RESUME-CLOSEOUT-A.md)。

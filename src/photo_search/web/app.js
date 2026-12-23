@@ -4534,6 +4534,7 @@
   }
 
   function cancelMemoryRequests() {
+    if (window.PhotoEventsUI) window.PhotoEventsUI.stop();
     if (state.memories.cardController) state.memories.cardController.abort();
     if (state.memories.previewController) state.memories.previewController.abort();
     if (state.memories.actionController) state.memories.actionController.abort();
@@ -5311,7 +5312,7 @@
   }
 
   function setMemorySection(section) {
-    if (section !== "day" && section !== "month") return;
+    if (section !== "day" && section !== "month" && section !== "events") return;
     var memory = state.memories;
     if (memory.section === section && !memory.preview) return;
     cancelMemoryRequests();
@@ -5327,6 +5328,7 @@
     url.searchParams.set("section", section);
     url.searchParams.delete("type");
     url.searchParams.delete("year");
+    url.searchParams.delete("event");
     window.history.pushState({memorySection: section}, "", url.pathname + url.search);
     loadMemoriesRoute();
   }
@@ -5450,6 +5452,24 @@
     var type = params.get("type"), year = Number(params.get("year"));
     var validPreview = (type === "day" || type === "month") && Number.isInteger(year);
     var section = params.get("section") || (validPreview ? type : "day");
+    if (section === "events") {
+      state.memories.section = "events"; state.memories.loadedSection = "events";
+      els.memoriesSwitcher.hidden = false; els.memoriesCards.hidden = true; els.memoriesPreview.hidden = true;
+      els.memoriesBack.hidden = true; els.memoriesRetry.hidden = true; els.memoriesStatus.hidden = true;
+      document.getElementById("memories-mode-controls").hidden = true;
+      document.getElementById("memories-timeline").hidden = true;
+      if (state.memories.timelineMount) state.memories.timelineMount.dispose(); state.memories.timelineMount = null;
+      els.memoriesSectionDay.setAttribute("aria-pressed", "false");
+      els.memoriesSectionMonth.setAttribute("aria-pressed", "false");
+      document.getElementById("memories-section-events").setAttribute("aria-pressed", "true");
+      if (window.PhotoEventsUI) window.PhotoEventsUI.enter(request, function () {
+        return state.currentView === "memories" && state.memories.section === "events";
+      }, params.get("event"), loadedViewerNavigation);
+      return;
+    }
+    document.getElementById("photo-events-panel").hidden = true;
+    document.getElementById("memories-section-events").setAttribute("aria-pressed", "false");
+    els.memoriesStatus.hidden = false;
     section = section === "month" ? "month" : "day";
     if (state.memories.loadedSection && state.memories.loadedSection !== section) {
       state.memories.requestVersion += 1; state.memories.loading = false;
@@ -6927,6 +6947,7 @@
     document.getElementById("memories-mode-timeline").addEventListener("click", function () { setMemoryMode("timeline"); });
     els.memoriesSectionDay.addEventListener("click", function () { setMemorySection("day"); });
     els.memoriesSectionMonth.addEventListener("click", function () { setMemorySection("month"); });
+    document.getElementById("memories-section-events").addEventListener("click", function () { setMemorySection("events"); });
     els.memoriesRetry.addEventListener("click", function () {
       var current = state.memories.preview || state.memories.previewTarget;
       if (current) loadMemoryPreview(current.memory_type, current.year, true);
