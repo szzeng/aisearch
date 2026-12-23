@@ -100,11 +100,14 @@ def test_scanning_is_bounded_and_never_opens_originals(api_env, monkeypatch):
     scans = api_env.context.display_issue_scans()
     page = scans.page(api_env.service.catalog, cursor=None, source_id=None)
     assert not page['complete'] and page['cursor']
+    first_checked = page['checked_assets']
+    assert 0 < first_checked < 70
     steps = 1
     while not page['complete'] and steps < 10:
         page = scans.page(api_env.service.catalog, cursor=page['cursor'], source_id=None)
         steps += 1
     assert page['complete'] and not page['incomplete'] and steps > 1
+    assert page['checked_assets'] == 70
 
 
 def test_requires_both_failures_and_ignores_successful_retry(api_env):

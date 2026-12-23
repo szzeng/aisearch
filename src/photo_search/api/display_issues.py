@@ -130,7 +130,8 @@ class DisplayIssueScans:
                 self._scans.pop(cursor, None)
                 scan.paths.close()
             return {'items': items, 'cursor': None if complete else cursor,
-                    'complete': complete, 'incomplete': scan.incomplete}
+                    'complete': complete, 'incomplete': scan.incomplete,
+                    'checked_assets': len(scan.seen)}
 
     def _item(self, catalog: Any, digest: str, source_id: int | None) -> dict[str, Any] | None:
         row = catalog.read_one('SELECT asset_id FROM assets WHERE sha256=?', (digest,))

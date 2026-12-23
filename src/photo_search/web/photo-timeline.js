@@ -157,7 +157,7 @@
     var retry = element("button", "photo-timeline__retry", "重试加载"); retry.type = "button"; retry.hidden = true;
     var next = element("button", "photo-timeline__next", "加载更多"); next.type = "button"; next.hidden = true;
     var issuesButton = null, issuesPanel = null, issuesStatus = null, issuesPage = null, issuesNext = null;
-    var issuesCursor = null, issuesController = null, issuesGeneration = 0;
+    var issuesCursor = null, issuesController = null, issuesGeneration = 0, issuesTimer = null, issuesFound = 0, issuesChecked = 0;
     if (options.showDisplayIssues) {
       issuesButton = element("button", "photo-timeline__bucket", "无法浏览");
       issuesButton.type = "button"; issuesButton.setAttribute("aria-pressed", "false");
@@ -257,6 +257,8 @@
     function leaveIssues() {
       if (!state.issuesMode) return;
       state.issuesMode = false; issuesGeneration += 1;
+      if (issuesTimer !== null) clearTimeout(issuesTimer);
+      issuesTimer = null;
       [basis, grouping, year, month, filter, jump].forEach(function (control) { control.disabled = false; });
       if (issuesController) issuesController.abort();
       issuesController = null; issuesPanel.hidden = true;
@@ -269,7 +271,8 @@
       var generation = ++issuesGeneration;
       if (issuesController) issuesController.abort();
       issuesController = typeof AbortController === "function" ? new AbortController() : null;
-      issuesNext.disabled = true; issuesStatus.textContent = "正在检查已有失败记录…";
+      issuesNext.disabled = true; issuesNext.hidden = true;
+      issuesStatus.textContent = "正在检查失败记录：已核对 " + issuesChecked + " 个照片记录（全部图库），当前范围发现 " + issuesFound + " 张待确认…";
       if (state.scope.media_type === "video") {
         issuesPage.replaceChildren(); issuesStatus.textContent = "无法浏览仅检查照片，当前媒体筛选为视频。";
         issuesNext.hidden = true; issuesNext.disabled = false; return;
@@ -279,10 +282,11 @@
       if (cursor) params.set("cursor", cursor);
       apiFetch(API + "/media/display-issues?" + params.toString(), issuesController && issuesController.signal).then(function (body) {
         if (state.disposed || !state.issuesMode || generation !== issuesGeneration) return;
-        issuesPage.replaceChildren();
         var verified = verifiedIssues();
         var visibleItems = (body.items || []).filter(function (item) { return verified.indexOf(item.verification_key) < 0; });
         visibleItems.forEach(function (item) {
+          issuesFound += 1;
+          if (issuesPage.children.length >= 300) return;
           var card = typeof adapter.renderAsset === "function" ? adapter.renderAsset(item) : element("button", "photo-timeline__card", item.time_label);
           card.dataset.assetId = String(item.asset_id);
           var presentation = element("div", "photo-timeline__item");
@@ -296,10 +300,20 @@
           presentation.dataset.assetId = String(item.asset_id); presentation.append(card); issuesPage.append(presentation);
         });
         issuesCursor = body.cursor || null;
-        issuesStatus.textContent = body.incomplete ? "部分失败记录无法读取，结果可能不完整。" :
-          body.complete ? (visibleItems.length ? "已检查已有失败记录；这些照片的状态仍需确认。" : "本批没有更多记录。已检查已有失败记录。") :
-          "仅按图库范围检查已有失败记录，不应用日期等筛选；照片是否无法打开仍需确认。";
-        issuesNext.hidden = !issuesCursor; issuesNext.textContent = visibleItems.length ? "下一批" : "继续检查";
+        issuesChecked = Number.isSafeInteger(body.checked_assets) && body.checked_assets >= 0 ? body.checked_assets : issuesChecked;
+        if (body.complete) {
+          issuesStatus.textContent = (body.incomplete ? "部分失败记录无法读取，结果可能不完整。" : "已检查完已有失败记录。") +
+            "共核对 " + issuesChecked + " 个照片记录（全部图库），" +
+            "当前范围发现 " + issuesFound + " 张待确认照片" + (issuesFound > 300 ? "，当前仅显示前 300 张" : "") + "。";
+        } else if (issuesCursor) {
+          issuesStatus.textContent = "正在检查失败记录：已核对 " + issuesChecked + " 个照片记录（全部图库），当前范围发现 " + issuesFound + " 张待确认…";
+          issuesTimer = setTimeout(function () {
+            issuesTimer = null;
+            if (!state.disposed && state.issuesMode && generation === issuesGeneration) loadIssues(issuesCursor);
+          }, 0);
+        } else {
+          issuesStatus.textContent = "检查中断，请重新检查。"; issuesNext.hidden = false; issuesCursor = null;
+        }
       }).catch(function (error) {
         if (!state.disposed && state.issuesMode && generation === issuesGeneration && error.name !== "AbortError") {
           issuesStatus.textContent = "读取失败：" + error.message; issuesNext.hidden = false; issuesNext.textContent = "重新检查"; issuesCursor = null;
@@ -314,6 +328,8 @@
         if (state.periodsController) state.periodsController.abort();
         state.generation += 1; state.periodsGeneration += 1; state.busy = false;
         state.issuesMode = true; issuesPanel.hidden = false; issuesPage.replaceChildren();
+        if (issuesTimer !== null) clearTimeout(issuesTimer);
+        issuesTimer = null; issuesFound = 0; issuesChecked = 0;
         [basis, grouping, year, month, filter, jump].forEach(function (control) { control.disabled = true; });
         summaryStatus.hidden = true; status.hidden = true; groups.hidden = true; sentinel.hidden = true;
         previous.hidden = true; next.hidden = true; retry.hidden = true; updateBucketButtons();
@@ -1611,6 +1627,7 @@
       },
       dispose: function () {
         if (state.disposed) return;
+        if (issuesTimer !== null) clearTimeout(issuesTimer);
         if (issuesController) issuesController.abort();
         state.disposed = true; state.periodsGeneration += 1; state.generation += 1;
         if (state.periodsController) state.periodsController.abort();
