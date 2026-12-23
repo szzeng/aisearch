@@ -1522,6 +1522,7 @@
       image.onload = function () {
         if (thisGeneration !== generation) return;
         photoLoaded = true;
+        if (typeof options.onPhotoLoaded === "function") options.onPhotoLoaded(currentAssetId);
         imageNote.textContent = previewStatus();
         preview.naturalWidth = image.naturalWidth || 0; preview.naturalHeight = image.naturalHeight || 0;
         if (!preview.naturalWidth || !preview.naturalHeight) return;

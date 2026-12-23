@@ -1386,6 +1386,16 @@ async def get_job(request: Request, job_id: int) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------------------ assets
+@router.get("/media/display-issues", summary="Inspect existing photo display failures")
+async def list_display_issues(
+    request: Request, source_id: int | None = Query(default=None, ge=1),
+    cursor: str | None = Query(default=None, min_length=1, max_length=128),
+) -> dict[str, Any]:
+    context = context_of(request)
+    scans = context.display_issue_scans()
+    return await run_catalog_read(context.service().catalog, scans.page, cursor=cursor, source_id=source_id)
+
+
 @router.get("/favorites", response_model=FavoriteListResponse, summary="Paged favorite photos")
 async def get_favorites(
     request: Request,

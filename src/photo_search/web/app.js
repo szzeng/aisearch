@@ -3233,7 +3233,13 @@
     image.decoding = "async";
     if (item.thumbnail_url) image.src = item.thumbnail_url + (item.thumbnail_url.indexOf("?") < 0 ? "?" : "&") + "verify_original=0";
     var directory = window.PhotoTimeline.locationLabel(item);
-    var imageFrame = window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, item) : image;
+    var imageFrame;
+    if (item.display_issue) {
+      imageFrame = element("span", "media-thumbnail-frame");
+      imageFrame.append(element("span", "media-thumbnail-placeholder", "缩略图暂不可用"));
+    } else {
+      imageFrame = window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, item) : image;
+    }
     card.append(imageFrame);
     var dateText = item.display_time ? (item.time_basis === "library" ? "加入图库时间 " : "") + window.AIPhotoTime.format(item.display_time, true) + (item.date_state === "estimated" ? " · 推定" : "") : (item.time_label || "时间未知");
     card.append(element("span", "photo-timeline__date", dateText));
@@ -3646,6 +3652,7 @@
     if (!state.browse.timelineMount) {
       state.browse.timelineMount = window.PhotoTimeline.mount({
         host: els.browseTimeline,
+        showDisplayIssues: true,
         deferInitialLoad: Boolean(state.browse.contextStarting),
         timeHelp: els.browseTimePolicy,
         scope: scope,
@@ -3654,6 +3661,9 @@
         returnAssetId: state.browse.returnPending ? state.browse.returnAssetId : null,
         adapter: {
           renderAsset: timelineRenderAsset,
+          openDisplayIssue: function (item, card, onSuccess) {
+            showDetail(item.asset_id, null, onSuccess, card);
+          },
           onRangeChange: function () { cancelAdvancedFilterTimer(); if (state.browse.photoSelection) state.browse.photoSelection.reset(); },
           onCaptureRangeCleared: function () {
             state.browse.captureFrom = ""; state.browse.captureTo = "";
@@ -4127,12 +4137,15 @@
   function showDetail(assetId) {
     photoReturnCheckSeq += 1;
     var timelineItem = arguments[1];
+    var onPhotoLoaded = arguments[2];
+    var issueCard = arguments[3];
     if (state.browse.mode === "random") {
       state.browse.random.scrollY = Math.max(0, Number(window.scrollY || window.pageYOffset) || 0);
       persistRandomBrowse();
     }
-    var returnTile = (state.browse.mode === "timeline" || state.browse.mode === "folder" ? els.browseTimeline : els.assetGrid)
-      .querySelector('[data-asset-id="' + String(assetId) + '"]');
+    var returnTile = issueCard ? issueCard.parentElement :
+      (state.browse.mode === "timeline" || state.browse.mode === "folder" ? els.browseTimeline : els.assetGrid)
+        .querySelector('[data-asset-id="' + String(assetId) + '"]');
     if (!window.AIPhotoInfo) { location.hash = "#/asset/" + encodeURIComponent(assetId); return; }
     if (state.detailViewer && state.detailViewer.dialog.open) state.detailViewer.close();
     var timelineMount = timelineItem && (state.browse.mode === "timeline" || state.browse.mode === "folder") ? state.browse.timelineMount : null;
@@ -4158,11 +4171,15 @@
       onAssetChange: function (id, viewer) { if (randomNavigation) randomNavigation.changed(id, viewer);
         if (favoritesNavigation) favoritesNavigation.changed(id, viewer); },
       title: "查看照片", alt: state.browse.mode === "random" ? "照片" : "照片 #" + assetId,
+      onPhotoLoaded: onPhotoLoaded,
       returnFocus: function (id) {
         if (timelineNavigation && timelineMount && timelineMount.viewerFocusTarget) return timelineMount.viewerFocusTarget(id);
         if (state.browse.mode !== "timeline") {
           var frame = els.assetGrid.querySelector('.thumb-frame[data-asset-id="' + String(id) + '"]');
           if (frame) return frame;
+        }
+        if (returnTile && returnTile.isConnected === false && onPhotoLoaded) {
+          return els.browseTimeline.querySelector('[data-display-issues="true"]');
         }
         return returnTile && returnTile.querySelector("button");
       },

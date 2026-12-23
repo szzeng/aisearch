@@ -640,6 +640,13 @@ def run_smoke(
             checks["shell_has_photo_export_script"] = "/web/photo-export.js" in shell.text
             checks["photo_events_script_status"] = client.get("/web/photo-events.js").status_code
             checks["shell_has_photo_events_script"] = "/web/photo-events.js" in shell.text
+            timeline_script = client.get("/web/photo-timeline.js")
+            issue_response = client.get("/api/v1/media/display-issues")
+            checks["display_issues_contract"] = (
+                timeline_script.status_code == 200 and "无法浏览" in timeline_script.text
+                and issue_response.status_code == 200
+                and {"items", "cursor", "complete", "incomplete"} <= set(issue_response.json())
+            )
             # P2-03C: the place-curation page must be inside the frozen bundle too.
             places_page = client.get("/places")
             checks["places_page_status"] = places_page.status_code
@@ -1404,6 +1411,8 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("packaged photo export script")
     if checks.get("photo_events_script_status") != 200 or not checks.get("shell_has_photo_events_script"):
         problems.append("packaged photo events script")
+    if not checks.get("display_issues_contract"):
+        problems.append("display issues API and browser entry")
     if not checks.get("photo_export_contract"):
         problems.append("photo export API contract")
     if not checks.get("photo_export_native_capability"):

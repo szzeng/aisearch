@@ -8,6 +8,20 @@
   var ANCHOR_PAGES = 64;
   var API = "/api/v1";
   var PREFERENCE_KEY = "photo-timeline.preferences.v1";
+  var VERIFIED_ISSUES_KEY = "photo-display-issues.verified.v1";
+
+  function verifiedIssues() {
+    try { var value = JSON.parse(root.localStorage.getItem(VERIFIED_ISSUES_KEY) || "[]");
+      return Array.isArray(value) ? value.filter(function (key) { return typeof key === "string"; }).slice(-1000) : [];
+    } catch (_) { return []; }
+  }
+
+  function rememberVerifiedIssue(key) {
+    if (typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key)) return;
+    var keys = verifiedIssues().filter(function (value) { return value !== key; });
+    keys.push(key);
+    try { root.localStorage.setItem(VERIFIED_ISSUES_KEY, JSON.stringify(keys.slice(-1000))); } catch (_) {}
+  }
 
   function locationLabel(item) {
     var location = item && item.current_location;
@@ -83,6 +97,7 @@
       generation: 0, periodsGeneration: 0, disposed: false, suspended: false, periodsPending: false, initialPending: false, busy: false, failed: false,
       stalePaused: false, staleAnchor: null, lastOpenParams: null, assetsRevision: null, periodsRevision: null,
       revisionMismatch: false, timeOrganizing: false,
+      issuesMode: false,
       expectedRestoreRevision: restore.catalogFilterRevision === null || restore.catalogFilterRevision === undefined
         ? null : String(restore.catalogFilterRevision),
       restoreMessage: "",
@@ -141,16 +156,31 @@
     var sentinel = element("div", "photo-timeline__sentinel"); sentinel.setAttribute("aria-hidden", "true");
     var retry = element("button", "photo-timeline__retry", "重试加载"); retry.type = "button"; retry.hidden = true;
     var next = element("button", "photo-timeline__next", "加载更多"); next.type = "button"; next.hidden = true;
+    var issuesButton = null, issuesPanel = null, issuesStatus = null, issuesPage = null, issuesNext = null;
+    var issuesCursor = null, issuesController = null, issuesGeneration = 0;
+    if (options.showDisplayIssues) {
+      issuesButton = element("button", "photo-timeline__bucket", "无法浏览");
+      issuesButton.type = "button"; issuesButton.setAttribute("aria-pressed", "false");
+      issuesButton.dataset.displayIssues = "true";
+      bucketGroup.append(issuesButton);
+      issuesPanel = element("div", "photo-timeline__issues"); issuesPanel.hidden = true;
+      issuesStatus = element("p", "photo-timeline__status"); issuesStatus.setAttribute("role", "status");
+      issuesPage = element("section", "photo-timeline__page");
+      issuesNext = element("button", "photo-timeline__next", "继续检查"); issuesNext.type = "button";
+      issuesPanel.append(issuesStatus, issuesPage, issuesNext);
+    }
     controls.append(basis);
     if (options.timeHelp) controls.append(options.timeHelp);
     controls.append(grouping, year, month, filter, jump, summaryRetry);
     host.replaceChildren(controls, bucketGroup, summaryStatus, status, previous, groups, sentinel, retry, next);
+    if (issuesPanel) host.append(issuesPanel);
     if (options.simple) { controls.hidden = true; bucketGroup.hidden = true; summaryStatus.hidden = true; controls.style.display = "none"; bucketGroup.style.display = "none"; }
 
     function updateContextControls() {
       var locked = Boolean(state.scope.context_time);
       basis.hidden = locked; bucketGroup.hidden = locked || Boolean(options.simple);
       bucketGroup.style.display = locked || options.simple ? "none" : "";
+      if (issuesButton) issuesButton.hidden = locked || state.scope.directory_path != null;
       year.hidden = locked; month.hidden = locked; filter.hidden = locked; jump.hidden = locked;
       if (locked) summaryRetry.hidden = true; summaryStatus.hidden = locked || Boolean(options.simple);
     }
@@ -216,11 +246,80 @@
       Object.keys(bucketButtons).forEach(function (key) {
         var button = bucketButtons[key];
         button.textContent = labels[key];
-        var active = key === "library" ? state.basis === "library" : state.basis !== "library" && state.bucket === key;
+        var active = !state.issuesMode && (key === "library" ? state.basis === "library" : state.basis !== "library" && state.bucket === key);
         button.hidden = key === "estimated" && state.basis !== "effective";
         button.disabled = state.timeOrganizing && state.basis === "effective" && (key === "estimated" || key === "unknown");
         button.setAttribute("aria-pressed", active ? "true" : "false");
       });
+      if (issuesButton) issuesButton.setAttribute("aria-pressed", state.issuesMode ? "true" : "false");
+    }
+
+    function leaveIssues() {
+      if (!state.issuesMode) return;
+      state.issuesMode = false; issuesGeneration += 1;
+      [basis, grouping, year, month, filter, jump].forEach(function (control) { control.disabled = false; });
+      if (issuesController) issuesController.abort();
+      issuesController = null; issuesPanel.hidden = true;
+      summaryStatus.hidden = Boolean(options.simple || state.scope.context_time);
+      status.hidden = false; groups.hidden = false; sentinel.hidden = false;
+      updateBucketButtons();
+    }
+
+    function loadIssues(cursor) {
+      var generation = ++issuesGeneration;
+      if (issuesController) issuesController.abort();
+      issuesController = typeof AbortController === "function" ? new AbortController() : null;
+      issuesNext.disabled = true; issuesStatus.textContent = "正在检查已有失败记录…";
+      if (state.scope.media_type === "video") {
+        issuesPage.replaceChildren(); issuesStatus.textContent = "无法浏览仅检查照片，当前媒体筛选为视频。";
+        issuesNext.hidden = true; issuesNext.disabled = false; return;
+      }
+      var params = new URLSearchParams();
+      if (state.scope.source_id) params.set("source_id", String(state.scope.source_id));
+      if (cursor) params.set("cursor", cursor);
+      apiFetch(API + "/media/display-issues?" + params.toString(), issuesController && issuesController.signal).then(function (body) {
+        if (state.disposed || !state.issuesMode || generation !== issuesGeneration) return;
+        issuesPage.replaceChildren();
+        var verified = verifiedIssues();
+        var visibleItems = (body.items || []).filter(function (item) { return verified.indexOf(item.verification_key) < 0; });
+        visibleItems.forEach(function (item) {
+          var card = typeof adapter.renderAsset === "function" ? adapter.renderAsset(item) : element("button", "photo-timeline__card", item.time_label);
+          card.dataset.assetId = String(item.asset_id);
+          var presentation = element("div", "photo-timeline__item");
+          card.addEventListener("click", function () {
+            if (typeof adapter.openDisplayIssue === "function") adapter.openDisplayIssue(item, card, function () {
+              rememberVerifiedIssue(item.verification_key);
+              presentation.remove();
+              issuesStatus.textContent = "照片已打开，已从此浏览器的列表中移除。";
+            });
+          });
+          presentation.dataset.assetId = String(item.asset_id); presentation.append(card); issuesPage.append(presentation);
+        });
+        issuesCursor = body.cursor || null;
+        issuesStatus.textContent = body.incomplete ? "部分失败记录无法读取，结果可能不完整。" :
+          body.complete ? (visibleItems.length ? "已检查已有失败记录；这些照片的状态仍需确认。" : "本批没有更多记录。已检查已有失败记录。") :
+          "仅按图库范围检查已有失败记录，不应用日期等筛选；照片是否无法打开仍需确认。";
+        issuesNext.hidden = !issuesCursor; issuesNext.textContent = visibleItems.length ? "下一批" : "继续检查";
+      }).catch(function (error) {
+        if (!state.disposed && state.issuesMode && generation === issuesGeneration && error.name !== "AbortError") {
+          issuesStatus.textContent = "读取失败：" + error.message; issuesNext.hidden = false; issuesNext.textContent = "重新检查"; issuesCursor = null;
+        }
+      }).finally(function () { if (generation === issuesGeneration) issuesNext.disabled = false; });
+    }
+
+    if (issuesButton) {
+      issuesButton.addEventListener("click", function () {
+        changedRange();
+        if (state.request && state.request.controller) state.request.controller.abort();
+        if (state.periodsController) state.periodsController.abort();
+        state.generation += 1; state.periodsGeneration += 1; state.busy = false;
+        state.issuesMode = true; issuesPanel.hidden = false; issuesPage.replaceChildren();
+        [basis, grouping, year, month, filter, jump].forEach(function (control) { control.disabled = true; });
+        summaryStatus.hidden = true; status.hidden = true; groups.hidden = true; sentinel.hidden = true;
+        previous.hidden = true; next.hidden = true; retry.hidden = true; updateBucketButtons();
+        loadIssues(null);
+      });
+      issuesNext.addEventListener("click", function () { loadIssues(issuesCursor); });
     }
 
     function clearCaptureRange() {
@@ -236,6 +335,7 @@
     }
 
     function activateBucket(value) {
+      leaveIssues();
       if (value === "library" || value === "unknown" || value === "pending") clearCaptureRange();
       changedRange();
       state.year = null; state.month = null; state.seekYear = null; state.seekMonth = null;
@@ -546,7 +646,7 @@
     }
 
     function fetchNext(automatic) {
-      if (state.disposed || state.suspended || state.busy || !state.hasMore || (automatic === true && !continuationAllowed)) return Promise.resolve(null);
+      if (state.disposed || state.suspended || state.issuesMode || state.busy || !state.hasMore || (automatic === true && !continuationAllowed)) return Promise.resolve(null);
       if (automatic === true && state.localRecovery && state.localRecovery.promise) {
         var deferredGeneration = state.generation;
         return state.localRecovery.promise.then(function () {
@@ -686,6 +786,7 @@
     function selectedYear() { return year.value ? Number(year.value) : null; }
     function selectedMonth() { return month.value ? Number(month.value) : null; }
     function reloadForFilters() {
+      leaveIssues();
       clearCaptureRange();
       changedRange();
       state.year = selectedYear(); state.month = selectedMonth();
@@ -719,6 +820,7 @@
     }
 
     basis.addEventListener("change", function () {
+      leaveIssues();
       if (basis.value === "library") clearCaptureRange();
       changedRange();
       state.basis = basis.value; state.bucket = "all";
@@ -728,7 +830,7 @@
       reset();
       loadPeriods(null);
     });
-    grouping.addEventListener("change", function () { state.group = grouping.value; if (!state.scope.context_time) writePreferences(state); reset(); });
+    grouping.addEventListener("change", function () { leaveIssues(); state.group = grouping.value; if (!state.scope.context_time) writePreferences(state); reset(); });
     year.addEventListener("change", function () { month.value = ""; loadPeriods(selectedYear()); });
     month.addEventListener("change", function () {});
     filter.addEventListener("click", reloadForFilters);
@@ -1291,6 +1393,7 @@
         return Promise.all([periods, page]).then(function (results) { return results[1]; });
       },
       setScope: function (scope, anchor, assetId) {
+        leaveIssues();
         saveScopeView();
         var wasContextTime = Boolean(state.scope.context_time);
         state.scope = Object.assign({}, scope || { kind: "all" });
@@ -1488,6 +1591,7 @@
       },
       suspend: function () {
         if (state.disposed || state.suspended) return;
+        leaveIssues();
         state.suspended = true; state.generation += 1; state.periodsGeneration += 1; state.returnEpoch += 1;
         if (state.returnPosition) state.returnPosition.generation = state.generation;
         if (state.periodsController) state.periodsController.abort();
@@ -1507,6 +1611,7 @@
       },
       dispose: function () {
         if (state.disposed) return;
+        if (issuesController) issuesController.abort();
         state.disposed = true; state.periodsGeneration += 1; state.generation += 1;
         if (state.periodsController) state.periodsController.abort();
         state.periodsController = null;

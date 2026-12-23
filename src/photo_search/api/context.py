@@ -117,6 +117,8 @@ class ApiContext:
         self._face_detail_recovery_started = False
         self._photo_smart_refresh_runner: Any | None = None
         self._memories_cache: Any | None = None
+        self._display_issue_scans: Any | None = None
+        self._display_issue_scans_lock = threading.Lock()
         self._photo_events: Any | None = None
         self._data_root_lease_acquired = False
         self._smart_refresh_recovery_complete = False
@@ -281,6 +283,14 @@ class ApiContext:
             except Exception:  # noqa: BLE001 - app startup remains available if batch recovery fails
                 logger.exception("recovering source-detail face batches failed")
         return self._service
+
+    def display_issue_scans(self) -> Any:
+        with self._display_issue_scans_lock:
+            if self._display_issue_scans is None:
+                from photo_search.api.display_issues import DisplayIssueScans
+
+                self._display_issue_scans = DisplayIssueScans(self.service().data_root)
+            return self._display_issue_scans
 
     def memories_cache(self) -> Any:
         if self._memories_cache is None:
@@ -908,6 +918,10 @@ class ApiContext:
                         self._close_running = False
                     return False
                 self._service = None
+            with self._display_issue_scans_lock:
+                if self._display_issue_scans is not None:
+                    self._display_issue_scans.close()
+                    self._display_issue_scans = None
             # Keep the adapter reference until close has really succeeded. The worker
             # manager likewise retains a failed child/queue/diagnostic resource.
             try:
