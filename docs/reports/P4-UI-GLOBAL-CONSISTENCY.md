@@ -63,3 +63,11 @@
 - 按用户要求移除收藏页“收藏绑定照片内容……”说明及其空段，首排使用原有 16px 间距；移除仅为该说明服务的绑定，保留排序、收藏空态和错误提示。`test-results/P4-UI-GLOBAL-CONSISTENCY-favorites-intro.xml` 28 passed，Node 语法与相关文件 diff check 通过；内置浏览器连接不可用，最终视觉待验。
 
 - 用户反馈回忆时间轴空白较大、收藏日期标题偏小：公共时间轴的状态区仅在无文字时不占空间，加载、错误及其他有内容状态继续显示；收藏列表日期标题字号调整为与公共时间轴相同的 1.15rem。共享时间轴 CSS 缓存版本同步更新。首次回归因人物页 CSS 版本断言仍为旧值而失败，已按实际版本更新断言；最终 `test-results/P4-UI-GLOBAL-CONSISTENCY-timeline-spacing-final.xml` 54 passed。内置浏览器不可连接，有内容回忆、收藏和窄屏实际视觉仍待验，未证明全部页面空白问题已关闭。
+
+## 人物分类位置修正
+
+根据用户截图，将“人物 / 合集 / 待整理”移至人物目录内容区左上方，保留原按钮和事件，详情时随目录隐藏；仅调整局部样式及样式缓存版本。未增加请求或数据处理。
+
+验证：`.venv\Scripts\python.exe -m pytest -q tests/unit/test_p4_ui_people_d.py tests/unit/test_p4_ui_shell.py --junitxml=test-results/person-tabs-left.xml --basetemp=.pytest-tmp/person-tabs-left`，8 项通过；浏览器外观、窄屏及切换操作由用户自行验收，尚待反馈。
+
+独立静态复核：gpt-6.2-sol / low，未发现功能阻断；旧顶部布局中少量已不匹配的分类选择器无实际影响。分类随目录滚动，实际视觉及返回操作待用户验收。

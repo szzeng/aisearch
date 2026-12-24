@@ -77,11 +77,11 @@ body.app-shell main > .pa-shell {
   background: transparent;
   box-shadow: none;
 }
-body.app-shell .person-page-header .pa-view-tabs { min-width: 0; margin: 0; padding: 0; border: 0; }
+body.app-shell .pa-shell .pa-view-tabs { min-width: 0; margin: 0 0 0.75rem; padding: 0; border: 0; }
 body.app-shell .person-page-header .pa-refresh-actions { margin: 0; }
 body.app-shell .person-page-header .pa-refresh-actions button { border-radius: 999px; }
-body.app-shell .person-page-header .pa-view-tabs button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-body.app-shell .app-workspace:has(> #main > #pa-library[hidden]) > .person-page-header :is(.pa-view-tabs, .pa-refresh-actions) { display: none; }
+body.app-shell .pa-shell .pa-view-tabs button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+body.app-shell .app-workspace:has(> #main > #pa-library[hidden]) > .person-page-header .pa-refresh-actions { display: none; }
 body.app-shell .pa-shell .row-actions[hidden] { display: none; }
 .pa-library-heading, .pa-album-heading { align-items: center; padding: 0.25rem 0 1.25rem; border-bottom: 1px solid var(--line); }
 .pa-library-heading h2, .pa-album-heading h2 { margin: 0.25rem 0 0.4rem; }

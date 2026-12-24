@@ -12,7 +12,7 @@
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
     <link rel="stylesheet" href="/web/styles.css?v=p4-album-media-time-ux-a-2-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1-global-consistency-18-global-header-2-page-title-13-timeline-spacing-1" />
     <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1-timeline-spacing-1" />
-    <link rel="stylesheet" href="/web/persons.css?v=p4-person-cover-window-a-1-browse-consistency-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1-global-consistency-18" />
+    <link rel="stylesheet" href="/web/persons.css?v=p4-person-cover-window-a-1-browse-consistency-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1-global-consistency-18-tabs-left-1" />
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1-baidu-only-a-1-context-menu-f1-4" />
     <script src="/web/map-config.js?v=p4-dual-engine-b-baidu-only-a-1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
@@ -47,11 +47,6 @@
     <div class="app-workspace">
 <header class="app-header has-global-search person-page-header">
       <h1 id="app-page-title">人物</h1>
-          <nav class="pa-view-tabs" aria-label="人物分类">
-            <button id="pa-people" type="button" aria-pressed="true">人物</button>
-            <button id="pa-collections-view" type="button" aria-pressed="false">合集</button>
-            <button id="pa-organize" type="button" aria-pressed="false">待整理</button>
-          </nav>
       <form id="global-search-form" class="global-search-form" action="/search" method="get" role="search">
         <label class="sr-only" for="global-search-query">搜索照片</label>
         <input id="global-search-query" name="q" type="search" maxlength="256" autocomplete="off" placeholder="描述你想找的照片，例如：海边日落" />
@@ -66,6 +61,11 @@
     <main id="main" tabindex="-1">
       <section id="pa-library" class="panel pa-shell" aria-label="我的人物">
         <h2 id="pa-library-title" class="sr-only">人物</h2>
+          <nav class="pa-view-tabs" aria-label="人物分类">
+            <button id="pa-people" type="button" aria-pressed="true">人物</button>
+            <button id="pa-collections-view" type="button" aria-pressed="false">合集</button>
+            <button id="pa-organize" type="button" aria-pressed="false">待整理</button>
+          </nav>
         <nav id="pa-organize-tabs" class="pa-organize-tabs" aria-label="待整理分类" hidden>
           <button id="pa-unnamed" type="button" aria-pressed="true">未命名人物</button>
           <button id="pa-unrecognized" type="button" aria-pressed="false">未识别人脸</button>
