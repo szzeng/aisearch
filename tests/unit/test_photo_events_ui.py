@@ -45,3 +45,33 @@ def test_event_save_conflict_stays_in_detail_and_stale_returns_to_list():
 def test_event_four_hour_midnight_long_candidate_and_missing_return_anchor():
     root = Path(__file__).resolve().parents[2]
     subprocess.run(['node', 'tests/unit/photo_events_review_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_event_enrichment_cover_fallback_and_people_once():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_enrichment_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_manual_cover_and_temporary_hide_flow():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_manual_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_save_disables_cover_hide_and_paging_until_finished():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_save_mutex_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_event_people_incrementally_deduplicate_all_pages():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_people_all_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_event_people_failure_does_not_block_event_and_can_retry():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_people_failure_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_event_delete_dialog_blocks_page_and_media_actions_until_resolved():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_delete_mutex_probe.js'], cwd=root, check=True, timeout=15)

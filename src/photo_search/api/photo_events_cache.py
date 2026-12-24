@@ -11,8 +11,8 @@ from typing import Any
 from photo_search.places.revision import read_filter_revision
 from photo_search.taken_time import contract, effective_catalog
 
-ALGORITHM_VERSION = 'photo-events-v5'
-MAX_CACHE_BYTES = 1_048_576
+ALGORITHM_VERSION = 'photo-events-v7'
+MAX_CACHE_BYTES = 16 * 1_048_576
 
 
 class EventTimeNotReady(Exception):
@@ -49,6 +49,7 @@ class EventCacheFile:
 
     def __init__(self, data_root: Path):
         self.path = Path(data_root) / 'cache' / 'photo-events-v1.json'
+        self.last_save_too_large = False
 
     def load(self, binding: dict[str, Any]) -> dict[str, Any] | None:
         try:
@@ -66,12 +67,14 @@ class EventCacheFile:
 
     def save(self, binding: dict[str, Any], state: dict[str, Any]) -> bool:
         """Return False on failure; never replace a valid file with a partial write."""
+        self.last_save_too_large = False
         try:
             raw = json.dumps({'binding': binding, 'state': state}, ensure_ascii=False,
                              separators=(',', ':'), allow_nan=False).encode('utf-8')
         except (ValueError, TypeError, RecursionError):
             return False
         if len(raw) > MAX_CACHE_BYTES:
+            self.last_save_too_large = True
             return False
         temporary = self.path.with_name(self.path.name + '.' + secrets.token_hex(8) + '.tmp')
         try:

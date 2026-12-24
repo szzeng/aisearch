@@ -15,14 +15,14 @@ vm.runInNewContext(fs.readFileSync("src/photo_search/web/photo-events.js", "utf8
 listeners.DOMContentLoaded();
 let progress={checked_assets:28,eligible_photos:25,earlier_unknown:false,
               position_date:'2024-02-03',range_start_date:'2024-02-03',range_end_date:'2024-05-02'};
-let complete=true, paused=null;
-const request=()=>Promise.resolve({body:{events:[],complete,can_scan_older:true,progress,paused_reason:paused}});
+let complete=true, paused=null, full_history=false;
+const request=()=>Promise.resolve({body:{events:[],complete,can_scan_older:!full_history,full_history,progress,paused_reason:paused}});
 window.PhotoEventsUI.enter(request,()=>true,null);
 setTimeout(()=>{
   const output=elements['photo-events-progress'];
   assert.strictEqual(output.hidden,false);
   assert(output.textContent.includes('28 个带时间的资产'));
-  assert(output.textContent.includes('照片 25 张'));
+  assert(output.textContent.includes('照片和视频 25 项'));
   assert(output.textContent.includes('已覆盖至：2024-02-03'));
   assert(output.textContent.includes('2024-05-02'));
   progress={...progress,checked_assets:0,eligible_photos:0,earlier_unknown:true};
@@ -34,16 +34,23 @@ setTimeout(()=>{
     window.PhotoEventsUI.enter(request,()=>true,null);
     setTimeout(()=>{
       assert(output.textContent.includes('自更新后检查 7 个'));
-      assert(output.textContent.includes('照片 5 张'));
+      assert(output.textContent.includes('照片和视频 5 项'));
       assert(output.textContent.includes('此前数量未记录'));
       complete=false; paused='budget';
       progress={...progress,checked_assets:1000,eligible_photos:675,earlier_unknown:false,position_date:'2024-04-25'};
       window.PhotoEventsUI.enter(request,()=>true,null);
       setTimeout(()=>{
         assert(output.textContent.includes('1,000 个带时间的资产'));
-        assert(output.textContent.includes('照片 675 张'));
+        assert(output.textContent.includes('照片和视频 675 项'));
         assert(output.textContent.includes('当前检查位置：2024-04-25'));
         assert(elements['photo-events-status'].textContent.includes('超时'));
+        complete=true; paused=null; full_history=true;
+        window.PhotoEventsUI.enter(request,()=>true,null);
+        setTimeout(()=>{
+          assert(output.textContent.includes('已扫描全部历史'));
+          assert(elements['photo-events-older'].hidden);
+          assert(elements['photo-events-status'].textContent.includes('全部历史'));
+        },15);
       },15);
     },15);
   },15);

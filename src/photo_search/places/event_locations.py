@@ -9,7 +9,7 @@ def summaries(catalog: Any, data_root: Any, events: list[dict[str, Any]]) -> Non
     samples = []
     for event in events:
         preview = event["preview"]
-        samples.append(list(dict.fromkeys((preview[0], preview[len(preview) // 2], preview[-1]))))
+        samples.append(event.get("location_preview") or list(dict.fromkeys((preview[-1], preview[len(preview) // 2], preview[0]))))
     ids = sorted({asset_id for group in samples for asset_id in group})
     if not ids:
         return

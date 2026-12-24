@@ -25,6 +25,82 @@ def initial_state() -> dict[str, Any]:
     return {'day': None, 'group': None, 'edge': None, 'events': [], 'last_key': None}
 
 
+def _day_samples(day: dict[str, Any], center: list[float] | None) -> list[list[Any]]:
+    """A small, deterministic set of real photos spanning this civil day."""
+    buckets = sorted(day['buckets'].values(), key=lambda value: value[1])
+    candidates = [[value[2], value[3], False] for value in buckets]
+    primary = None
+    if center is not None:
+        index = min(range(len(day['gps_sample'])),
+                    key=lambda i: (distance_km(day['gps_sample'][i], center), day['gps_sample_refs'][i]))
+        key, asset_id = day['gps_sample_refs'][index]
+        primary = [key, asset_id, True]
+    if primary is None:
+        primary = candidates[len(candidates) // 2]
+    others = candidates + [[key, asset_id, False] for key, asset_id in day['preview_refs']]
+    unique: dict[int, list[Any]] = {}
+    for item in [primary, *others]:
+        unique.setdefault(item[1], item)
+    return list(unique.values())
+
+
+def _spread(items: list[list[Any]]) -> list[list[Any]]:
+    """Visit both ends, the middle and then progressively smaller intervals."""
+    if not items:
+        return []
+    indexes = [0, len(items) - 1]
+    intervals = [(0, len(items) - 1)]
+    while intervals:
+        left, right = intervals.pop(0)
+        if right - left <= 1:
+            continue
+        middle = (left + right) // 2
+        indexes.append(middle)
+        intervals.extend(((left, middle), (middle, right)))
+    return [items[index] for index in dict.fromkeys(indexes)]
+
+
+def _allocate_samples(records: list[list[Any]]) -> list[list[Any]]:
+    by_day: dict[int, list[list[Any]]] = {}
+    for record in records:
+        by_day.setdefault(record[0] // DAY_MS, []).append(record)
+    days = sorted(by_day)
+    ranked: dict[int, list[list[Any]]] = {}
+    for day in days:
+        options = sorted(by_day[day], key=lambda item: (item[0], item[1]))
+        primary = next((item for item in options if item[2]), options[len(options) // 2])
+        buckets: dict[int, list[Any]] = {}
+        for item in options:
+            buckets.setdefault(item[0] // 600_000, item)
+        spaced = _spread(list(buckets.values()))
+        ranked[day] = [primary] + [item for item in spaced if item != primary]
+        ranked[day] += [item for item in options if item not in ranked[day]]
+    selected = [ranked[day][0] for day in days]
+    for rank in range(1, MAX_PREVIEW):
+        for day in days:
+            if rank < len(ranked[day]) and len(selected) < MAX_PREVIEW:
+                selected.append(ranked[day][rank])
+    return sorted(selected, key=lambda item: (item[0], item[1]))
+
+
+def _location_samples(records: list[list[Any]]) -> list[int]:
+    by_day: dict[int, list[list[Any]]] = {}
+    for record in records:
+        by_day.setdefault(record[0] // DAY_MS, []).append(record)
+    days = sorted(by_day)
+    if not days:
+        return []
+    gps_days = [day for day in days if any(item[2] for item in by_day[day])]
+    ordered_days = gps_days if len(gps_days) >= 3 else days
+    spread = list(dict.fromkeys((ordered_days[0], ordered_days[len(ordered_days) // 2], ordered_days[-1])))
+    selected = list(gps_days) if len(gps_days) < 3 else spread
+    for day in spread + days:
+        if day not in selected and len(selected) < 3:
+            selected.append(day)
+    return [next((item for item in by_day[day] if item[2]), by_day[day][0])[1] for day in sorted(selected)]
+
+
+
 def _finish_group(state: dict[str, Any]) -> None:
     group = state['group']
     if group is None:
@@ -37,7 +113,8 @@ def _finish_group(state: dict[str, Any]) -> None:
             event['kind'] == 'multiday' and event['start'] == start and event['end'] == end)]
         state['events'].append({'kind': 'travel' if travel else 'multiday',
                                 'start': start, 'end': end,
-                                'count': group['count'], 'preview': group['preview']})
+                                'count': group['count'], 'preview': group['preview'],
+                                'location_preview': _location_samples(group['sample_records'])})
     state['group'] = None
 
 
@@ -54,7 +131,8 @@ def _finish_day(state: dict[str, Any]) -> None:
         if midnight is not None:
             state['events'].append(midnight)
     state['edge'] = {'day': day['day'],
-                     'buckets': {key: value for key, value in day['buckets'].items() if int(key) < 25}}
+                     'buckets': {key: value for key, value in day['buckets'].items() if int(key) < 25},
+                     'gps_bucket_refs': {key: value for key, value in day['gps_bucket_refs'].items() if int(key) < 25}}
     group = state['group']
     if group is not None and (day['day'] != group['low_day'] - 1
             or group['earliest_key'] - day['last'] > MAX_EVENT_GAP_MS
@@ -64,7 +142,7 @@ def _finish_day(state: dict[str, Any]) -> None:
     if group is None:
         group = {'low_day': day['day'], 'high_day': day['day'], 'days': 0,
                  'count': 0, 'gps_count': 0, 'gps_days': 0, 'gps_centers': [],
-                 'gps_displacement_km': 0.0, 'all_dense': True, 'preview': [],
+                 'gps_displacement_km': 0.0, 'all_dense': True, 'preview': [], 'sample_records': [],
                  'earliest_key': day['first'], 'latest_key': day['last']}
         state['group'] = group
     group['low_day'] = day['day']
@@ -72,9 +150,10 @@ def _finish_day(state: dict[str, Any]) -> None:
     group['days'] += 1
     group['count'] += day['count']
     group['all_dense'] = group['all_dense'] and is_dense_activity(day)
-    group['preview'].extend(day['preview'][:MAX_PREVIEW - len(group['preview'])])
     group['gps_count'] += day['gps_count']
     center = gps_center(day)
+    group['sample_records'] = _allocate_samples(group['sample_records'] + _day_samples(day, center))
+    group['preview'] = [item[1] for item in group['sample_records']]
     if center is not None:
         group['gps_days'] += 1
         for previous in group['gps_centers']:

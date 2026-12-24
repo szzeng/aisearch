@@ -25,3 +25,6 @@ def test_cache_corruption_and_size_limit(tmp_path):
     cache.path.write_bytes(b'x' * (MAX_CACHE_BYTES + 1))
     assert cache.load({}) is None
     assert not cache.save({}, {'large': 'x' * MAX_CACHE_BYTES})
+    assert cache.last_save_too_large
+    assert cache.save({}, {'small': True})
+    assert not cache.last_save_too_large

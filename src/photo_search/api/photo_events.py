@@ -19,14 +19,16 @@ from photo_search.api.photo_events_cache import EventCacheFile, EventTimeNotRead
 from photo_search.api.photo_events_scan import (
     EventScanBudgetExceeded,
     EventScanInterrupted,
+    classify_video_ids,
+    has_present_image,
     next_scan_candidate,
     read_location_chunk,
+    read_people_page,
     read_scan_batch,
 )
 from photo_search.taken_time import contract
 
 WINDOW_DAYS = 90
-MAX_DAYS = 1095
 
 
 @contextmanager
@@ -68,9 +70,8 @@ def _valid_state(state: Any, today: dt.date) -> bool:
         if anchored_day > today:
             return False
         high = _civil(anchored_day + dt.timedelta(days=1))
-        floor = high - MAX_DAYS * 86_400_000
         low = state['low']
-        if type(low) is not int or not floor <= low < high or state['high'] != high or type(state['complete']) is not bool:
+        if type(low) is not int or not 0 <= low < high or state['high'] != high or type(state['complete']) is not bool:
             return False
         def key_ok(key: Any) -> bool:
             return (isinstance(key, list) and len(key) == 2 and all(type(v) is int for v in key)
@@ -109,7 +110,7 @@ def _valid_state(state: Any, today: dt.date) -> bool:
         if accum['last_key'] is not None and not key_ok(accum['last_key']):
             return False
         events = accum['events']
-        if not isinstance(events, list) or len(events) > MAX_DAYS * 3:
+        if not isinstance(events, list):
             return False
         for event in events:
             if (not isinstance(event, dict) or event.get('kind') not in {'activity', 'travel', 'multiday'}
@@ -117,12 +118,15 @@ def _valid_state(state: Any, today: dt.date) -> bool:
                     or not low <= event['start'] < event['end'] <= high
                     or ('gps_clustered' in event and type(event['gps_clustered']) is not bool)
                     or type(event.get('count')) is not int or event['count'] <= 0
-                    or not preview_ok(event.get('preview')) or not event['preview']):
+                    or not preview_ok(event.get('preview')) or not event['preview']
+                    or ('location_preview' in event and (not preview_ok(event['location_preview'])
+                        or len(event['location_preview']) > 3
+                        or not set(event['location_preview']).issubset(event['preview'])))):
                 return False
         day = accum['day']
         if day is not None:
             if (not isinstance(day, dict) or set(day) != {'day', 'count', 'first', 'last', 'buckets',
-                    'gps_count', 'gps_anchor', 'gps_far', 'gps_sample', 'gps_buckets', 'preview'} or type(day['day']) is not int
+                    'gps_count', 'gps_anchor', 'gps_far', 'gps_sample', 'gps_sample_refs', 'gps_buckets', 'gps_bucket_refs', 'preview', 'preview_refs'} or type(day['day']) is not int
                     or not low <= day['day'] * 86_400_000 < high
                     or type(day['count']) is not int or day['count'] <= 0
                     or type(day['first']) is not int or type(day['last']) is not int
@@ -133,7 +137,13 @@ def _valid_state(state: Any, today: dt.date) -> bool:
                     or not isinstance(day['gps_sample'], list) or len(day['gps_sample']) > 15
                     or len(day['gps_sample']) != min(day['gps_count'], 15)
                     or any(point is None or not gps_ok(point) for point in day['gps_sample'])
+                    or not isinstance(day['gps_sample_refs'], list)
+                    or len(day['gps_sample_refs']) != len(day['gps_sample'])
+                    or any(not key_ok(ref) or ref[0] // 86_400_000 != day['day'] for ref in day['gps_sample_refs'])
                     or not preview_ok(day['preview']) or not day['preview']
+                    or not isinstance(day['preview_refs'], list)
+                    or any(not key_ok(ref) or ref[0] // 86_400_000 != day['day'] for ref in day['preview_refs'])
+                    or [ref[1] for ref in day['preview_refs']] != day['preview']
                     or not buckets_ok(day['day'], day['buckets'], 144)
                     or sum(value[0] for value in day['buckets'].values()) != day['count']):
                 return False
@@ -149,10 +159,17 @@ def _valid_state(state: Any, today: dt.date) -> bool:
                 gps_total += value[0]
             if gps_total != day['gps_count']:
                 return False
+            refs = day['gps_bucket_refs']
+            if (not isinstance(refs, dict) or set(refs) != set(gps_buckets)
+                    or any(not key_ok(ref) or ref[0] // 86_400_000 != day['day']
+                           or (ref[0] % 86_400_000) // 600_000 != int(bucket)
+                           or not day['buckets'][bucket][1] <= ref[0] <= day['buckets'][bucket][2]
+                           for bucket, ref in refs.items())):
+                return False
         group = accum['group']
         if group is not None:
             if (not isinstance(group, dict) or set(group) != {'low_day', 'high_day', 'days', 'count',
-                    'gps_count', 'gps_days', 'gps_centers', 'gps_displacement_km', 'all_dense', 'preview',
+                    'gps_count', 'gps_days', 'gps_centers', 'gps_displacement_km', 'all_dense', 'preview', 'sample_records',
                     'earliest_key', 'latest_key'}
                     or any(type(group[k]) is not int for k in ('low_day', 'high_day', 'days', 'count', 'gps_count', 'gps_days'))
                     or not low <= group['low_day'] * 86_400_000 <= group['high_day'] * 86_400_000 < high
@@ -167,12 +184,26 @@ def _valid_state(state: Any, today: dt.date) -> bool:
                     or any(point is None or not gps_ok(point) for point in group['gps_centers'])
                     or type(group['gps_displacement_km']) not in (int, float)
                     or not math.isfinite(group['gps_displacement_km']) or group['gps_displacement_km'] < 0
-                    or type(group['all_dense']) is not bool or not preview_ok(group['preview']) or not group['preview']):
+                    or type(group['all_dense']) is not bool or not preview_ok(group['preview']) or not group['preview']
+                    or not isinstance(group['sample_records'], list) or len(group['sample_records']) > 24
+                    or any(not isinstance(item, list) or len(item) != 3 or not key_ok(item[:2])
+                           or type(item[2]) is not bool for item in group['sample_records'])
+                    or [item[1] for item in group['sample_records']] != group['preview']
+                    or any(not group['earliest_key'] <= item[0] <= group['latest_key']
+                           for item in group['sample_records'])
+                    or group['sample_records'] != sorted(group['sample_records'], key=lambda item: (item[0], item[1]))
+                    or len({item[0] // 86_400_000 for item in group['sample_records']}) != group['days']):
                 return False
         edge = accum['edge']
-        if edge is not None and (not isinstance(edge, dict) or set(edge) != {'day', 'buckets'}
+        if edge is not None and (not isinstance(edge, dict) or set(edge) != {'day', 'buckets', 'gps_bucket_refs'}
                                  or type(edge['day']) is not int or not low <= edge['day'] * 86_400_000 < high
-                                 or not buckets_ok(edge['day'], edge['buckets'], 25)):
+                                 or not buckets_ok(edge['day'], edge['buckets'], 25)
+                                 or not isinstance(edge['gps_bucket_refs'], dict)
+                                 or not set(edge['gps_bucket_refs']).issubset(edge['buckets'])
+                                 or any(not key_ok(ref) or ref[0] // 86_400_000 != edge['day']
+                                        or (ref[0] % 86_400_000) // 600_000 != int(bucket)
+                                        or not edge['buckets'][bucket][1] <= ref[0] <= edge['buckets'][bucket][2]
+                                        for bucket, ref in edge['gps_bucket_refs'].items())):
             return False
         return True
     except (KeyError, TypeError, ValueError, OverflowError):
@@ -248,7 +279,7 @@ def _display(state: dict[str, Any], binding: dict[str, Any]) -> dict[str, Any]:
     return {'events': events, 'complete': state['complete'], 'progress': _progress_view(state),
             'range_start': contract.normalize_bound(state['low']),
             'range_end': contract.normalize_bound(state['high']),
-            'can_scan_older': state['low'] > state['high'] - MAX_DAYS * 86_400_000,
+            'can_scan_older': state['low'] > 0, 'full_history': state['low'] == 0,
             'fallback': state['fallback'] is not None}
 
 
@@ -260,9 +291,11 @@ class EventDiscovery:
         self.data_root = Path(data_root)
         self.cache = EventCacheFile(self.data_root)
         self.lock = threading.Lock()
+        self.hidden_event_ids: set[str] = set()
 
     def run(self, catalog: Any, *, action: str = 'read', today: dt.date | None = None,
-            include_locations: bool = True, location_event_id: str | None = None) -> dict[str, Any]:
+            include_locations: bool = True, location_event_id: str | None = None,
+            include_covers: bool = True) -> dict[str, Any]:
         if action not in {'read', 'scan', 'older'}:
             raise ApiError('PHOTO_EVENTS_INVALID', '整理请求无效', status=422)
         today = today or dt.date.today()
@@ -283,26 +316,51 @@ class EventDiscovery:
                     if action == 'older':
                         if not state['complete']:
                             raise ApiError('PHOTO_EVENTS_INCOMPLETE', '请先完成当前范围整理', status=409)
-                        state['low'] = max(state['high'] - MAX_DAYS * 86_400_000,
-                                           state['low'] - WINDOW_DAYS * 86_400_000)
-                        state['complete'] = False
+                        if state['low'] > 0:
+                            state['low'] = 0
+                            state['complete'] = False
                     paused = False
                     if action in {'scan', 'older'} and not state['complete']:
                         paused = self._step(connection, state, cancelled)
                     result = _display(state, binding)
+                    if (action == 'read' or paused) and self.hidden_event_ids:
+                        result['events'] = [event for event in result['events']
+                                            if event['event_id'] not in self.hidden_event_ids]
                     if include_locations:
                         from photo_search.places.event_locations import summaries
                         events = result['events'] if location_event_id is None else [
                             event for event in result['events'] if event['event_id'] == location_event_id]
-                        summaries(catalog, self.data_root, events)
+                        try:
+                            summaries(catalog, self.data_root, events)
+                        except sqlite3.OperationalError as error:
+                            if cancelled is not None and cancelled.is_set():
+                                raise EventScanInterrupted() from error
+                            if 'interrupt' in str(error).lower():
+                                raise
+                    if include_covers:
+                        from photo_search.api.photo_events_enrichment import covers
+                        try:
+                            covers(connection, result['events'])
+                            from photo_search.api.photo_events_enrichment import manual_covers
+                            manual_covers(connection, result['events'])
+                        except sqlite3.OperationalError as error:
+                            if cancelled is not None and cancelled.is_set():
+                                raise EventScanInterrupted() from error
+                            if 'interrupt' in str(error).lower():
+                                raise
                 if cancelled is not None and cancelled.is_set():
                     raise EventScanInterrupted()
                 # A new transaction checks revisions after the batch snapshot is released.
                 with catalog.read_snapshot() as connection:
                     if snapshot_binding(connection, self.database, self.data_root) != binding:
                         raise ApiError('PHOTO_EVENTS_STALE', '图库已变化，请重新整理', status=409)
-                if action != 'read' and not self.cache.save(binding, state):
-                    raise ApiError('PHOTO_EVENTS_CACHE_WRITE', '整理进度无法保存，请重试', status=503)
+                if action != 'read':
+                    if not self.cache.save(binding, state):
+                        message = ('事件缓存已达到容量上限，进度保留在上一批' if self.cache.last_save_too_large
+                                   else '整理进度无法保存，请重试')
+                        raise ApiError('PHOTO_EVENTS_CACHE_WRITE', message, status=503)
+                    if not paused:
+                        self.hidden_event_ids.clear()
                 result['paused_reason'] = 'budget' if paused else None
                 return result
             finally:
@@ -319,9 +377,10 @@ class EventDiscovery:
             self.lock.release()
 
     def members(self, catalog: Any, event_id: str, *, cursor: str | None = None,
-                today: dt.date | None = None, include_locations: bool = True) -> dict[str, Any]:
+                today: dt.date | None = None, include_locations: bool = True,
+                include_people: bool = False, include_media_types: bool = True) -> dict[str, Any]:
         listing = self.run(catalog, action='read', today=today, include_locations=include_locations,
-                           location_event_id=event_id)
+                           location_event_id=event_id, include_covers=False)
         event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
         if event is None:
             raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
@@ -346,6 +405,7 @@ class EventDiscovery:
                 raise ApiError('PHOTO_EVENTS_CURSOR_STALE', '事件分页已失效，请重新打开', status=409) from error
         cancelled = getattr(catalog, '_catalog_cancel_event', None)
         result_rows = ()
+        video_ids: set[int] = set()
         next_position = position
         more = True
         with _member_read_budget(catalog.connection), catalog.read_snapshot() as connection:
@@ -383,18 +443,43 @@ class EventDiscovery:
                         if eligible:
                             result_rows = ((int(asset_id), int(sort_key), latitude, longitude),)
                         next_position, path_after = (int(sort_key), int(asset_id)), -1
+            if result_rows and include_media_types:
+                try:
+                    video_ids = classify_video_ids(connection, [item[0] for item in result_rows], cancelled=cancelled)
+                except EventScanBudgetExceeded as error:
+                    raise ApiError('PHOTO_EVENTS_BUSY', '读取媒体类型超时，请重试', status=503) from error
+            if include_people:
+                try:
+                    details = read_people_page(connection, [item[0] for item in result_rows], cancelled=cancelled)
+                except EventScanBudgetExceeded as error:
+                    raise ApiError('PHOTO_EVENTS_BUSY', '读取人物超时，请重试', status=503) from error
+                event['people_summary'] = [person['name'] for person in details]
+                event['people_details'] = details
         next_cursor = None
         if more:
             raw = json.dumps([event_id, next_position, path_after], separators=(',', ':')).encode()
             next_cursor = base64.urlsafe_b64encode(raw).decode().rstrip('=')
+        # The event may have been hidden while its member page was being read.
+        if not self.lock.acquire(blocking=False):
+            raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
+        try:
+            if event_id in self.hidden_event_ids:
+                raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+        finally:
+            self.lock.release()
         return {'event': event, 'assets': [
-            {'asset_id': asset_id, 'media_type': 'photo',
+            {'asset_id': asset_id, 'media_type': 'video' if asset_id in video_ids else 'photo',
              'display_time': {'source': 'capture', 'value': contract.normalize_bound(sort_key)}}
             for asset_id, sort_key, _lat, _lon in result_rows], 'next_cursor': next_cursor}
 
+    def people_page(self, catalog: Any, event_id: str, *, cursor: str | None = None) -> dict[str, Any]:
+        page = self.members(catalog, event_id, cursor=cursor, include_locations=False,
+                            include_people=True, include_media_types=False)
+        return {'people': page['event']['people_details'], 'next_cursor': page['next_cursor']}
+
     def prepare_save(self, catalog: Any, event_id: str) -> dict[str, Any]:
         """Re-read complete event membership in bounded, revision-checked pages."""
-        listing = self.run(catalog, action='read', include_locations=False)
+        listing = self.run(catalog, action='read', include_locations=False, include_covers=False)
         event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
         if event is None:
             raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
@@ -403,7 +488,7 @@ class EventDiscovery:
         ids = []
         cursor = None
         for _ in range(10_000):
-            page = self.members(catalog, event_id, cursor=cursor, include_locations=False)
+            page = self.members(catalog, event_id, cursor=cursor, include_locations=False, include_media_types=False)
             ids.extend(item['asset_id'] for item in page['assets'])
             if len(ids) > 5000:
                 raise ApiError('PHOTO_EVENTS_TOO_LARGE', '事件超过 5000 张，暂不支持一次保存', status=409)
@@ -435,12 +520,82 @@ class EventDiscovery:
                 if not _valid_state(state, dt.date.today()):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
                 _prepare_progress(state)
-                if not any(event['event_id'] == event_id for event in _display(state, binding)['events']):
+                if (event_id in self.hidden_event_ids or not any(
+                        event['event_id'] == event_id for event in _display(state, binding)['events'])):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
             return photo_collections.create_collection(
                 catalog, name, request_id, asset_ids=prepared['asset_ids'], require_present=True,
                 request_payload_hash=request_payload_hash, auth_session_hash=auth_session_hash,
-                expected_event_binding=binding, event_validity_check=check_event)
+                expected_event_binding=binding, event_validity_check=check_event, include_event_videos=True)
+        finally:
+            self.lock.release()
+
+    def hide(self, catalog: Any, event_id: str) -> dict[str, Any]:
+        """Hide this current candidate until successful scanning or process restart."""
+        if not self.lock.acquire(blocking=False):
+            raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
+        try:
+            with catalog.read_snapshot() as connection:
+                binding = snapshot_binding(connection, self.database, self.data_root)
+                state = self.cache.load(binding)
+                if not _valid_state(state, dt.date.today()):
+                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+                _prepare_progress(state)
+                if (event_id in self.hidden_event_ids or not any(
+                        event['event_id'] == event_id for event in _display(state, binding)['events'])):
+                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+                cancelled = getattr(catalog, '_catalog_cancel_event', None)
+                if cancelled is not None and cancelled.is_set():
+                    raise EventScanInterrupted()
+                self.hidden_event_ids.add(event_id)
+            return {'hidden': True}
+        except EventTimeNotReady as error:
+            raise ApiError('PHOTO_EVENTS_TIME_PENDING', '拍摄时间尚未整理完成', status=409) from error
+        except EventScanInterrupted as error:
+            raise ApiError('PHOTO_EVENTS_CANCELLED', '操作已取消', status=499) from error
+        finally:
+            self.lock.release()
+
+    def set_cover(self, catalog: Any, *, event_id: str, asset_id: int) -> dict[str, Any]:
+        """Persist a validated human choice without binding it to derived scan revisions."""
+        from photo_search.api.photo_events_enrichment import cover_key
+
+        if type(asset_id) is not int or not 1 <= asset_id <= 2**63 - 1:
+            raise ApiError('PHOTO_EVENTS_INVALID', '照片无效', status=422)
+        if not self.lock.acquire(blocking=False):
+            raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
+        try:
+            with catalog.write() as connection:
+                binding = snapshot_binding(connection, self.database, self.data_root)
+                state = self.cache.load(binding)
+                if not _valid_state(state, dt.date.today()) or event_id in self.hidden_event_ids:
+                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+                _prepare_progress(state)
+                event = next((item for item in _display(state, binding)['events']
+                              if item['event_id'] == event_id), None)
+                if event is None:
+                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+                row = connection.execute(
+                    "SELECT a.sha256 FROM assets a JOIN asset_effective_times e ON e.asset_id=a.asset_id "
+                    "WHERE a.asset_id=? AND a.state='ACTIVE' AND e.effective_time_source='CAPTURE' "
+                    "AND e.effective_time_sort>=? AND e.effective_time_sort<?",
+                    (asset_id, event['start'], event['end']),
+                ).fetchone()
+                if row is None:
+                    raise ApiError('PHOTO_EVENTS_INVALID', '请选择事件中的照片', status=422)
+                try:
+                    present = has_present_image(connection, asset_id)
+                except EventScanBudgetExceeded as error:
+                    raise ApiError('PHOTO_EVENTS_BUSY', '读取照片位置超时，请重试', status=503) from error
+                if not present:
+                    raise ApiError('PHOTO_EVENTS_INVALID', '请选择事件中可用的照片', status=422)
+                value = json.dumps([asset_id, str(row['sha256'])], separators=(',', ':'))
+                connection.execute('INSERT INTO metadata(key,value) VALUES(?,?) '
+                                   'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                                   (cover_key(event), value))
+            return {'event_id': event_id, 'cover_asset_id': asset_id}
+        except EventTimeNotReady as error:
+            raise ApiError('PHOTO_EVENTS_TIME_PENDING', '拍摄时间尚未整理完成', status=409) from error
         finally:
             self.lock.release()
 

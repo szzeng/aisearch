@@ -31,7 +31,7 @@
     actions.appendChild(all); actions.appendChild(save); card.appendChild(actions);
     return card;
   }
-  function tile(asset, onOpen) {
+  function tile(asset, onOpen, options) {
     var card = element("article", "card-tile memory-asset");
     card.dataset.assetId = String(asset.asset_id);
     var button = element("button", "collection-asset-open memory-asset__open");
@@ -45,7 +45,7 @@
     button.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, asset) : image);
     button.appendChild(element("span", "tile-label", window.AIPhotoTime && asset.display_time && asset.display_time.value
       ? window.AIPhotoTime.format(asset.display_time.value, true) + (asset.display_time.source === "capture" ? "" : " · 推定") : "时间未知"));
-    if (window.PhotoTimeline && window.PhotoTimeline.locationLabel)
+    if (!(options && options.hideLocation) && window.PhotoTimeline && window.PhotoTimeline.locationLabel)
       button.appendChild(element("small", "location-label", window.PhotoTimeline.locationLabel(asset)));
     button.addEventListener("click", function () { onOpen(asset); });
     card.appendChild(button);

@@ -31,8 +31,8 @@ def test_cn_manual_exclusion_and_live_input(api_env):
                 "request_id": f"event-place-{asset}"}, headers=api_env.post_headers(csrf))
             assert response.status_code == 200, response.text
         assert view(api_env, ids)[0] == {"locations": [
-            {"label": "上海", "source": "MANUAL"},
-            {"label": "浙江省 · 杭州市 · 西湖区", "source": "GPS_ADMIN"}]}
+            {"label": "浙江省 · 杭州市 · 西湖区", "source": "GPS_ADMIN"},
+            {"label": "上海", "source": "MANUAL"}]}
         with catalog.write() as connection:
             operation = connection.execute("SELECT operation_id FROM place_operations LIMIT 1").fetchone()[0]
             connection.execute("INSERT INTO asset_place_exclusions VALUES (?,?,1,1,?,1,1)",

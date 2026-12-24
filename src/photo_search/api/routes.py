@@ -1414,8 +1414,12 @@ async def get_favorites(
 
 
 async def _memory_disconnectable_read(request: Request, query: Any, **kwargs: Any) -> Any:
+    stopping = asyncio.Event()
+
     async def wait_for_disconnect() -> None:
-        while not await request.is_disconnected():
+        while not stopping.is_set():
+            if await request.is_disconnected() or stopping.is_set():
+                return
             await asyncio.sleep(0.1)
 
     work = asyncio.create_task(run_catalog_read(service_of(request).catalog, query, **kwargs))
@@ -1431,6 +1435,9 @@ async def _memory_disconnectable_read(request: Request, query: Any, **kwargs: An
                 raise
         return Response(status_code=499)
     finally:
+        # request.is_disconnected() may swallow a simultaneous cancellation.
+        # The flag lets the watcher exit on its next iteration in that race.
+        stopping.set()
         disconnected.cancel()
         work.cancel()
         await asyncio.gather(disconnected, work, return_exceptions=True)
@@ -1459,8 +1466,9 @@ async def get_memory_preview(
 
 
 @router.get("/memories/events", summary="Read discovered photo events")
-async def list_photo_events(request: Request) -> dict[str, Any]:
-    return await _memory_disconnectable_read(request, context_of(request).photo_events().run, action="read")
+async def list_photo_events(request: Request, verify: bool = Query(default=False)) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().run, action="read",
+                                             include_locations=not verify, include_covers=not verify)
 
 
 @router.post("/memories/events/scan", summary="Inspect one bounded photo-event batch")
@@ -1471,9 +1479,30 @@ async def scan_photo_events(request: Request, older: bool = Query(default=False)
 
 @router.get("/memories/events/{event_id}/assets", summary="Page a photo event")
 async def photo_event_assets(request: Request, event_id: str,
-                             cursor: str | None = Query(default=None, max_length=2048)) -> dict[str, Any]:
+                             cursor: str | None = Query(default=None, max_length=2048),
+                             include_people: bool = Query(default=False)) -> dict[str, Any]:
     return await _memory_disconnectable_read(request, context_of(request).photo_events().members,
+                                             event_id=event_id, cursor=cursor, include_people=include_people)
+
+
+@router.get("/memories/events/{event_id}/people", summary="Page people in a photo event")
+async def photo_event_people(request: Request, event_id: str,
+                             cursor: str | None = Query(default=None, max_length=2048)) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().people_page,
                                              event_id=event_id, cursor=cursor)
+
+
+@router.delete("/memories/events/{event_id}", summary="Temporarily hide a discovered photo event")
+async def hide_photo_event(request: Request, event_id: str) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().hide, event_id=event_id)
+
+
+@router.put("/memories/events/{event_id}/cover", summary="Set a photo event cover")
+async def set_photo_event_cover(request: Request, event_id: str,
+                                asset_id: int = Query(..., ge=1, le=2**63 - 1)) -> dict[str, Any]:
+    context = context_of(request)
+    return await context.run_foreground_write("photo_event_cover", discovery=context.photo_events(),
+                                              event_id=event_id, asset_id=asset_id)
 
 
 @router.post("/memories/events/{event_id}/save", summary="Save a photo event as an ordinary collection")

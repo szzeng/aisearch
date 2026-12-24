@@ -9,7 +9,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from photo_search.catalog.image_policy import image_location_sql, photo_asset_sql
+from photo_search.catalog.video import is_supported_video_path, media_location_sql
 
 BATCH_SIZE = 400
 SQL_BUDGET_SECONDS = 0.075
@@ -57,8 +57,6 @@ def read_scan_batch(
         raise ValueError("invalid scan cursor")
     if cancelled is not None and cancelled.is_set():
         raise EventScanInterrupted()
-    photo, params = photo_asset_sql(asset_alias="a")
-    assert not params
     boundary = " AND (e.effective_time_sort,e.asset_id) < (?,?)" if cursor else ""
     sql = (
         "WITH candidates AS MATERIALIZED ("
@@ -69,9 +67,11 @@ def read_scan_batch(
         "SELECT c.asset_id,c.effective_time_sort,"
         "(c.effective_time_source='CAPTURE' AND a.state='ACTIVE' AND "
         "EXISTS (SELECT 1 FROM file_locations p INDEXED BY idx_file_locations_present_asset "
-        "WHERE p.asset_id=a.asset_id AND p.availability='PRESENT' AND " + image_location_sql("p") + ") "
-        "AND " + photo + ") AS eligible,g.latitude,g.longitude "
+        "WHERE p.asset_id=a.asset_id AND p.availability='PRESENT' AND " + media_location_sql("p") + ")) AS eligible,"
+        "CASE WHEN v.asset_id IS NOT NULL THEN CASE WHEN v.geo_status='VALID' AND v.datum_status='ASSUMED_WGS84' THEN v.latitude END ELSE g.latitude END,"
+        "CASE WHEN v.asset_id IS NOT NULL THEN CASE WHEN v.geo_status='VALID' AND v.datum_status='ASSUMED_WGS84' THEN v.longitude END ELSE g.longitude END "
         "FROM candidates c JOIN assets a ON a.asset_id=c.asset_id "
+        "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED') "
         "LEFT JOIN asset_geo_facts g ON g.asset_id=a.asset_id AND g.status='VALID' "
         "AND g.datum_status IN ('WGS84','ASSUMED_WGS84') AND g.input_revision=a.sha256 "
         "ORDER BY c.effective_time_sort DESC,c.asset_id DESC"
@@ -112,7 +112,7 @@ def read_scan_batch(
 
 @dataclass(frozen=True)
 class LocationChunk:
-    """Continuation for a single pathological asset's registered paths."""
+    """Continuation for a single asset's registered media paths."""
 
     has_present_image: bool
     next_location_id: int
@@ -130,7 +130,7 @@ def read_location_chunk(
 
     The caller persists this path continuation as scan state, and only advances the
     time/asset cursor after finding an image or exhausting paths. An image with a
-    PRESENT location implies the ordinary photo_asset_sql predicate as well.
+    PRESENT location must be an image or a supported MP4.
     """
     from photo_search.catalog.image_policy import is_image_path
 
@@ -170,8 +170,50 @@ def read_location_chunk(
             connection.set_progress_handler(lambda: int(cancelled.is_set()), 10_000)
         else:
             connection.set_progress_handler(None, 0)
-    matched = any(row[1] == 'PRESENT' and is_image_path(row[2]) for row in rows)
+    matched = any(row[1] == 'PRESENT' and (is_image_path(row[2]) or is_supported_video_path(row[2])) for row in rows)
     return LocationChunk(matched, int(rows[-1][0]) if rows else after_location_id, len(rows) < BATCH_SIZE)
+
+
+def has_present_image(connection: sqlite3.Connection, asset_id: int, *,
+                      cancelled: threading.Event | None = None) -> bool:
+    """Check the existing present-image predicate with the same bounded SQL budget."""
+    if not 1 <= asset_id <= 2**63 - 1:
+        raise ValueError('invalid asset id')
+    if cancelled is not None and cancelled.is_set():
+        raise EventScanInterrupted()
+    deadline = time.monotonic() + SQL_BUDGET_SECONDS
+    timed_out = False
+
+    def progress() -> int:
+        nonlocal timed_out
+        if cancelled is not None and cancelled.is_set():
+            return 1
+        timed_out = time.monotonic() >= deadline
+        return int(timed_out)
+
+    connection.set_progress_handler(progress, 1000)
+    try:
+        result = connection.execute(
+            'SELECT EXISTS (SELECT 1 FROM file_locations p INDEXED BY idx_file_locations_present_asset '
+            "WHERE p.asset_id=? AND p.availability='PRESENT' AND " + media_location_sql('p') + ')',
+            (asset_id,),
+        ).fetchone()
+        if cancelled is not None and cancelled.is_set():
+            raise EventScanInterrupted()
+        if time.monotonic() >= deadline:
+            raise EventScanBudgetExceeded()
+        return bool(result[0])
+    except sqlite3.OperationalError as error:
+        if cancelled is not None and cancelled.is_set():
+            raise EventScanInterrupted() from error
+        if timed_out:
+            raise EventScanBudgetExceeded() from error
+        raise
+    finally:
+        if cancelled is not None:
+            connection.set_progress_handler(lambda: int(cancelled.is_set()), 10_000)
+        else:
+            connection.set_progress_handler(None, 0)
 
 
 def next_scan_candidate(connection: sqlite3.Connection, low: int, high: int,
@@ -194,10 +236,13 @@ def next_scan_candidate(connection: sqlite3.Connection, low: int, high: int,
     connection.set_progress_handler(progress, 1000)
     try:
         row = connection.execute(
-            'SELECT e.asset_id,e.effective_time_sort,e.effective_time_source,a.state,g.latitude,g.longitude '
+            "SELECT e.asset_id,e.effective_time_sort,e.effective_time_source,a.state,"
+            "CASE WHEN v.asset_id IS NOT NULL THEN CASE WHEN v.geo_status='VALID' AND v.datum_status='ASSUMED_WGS84' THEN v.latitude END ELSE g.latitude END,"
+            "CASE WHEN v.asset_id IS NOT NULL THEN CASE WHEN v.geo_status='VALID' AND v.datum_status='ASSUMED_WGS84' THEN v.longitude END ELSE g.longitude END "
             'FROM asset_effective_times e INDEXED BY idx_effective_time_sort '
             'CROSS JOIN assets a ON a.asset_id=e.asset_id '
-            "LEFT JOIN asset_geo_facts g ON g.asset_id=a.asset_id AND g.status='VALID' "
+            "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED') "
+        "LEFT JOIN asset_geo_facts g ON g.asset_id=a.asset_id AND g.status='VALID' "
             "AND g.datum_status IN ('WGS84','ASSUMED_WGS84') AND g.input_revision=a.sha256 "
             'WHERE e.effective_time_sort>=? AND e.effective_time_sort<?' + boundary +
             ' ORDER BY e.effective_time_sort DESC,e.asset_id DESC LIMIT 1',
@@ -208,6 +253,94 @@ def next_scan_candidate(connection: sqlite3.Connection, low: int, high: int,
         if time.monotonic() >= deadline:
             raise EventScanBudgetExceeded()
         return row
+    except sqlite3.OperationalError as error:
+        if cancelled is not None and cancelled.is_set():
+            raise EventScanInterrupted() from error
+        if timed_out:
+            raise EventScanBudgetExceeded() from error
+        raise
+    finally:
+        if cancelled is not None:
+            connection.set_progress_handler(lambda: int(cancelled.is_set()), 10_000)
+        else:
+            connection.set_progress_handler(None, 0)
+
+
+def classify_video_ids(connection: sqlite3.Connection, asset_ids: list[int], *,
+                       cancelled: threading.Event | None = None) -> set[int]:
+    """Classify one bounded event page under the same SQL and cancellation budget."""
+    from photo_search.catalog.video import media_filter_sql
+
+    if not asset_ids:
+        return set()
+    if len(asset_ids) > 100:
+        raise ValueError('event member page is too large')
+    if cancelled is not None and cancelled.is_set():
+        raise EventScanInterrupted()
+    predicate, parameters = media_filter_sql(media_type='video')
+    marks = ','.join('?' for _ in asset_ids)
+    deadline = time.monotonic() + SQL_BUDGET_SECONDS
+    timed_out = False
+
+    def progress() -> int:
+        nonlocal timed_out
+        if cancelled is not None and cancelled.is_set():
+            return 1
+        timed_out = time.monotonic() >= deadline
+        return int(timed_out)
+
+    connection.set_progress_handler(progress, 1000)
+    try:
+        rows = connection.execute(
+            f'SELECT a.asset_id FROM assets a WHERE a.asset_id IN ({marks}) AND {predicate}',
+            (*asset_ids, *parameters)).fetchall()
+        if cancelled is not None and cancelled.is_set():
+            raise EventScanInterrupted()
+        if time.monotonic() >= deadline:
+            raise EventScanBudgetExceeded()
+        return {int(row[0]) for row in rows}
+    except sqlite3.OperationalError as error:
+        if cancelled is not None and cancelled.is_set():
+            raise EventScanInterrupted() from error
+        if timed_out:
+            raise EventScanBudgetExceeded() from error
+        raise
+    finally:
+        if cancelled is not None:
+            connection.set_progress_handler(lambda: int(cancelled.is_set()), 10_000)
+        else:
+            connection.set_progress_handler(None, 0)
+
+
+def read_people_page(connection: sqlite3.Connection, asset_ids: list[int], *,
+                     cancelled: threading.Event | None = None) -> list[dict]:
+    """Project people for at most one event-member page without an unbounded SQL run."""
+    from photo_search.api.photo_events_enrichment import people
+
+    if not asset_ids:
+        return []
+    if len(asset_ids) > 100:
+        raise ValueError('event member page is too large')
+    if cancelled is not None and cancelled.is_set():
+        raise EventScanInterrupted()
+    deadline = time.monotonic() + SQL_BUDGET_SECONDS
+    timed_out = False
+
+    def progress() -> int:
+        nonlocal timed_out
+        if cancelled is not None and cancelled.is_set():
+            return 1
+        timed_out = time.monotonic() >= deadline
+        return int(timed_out)
+
+    connection.set_progress_handler(progress, 1000)
+    try:
+        result = people(connection, {'preview': asset_ids}, include_details=True)
+        if cancelled is not None and cancelled.is_set():
+            raise EventScanInterrupted()
+        if time.monotonic() >= deadline:
+            raise EventScanBudgetExceeded()
+        return result
     except sqlite3.OperationalError as error:
         if cancelled is not None and cancelled.is_set():
             raise EventScanInterrupted() from error

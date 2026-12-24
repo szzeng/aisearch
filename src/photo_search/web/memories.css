@@ -28,3 +28,19 @@
 .photo-event-section { min-width: 0; }
 .photo-event-section__title { margin: 0 0 .75rem; }
 .memory-card__copy { min-width: 0; overflow-wrap: anywhere; }
+
+.photo-event-cover-placeholder[hidden] { display: none; }
+
+.photo-event-people { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; margin:.5rem 0; min-width:0; }
+.photo-event-people[hidden] { display:none; }
+.photo-event-people__label { color:var(--fg-muted); }
+.photo-event-person { display:inline-flex; align-items:center; gap:.35rem; min-width:0; max-width:100%; color:inherit; text-decoration:none; border-radius:var(--radius-sm,8px); }
+.photo-event-person:hover { color:var(--accent); }
+.photo-event-person:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.photo-event-person__avatar { display:grid; place-items:center; flex:none; width:2.25rem; height:2.25rem; overflow:hidden; border-radius:50%; background:var(--tint); }
+.photo-event-person__avatar img { width:100%; height:100%; object-fit:cover; }
+.photo-event-person__avatar img[hidden], .photo-event-person__fallback[hidden] { display:none; }
+.photo-event-person__name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+#photo-events-detail-title { font-size: 1.25rem; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
+.photo-event-day { grid-column: 1 / -1; margin: 1rem 0 0; font-size: 1.05rem; }

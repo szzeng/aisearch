@@ -142,6 +142,7 @@ def list_collections(catalog: Any, *, limit: int = 20, cursor: str | None = None
 def create_collection(catalog: Any, name: Any, request_id: str, *, source_hash: str = "empty",
                      asset_ids: list[int] | None = None,
                      require_present: bool = False,
+                     include_event_videos: bool = False,
                      request_payload_hash: str | None = None,
                      auth_session_hash: str | None = None,
                      source_token_hash: str | None = None,
@@ -157,7 +158,13 @@ def create_collection(catalog: Any, name: Any, request_id: str, *, source_hash: 
     ids = list(asset_ids or [])
     if len(ids) > MAX_CREATE_IDS or any(type(value) is not int or value <= 0 for value in ids) or len(ids) != len(set(ids)):
         raise _fail("新建合集时只能导入 0～5000 个不重复的正整数照片 ID")
-    photo_sql, photo_params = photo_asset_sql(asset_alias="a")
+    if include_event_videos and (expected_event_binding is None or not require_present):
+        raise _fail("视频仅允许通过已验证的事件保存", status=409)
+    if include_event_videos:
+        from photo_search.catalog.video import media_asset_sql
+        photo_sql, photo_params = media_asset_sql(asset_alias="a")
+    else:
+        photo_sql, photo_params = photo_asset_sql(asset_alias="a")
     if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 128:
         raise _fail("create_request_id 无效")
     payload_hash = request_payload_hash or hashlib.sha256(json.dumps([display, source_hash, ids], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
@@ -225,10 +232,12 @@ def create_collection(catalog: Any, name: Any, request_id: str, *, source_hash: 
                 raise _fail("人物合集搜索范围已变化，请重新搜索", status=409, code="PERSON_COLLECTION_REVISION_STALE")
         if ids:
             marks = ",".join("?" for _ in ids)
+            from photo_search.catalog.video import media_location_sql
+            location_predicate = media_location_sql("p") if include_event_videos else image_location_sql("p")
             availability_sql = (
                 " AND EXISTS (SELECT 1 FROM file_locations AS p INDEXED BY "
                 "idx_file_locations_present_asset WHERE p.asset_id=a.asset_id "
-                "AND p.availability='PRESENT' AND " + image_location_sql("p") + ")"
+                "AND p.availability='PRESENT' AND " + location_predicate + ")"
                 if require_present else ""
             )
             valid = {int(row[0]) for row in connection.execute(
@@ -427,9 +436,14 @@ def edit_members(catalog: Any, collection_id: int, asset_ids: list[int], *, acti
             if (current_scope is None or str(current_scope["instance_token"]) != str(scoped_token)
                     or int(current_scope["revision"]) != int(scoped_revision)):
                 raise _fail("人物合集搜索范围已变化，请重新搜索", status=409, code="PERSON_COLLECTION_REVISION_STALE")
+        # Existing collection members must remain removable even when they are
+        # videos or later become unavailable. Adding keeps the photo-only policy.
+        member_clause = (" OR EXISTS (SELECT 1 FROM photo_collection_members cm "
+                         "WHERE cm.collection_id=? AND cm.asset_id=a.asset_id)") if action == "remove" else ""
         valid = {int(r[0]) for r in connection.execute(
-            "SELECT a.asset_id FROM assets a WHERE a.asset_id IN (" + placeholders + ") AND a.state='ACTIVE' AND " + photo_sql,
-            (*asset_ids, *photo_params)
+            "SELECT a.asset_id FROM assets a WHERE a.asset_id IN (" + placeholders + ") AND "
+            "((a.state='ACTIVE' AND " + photo_sql + ")" + member_clause + ")",
+            (*asset_ids, *photo_params, *([int(collection_id)] if action == "remove" else []))
         )}
         if valid != set(asset_ids):
             raise _fail("照片不存在、不可用或不符合图片资格", status=409, code="PHOTO_COLLECTION_ASSET_INVALID")

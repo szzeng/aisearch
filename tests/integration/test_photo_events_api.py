@@ -122,3 +122,43 @@ def test_api_rejects_suppressed_cached_event_and_saves_retained_event(api_env, m
         again = await client.post(f'/api/v1/memories/events/{retained}/save', headers=headers, json=payload)
         assert again.status_code == 200 and again.json()['reused'] is True
     api_env.scenario(scenario)
+
+
+def test_event_cover_and_temporary_hide_api(api_env):
+    seeded = seed_library(api_env, {**{f'manual-{i}.jpg': [] for i in range(25)}, 'outside.jpg': []})
+    day = dt.date.today() - dt.timedelta(days=1)
+    catalog = api_env.service.catalog
+    with catalog.write() as db:
+        db.execute("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (contract.RULES_VERSION_KEY, str(contract.RULES_VERSION)))
+        db.execute('INSERT INTO effective_time_backfill VALUES(1,1,0,0,1) ON CONFLICT(singleton) DO UPDATE SET rules_version=1,complete=1')
+        for index, (name, item) in enumerate(seeded.items()):
+            hour, minute = (8, 0) if name == 'outside.jpg' else (12, (index % 3) * 10)
+            db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE') ON CONFLICT(asset_id) DO UPDATE SET effective_time_sort=excluded.effective_time_sort,effective_time_source='CAPTURE'", (item['asset_id'], contract.civil_key(day.year, day.month, day.day, hour, minute)))
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        response = await client.post('/api/v1/memories/events/scan', headers=headers)
+        assert response.status_code == 200, response.text
+        event = response.json()['events'][0]
+        event_id = event['event_id']
+        chosen = next(item['asset_id'] for name, item in seeded.items() if name != 'outside.jpg' and item['asset_id'] not in event['preview'])
+        denied = await client.put(f'/api/v1/memories/events/{event_id}/cover', params={'asset_id':chosen})
+        assert denied.status_code == 403
+        rejected = await client.put(f'/api/v1/memories/events/{event_id}/cover', params={'asset_id':seeded['outside.jpg']['asset_id']}, headers=headers)
+        assert rejected.status_code == 422
+        changed = await client.put(f'/api/v1/memories/events/{event_id}/cover', params={'asset_id':chosen}, headers=headers)
+        assert changed.status_code == 200, changed.text
+        listing = await client.get('/api/v1/memories/events')
+        assert listing.json()['events'][0]['cover_asset_id'] == chosen
+        removed = await client.delete(f'/api/v1/memories/events/{event_id}', headers=headers)
+        assert removed.status_code == 200, removed.text
+        assert (await client.get('/api/v1/memories/events')).json()['events'] == []
+        stale = await client.get(f'/api/v1/memories/events/{event_id}/assets')
+        assert stale.status_code == 409 and stale.json()['code'] == 'PHOTO_EVENTS_STALE'
+        payload = {'name':'隐藏后不可新建', 'create_request_id':'hidden-event-save'}
+        assert (await client.post(f'/api/v1/memories/events/{event_id}/save', headers=headers, json=payload)).status_code == 409
+        assert catalog.read_one('SELECT COUNT(*) FROM photo_collections')[0] == 0
+        refreshed = await client.post('/api/v1/memories/events/scan', headers=headers)
+        assert refreshed.status_code == 200
+        assert refreshed.json()['events'][0]['cover_asset_id'] == chosen
+    api_env.scenario(scenario)

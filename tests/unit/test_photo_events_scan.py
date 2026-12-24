@@ -16,6 +16,7 @@ def connection():
         CREATE INDEX idx_file_locations_asset ON file_locations(asset_id);
         CREATE INDEX idx_file_locations_present_asset ON file_locations(asset_id) WHERE availability='PRESENT';
         CREATE TABLE asset_geo_facts(asset_id INTEGER PRIMARY KEY, input_revision TEXT, status TEXT, datum_status TEXT, latitude REAL, longitude REAL);
+        CREATE TABLE asset_video_metadata(asset_id INTEGER PRIMARY KEY,input_revision TEXT,probe_status TEXT,geo_status TEXT,datum_status TEXT,latitude REAL,longitude REAL);
     """)
     return db
 
@@ -138,6 +139,7 @@ def test_real_vm_cancellation_on_extreme_path_fanout():
                      "CREATE INDEX idx_file_locations_asset ON file_locations(asset_id);"
                      "CREATE INDEX idx_file_locations_present_asset ON file_locations(asset_id) WHERE availability='PRESENT';"
                      "CREATE TABLE asset_geo_facts(asset_id INTEGER PRIMARY KEY, input_revision TEXT, status TEXT, datum_status TEXT, latitude REAL, longitude REAL);"
+                     "CREATE TABLE asset_video_metadata(asset_id INTEGER PRIMARY KEY,input_revision TEXT,probe_status TEXT,geo_status TEXT,datum_status TEXT,latitude REAL,longitude REAL);"
                      "INSERT INTO assets VALUES(1,'hash','ACTIVE');"
                      "INSERT INTO asset_effective_times VALUES(1,1,'CAPTURE');")
     db.executemany("INSERT INTO file_locations VALUES(?,1,'PRESENT','video.mov')", ((i,) for i in range(1, 100001)))
@@ -162,3 +164,20 @@ def test_invalid_and_assumed_gps_qualification():
     db.execute("INSERT INTO asset_geo_facts VALUES (1, 'hash', 'INVALID', 'UNSUPPORTED', 1, 2)")
     db.execute("INSERT INTO asset_geo_facts VALUES (2, 'hash', 'VALID', 'ASSUMED_WGS84', 0, 0)")
     assert read_scan_batch(db, 0, 3).eligible == ((2, 2, 0, 0), (1, 1, None, None))
+
+
+def test_supported_video_and_current_gps_follow_same_bounded_path():
+    from photo_search.api.photo_events_scan import next_scan_candidate
+
+    db = connection()
+    db.executemany("INSERT INTO assets VALUES (?, 'hash', 'ACTIVE')", [(1,), (2,), (3,), (4,)])
+    db.executemany("INSERT INTO asset_effective_times VALUES (?, 100, ?)",
+                   [(1, 'CAPTURE'), (2, 'FILE_MTIME'), (3, 'CAPTURE'), (4, 'CAPTURE')])
+    db.executemany("INSERT INTO file_locations VALUES (?, ?, ?)",
+                   [(1, 'PRESENT', 'a.MP4'), (2, 'PRESENT', 'b.mp4'),
+                    (3, 'MISSING', 'c.mp4'), (4, 'PRESENT', 'd.mov')])
+    db.execute("INSERT INTO asset_video_metadata VALUES (1, 'hash', 'READY', 'VALID', 'ASSUMED_WGS84', 0, 1)")
+    batch = read_scan_batch(db, 0, 101)
+    assert batch.eligible == ((1, 100, 0, 1),)
+    row = next_scan_candidate(db, 0, 101, (100, 2))
+    assert tuple(row) == (1, 100, 'CAPTURE', 'ACTIVE', 0, 1)

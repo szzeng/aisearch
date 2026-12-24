@@ -29,7 +29,7 @@ def new_day(day: int) -> dict[str, Any]:
         raise ValueError('invalid civil day')
     return {'day': int(day), 'count': 0, 'first': None, 'last': None,
             'buckets': {}, 'gps_count': 0, 'gps_anchor': None,
-            'gps_far': None, 'gps_sample': [], 'gps_buckets': {}, 'preview': []}
+            'gps_far': None, 'gps_sample': [], 'gps_sample_refs': [], 'gps_buckets': {}, 'gps_bucket_refs': {}, 'preview': [], 'preview_refs': []}
 
 
 def distance_km(a: list[float], b: list[float]) -> float:
@@ -68,18 +68,21 @@ def add_photo(day: dict[str, Any], asset_id: int, sort_key: int,
         entry[2] = max(entry[2], sort_key)
     if len(day['preview']) < MAX_PREVIEW:
         day['preview'].append(asset_id)
+        day['preview_refs'].append([sort_key, asset_id])
     if latitude is not None and longitude is not None:
         point = [lat, lon]
         day['gps_count'] += 1
         geo_bucket = day['gps_buckets'].get(bucket)
         if geo_bucket is None:
             day['gps_buckets'][bucket] = [1, point, point]
+            day['gps_bucket_refs'][bucket] = [sort_key, asset_id]
         else:
             geo_bucket[0] += 1
             if distance_km(geo_bucket[1], point) > distance_km(geo_bucket[1], geo_bucket[2]):
                 geo_bucket[2] = point
         if len(day['gps_sample']) < GPS_SAMPLE_LIMIT:
             day['gps_sample'].append(point)
+            day['gps_sample_refs'].append([sort_key, asset_id])
         if day['gps_anchor'] is None:
             day['gps_anchor'] = day['gps_far'] = point
         elif distance_km(day['gps_anchor'], point) > distance_km(day['gps_anchor'], day['gps_far']):
@@ -105,8 +108,11 @@ def _activity_window(pairs: list[tuple[int, list[int], int]], *, cross_midnight:
             if (len(preview) < ACTIVITY_MIN_BUCKETS or count < ACTIVITY_MIN_PHOTOS
                     or last - first < ACTIVITY_MIN_DURATION_MS or (cross_midnight and len(days) != 2)):
                 continue
+            representatives = list(reversed(preview))
+            if len(representatives) > MAX_PREVIEW:
+                representatives = representatives[:MAX_PREVIEW // 2] + representatives[-(MAX_PREVIEW // 2):]
             candidate = {'start': first, 'end': last + 1, 'count': count,
-                         'preview': list(reversed(preview))[:MAX_PREVIEW]}
+                         'preview': representatives}
             if best is None or (count, last, -first) > (best['count'], best['end'] - 1, -best['start']):
                 best = candidate
     return best
@@ -142,7 +148,29 @@ def midnight_activity_event(older: dict[str, Any], newer: dict[str, Any]) -> dic
     pairs = [item for item in _pairs(older) if item[0] % BUCKETS_PER_DAY >= BUCKETS_PER_DAY - 25]
     pairs += [item for item in _pairs(newer) if item[0] % BUCKETS_PER_DAY < 25]
     window = _activity_window(pairs, cross_midnight=True)
-    return {'kind': 'multiday', **window} if window else None
+    if window is None:
+        return None
+    by_day = {older['day']: older, newer['day']: newer}
+    selected = []
+    for bucket, value, day_number in sorted(pairs):
+        if value[1] < window['start'] or value[2] >= window['end']:
+            continue
+        day = by_day[day_number]
+        ref = day['gps_bucket_refs'].get(str(bucket % BUCKETS_PER_DAY))
+        selected.append((ref[0], ref[1], True) if ref else (value[2], value[3], False))
+    selected.reverse()
+    while len(selected) > MAX_PREVIEW:
+        middle = len(selected) // 2
+        candidates = [index for index in range(1, len(selected) - 1) if not selected[index][2]]
+        remove = min(candidates, key=lambda index: (abs(index - middle), index)) if candidates else middle
+        selected.pop(remove)
+    window['preview'] = [item[1] for item in selected]
+    location_preview = []
+    for day_number in sorted(by_day):
+        day_items = [item for item in selected if item[0] // DAY_MS == day_number]
+        if day_items:
+            location_preview.append(next((item[1] for item in day_items if item[2]), day_items[-1][1]))
+    return {'kind': 'multiday', **window, 'location_preview': location_preview}
 
 
 def multiday_event(days: list[dict[str, Any]]) -> dict[str, Any] | None:

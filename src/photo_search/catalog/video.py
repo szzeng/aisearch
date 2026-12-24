@@ -23,12 +23,17 @@ def is_supported_video_path(relative_path: str) -> bool:
     return suffix in SUPPORTED_VIDEO_EXTENSIONS
 
 
+def media_location_sql(alias: str = "l") -> str:
+    """Registered image or supported MP4 location, matching ordinary media browsing."""
+    return f"({image_location_sql(alias)} OR LOWER(SUBSTR({alias}.relative_path,-4))='.mp4')"
+
+
 def media_asset_sql(
     *, asset_alias: str = "a", source_id: int | None = None, require_location: bool = False,
 ) -> tuple[str, list[int]]:
     """Qualify photos and MP4 locations with the same source rules as photos."""
     alias = "media_location"
-    predicate = f"({image_location_sql(alias)} OR LOWER(SUBSTR({alias}.relative_path,-4))='.mp4')"
+    predicate = media_location_sql(alias)
     if source_id is not None or require_location:
         source_predicate = f"AND {alias}.source_id = ? " if source_id is not None else ""
         return (

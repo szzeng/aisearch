@@ -596,3 +596,97 @@ def test_save_rechecks_candidate_under_scan_lock_before_commit(catalog):
             name='trip', request_id='late-save', request_payload_hash='hash', auth_session_hash='session')
     assert exc.value.code == 'PHOTO_EVENTS_STALE'
     assert catalog.read_one('SELECT COUNT(*) FROM photo_collections')[0] == 0
+
+
+def test_all_history_scans_in_batches_and_resumes_after_restart(catalog):
+    today = dt.date(2024, 5, 2)
+    with catalog.write() as db:
+        for asset_id in range(1000, 1425):
+            filename = f'history-{asset_id}.jpg'
+            db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')",
+                       (asset_id, f'{asset_id:064x}'))
+            db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) "
+                       "VALUES(1,?,?,?,1,1,'PRESENT')", (filename, filename, asset_id))
+            db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')",
+                       (asset_id, contract.civil_key(2010, 2, 3, 12, (asset_id % 3) * 10)))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    recent = service.run(catalog, action='scan', today=today, include_locations=False)
+    assert recent['complete'] and recent['can_scan_older'] and not recent['full_history']
+    partial = service.run(catalog, action='older', today=today, include_locations=False)
+    assert not partial['complete'] and partial['full_history'] and not partial['can_scan_older']
+    assert partial['progress']['checked_assets'] == 425
+    restored = EventDiscovery(catalog.db_path, catalog.data_root)
+    assert restored.run(catalog, today=today, include_locations=False)['progress'] == partial['progress']
+    final = restored.run(catalog, action='scan', today=today, include_locations=False)
+    assert final['complete'] and final['full_history'] and not final['can_scan_older']
+    assert final['progress']['checked_assets'] == 450
+    assert any(event['count'] == 425 and event['start_date'] == '2010-02-03' for event in final['events'])
+    assert restored.run(catalog, action='older', today=today, include_locations=False)['progress'] == final['progress']
+
+
+def test_all_history_save_failure_keeps_previous_range_and_retry(catalog, monkeypatch):
+    today = dt.date(2024, 5, 2)
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    previous = service.run(catalog, action='scan', today=today, include_locations=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(service.cache, 'save', lambda *args: False)
+        with pytest.raises(ApiError) as error:
+            service.run(catalog, action='older', today=today, include_locations=False)
+        assert error.value.code == 'PHOTO_EVENTS_CACHE_WRITE'
+    restored = EventDiscovery(catalog.db_path, catalog.data_root)
+    assert restored.run(catalog, today=today, include_locations=False)['progress'] == previous['progress']
+    finished = restored.run(catalog, action='older', today=today, include_locations=False)
+    assert finished['complete'] and finished['full_history']
+    assert finished['progress']['checked_assets'] == previous['progress']['checked_assets']
+
+
+def test_mixed_event_includes_video_in_details_cover_and_saved_collection(catalog):
+    today = dt.date.today()
+    day = today - dt.timedelta(days=1)
+    with catalog.write() as db:
+        for asset_id in range(1, 26):
+            db.execute("UPDATE asset_effective_times SET effective_time_sort=? WHERE asset_id=?",
+                       (contract.civil_key(day.year, day.month, day.day, 12, (asset_id % 3) * 10), asset_id))
+        for asset_id in range(1, 6):
+            db.execute("UPDATE file_locations SET relative_path=?,path_key=? WHERE asset_id=?",
+                       (f'{asset_id}.mp4', f'{asset_id}.mp4', asset_id))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    scanned = service.run(catalog, action='scan', today=today, include_locations=False)
+    assert scanned['complete'] and scanned['events'][0]['count'] == 25
+    event = scanned['events'][0]
+    page = service.members(catalog, event['event_id'], today=today, include_locations=False)
+    assert {a['asset_id'] for a in page['assets'] if a['media_type'] == 'video'} == set(range(1, 6))
+    assert service.set_cover(catalog, event_id=event['event_id'], asset_id=1)['cover_asset_id'] == 1
+    assert service.run(catalog, today=today, include_locations=False)['events'][0]['cover_asset_id'] == 1
+    prepared = service.prepare_save(catalog, event['event_id'])
+    saved = service.commit_save(catalog, event_id=event['event_id'], prepared=prepared, name='mixed event',
+                                request_id='mixed-event', request_payload_hash='mixed', auth_session_hash='session')
+    collection_id = saved['collection']['collection_id']
+    rows = catalog.read_all('SELECT asset_id FROM photo_collection_members WHERE collection_id=?', (collection_id,))
+    assert {int(row[0]) for row in rows} == set(range(1, 26))
+    from photo_search import photo_collections
+    result = photo_collections.edit_members(catalog, collection_id, [1, 10], action='remove',
+        instance_token=saved['collection']['instance_token'], expected_revision=saved['collection']['revision'])
+    assert result['changed'] == 2
+    remaining = catalog.read_all('SELECT asset_id FROM photo_collection_members WHERE collection_id=?', (collection_id,))
+    assert {int(row[0]) for row in remaining} == set(range(1, 26)) - {1, 10}
+
+
+def test_video_only_event_and_v6_cache_invalidation(catalog):
+    from photo_search.api.photo_events_cache import ALGORITHM_VERSION, snapshot_binding
+
+    today = dt.date(2024, 5, 2)
+    with catalog.write() as db:
+        for asset_id in range(1, 26):
+            db.execute("UPDATE file_locations SET relative_path=?,path_key=? WHERE asset_id=?",
+                       (f'{asset_id}.mp4', f'{asset_id}.mp4', asset_id))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    with catalog.read_snapshot() as db:
+        binding = snapshot_binding(db, catalog.db_path, catalog.data_root)
+    old = dict(binding, version='photo-events-v6')
+    assert service.cache.save(old, {'old': True})
+    assert ALGORITHM_VERSION == 'photo-events-v7' and service.cache.load(binding) is None
+    event = service.run(catalog, action='scan', today=today, include_locations=False)['events'][0]
+    assert event['count'] == 25
+    page = service.members(catalog, event['event_id'], today=today, include_locations=False)
+    assert len(page['assets']) == 25 and all(a['media_type'] == 'video' for a in page['assets'])

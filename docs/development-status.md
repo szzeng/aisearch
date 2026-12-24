@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-EVENTS-ENRICHMENT-A — IMPLEMENTED / VALIDATION PENDING**：已支持照片及 MP4 事件、分批历史扫描、日期时间轴、封面、临时移除和全事件人物；定向组合及增量通过，v7 需重新整理，缓存容量、浏览器及地名包冷校验待验。[任务卡](tasks/P4-PHOTO-EVENTS-ENRICHMENT-A.md) · [报告](reports/P4-PHOTO-EVENTS-ENRICHMENT-A.md)。
+
 - **P4-PHOTO-EVENTS-DEDUP-UI-A — IMPLEMENTED / VALIDATION PENDING**：精确区间去重、分类和时间地点展示已实施；受影响测试及合成性能对照见报告，用户浏览器及地名包冷校验待完成，独立复核与修复见报告。[任务卡](tasks/P4-PHOTO-EVENTS-DEDUP-UI-A.md) · [报告](reports/P4-PHOTO-EVENTS-DEDUP-UI-A.md)。
 
 - **P4-PHOTO-EVENTS-LOCATION-CLOSEOUT-A — IMPLEMENTED / VALIDATION PENDING**：事件精选照片实时地点摘要已接入，30 万合成地点密度测量、246 项受影响组合及 3 项增量通过；独立复核及修复后复看完成；用户浏览器和地名包冷校验性能待验。[任务卡](tasks/P4-PHOTO-EVENTS-LOCATION-CLOSEOUT-A.md) · [报告](reports/P4-PHOTO-EVENTS-LOCATION-CLOSEOUT-A.md)。

@@ -21,7 +21,7 @@ vm.runInNewContext(fs.readFileSync("src/photo_search/web/photo-events.js", "utf8
 listeners.DOMContentLoaded();
 const a={event_id:'A',kind:'activity',start_date:'2024-01-01',end_date:'2024-01-01',count:1,preview:[1]};
 const request=(path)=>{
-  if(path.includes('/A/assets')) return Promise.resolve({body:{event:a,assets:[{asset_id:1}],next_cursor:null}});
+  if(path.includes('/A/assets')) return Promise.resolve({body:{event:a,assets:[{asset_id:1,media_type:'video'}],next_cursor:null}});
   if(failList) return Promise.reject({status:503,message:'busy'});
   return Promise.resolve({body:{events:[a],complete:true,can_scan_older:false}});
 };
@@ -29,6 +29,7 @@ const navigationFactory=(items, valid)=>{validNavigation=valid; return {changed(
 window.PhotoEventsUI.enter(request,()=>true,'A',navigationFactory);
 setTimeout(()=>{
   elements['photo-events-assets'].children[0].listeners.click();
+  assert.strictEqual(viewerOptions.mediaType,'video');
   assert(validNavigation());
   document.hidden=true; listeners.visibilitychange();
   assert.strictEqual(validNavigation(),false,'navigation invalid while backgrounded');
