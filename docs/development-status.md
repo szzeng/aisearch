@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-EVENTS-DEDUP-UI-A — IMPLEMENTED / VALIDATION PENDING**：精确区间去重、分类和时间地点展示已实施；受影响测试及合成性能对照见报告，用户浏览器及地名包冷校验待完成，独立复核与修复见报告。[任务卡](tasks/P4-PHOTO-EVENTS-DEDUP-UI-A.md) · [报告](reports/P4-PHOTO-EVENTS-DEDUP-UI-A.md)。
+
 - **P4-PHOTO-EVENTS-LOCATION-CLOSEOUT-A — IMPLEMENTED / VALIDATION PENDING**：事件精选照片实时地点摘要已接入，30 万合成地点密度测量、246 项受影响组合及 3 项增量通过；独立复核及修复后复看完成；用户浏览器和地名包冷校验性能待验。[任务卡](tasks/P4-PHOTO-EVENTS-LOCATION-CLOSEOUT-A.md) · [报告](reports/P4-PHOTO-EVENTS-LOCATION-CLOSEOUT-A.md)。
 
 - **P4-MEDIA-DISPLAY-ELIGIBILITY-A — IMPLEMENTED / VALIDATION PENDING**：用户取消自动隐藏，照片浏览新增“无法浏览”候选入口，按需读取已有失败记录；受影响测试通过，用户浏览器验收待完成。[任务卡](tasks/P4-MEDIA-DISPLAY-ELIGIBILITY-A.md) · [报告](reports/P4-MEDIA-DISPLAY-ELIGIBILITY-A.md)。

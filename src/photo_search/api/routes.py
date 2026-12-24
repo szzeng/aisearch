@@ -1498,10 +1498,9 @@ async def save_photo_event(payload: PhotoCollectionCreateRequest, request: Reque
     prepared = await _memory_disconnectable_read(request, context.photo_events().prepare_save, event_id=event_id)
     if isinstance(prepared, Response):
         return prepared
-    return await context.run_foreground_write("photo_collection_create", name=name,
-        request_id=payload.create_request_id, asset_ids=prepared['asset_ids'], require_present=True,
-        request_payload_hash=base_hash, auth_session_hash=auth_hash,
-        expected_event_binding=prepared['binding'])
+    return await context.run_foreground_write("photo_event_save", discovery=context.photo_events(),
+        event_id=event_id, prepared=prepared, name=name, request_id=payload.create_request_id,
+        request_payload_hash=base_hash, auth_session_hash=auth_hash)
 
 
 @router.get("/favorites/states", response_model=FavoriteStatesResponse, summary="Batch favorite states")

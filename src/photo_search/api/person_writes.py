@@ -51,6 +51,7 @@ _CATALOG_OPERATIONS = {
     "favorite": ("favorites", "set_favorite"),
     "favorites_batch": ("favorites", "set_favorites_batch"),
     "photo_collection_create": ("photo_collections", "create_collection"),
+    "photo_event_save": (None, "photo_event_save"),
     "photo_collection_rename": ("photo_collections", "rename_collection"),
     "photo_collection_delete": ("photo_collections", "delete_collection"),
     "photo_collection_members": ("photo_collections", "edit_members"),
@@ -85,6 +86,9 @@ def _dispatch(service: CatalogService, operation: str, parameters: dict[str, Any
         answer = getattr(PlaceService(service.catalog), _PLACE_OPERATIONS[operation])(**parameters)
         return answer[0] if operation == "place_patch" else answer
     module, name = _CATALOG_OPERATIONS[operation]
+    if operation == "photo_event_save":
+        discovery = parameters.pop("discovery")
+        return discovery.commit_save(service.catalog, **parameters)
     if module is None:
         return getattr(service, name)(**parameters)
     from importlib import import_module

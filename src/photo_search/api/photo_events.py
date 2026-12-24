@@ -207,14 +207,44 @@ def _event_id(binding: dict[str, Any], event: dict[str, Any]) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def deduplicate_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Suppress only intervals contained by an equal or higher priority interval."""
+    priority = {'travel': 0, 'multiday': 1, 'activity': 2}
+    # Equal ranges describe exactly the same eligible members under the shared
+    # time predicate. A disagreement is a broken aggregate, not a merge hint.
+    counts: dict[tuple[int, int], int] = {}
+    for event in events:
+        interval = (event['start'], event['end'])
+        if interval in counts and counts[interval] != event['count']:
+            raise ApiError('PHOTO_EVENTS_STALE', '事件统计不一致，请重新整理', status=409)
+        counts[interval] = event['count']
+    ordered = sorted(events, key=lambda item: (
+        item['start'], -item['end'], priority[item['kind']],
+        json.dumps(item, sort_keys=True, ensure_ascii=True, separators=(',', ':'))))
+    max_end = [-1, -1, -1]
+    result = []
+    for event in ordered:
+        rank = priority[event['kind']]
+        if max(max_end[:rank + 1]) >= event['end']:
+            continue
+        result.append(event)
+        max_end[rank] = max(max_end[rank], event['end'])
+    return result
+
+
 def _display(state: dict[str, Any], binding: dict[str, Any]) -> dict[str, Any]:
     visible = copy.deepcopy(state['accumulator'])
     if state['complete']:
         accumulator.finish(visible)
-    ordered = sorted(visible['events'], key=lambda item: (bool(item.get('gps_clustered')), item['start']), reverse=True)
-    events = [{**item, 'event_id': _event_id(binding, item),
-               'start_date': contract.normalize_bound(item['start'])[:10],
-               'end_date': contract.normalize_bound(item['end'] - 1)[:10]} for item in ordered]
+    ordered = sorted(deduplicate_events(visible['events']),
+                     key=lambda item: (item['start'], item['end'], item['kind']), reverse=True)
+    events = []
+    for item in ordered:
+        start_civil = contract.normalize_bound(item['start'])
+        end_civil = contract.normalize_bound(item['end'] - 1)
+        events.append({**item, 'event_id': _event_id(binding, item),
+                       'start_date': start_civil[:10], 'end_date': end_civil[:10],
+                       'start_civil': start_civil, 'end_civil': end_civil})
     return {'events': events, 'complete': state['complete'], 'progress': _progress_view(state),
             'range_start': contract.normalize_bound(state['low']),
             'range_end': contract.normalize_bound(state['high']),
@@ -389,6 +419,30 @@ class EventDiscovery:
             if _event_id(binding, event) != event_id:
                 raise ApiError('PHOTO_EVENTS_STALE', '图库已变化，请重新整理', status=409)
         return {'asset_ids': ids, 'binding': binding}
+
+    def commit_save(self, catalog: Any, *, event_id: str, prepared: dict[str, Any],
+                    name: str, request_id: str, request_payload_hash: str,
+                    auth_session_hash: str) -> dict[str, Any]:
+        """Serialize the final candidate check and write with scan publication."""
+        from photo_search import photo_collections
+
+        if not self.lock.acquire(blocking=False):
+            raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
+        try:
+            binding = prepared['binding']
+            def check_event() -> None:
+                state = self.cache.load(binding)
+                if not _valid_state(state, dt.date.today()):
+                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+                _prepare_progress(state)
+                if not any(event['event_id'] == event_id for event in _display(state, binding)['events']):
+                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+            return photo_collections.create_collection(
+                catalog, name, request_id, asset_ids=prepared['asset_ids'], require_present=True,
+                request_payload_hash=request_payload_hash, auth_session_hash=auth_session_hash,
+                expected_event_binding=binding, event_validity_check=check_event)
+        finally:
+            self.lock.release()
 
     @staticmethod
     def _step(connection: sqlite3.Connection, state: dict[str, Any], cancelled: Any) -> bool:

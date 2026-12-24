@@ -8,7 +8,7 @@ import hashlib
 import json
 import secrets
 import unicodedata
-from typing import Any
+from typing import Any, Callable
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.catalog.image_policy import image_location_sql
@@ -147,6 +147,7 @@ def create_collection(catalog: Any, name: Any, request_id: str, *, source_hash: 
                      source_token_hash: str | None = None,
                      expected_catalog_filter_revision: int | None = None,
                      expected_event_binding: dict[str, Any] | None = None,
+                     event_validity_check: Callable[[], None] | None = None,
                      expected_favorites_revision: int | None = None,
                      expected_photo_collection: tuple[int, str, int] | None = None,
                      expected_person_collection: tuple[int, str, int] | None = None,
@@ -170,6 +171,8 @@ def create_collection(catalog: Any, name: Any, request_id: str, *, source_hash: 
             if old["create_request_hash"] != payload_hash:
                 raise _fail("同一创建请求键不能用于不同内容", status=409)
             return {"collection": _summary(old), "reused": True}
+        if event_validity_check is not None:
+            event_validity_check()
         if expected_catalog_filter_revision is not None:
             from photo_search.places.revision import read_filter_revision
 

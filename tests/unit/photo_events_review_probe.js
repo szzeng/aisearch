@@ -1,0 +1,10 @@
+"use strict";
+const fs=require("fs"),vm=require("vm"),assert=require("assert"),els={},listeners={};
+function el(){return {hidden:false,disabled:false,textContent:"",children:[],listeners:{},replaceChildren(){this.children=[]},appendChild(x){this.children.push(x)},append(...x){this.children.push(...x)},addEventListener(t,f){this.listeners[t]=f},setAttribute(){},querySelector(){return null}}}
+const document={hidden:false,addEventListener(t,f){listeners[t]=f},getElementById(n){return els[n]||(els[n]=el())},createElement(){return el()}};
+let visible=true, scrolls=[], name='';
+const window={scrollY:222,scrollTo(x,y){scrolls.push(y)},requestAnimationFrame(f){f()},location:{href:'http://127.0.0.1/?section=events'},history:{pushState(){},replaceState(){}},crypto:{randomUUID(){return 'id'}},PhotoMemoriesUI:{tile(){return el()}},AIPhotoInfo:{actionDialog(o){name=o.value;return Promise.resolve(null)}}};
+const event={event_id:'a',kind:'multiday',start:100,end:100+4*3600000+1,start_date:'2026-12-20',end_date:'2026-12-21',start_civil:'2026-12-20T22:00:00',end_civil:'2026-12-21T02:00:00',count:20,preview:[1],location_summary:{locations:[{label:'x'.repeat(100),source:'GPS_NEARBY_CITY'}]}};
+const request=(path)=>Promise.resolve({body:path.includes('/assets')?{event,assets:[],next_cursor:null}:{events:visible?[event]:[],complete:true}});
+vm.runInNewContext(fs.readFileSync('src/photo_search/web/photo-events.js','utf8'),{window,document,AbortController,URL,setTimeout,clearTimeout,console});listeners.DOMContentLoaded();window.PhotoEventsUI.enter(request,()=>true,null);
+setTimeout(()=>{const button=els['photo-events-list'].children[0].children[1].children[0].children[0];assert(button.children[1].children[0].textContent.includes('22:00 — 2026-12-21 02:00'));button.listeners.click();setTimeout(()=>{els['photo-events-save'].listeners.click();setTimeout(()=>{assert(name.includes('附近城市候选'));assert(Array.from(name).length<=80);visible=false;els['photo-events-back'].listeners.click();setTimeout(()=>{assert.deepStrictEqual(scrolls,[])},15)},15)},15)},15);

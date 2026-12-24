@@ -28,7 +28,7 @@ const request = (path, options) => {
 };
 window.PhotoEventsUI.enter(request, ()=>true, null, ()=>({changed(){}}));
 setTimeout(()=>{
-  elements['photo-events-list'].children[0].children[0].listeners.click();
+  elements['photo-events-list'].children[0].children[1].children[0].children[0].listeners.click();
   setTimeout(()=>{
     assert.strictEqual(elements['photo-events-assets'].children.length, 1);
     elements['photo-events-assets'].children[0].listeners.click();

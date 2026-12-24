@@ -30,3 +30,18 @@ def test_event_scan_progress_and_legacy_wording():
 def test_stale_completed_scan_reloads_current_range_without_rescanning():
     root = Path(__file__).resolve().parents[2]
     subprocess.run(['node', 'tests/unit/photo_events_progress_stale_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_event_groups_titles_collection_name_and_return_scroll():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_groups_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_event_save_conflict_stays_in_detail_and_stale_returns_to_list():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_save_conflict_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_event_four_hour_midnight_long_candidate_and_missing_return_anchor():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_review_probe.js'], cwd=root, check=True, timeout=15)

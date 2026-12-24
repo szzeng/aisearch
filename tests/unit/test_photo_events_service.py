@@ -501,3 +501,98 @@ def test_cache_write_failure_does_not_advance_persisted_progress(catalog, monkey
     assert recovered['progress'] == first['progress'] and not recovered['complete']
     finished = service.run(catalog, action='scan', today=today)
     assert finished['progress']['checked_assets'] == finished['progress']['eligible_photos'] == 25
+
+
+def test_cached_three_day_trip_suppresses_daily_events_for_all_consumers(catalog, monkeypatch):
+    from photo_search.api import photo_events
+    from photo_search.api.photo_events_cache import snapshot_binding
+    from photo_search.places import event_locations
+
+    today = dt.date.today()
+    dates = [today - dt.timedelta(days=n) for n in (3, 2, 1)]
+    with catalog.write() as db:
+        for day_index, day in enumerate(dates):
+            for i in range(30):
+                asset_id = 2000 + day_index * 30 + i
+                digest = f'{asset_id:064x}'
+                name = f'trip-{asset_id}.jpg'
+                db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')", (asset_id, digest))
+                db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,?,?,?,1,1,'PRESENT')", (name, name, asset_id))
+                db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (asset_id, contract.civil_key(day.year, day.month, day.day, 12, (i % 3) * 10)))
+                db.execute("INSERT INTO asset_geo_facts(asset_id,geo_fact_id,input_revision,fact_revision,status,source,processor_id,raw_fields_checksum_sha256,raw_gps_json,latitude,longitude,datum_status,created_at,updated_at) VALUES(?,?,?,1,'VALID','EXIF_GPS','test',?,'{}',0,?,'WGS84',1,1)", (asset_id, f'geo-{asset_id}', digest, digest, float(day_index)))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    scanned = service.run(catalog, action='scan', today=today, include_locations=False)
+    assert scanned['complete']
+    trip = next(e for e in scanned['events'] if e['kind'] == 'travel')
+    assert trip['count'] == 90
+    with catalog.read_snapshot() as db:
+        binding = snapshot_binding(db, catalog.db_path, catalog.data_root)
+    state = service.cache.load(binding)
+    visible = __import__('copy').deepcopy(state['accumulator'])
+    photo_events.accumulator.finish(visible)
+    daily = [e for e in visible['events'] if e['kind'] == 'activity' and e['start'] >= trip['start']]
+    assert len(daily) == 3
+    suppressed_id = photo_events._event_id(binding, daily[0])
+    calls = []
+    monkeypatch.setattr(event_locations, 'summaries', lambda catalog, root, events: calls.append([e['event_id'] for e in events]))
+    monkeypatch.setattr(photo_events, 'read_scan_batch', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('unexpected scan')))
+    cached = EventDiscovery(catalog.db_path, catalog.data_root).run(catalog, today=today)
+    assert [e['event_id'] for e in cached['events']] == [trip['event_id']]
+    assert calls == [[trip['event_id']]]
+    with pytest.raises(ApiError) as exc:
+        service.members(catalog, suppressed_id, today=today)
+    assert exc.value.code == 'PHOTO_EVENTS_STALE'
+    with pytest.raises(ApiError) as exc:
+        service.prepare_save(catalog, suppressed_id)
+    assert exc.value.code == 'PHOTO_EVENTS_STALE'
+
+
+def test_dense_trip_deduplicates_after_ninety_day_expansion(catalog):
+    today = dt.date(2024, 8, 1)
+    dates = [today - dt.timedelta(days=n) for n in (90, 89)]
+    with catalog.write() as db:
+        db.execute("DELETE FROM asset_effective_times WHERE asset_id <= 25")
+        for day_index, day in enumerate(dates):
+            for i in range(20):
+                asset_id = 5000 + day_index * 20 + i
+                digest = f'{asset_id:064x}'
+                name = f'older-dense-{asset_id}.jpg'
+                db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')", (asset_id, digest))
+                db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,?,?,?,1,1,'PRESENT')", (name, name, asset_id))
+                db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (asset_id, contract.civil_key(day.year, day.month, day.day, 12, (i % 3) * 10)))
+                db.execute("INSERT INTO asset_geo_facts(asset_id,geo_fact_id,input_revision,fact_revision,status,source,processor_id,raw_fields_checksum_sha256,raw_gps_json,latitude,longitude,datum_status,created_at,updated_at) VALUES(?,?,?,1,'VALID','EXIF_GPS','test',?,'{}',0,?,'WGS84',1,1)", (asset_id, f'geo-{asset_id}', digest, digest, float(day_index)))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    first = service.run(catalog, action='scan', today=today, include_locations=False)
+    assert first['complete']
+    assert [(e['kind'], e['count']) for e in first['events']] == [('activity', 20)]
+    older = service.run(catalog, action='older', today=today, include_locations=False)
+    assert older['complete']
+    assert [(e['kind'], e['count'], e['start'], e['end']) for e in older['events']] == [
+        ('travel', 40, contract.civil_key(dates[0].year, dates[0].month, dates[0].day, 12),
+         contract.civil_key(dates[1].year, dates[1].month, dates[1].day, 12, 20) + 1)]
+    assert EventDiscovery(catalog.db_path, catalog.data_root).run(catalog, today=today, include_locations=False)['events'] == older['events']
+
+
+def test_save_rechecks_candidate_under_scan_lock_before_commit(catalog):
+    from photo_search.api.photo_events_cache import snapshot_binding
+
+    today = dt.date.today()
+    day = today - dt.timedelta(days=1)
+    with catalog.write() as db:
+        db.execute("UPDATE asset_effective_times SET effective_time_sort=?", (contract.civil_key(day.year, day.month, day.day, 12),))
+        for i in range(1, 26):
+            db.execute("UPDATE asset_effective_times SET effective_time_sort=? WHERE asset_id=?", (contract.civil_key(day.year, day.month, day.day, 12, (i % 3) * 10), i))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    original = service.run(catalog, action='scan', today=today, include_locations=False)['events'][0]
+    prepared = service.prepare_save(catalog, original['event_id'])
+    with catalog.read_snapshot() as db:
+        binding = snapshot_binding(db, catalog.db_path, catalog.data_root)
+    state = service.cache.load(binding)
+    state['accumulator']['events'].append({'kind':'travel', 'start':original['start'] - 1,
+        'end':original['end'] + 1, 'count':25, 'preview':original['preview']})
+    assert service.cache.save(binding, state)
+    with pytest.raises(ApiError) as exc:
+        service.commit_save(catalog, event_id=original['event_id'], prepared=prepared,
+            name='trip', request_id='late-save', request_payload_hash='hash', auth_session_hash='session')
+    assert exc.value.code == 'PHOTO_EVENTS_STALE'
+    assert catalog.read_one('SELECT COUNT(*) FROM photo_collections')[0] == 0

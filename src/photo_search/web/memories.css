@@ -23,3 +23,8 @@
 
 .photo-event-location { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 @media (max-width: 520px) { .photo-event-location { white-space: normal; overflow-wrap: anywhere; } }
+
+.photo-event-sections { display: grid; gap: 1.75rem; }
+.photo-event-section { min-width: 0; }
+.photo-event-section__title { margin: 0 0 .75rem; }
+.memory-card__copy { min-width: 0; overflow-wrap: anywhere; }

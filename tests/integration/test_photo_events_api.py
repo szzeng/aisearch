@@ -73,3 +73,52 @@ def test_event_discover_members_and_save_idempotently(api_env, monkeypatch):
         assert retry.json()['reused'] is True
         assert retry.json()['collection']['collection_id'] == saved.json()['collection']['collection_id']
     api_env.scenario(scenario)
+
+
+def test_api_rejects_suppressed_cached_event_and_saves_retained_event(api_env, monkeypatch):
+    from photo_search.api.photo_events_cache import snapshot_binding
+    from photo_search.places import event_locations
+
+    seeded = seed_library(api_env, {f'dedup-{i}.jpg': [] for i in range(25)})
+    day = dt.date.today() - dt.timedelta(days=1)
+    catalog = api_env.service.catalog
+    with catalog.write() as db:
+        db.execute("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (contract.RULES_VERSION_KEY, str(contract.RULES_VERSION)))
+        db.execute('INSERT INTO effective_time_backfill VALUES(1,1,0,0,1) ON CONFLICT(singleton) DO UPDATE SET rules_version=1,complete=1')
+        for index, item in enumerate(seeded.values()):
+            db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE') ON CONFLICT(asset_id) DO UPDATE SET effective_time_sort=excluded.effective_time_sort,effective_time_source='CAPTURE'", (item['asset_id'], contract.civil_key(day.year, day.month, day.day, 12, (index % 3) * 10)))
+    calls = []
+    original = event_locations.summaries
+    def track(catalog, root, events):
+        calls.append([event['event_id'] for event in events])
+        return original(catalog, root, events)
+    monkeypatch.setattr(event_locations, 'summaries', track)
+    async def scenario(client: AsyncClient) -> None:
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        scanned = (await client.post('/api/v1/memories/events/scan', headers=headers)).json()
+        activity = scanned['events'][0]
+        service = api_env.context.photo_events()
+        binding = snapshot_binding(catalog.connection, catalog.db_path, catalog.data_root)
+        state = service.cache.load(binding)
+        state['accumulator']['events'].append({'kind':'travel', 'start':activity['start']-1, 'end':activity['end']+1, 'count':25, 'preview':activity['preview']})
+        assert service.cache.save(binding, state)
+        calls.clear()
+        listing = await client.get('/api/v1/memories/events')
+        assert listing.status_code == 200
+        events = listing.json()['events']
+        assert len(events) == 1 and events[0]['kind'] == 'travel' and events[0]['count'] == 25
+        assert calls == [[events[0]['event_id']]]
+        stale_members = await client.get(f"/api/v1/memories/events/{activity['event_id']}/assets")
+        assert stale_members.status_code == 409 and stale_members.json()['code'] == 'PHOTO_EVENTS_STALE'
+        payload = {'name':'去重后合集', 'create_request_id':'dedup-api-save'}
+        stale_save = await client.post(f"/api/v1/memories/events/{activity['event_id']}/save", headers=headers, json=payload)
+        assert stale_save.status_code == 409 and stale_save.json()['code'] == 'PHOTO_EVENTS_STALE'
+        retained = events[0]['event_id']
+        members = await client.get(f'/api/v1/memories/events/{retained}/assets')
+        assert members.status_code == 200 and len(members.json()['assets']) == 25
+        saved = await client.post(f'/api/v1/memories/events/{retained}/save', headers=headers, json=payload)
+        assert saved.status_code == 200 and saved.json()['collection']['member_count'] == 25
+        again = await client.post(f'/api/v1/memories/events/{retained}/save', headers=headers, json=payload)
+        assert again.status_code == 200 and again.json()['reused'] is True
+    api_env.scenario(scenario)
