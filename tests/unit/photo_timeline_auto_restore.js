@@ -130,6 +130,61 @@ function tick(){const batch=frames;frames=[];batch.forEach(fn=>fn());}
  periodResolvers[1]({ok:true,json:async()=>({years:[],months:[],counts:{},catalog_filter_revision:1})});await settle();m6.dispose();
 
 
+ let resolveInitial, raceCalls=0;
+ const hRace=new Element("div"),mRace=window.PhotoTimeline.mount({host:hRace,adapter:{fetchPage:()=>{
+  raceCalls++; if(raceCalls===1)return new Promise(resolve=>resolveInitial=resolve);
+  return Promise.resolve({assets:[],next_cursor:null,catalog_filter_revision:1});
+ },renderAsset:()=>new Element("button")}});
+ const raceSentinel=hRace.querySelector(".photo-timeline__sentinel");
+ raceSentinel.getBoundingClientRect=()=>({top:100,bottom:101,left:0,right:200});
+ observers.at(-1).fn([{isIntersecting:true}]);
+ resolveInitial({assets:[{asset_id:1,anchor:"a1",group_key:"2022"}],next_cursor:"more",catalog_filter_revision:1});
+ await settle();
+ assert.equal(raceCalls,2,"visible sentinel while initial request is pending should load next page after completion");
+ mRace.dispose();
+
+ // Returning from display-issues can expose the sentinel while the new first page is pending.
+ context.fetch=fetch;
+ let issueReturnResolve, issueReturnCalls=0;
+ const hIssue=new Element("div"),mIssue=window.PhotoTimeline.mount({host:hIssue,deferInitialLoad:true,showDisplayIssues:true,adapter:{fetchPage:()=>{
+  issueReturnCalls++; if(issueReturnCalls===1)return new Promise(resolve=>issueReturnResolve=resolve);
+  return Promise.resolve({assets:[],next_cursor:null,catalog_filter_revision:1});
+ },renderAsset:()=>new Element("button")}});
+ const issueBuckets=hIssue.children.find(x=>x.className==="photo-timeline__buckets");
+ issueBuckets.children.find(x=>x.dataset.displayIssues==="true").events.click();
+ issueBuckets.children.find(x=>x.dataset.bucket==="all").events.click();
+ const issueSentinel=hIssue.children.find(x=>x.className==="photo-timeline__sentinel");
+ assert.equal(issueSentinel.hidden,false,"return to photos restores pagination sentinel");
+ issueSentinel.getBoundingClientRect=()=>({top:100,bottom:101,left:0,right:200});
+ observers.at(-1).fn([{isIntersecting:true}]);
+ issueReturnResolve({assets:[{asset_id:1,anchor:"a1",group_key:"2022"}],next_cursor:"more",catalog_filter_revision:1});
+ await settle();
+ assert.equal(issueReturnCalls,2,"returning from display issues resumes pagination after the first page");
+ mIssue.dispose();
+
+ // Scrolling to the end must work even when an observer callback is absent or late.
+ let scrollCalls=0, sentinelTop=4000;
+ const hScroll=new Element("div"),mScroll=window.PhotoTimeline.mount({host:hScroll,adapter:{fetchPage:()=>{
+  scrollCalls++; return Promise.resolve({assets:[{asset_id:scrollCalls,anchor:"s"+scrollCalls,group_key:"2022"}],next_cursor:scrollCalls===1?"more":null,catalog_filter_revision:1});
+ },renderAsset:()=>new Element("button")}});
+ const scrollSentinel=hScroll.children.find(x=>x.className==="photo-timeline__sentinel");
+ scrollSentinel.getBoundingClientRect=()=>({top:sentinelTop,bottom:sentinelTop+1,left:0,right:200});
+ await settle(); assert.equal(scrollCalls,1);
+ sentinelTop=700; window.scrollY+=100; events.scroll(); await settle();
+ assert.equal(scrollCalls,2,"scrolling near the sentinel loads the next page without an observer callback");
+ mScroll.dispose();
+
+ let resumeCalls=0, resumeTop=4000;
+ const hResume=new Element("div"),mResume=window.PhotoTimeline.mount({host:hResume,adapter:{fetchPage:()=>{
+  resumeCalls++; return Promise.resolve({assets:[{asset_id:1,anchor:"r1",group_key:"2022"}],next_cursor:resumeCalls===1?"more":null,catalog_filter_revision:1});
+ },renderAsset:()=>new Element("button")}});
+ const resumeSentinel=hResume.children.find(x=>x.className==="photo-timeline__sentinel");
+ resumeSentinel.getBoundingClientRect=()=>({top:resumeTop,bottom:resumeTop+1,left:0,right:200});
+ await settle(); mResume.suspend(); resumeTop=700; mResume.resume(true); await settle();
+ assert.equal(resumeCalls,1,"deferred resume must not page an old scope before the caller changes it");
+ mResume.dispose();
+
+
 
 })().catch(e=>{console.error(e);process.exitCode=1;});
 

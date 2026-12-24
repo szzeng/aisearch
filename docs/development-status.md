@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-TIMELINE-INITIAL-PAGING-F1 — IMPLEMENTED / VALIDATION PENDING**：修复首屏及滚动续页触发缺口，受影响组合 53 项及测试增量 5 项通过，独立 Sol low 复核问题已修并复看；隔离浏览器启动受工作区规则阻挡，用户打包场景原因及复测待确认。[任务卡](tasks/P4-PHOTO-TIMELINE-INITIAL-PAGING-F1.md) · [报告](reports/P4-PHOTO-TIMELINE-INITIAL-PAGING-F1.md)。
+
 - **P4-PHOTO-EVENTS-DETAIL-READ-OPT-A — IMPLEMENTED / VALIDATION PENDING**：展示快照、单事件读取、时间轴首批和忽略导航已实施；独立复核修复、受影响测试及合成对照见报告；专项验证已补，用户浏览器待验。[任务卡](tasks/P4-PHOTO-EVENTS-DETAIL-READ-OPT-A.md) · [报告](reports/P4-PHOTO-EVENTS-DETAIL-READ-OPT-A.md)。
 
 - **P4-PHOTO-EVENTS-ENRICHMENT-A — IMPLEMENTED / VALIDATION PENDING**：已支持照片及 MP4 事件、分批历史扫描、公共时间轴、封面、已忽略事件独立页与恢复和全事件人物；浏览器历史定向 38 项通过，v7 需重新整理，缓存容量、浏览器及地名包冷校验待验。[任务卡](tasks/P4-PHOTO-EVENTS-ENRICHMENT-A.md) · [报告](reports/P4-PHOTO-EVENTS-ENRICHMENT-A.md)。

@@ -795,7 +795,7 @@
         if (!state.disposed && generation === state.generation) { state.viewerRestore = false; state.failed = true; retry.hidden = false; setMessage("无法打开时间轴：" + error.message, true); }
         return null;
       }).finally(function () {
-        if (generation === state.generation) { state.busy = false; state.request = null; next.disabled = false; if (options.simple) maybeFetchVisibleSentinel(); }
+        if (generation === state.generation) { state.busy = false; state.request = null; next.disabled = false; maybeFetchVisibleSentinel(); }
       });
     }
 
@@ -930,10 +930,12 @@
       return { top: rect.top, bottom: rect.bottom };
     }
     function maybeFetchVisibleSentinel() {
-      if (!sentinelVisible || !continuationAllowed || state.failed || state.stalePaused || !state.hasMore ||
+      if (state.disposed || state.suspended || state.issuesMode || state.busy || !state.cursor ||
+          !continuationAllowed || state.failed || state.stalePaused || !state.hasMore ||
           !sentinel.getBoundingClientRect || (sentinel.getClientRects && !sentinel.getClientRects().length)) return;
       var rect = sentinel.getBoundingClientRect(), view = viewport();
-      if (rect.bottom <= rect.top || rect.right <= rect.left) return;
+      if (![rect.top, rect.bottom, rect.left, rect.right].every(Number.isFinite) ||
+          rect.bottom <= rect.top || rect.right <= rect.left) return;
       if (rect.bottom >= view.top - 900 && rect.top <= view.bottom + 900) fetchNext(true);
     }
     function scrollByAmount(delta) {
@@ -1623,7 +1625,7 @@
         lastScroll = scrollPosition(); attachListeners();
         if (!deferLoad && state.initialPending) reset(new URLSearchParams(state.lastOpenParams).get("anchor"), state.lastOpenParams);
         if (!deferLoad && state.periodsPending) loadPeriodsWithYear();
-        scheduleCheck(); maybeFetchVisibleSentinel();
+        scheduleCheck(); if (!deferLoad) maybeFetchVisibleSentinel();
       },
       dispose: function () {
         if (state.disposed) return;
