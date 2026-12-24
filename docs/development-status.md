@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-EVENTS-LOCATION-CLOSEOUT-A — IMPLEMENTED / VALIDATION PENDING**：事件精选照片实时地点摘要已接入，30 万合成地点密度测量、246 项受影响组合及 3 项增量通过；独立复核及修复后复看完成；用户浏览器和地名包冷校验性能待验。[任务卡](tasks/P4-PHOTO-EVENTS-LOCATION-CLOSEOUT-A.md) · [报告](reports/P4-PHOTO-EVENTS-LOCATION-CLOSEOUT-A.md)。
+
 - **P4-MEDIA-DISPLAY-ELIGIBILITY-A — IMPLEMENTED / VALIDATION PENDING**：用户取消自动隐藏，照片浏览新增“无法浏览”候选入口，按需读取已有失败记录；受影响测试通过，用户浏览器验收待完成。[任务卡](tasks/P4-MEDIA-DISPLAY-ELIGIBILITY-A.md) · [报告](reports/P4-MEDIA-DISPLAY-ELIGIBILITY-A.md)。
 
 - **P4-PHOTO-EVENTS-A — IMPLEMENTED / VALIDATION PENDING**：事件发现、分批缓存、分页和普通合集保存已接入；新增扫描数量和日期显示，受影响组合 324 项通过，独立复核问题已修复并复看通过，用户浏览器验收待完成。[任务卡](tasks/P4-PHOTO-EVENTS-A.md) · [报告](reports/P4-PHOTO-EVENTS-A.md)。

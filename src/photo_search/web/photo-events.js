@@ -58,6 +58,13 @@
     output.textContent = count + " 范围：" + progress.range_start_date + " 至 " + progress.range_end_date + "。" + position;
     output.hidden = false;
   }
+  function locationText(event) {
+    var locations = event && event.location_summary && event.location_summary.locations || [];
+    if (!locations.length) return "";
+    return (locations.length === 1 ? "精选照片地点：" : "精选照片涉及：") + locations.map(function (item) {
+      return item.label + (item.source === "GPS_NEARBY_CITY" ? "（附近城市候选）" : "");
+    }).join("、");
+  }
   function renderCards() {
     renderProgress();
     var list = id("list"); list.replaceChildren();
@@ -67,7 +74,10 @@
       var img = node("img", "thumbnail"); img.alt = ""; img.loading = "lazy";
       img.src = "/api/v1/assets/" + encodeURIComponent(event.preview[0]) + "/thumbnail?verify_original=0";
       var copy = node("span", "memory-card__copy"); copy.appendChild(node("strong", "", title(event)));
-      copy.appendChild(node("small", "", event.count + " 张 · 自动识别")); button.append(img, copy);
+      copy.appendChild(node("small", "", event.count + " 张 · 自动识别"));
+      var location = locationText(event);
+      if (location) { var label = node("small", "photo-event-location", location); label.title = location; copy.appendChild(label); }
+      button.append(img, copy);
       button.addEventListener("click", function () { state.scroll = window.scrollY || 0; openDetail(event.event_id); });
       card.appendChild(button); list.appendChild(card);
     });
@@ -143,7 +153,7 @@
       else if (direction === "previous") state.history.pop();
       else if (direction === "first") state.history = [];
       state.verified = true; setViewerVerified(true); state.pageCursor = pageCursor; state.items = []; id("assets").replaceChildren(); id("save").disabled = false;
-      state.cursor = body.next_cursor; id("detail-title").textContent = title(body.event) + " · " + body.event.count + " 张"; id("detail-title").hidden = false;
+      state.cursor = body.next_cursor; id("detail-title").textContent = title(body.event) + " · " + body.event.count + " 张" + (locationText(body.event) ? " · " + locationText(body.event) : ""); id("detail-title").hidden = false;
       id("assets").hidden = false; renderAssets(body.assets || []);
       id("previous").hidden = !state.history.length; id("first").hidden = state.pageCursor === null;
       id("status").textContent = state.cursor && !(body.assets || []).length ? "已检查部分照片，请继续加载下一页。" : "";
@@ -190,6 +200,8 @@
         id("status").textContent = "事件已变化，请返回重新整理。"; return;
       }
       if (eventId && sameDetail) {
+        var current = (body.events || []).find(function (item) { return item.event_id === eventId; });
+        id("detail-title").textContent = title(current) + " · " + current.count + " 张" + (locationText(current) ? " · " + locationText(current) : "");
         setViewerVerified(true); id("assets").hidden = false; id("detail-title").hidden = false;
         id("more").disabled = id("previous").disabled = id("first").disabled = false;
         id("status").textContent = ""; id("more").hidden = !state.cursor; id("save").disabled = false;

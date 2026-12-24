@@ -75,7 +75,8 @@ def _index(catalog: Any, data_root: Any) -> tuple[dict[str, Any], str | None, st
 
 
 def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True,
-                selected_kind: str | None = None, selected_key: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
+                selected_kind: str | None = None, selected_key: str | None = None,
+                asset_ids: list[int] | None = None) -> tuple[list[dict[str, Any]], str | None]:
     province_index, package_revision, provider, package_available = _index(catalog, data_root)
     city_regions = province_index.get("city_to_admin1", {})
     photo_sql, photo_parameters = media_asset_sql()
@@ -112,6 +113,15 @@ def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True,
             selected_sql = (f" AND (({effective_kind}='country' AND {effective_id}=?) OR "
                             f"({effective_kind}='city' AND {effective_parent}=?))")
             selected_parameters = (selected_id, selected_id)
+    candidate_ids = ("""SELECT asset_id FROM asset_place_assignments
+                     WHERE record_state='ACTIVE' AND mode='MANUAL_ASSIGNED'
+                    UNION SELECT asset_id FROM place_resolutions WHERE status='CANDIDATES'"""
+                     if asset_ids is None else "SELECT value FROM json_each(?)")
+    id_parameters = () if asset_ids is None else (json.dumps(asset_ids),)
+    # Restrict the union view before it can be materialized for a sampled request.
+    geo_table = ("asset_media_geo_facts" if asset_ids is None else
+                 "(SELECT * FROM asset_media_geo_facts WHERE asset_id IN "
+                 f"(SELECT value FROM json_each('{json.dumps([int(x) for x in asset_ids])}')))" )
     rows = catalog.read_all(
         f"""SELECT a.asset_id, a.sha256, a.byte_size, a.created_at,
                   CASE WHEN ap.mode = 'MANUAL_ASSIGNED' THEN ap.place_id
@@ -130,7 +140,7 @@ def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True,
              FROM assets a
              LEFT JOIN asset_place_assignments ap ON ap.asset_id = a.asset_id AND ap.record_state = 'ACTIVE'
              LEFT JOIN places p ON p.place_id = ap.place_id
-             LEFT JOIN asset_media_geo_facts gf ON gf.asset_id = a.asset_id
+             LEFT JOIN {geo_table} gf ON gf.asset_id = a.asset_id
              LEFT JOIN active_geo_dataset active ON active.singleton = 1
              LEFT JOIN place_resolutions pr ON pr.resolution_id = (
                  SELECT pr2.resolution_id FROM place_resolutions pr2
@@ -140,12 +150,7 @@ def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True,
              LEFT JOIN place_resolution_candidates pc
                ON pc.resolution_id = pr.resolution_id AND pc.rank = 1
              LEFT JOIN places candidate ON candidate.place_id = pc.local_place_id
-            WHERE a.asset_id IN (
-                    SELECT asset_id FROM asset_place_assignments
-                     WHERE record_state='ACTIVE' AND mode='MANUAL_ASSIGNED'
-                    UNION
-                    SELECT asset_id FROM place_resolutions WHERE status='CANDIDATES'
-                  )
+            WHERE a.asset_id IN ({candidate_ids})
               AND ({photo_sql})
               {selected_sql}
               AND EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id = a.asset_id
@@ -169,11 +174,11 @@ def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True,
                       AND EXISTS(SELECT 1 FROM cn_base_china_places cp
                            WHERE cp.dataset_id=active.dataset_id AND cp.place_id=pc.local_place_id))))
             ORDER BY a.asset_id""",
-        (*photo_parameters, *selected_parameters, AUTO_MAX_DISTANCE_M, int(package_available), int(suppress_cn)),
+        (*id_parameters, *photo_parameters, *selected_parameters, AUTO_MAX_DISTANCE_M, int(package_available), int(suppress_cn)),
     )
     result: list[dict[str, Any]] = []
     external_ids: dict[int, str] = {}
-    if provider:
+    if provider and asset_ids is None:
         external_ids = {
             int(row["place_id"]): str(row["external_id"])
             for row in catalog.read_all(

@@ -231,7 +231,8 @@ class EventDiscovery:
         self.cache = EventCacheFile(self.data_root)
         self.lock = threading.Lock()
 
-    def run(self, catalog: Any, *, action: str = 'read', today: dt.date | None = None) -> dict[str, Any]:
+    def run(self, catalog: Any, *, action: str = 'read', today: dt.date | None = None,
+            include_locations: bool = True, location_event_id: str | None = None) -> dict[str, Any]:
         if action not in {'read', 'scan', 'older'}:
             raise ApiError('PHOTO_EVENTS_INVALID', '整理请求无效', status=422)
         today = today or dt.date.today()
@@ -258,6 +259,12 @@ class EventDiscovery:
                     paused = False
                     if action in {'scan', 'older'} and not state['complete']:
                         paused = self._step(connection, state, cancelled)
+                    result = _display(state, binding)
+                    if include_locations:
+                        from photo_search.places.event_locations import summaries
+                        events = result['events'] if location_event_id is None else [
+                            event for event in result['events'] if event['event_id'] == location_event_id]
+                        summaries(catalog, self.data_root, events)
                 if cancelled is not None and cancelled.is_set():
                     raise EventScanInterrupted()
                 # A new transaction checks revisions after the batch snapshot is released.
@@ -266,7 +273,6 @@ class EventDiscovery:
                         raise ApiError('PHOTO_EVENTS_STALE', '图库已变化，请重新整理', status=409)
                 if action != 'read' and not self.cache.save(binding, state):
                     raise ApiError('PHOTO_EVENTS_CACHE_WRITE', '整理进度无法保存，请重试', status=503)
-                result = _display(state, binding)
                 result['paused_reason'] = 'budget' if paused else None
                 return result
             finally:
@@ -283,8 +289,9 @@ class EventDiscovery:
             self.lock.release()
 
     def members(self, catalog: Any, event_id: str, *, cursor: str | None = None,
-                today: dt.date | None = None) -> dict[str, Any]:
-        listing = self.run(catalog, action='read', today=today)
+                today: dt.date | None = None, include_locations: bool = True) -> dict[str, Any]:
+        listing = self.run(catalog, action='read', today=today, include_locations=include_locations,
+                           location_event_id=event_id)
         event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
         if event is None:
             raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
@@ -357,7 +364,7 @@ class EventDiscovery:
 
     def prepare_save(self, catalog: Any, event_id: str) -> dict[str, Any]:
         """Re-read complete event membership in bounded, revision-checked pages."""
-        listing = self.run(catalog, action='read')
+        listing = self.run(catalog, action='read', include_locations=False)
         event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
         if event is None:
             raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
@@ -366,7 +373,7 @@ class EventDiscovery:
         ids = []
         cursor = None
         for _ in range(10_000):
-            page = self.members(catalog, event_id, cursor=cursor)
+            page = self.members(catalog, event_id, cursor=cursor, include_locations=False)
             ids.extend(item['asset_id'] for item in page['assets'])
             if len(ids) > 5000:
                 raise ApiError('PHOTO_EVENTS_TOO_LARGE', '事件超过 5000 张，暂不支持一次保存', status=409)

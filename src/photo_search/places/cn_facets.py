@@ -57,7 +57,7 @@ def materialize(connection: Any, content: Any, place_mapping: dict[str, int]) ->
         )
 
 
-def members_sql(kind: str, *, key: str | None = None) -> tuple[str, tuple[Any, ...]]:
+def members_sql(kind: str, *, key: str | None = None, asset_ids: list[int] | None = None) -> tuple[str, tuple[Any, ...]]:
     """One authoritative predicate for aggregation, pages and pre-ranking IDs.
 
     Any unresolved legacy exclusion conservatively blocks ALL CN auto membership.
@@ -66,6 +66,16 @@ def members_sql(kind: str, *, key: str | None = None) -> tuple[str, tuple[Any, .
     if kind not in COLS:
         raise ApiError("VALIDATION_ERROR", "unsupported administrative facet kind")
     column = COLS[kind]
+    # Integers are generated internally; json_each avoids the SQLite parameter limit.
+    ids = None if asset_ids is None else json.dumps([int(x) for x in asset_ids])
+    auto_ids = "" if ids is None else f" AND r.asset_id IN (SELECT value FROM json_each('{ids}'))"
+    manual_ids = "" if ids is None else f" AND ap.asset_id IN (SELECT value FROM json_each('{ids}'))"
+    geo_ids = "" if ids is None else f" AND gf.asset_id IN (SELECT value FROM json_each('{ids}'))"
+    assignment_table = "asset_place_assignments ap" if ids is None else "asset_place_assignments ap NOT INDEXED"
+    resolution_table = ("cn_admin_resolutions r" if ids is None else
+                        "cn_admin_resolutions r INDEXED BY sqlite_autoindex_cn_admin_resolutions_1")
+    geo_status = "gf.status" if ids is None else "+gf.status"
+    geo_datum = "gf.datum_status" if ids is None else "+gf.datum_status"
     restrict = f" AND r.{column} = ?" if key is not None else f" AND r.{column} IS NOT NULL"
     if kind == "province":
         manual_admin = "CASE WHEN r.kind='province' THEN r.admin_id ELSE r.province_id END"
@@ -77,13 +87,13 @@ def members_sql(kind: str, *, key: str | None = None) -> tuple[str, tuple[Any, .
     sql = f"""
         SELECT r.asset_id, r.{column} AS admin_id, 'GPS_ADMIN' AS origin,
                a.created_at AS added_at
-          FROM cn_admin_resolutions r JOIN active_geo_dataset active
+          FROM {resolution_table} JOIN active_geo_dataset active
             ON active.singleton=1 AND active.dataset_id=r.dataset_id
           JOIN assets a ON a.asset_id=r.asset_id AND a.sha256=r.input_revision AND a.state='ACTIVE'
           JOIN asset_media_geo_facts gf ON gf.asset_id=r.asset_id AND gf.geo_fact_id=r.geo_fact_id
-            AND gf.input_revision=r.input_revision AND gf.status='VALID'
-            AND gf.datum_status IN ('WGS84','ASSUMED_WGS84')
-         WHERE r.processor_id='{PROCESSOR}' {restrict}
+            AND gf.input_revision=r.input_revision AND {geo_status}='VALID'
+            AND {geo_datum} IN ('WGS84','ASSUMED_WGS84')
+         WHERE r.processor_id='{PROCESSOR}' {restrict} {auto_ids} {geo_ids}
            AND EXISTS(SELECT 1 FROM file_locations f WHERE f.asset_id=a.asset_id AND f.availability='PRESENT')
            AND NOT EXISTS(SELECT 1 FROM asset_place_assignments ap WHERE ap.asset_id=a.asset_id
                AND ap.record_state='ACTIVE' AND ap.mode<>'AUTO_ALLOWED')
@@ -93,12 +103,12 @@ def members_sql(kind: str, *, key: str | None = None) -> tuple[str, tuple[Any, .
     sql += f""" UNION ALL
         SELECT ap.asset_id,({manual_admin}) AS admin_id,'MANUAL' AS origin,
                a.created_at AS added_at
-          FROM asset_place_assignments ap JOIN assets a ON a.asset_id=ap.asset_id AND a.state='ACTIVE'
+          FROM {assignment_table} JOIN assets a ON a.asset_id=ap.asset_id AND a.state='ACTIVE'
           JOIN places p ON p.place_id=ap.place_id AND p.lifecycle='ACTIVE'
           JOIN cn_admin_place_refs m ON m.place_id=ap.place_id
           JOIN active_geo_dataset active ON active.singleton=1
           JOIN cn_dataset_regions r ON r.dataset_id=active.dataset_id AND r.admin_id=m.admin_id
-         WHERE ap.record_state='ACTIVE' AND ap.mode='MANUAL_ASSIGNED' {manual}
+         WHERE ap.record_state='ACTIVE' AND ap.mode='MANUAL_ASSIGNED' {manual} {manual_ids}
            AND EXISTS(SELECT 1 FROM file_locations f WHERE f.asset_id=ap.asset_id AND f.availability='PRESENT')
     """
     if key is not None:
@@ -112,11 +122,11 @@ def members_sql(kind: str, *, key: str | None = None) -> tuple[str, tuple[Any, .
         sql += f""" UNION ALL
             SELECT ap.asset_id,l.{legacy_column} AS admin_id,'MANUAL' AS origin,
                    a.created_at AS added_at
-              FROM asset_place_assignments ap JOIN assets a ON a.asset_id=ap.asset_id AND a.state='ACTIVE'
+              FROM {assignment_table} JOIN assets a ON a.asset_id=ap.asset_id AND a.state='ACTIVE'
               JOIN places p ON p.place_id=ap.place_id AND p.lifecycle='ACTIVE'
               JOIN cn_legacy_links l ON l.place_id=ap.place_id
               JOIN active_geo_dataset active ON active.singleton=1 AND active.dataset_id=l.dataset_id
-             WHERE ap.record_state='ACTIVE' AND ap.mode='MANUAL_ASSIGNED' {legacy_restrict}
+             WHERE ap.record_state='ACTIVE' AND ap.mode='MANUAL_ASSIGNED' {legacy_restrict} {manual_ids}
                AND EXISTS(SELECT 1 FROM file_locations f WHERE f.asset_id=ap.asset_id AND f.availability='PRESENT')
         """
         if key is not None:

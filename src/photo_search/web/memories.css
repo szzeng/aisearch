@@ -20,3 +20,6 @@
 
 .memory-card__open { display: grid; grid-template-rows: auto minmax(4rem, 1fr); width:100%; padding:0; border:0; background:transparent; color:inherit; text-align:left; cursor:pointer; }
 .memory-card__actions { display:flex; flex-wrap:wrap; gap:.35rem; padding:0 .8rem .8rem; }
+
+.photo-event-location { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+@media (max-width: 520px) { .photo-event-location { white-space: normal; overflow-wrap: anywhere; } }
