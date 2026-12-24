@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A — IMPLEMENTED / VALIDATION PENDING**：手动持续整理、点击停止及离开页面取消已实施；80 项受影响测试和独立复核完成，用户浏览器待验。[任务卡](tasks/P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A.md) · [报告](reports/P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A.md)。
+
 - **P4-PHOTO-TIMELINE-INITIAL-PAGING-F1 — IMPLEMENTED / VALIDATION PENDING**：修复首屏及滚动续页触发缺口，受影响组合 53 项及测试增量 5 项通过，独立 Sol low 复核问题已修并复看；隔离浏览器启动受工作区规则阻挡，用户打包场景原因及复测待确认。[任务卡](tasks/P4-PHOTO-TIMELINE-INITIAL-PAGING-F1.md) · [报告](reports/P4-PHOTO-TIMELINE-INITIAL-PAGING-F1.md)。
 
 - **P4-PHOTO-EVENTS-DETAIL-READ-OPT-A — IMPLEMENTED / VALIDATION PENDING**：展示快照、单事件读取、时间轴首批和忽略导航已实施；独立复核修复、受影响测试及合成对照见报告；专项验证已补，用户浏览器待验。[任务卡](tasks/P4-PHOTO-EVENTS-DETAIL-READ-OPT-A.md) · [报告](reports/P4-PHOTO-EVENTS-DETAIL-READ-OPT-A.md)。

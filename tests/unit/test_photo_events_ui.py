@@ -2,7 +2,7 @@ import subprocess
 from pathlib import Path
 
 
-def test_event_ui_limits_scans_and_stops_in_background():
+def test_event_ui_continues_until_stopped_or_page_hidden():
     root = Path(__file__).resolve().parents[2]
     subprocess.run(['node', 'tests/unit/photo_events_ui_probe.js'], cwd=root, check=True, timeout=15)
 
@@ -105,3 +105,13 @@ def test_history_reopens_ignored_timeline_after_leaving():
 def test_event_detail_stale_races_and_direct_url_buttons():
     root = Path(__file__).resolve().parents[2]
     subprocess.run(['node', 'tests/unit/photo_events_detail_edges_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_continuous_scan_cancellation_races_and_bounded_stall():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_continuous_race_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_continuous_scan_busy_retry_and_interrupted_older_scope():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_scan_busy_probe.js'], cwd=root, check=True, timeout=15)

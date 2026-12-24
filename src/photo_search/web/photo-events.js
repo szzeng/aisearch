@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   var api, isCurrent, makeNavigation, state = { active:false, version:0, controller:null, timer:null,
-    result:null, event:null, items:[], cursor:null, pageCursor:null, history:[], lastDay:null, observer:null, autoRemaining:4, peopleMap:{}, peopleNext:null, peoplePending:false, ignoredOpen:false, ignoredCursor:null, ignoredBusy:false, ignoredEvent:null, ignoredAssetCursor:null, ignoredItems:[], timelineMount:null, timelineKey:null, peopleTimer:null, peopleController:null, loading:false, scroll:0, requestId:null, scanning:false, verified:false, viewer:null };
+    result:null, event:null, items:[], cursor:null, pageCursor:null, history:[], lastDay:null, observer:null, autoRemaining:4, peopleMap:{}, peopleNext:null, peoplePending:false, ignoredOpen:false, ignoredCursor:null, ignoredBusy:false, ignoredEvent:null, ignoredAssetCursor:null, ignoredItems:[], timelineMount:null, timelineKey:null, peopleTimer:null, peopleController:null, loading:false, scroll:0, requestId:null, scanning:false, scanEpoch:0, scanPaused:false, olderPending:false, verified:false, viewer:null };
   function id(name) { return document.getElementById("photo-events-" + name); }
   function node(tag, cls, text) { var el = document.createElement(tag); if (cls) el.className = cls; if (text != null) el.textContent = text; return el; }
   function alive(version) { return state.active && version === state.version && isCurrent() && !document.hidden; }
@@ -27,6 +27,7 @@
     if (state.peopleController) state.peopleController.abort(); state.peopleController = null;
   }
   function stop() {
+    if (state.scanning) stopScan(false);
     if (state.timelineMount && state.timelineMount.suspend) state.timelineMount.suspend();
     pausePeople();
     state.active = false; state.verified = false; state.scanning = false; state.loading = false; state.actionPending = false; state.coverMode = false; state.version += 1;
@@ -42,6 +43,17 @@
       if (!alive(version)) return null;
       return response.body;
     }).finally(function () { if (state.controller === controller) state.controller = null; });
+  }
+  function readEventView(path, version, retries, guard) {
+    function valid() { return alive(version) && (!guard || guard()); }
+    if (!valid()) return Promise.resolve(null);
+    return call(path, {}, version).catch(function (error) {
+      if (!valid()) return null;
+      if (!(state.scanPaused || (state.scanning && state.olderPending)) || !error || error.code !== "PHOTO_EVENTS_BUSY" || retries <= 0) throw error;
+      return new Promise(function (resolve) { setTimeout(resolve, 500); }).then(function () {
+        return valid() ? readEventView(path, version, retries - 1, guard) : null;
+      });
+    });
   }
   function dateRange(event) {
     return event.start_date + (event.start_date === event.end_date ? "" : "—" + event.end_date);
@@ -195,24 +207,51 @@
       });
       section.appendChild(grid); list.appendChild(section);
     });
-    id("continue").hidden = state.result.complete;
+    id("continue").hidden = state.result.complete && !state.scanning;
     id("older").hidden = !state.result.complete || !state.result.can_scan_older;
     id("status").textContent = state.result.complete
       ? (state.result.full_history ? (events.length ? "已整理全部历史。" : "全部历史没有发现候选事件。") : (events.length ? "已整理当前范围。" : "当前范围没有发现候选事件。"))
       : "已检查部分照片和视频，继续整理可以发现更多事件。";
   }
 
-  function scan(older, remaining, version) {
-    if (!alive(version) || state.ignoredOpen || remaining <= 0) return;
-    id("continue").disabled = id("older").disabled = true;
+  function stopScan(showStatus) {
+    state.scanPaused = true; state.scanning = false; state.scanEpoch += 1;
+    if (state.timer) clearTimeout(state.timer); state.timer = null;
+    if (state.controller) state.controller.abort(); state.controller = null;
+    id("continue").textContent = "继续整理"; id("continue").disabled = false;
+    id("older").disabled = false;
+    if (showStatus) id("status").textContent = "整理已停止，已保存的进度会保留。";
+  }
+  function scan(older, remaining, version, epoch, continuous, lastProgress, stalled, busyRetries) {
+    if (!alive(version) || !state.scanning || epoch !== state.scanEpoch || state.ignoredOpen) return;
+    id("continue").hidden = false; id("continue").disabled = false; id("continue").textContent = "停止整理";
+    id("older").disabled = true;
     var scheduled = false;
     id("status").textContent = "正在整理精彩事件…";
     call("/memories/events/scan" + (older ? "?older=true" : ""), {method:"POST"}, version).then(function (body) {
-      if (!body || !alive(version) || state.ignoredOpen) return;
-      state.result = body; renderCards();
-      if (body.paused_reason) { id("status").textContent = "本批整理超时，已保存先前进度，请点击继续整理。"; return; }
-      if (!body.complete && remaining > 1) { scheduled = true; state.timer = setTimeout(function () { state.timer = null; scan(false, remaining - 1, version); }, 500); }
-    }).catch(function (error) { if (alive(version)) {
+      if (!body || !alive(version) || !state.scanning || epoch !== state.scanEpoch || state.ignoredOpen) return;
+      state.result = body; if (older) state.olderPending = false; renderCards();
+      var progress = JSON.stringify([body.progress || null, body.fallback || false]);
+      var unchanged = body.paused_reason && progress === lastProgress ? stalled + 1 : 0;
+      if (body.paused_reason && (!continuous || unchanged >= 3)) {
+        state.scanPaused = true;
+        id("status").textContent = "本批整理超时，已保存先前进度，请点击继续整理。"; return;
+      }
+      if (!body.complete && (continuous || remaining > 1)) {
+        scheduled = true; id("status").textContent = "正在整理精彩事件…";
+        state.timer = setTimeout(function () {
+          state.timer = null; scan(false, remaining - 1, version, epoch, continuous, progress, unchanged, 0);
+        }, 500);
+      }
+    }).catch(function (error) { if (alive(version) && state.scanning && epoch === state.scanEpoch) {
+      if (error && error.code === "PHOTO_EVENTS_BUSY" && busyRetries < 6) {
+        scheduled = true; id("status").textContent = "正在等待上一次整理停止…";
+        state.timer = setTimeout(function () {
+          state.timer = null; scan(older, remaining, version, epoch, continuous, lastProgress, stalled, busyRetries + 1);
+        }, 500);
+        return;
+      }
+      state.scanPaused = true;
       if (error.status === 409) {
         id("progress").hidden = true; id("list").replaceChildren(); state.result = null;
         id("continue").hidden = id("older").hidden = true;
@@ -220,11 +259,40 @@
       }
       id("status").textContent = "整理已暂停：" + (error.message || "请重试");
     } })
-      .finally(function () { if (alive(version) && !scheduled) { state.scanning = false; id("continue").disabled = id("older").disabled = false; } });
+      .finally(function () { if (alive(version) && epoch === state.scanEpoch && !scheduled) {
+        state.scanning = false; id("continue").textContent = "继续整理";
+        id("continue").hidden = Boolean(state.result && state.result.complete);
+        id("continue").disabled = id("older").disabled = false;
+      } });
   }
-  function beginScan(older) {
+  function beginScan(older, continuous) {
     if (!state.active || state.scanning || state.ignoredOpen) return;
-    state.scanning = true; scan(older, 4, state.version);
+    var resumeOlder = !older && state.olderPending;
+    if (older) state.olderPending = true;
+    state.scanPaused = false; state.scanning = true; state.scanEpoch += 1;
+    var version = state.version, epoch = state.scanEpoch;
+    if (!resumeOlder) { scan(older, 4, version, epoch, Boolean(continuous), null, 0, 0); return; }
+    id("continue").hidden = false; id("continue").disabled = false; id("continue").textContent = "停止整理";
+    id("older").disabled = true; id("status").textContent = "正在读取整理进度…";
+    readEventView("/memories/events", version, 6, function () {
+      return state.scanning && state.scanEpoch === epoch;
+    }).then(function (body) {
+      if (!body || !alive(version) || !state.scanning || epoch !== state.scanEpoch) return;
+      state.result = body;
+      if (body.complete && !body.can_scan_older) {
+        state.olderPending = false; state.scanning = false; renderCards();
+        id("continue").textContent = "继续整理"; id("continue").disabled = id("older").disabled = false;
+        return;
+      }
+      var needsOlder = body.complete && body.can_scan_older;
+      if (!needsOlder) state.olderPending = false;
+      scan(needsOlder, 4, version, epoch, Boolean(continuous), null, 0, 0);
+    }).catch(function (error) {
+      if (!alive(version) || !state.scanning || epoch !== state.scanEpoch) return;
+      state.scanning = false; state.scanPaused = true; id("continue").textContent = "继续整理";
+      id("continue").disabled = id("older").disabled = false;
+      id("status").textContent = "整理已暂停：" + (error.message || "请重试");
+    });
   }
   function returnStale() {
     state.restoreScroll = false;
@@ -591,7 +659,7 @@
     id("ignored-toggle").setAttribute("aria-expanded", "false");
     if (!eventId) id("continue").disabled = id("older").disabled = true;
     id("status").textContent = "正在读取精彩事件…";
-    call(eventId ? "/memories/events/" + encodeURIComponent(eventId) : "/memories/events", {}, version).then(function (body) {
+    readEventView(eventId ? "/memories/events/" + encodeURIComponent(eventId) : "/memories/events", version, 6).then(function (body) {
       if (!body || !alive(version)) return; if (!eventId) state.result = body;
       state.verified = !eventId || (body.event && body.event.event_id === eventId);
       if (eventId && !state.verified) {
@@ -627,10 +695,10 @@
           if ((body.events || []).some(function (event) { return event.event_id === restoreEventId; }))
             window.requestAnimationFrame(function () { if (alive(version) && !state.event) window.scrollTo(0, state.scroll); });
         }
-        if (!body.complete && !suppressScan) beginScan(false);
+        if (!body.complete && !suppressScan && !state.scanPaused) beginScan(false, false);
         else {
           id("continue").disabled = id("older").disabled = false;
-          if (!body.complete && suppressScan) id("status").textContent = "整理已暂停，点击继续整理。";
+          if (!body.complete && (suppressScan || state.scanPaused)) id("status").textContent = "整理已暂停，点击继续整理。";
         }
       }
     }).catch(function (error) { if (alive(version)) {
@@ -666,8 +734,9 @@
     id("people-retry").addEventListener("click", function () { if (state.active) loadMorePeople(state.version); });
     id("ignored-toggle").addEventListener("click", function () {
       if (!state.active || state.event || state.ignoredOpen) return;
+      if (state.scanning) stopScan(false);
       if (state.timer) clearTimeout(state.timer); state.timer = null;
-      if (state.controller) state.controller.abort(); state.controller = null; state.scanning = false;
+      if (state.controller) state.controller.abort(); state.controller = null;
       state.version += 1; window.history.pushState({photoEventIgnoredList:true}, "", ignoredUrl(null));
       showIgnoredList();
     });
@@ -687,8 +756,8 @@
     id("ignored-more").addEventListener("click", function () {
       if (state.ignoredCursor) loadIgnored(state.ignoredCursor, true, state.version);
     });
-    id("continue").addEventListener("click", function () { if (state.active) beginScan(false); });
-    id("older").addEventListener("click", function () { if (state.active) beginScan(true); });
+    id("continue").addEventListener("click", function () { if (state.active) { if (state.scanning) stopScan(true); else beginScan(false, true); } });
+    id("older").addEventListener("click", function () { if (state.active) beginScan(true, false); });
     id("more").addEventListener("click", function () { if (state.active && (state.cursor || !state.items.length)) { state.autoRemaining = 4; loadPage(state.cursor, state.version, state.cursor ? "next" : "first"); } });
     id("previous").addEventListener("click", function () { if (state.active && state.history.length) loadPage(state.history[state.history.length - 1], state.version, "previous"); });
     id("first").addEventListener("click", function () { if (state.active) loadPage(null, state.version, "first"); });
