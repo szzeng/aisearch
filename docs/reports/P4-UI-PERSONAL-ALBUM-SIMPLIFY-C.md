@@ -221,3 +221,11 @@ CLI：受影响组合 `test-results/personal-album-c-review-7.xml` 29 passed、0
 首轮 `test-results/source-stale-diagnosis-1.xml` 有 1 个新增测试失败：探针放在另一次尚未完成的人工模拟轮询之后，无法发出预期的恢复请求；将场景移到没有悬挂请求的位置后 `source-stale-diagnosis-2.xml` 44 passed、0 skipped、退出 0，覆盖失败、恢复与原有并发失效链，原 XML 保留。复现：设置项目本地 TEMP/TMP、UV_CACHE_DIR、PYTHONPATH 和 PHOTO_SEARCH_DATA_ROOT，运行 `.venv\Scripts\python.exe -m pytest -q tests/unit/test_source_statistics_cache.py tests/unit/test_personal_album_c_management.py tests/unit/test_api_refresher_queue.py tests/unit/test_build_status_accuracy.py tests/integration/test_p4_source_detail_stability.py --basetemp=.pytest-tmp\source-stale-diagnosis-reproduce --junitxml=test-results\source-stale-diagnosis-reproduce.xml --tb=short`。用户浏览器与实际触发原因待验；并行回忆时间轴未提交改动保留。
 
 用户此前指定的独立 Sol 轻量复核发现批量统计请求在任务状态读取失败后迟到时可能误标最新；现状态失败会使已有与在途统计失效，失败期间不启动新批量，状态恢复后沿用现有批量读取恢复。`test-results/source-stale-diagnosis-3.xml`：44 passed、0 skipped、退出 0，覆盖真实模拟 poll 失败、批量迟到、单图库读取及恢复；同一审查者复看直接修复链未发现确定阻塞。此为轻量复核，未访问真实图库、不替代浏览器或 DS-H 全面审查。
+
+## 建库选项移除（2026-12-24）
+
+用户要求移除“建库选项与来源说明”，以后使用原图裁脸，并说明没有旧图库。已删除面板；图库页面发起建库和同步均显式传 `face_profile=source_detail`，保留后端兼容接口，不主动触发任务。
+
+验证：`.venv\Scripts\python.exe -m pytest -q tests/unit/test_p4_ui_photos.py -k "gallery_build_and_refresh or gallery_management_sections" --junitxml=test-results/face-profile-ui.xml --basetemp=.pytest-tmp/face-profile-ui`：2 项通过；`node --check src/photo_search/web/app.js` 和 `git diff --check` 通过。覆盖请求参数及界面结构；用户自行检查浏览器，实际视觉与操作待确认。未验证真实建库或规模性能；未独立复核。
+
+用户反馈简单检查 OK，未逐项说明覆盖；授权提交推送。

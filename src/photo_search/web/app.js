@@ -2368,8 +2368,8 @@
     setStatus(els.refreshStatus, "正在请求" + REFRESH_MODE_TEXT[requested] + "…");
     var body = {
       mode: requested,
+      face_profile: "source_detail",
     };
-    if (els.faceProfile && els.faceProfile.value) body.face_profile = els.faceProfile.value;
     if (sourceIds) {
       body.source_ids = sourceIds;
     }
@@ -6776,7 +6776,6 @@
       libraryRetentionMore: document.getElementById("library-retention-more"),
       libraryRetentionAutomatic: document.getElementById("library-retention-automatic"),
       libraryRetentionCleanup: document.getElementById("library-retention-cleanup"),
-      faceProfile: document.getElementById("face-profile"),
       refreshStatus: document.getElementById("refresh-status"),
       sourceForm: document.getElementById("source-form"),
       sourceFormError: document.getElementById("source-form-error"),

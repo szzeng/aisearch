@@ -703,3 +703,32 @@ assert.equal(selectionResets,2,"clearing source/media also clears the old batch 
 """
     result = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+def test_gallery_build_and_refresh_use_source_detail() -> None:
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    assert "建库选项与来源说明" not in html
+    assert 'id="face-profile"' not in html
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+const fs = require("fs"), vm = require("vm"), assert = require("assert/strict");
+const app = fs.readFileSync("src/photo_search/web/app.js", "utf8");
+const start = app.indexOf("  function refreshLibrary("), end = app.indexOf("  function changeBuildPause(", start);
+assert.ok(start >= 0 && end > start);
+const calls = [];
+const state = {sources: [{source_id: 1}], refreshTimer: null, refreshStatusRevision: 0, sourceStatisticsStartPending: 0};
+const context = {state, els: {}, REFRESH_MODE_TEXT: {build: "build", refresh: "refresh"},
+ setStatus() {}, markSourceStatisticsStale() {}, request(path, options) { calls.push({path, body: options.body}); return new Promise(() => {}); }};
+vm.runInNewContext(app.slice(start, end), context);
+context.refreshLibrary([1], "build");
+context.refreshLibrary(null, "refresh");
+assert.equal(calls.length, 2);
+assert.equal(calls[0].body.mode, "build");
+assert.equal(calls[0].body.face_profile, "source_detail");
+assert.equal(calls[0].body.source_ids[0], 1);
+assert.equal(calls[1].body.mode, "refresh");
+assert.equal(calls[1].body.face_profile, "source_detail");
+"""
+    result = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
