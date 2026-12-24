@@ -124,7 +124,7 @@ def test_api_rejects_suppressed_cached_event_and_saves_retained_event(api_env, m
     api_env.scenario(scenario)
 
 
-def test_event_cover_and_temporary_hide_api(api_env):
+def test_event_cover_and_persistent_ignore_api(api_env):
     seeded = seed_library(api_env, {**{f'manual-{i}.jpg': [] for i in range(25)}, 'outside.jpg': []})
     day = dt.date.today() - dt.timedelta(days=1)
     catalog = api_env.service.catalog
@@ -160,5 +160,27 @@ def test_event_cover_and_temporary_hide_api(api_env):
         assert catalog.read_one('SELECT COUNT(*) FROM photo_collections')[0] == 0
         refreshed = await client.post('/api/v1/memories/events/scan', headers=headers)
         assert refreshed.status_code == 200
-        assert refreshed.json()['events'][0]['cover_asset_id'] == chosen
+        assert refreshed.json()['events'] == []
+        ignored = await client.get('/api/v1/memories/events/ignored')
+        assert ignored.status_code == 200 and len(ignored.json()['events']) == 1
+        identity = ignored.json()['events'][0]['ignore_id']
+        timeline = await client.get(f'/api/v1/memories/events/ignored/{identity}/timeline')
+        assert timeline.status_code == 200, timeline.text
+        assert len(timeline.json()['assets']) == 25
+        middle = timeline.json()['assets'][10]['anchor']
+        later = await client.get(f'/api/v1/memories/events/ignored/{identity}/timeline', params={'cursor':middle})
+        earlier = await client.get(f'/api/v1/memories/events/ignored/{identity}/timeline', params={'before_cursor':middle})
+        assert len(later.json()['assets']) == 14 and len(earlier.json()['assets']) == 10
+        assert not ({a['asset_id'] for a in later.json()['assets']} & {a['asset_id'] for a in earlier.json()['assets']})
+        ignored_snapshot = await client.get(f'/api/v1/memories/events/ignored/{identity}')
+        assert ignored_snapshot.status_code == 200 and ignored_snapshot.json()['event']['ignore_id'] == identity
+        ignored_detail = await client.get(f'/api/v1/memories/events/ignored/{identity}/assets')
+        assert ignored_detail.status_code == 200, ignored_detail.text
+        assert {item['asset_id'] for item in ignored_detail.json()['assets']} == {
+            item['asset_id'] for name, item in seeded.items() if name != 'outside.jpg'}
+        restored = await client.delete(f'/api/v1/memories/events/ignored/{identity}', headers=headers)
+        assert restored.status_code == 200 and restored.json()['restored'] is True
+        assert (await client.get(f'/api/v1/memories/events/ignored/{identity}')).status_code == 409
+        assert (await client.get(f'/api/v1/memories/events/ignored/{identity}/assets')).status_code == 409
+        assert (await client.get('/api/v1/memories/events')).json()['events'][0]['cover_asset_id'] == chosen
     api_env.scenario(scenario)

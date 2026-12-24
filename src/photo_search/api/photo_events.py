@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from photo_search.api import photo_events_accumulator as accumulator
+from photo_search.api import photo_events_ignored as ignored
 from photo_search.api.errors import ApiError
 from photo_search.api.photo_events_cache import EventCacheFile, EventTimeNotReady, snapshot_binding
 from photo_search.api.photo_events_scan import (
@@ -291,7 +292,6 @@ class EventDiscovery:
         self.data_root = Path(data_root)
         self.cache = EventCacheFile(self.data_root)
         self.lock = threading.Lock()
-        self.hidden_event_ids: set[str] = set()
 
     def run(self, catalog: Any, *, action: str = 'read', today: dt.date | None = None,
             include_locations: bool = True, location_event_id: str | None = None,
@@ -323,9 +323,10 @@ class EventDiscovery:
                     if action in {'scan', 'older'} and not state['complete']:
                         paused = self._step(connection, state, cancelled)
                     result = _display(state, binding)
-                    if (action == 'read' or paused) and self.hidden_event_ids:
+                    hidden_keys = ignored.ignored_keys(connection, result['events'])
+                    if hidden_keys:
                         result['events'] = [event for event in result['events']
-                                            if event['event_id'] not in self.hidden_event_ids]
+                                            if ignored.PREFIX + ignored.ignore_id(event) not in hidden_keys]
                     if include_locations:
                         from photo_search.places.event_locations import summaries
                         events = result['events'] if location_event_id is None else [
@@ -359,8 +360,6 @@ class EventDiscovery:
                         message = ('事件缓存已达到容量上限，进度保留在上一批' if self.cache.last_save_too_large
                                    else '整理进度无法保存，请重试')
                         raise ApiError('PHOTO_EVENTS_CACHE_WRITE', message, status=503)
-                    if not paused:
-                        self.hidden_event_ids.clear()
                 result['paused_reason'] = 'budget' if paused else None
                 return result
             finally:
@@ -378,10 +377,19 @@ class EventDiscovery:
 
     def members(self, catalog: Any, event_id: str, *, cursor: str | None = None,
                 today: dt.date | None = None, include_locations: bool = True,
-                include_people: bool = False, include_media_types: bool = True) -> dict[str, Any]:
-        listing = self.run(catalog, action='read', today=today, include_locations=include_locations,
-                           location_event_id=event_id, include_covers=False)
-        event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
+                include_people: bool = False, include_media_types: bool = True,
+                ignored_identity: str | None = None) -> dict[str, Any]:
+        if ignored_identity is None:
+            listing = self.run(catalog, action='read', today=today, include_locations=include_locations,
+                               location_event_id=event_id, include_covers=False)
+            event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
+        else:
+            with catalog.read_snapshot() as connection:
+                event = ignored.get(connection, ignored_identity)
+                if event is not None:
+                    binding = snapshot_binding(connection, self.database, self.data_root)
+                    event_id = _event_id(binding, event)
+                    event['event_id'] = event_id
         if event is None:
             raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
         position = None
@@ -463,14 +471,121 @@ class EventDiscovery:
         if not self.lock.acquire(blocking=False):
             raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
         try:
-            if event_id in self.hidden_event_ids:
-                raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+            with catalog.read_snapshot() as connection:
+                if ignored.is_ignored(connection, event) != (ignored_identity is not None):
+                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
         finally:
             self.lock.release()
         return {'event': event, 'assets': [
             {'asset_id': asset_id, 'media_type': 'video' if asset_id in video_ids else 'photo',
              'display_time': {'source': 'capture', 'value': contract.normalize_bound(sort_key)}}
             for asset_id, sort_key, _lat, _lon in result_rows], 'next_cursor': next_cursor}
+
+    def timeline_page(self, catalog: Any, event_id: str, *, ignored_identity: str | None = None,
+                      cursor: str | None = None, anchor: str | None = None,
+                      before_cursor: str | None = None, before_anchor: str | None = None) -> dict[str, Any]:
+        supplied = [item for item in (cursor, anchor, before_cursor, before_anchor) if item is not None]
+        if len(supplied) > 1:
+            raise ApiError('PHOTO_EVENTS_CURSOR_STALE', '事件时间轴位置无效', status=409)
+        if ignored_identity is None:
+            listing = self.run(catalog, action='read', include_locations=False, include_covers=False)
+            event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
+        else:
+            with catalog.read_snapshot() as connection:
+                event = ignored.get(connection, ignored_identity)
+                if event is not None:
+                    event_id = _event_id(snapshot_binding(connection, self.database, self.data_root), event)
+        if event is None:
+            raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+        position = None
+        path_after = None
+        include_position = anchor is not None or before_anchor is not None
+        if supplied:
+            try:
+                raw = base64.urlsafe_b64decode(supplied[0] + '=' * (-len(supplied[0]) % 4))
+                decoded = json.loads(raw)
+                if (not isinstance(decoded, list) or len(decoded) not in (3, 5) or decoded[0] != event_id
+                        or (len(decoded) == 5 and (type(decoded[3]) is not int or not 0 <= decoded[3] <= 2**63 - 1 or type(decoded[4]) is not bool))):
+                    raise ValueError('invalid anchor')
+                if decoded[1] is not None or decoded[2] is not None:
+                    if (type(decoded[1]) is not int or type(decoded[2]) is not int
+                            or not event['start'] <= decoded[1] < event['end'] or not 1 <= decoded[2] <= 2**63 - 1):
+                        raise ValueError('invalid position')
+                    position = (decoded[1], decoded[2])
+                elif len(decoded) != 5:
+                    raise ValueError('invalid empty anchor')
+                path_after = decoded[3] if len(decoded) == 5 else None
+                if len(decoded) == 5:
+                    include_position = decoded[4]
+            except (ValueError, TypeError, UnicodeError, json.JSONDecodeError) as error:
+                raise ApiError('PHOTO_EVENTS_CURSOR_STALE', '事件时间轴位置已失效', status=409) from error
+        def encode(key: tuple[int, int] | None, path: int | None = None) -> str:
+            raw = json.dumps([event_id, *(key or (None, None)), *([] if path is None else [path, include_position])], separators=(',', ':')).encode()
+            return base64.urlsafe_b64encode(raw).decode().rstrip('=')
+        backwards = before_cursor is not None or before_anchor is not None
+        cancelled = getattr(catalog, '_catalog_cancel_event', None)
+        with _member_read_budget(catalog.connection), catalog.read_snapshot() as connection:
+            binding = snapshot_binding(connection, self.database, self.data_root)
+            if _event_id(binding, event) != event_id or ignored.is_ignored(connection, event) != (ignored_identity is not None):
+                raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+            fallback = path_after is not None
+            if not fallback:
+                try:
+                    batch = read_scan_batch(connection, event['start'], event['end'], cursor=position, limit=50,
+                                            cancelled=cancelled, backwards=backwards,
+                                            inclusive=include_position)
+                except EventScanBudgetExceeded:
+                    fallback = True
+                    path_after = 0
+            fallback_cursor = None
+            if fallback:
+                from photo_search.api.photo_events_scan import ScanBatch
+                try:
+                    candidate = next_scan_candidate(connection, event['start'], event['end'], position,
+                        cancelled=cancelled, backwards=backwards, inclusive=include_position)
+                    rows = ()
+                    if candidate is None:
+                        batch = ScanBatch((), 0, position, True)
+                    else:
+                        asset_id, sort_key, source, asset_state, latitude, longitude = tuple(candidate)
+                        done = source != 'CAPTURE' or asset_state != 'ACTIVE'
+                        if not done:
+                            chunk = read_location_chunk(connection, int(asset_id), path_after or 0, cancelled=cancelled)
+                            done = chunk.has_present_image or chunk.exhausted
+                            if chunk.has_present_image:
+                                rows = ((int(asset_id), int(sort_key), latitude, longitude),)
+                            if not done:
+                                fallback_cursor = encode(position, chunk.next_location_id)
+                        if done:
+                            fallback_cursor = encode((int(sort_key), int(asset_id)))
+                        batch = ScanBatch(rows, 1 if done else 0, position, False)
+                except EventScanBudgetExceeded as error:
+                    raise ApiError('PHOTO_EVENTS_BUSY', '读取事件时间轴超时，请重试', status=503) from error
+            try:
+                videos = classify_video_ids(connection, [item[0] for item in batch.eligible], cancelled=cancelled)
+            except EventScanBudgetExceeded as error:
+                raise ApiError('PHOTO_EVENTS_BUSY', '读取媒体类型超时，请重试', status=503) from error
+        if not self.lock.acquire(blocking=False):
+            raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
+        try:
+            with catalog.read_snapshot() as connection:
+                if ignored.is_ignored(connection, event) != (ignored_identity is not None):
+                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+        finally:
+            self.lock.release()
+        assets = []
+        for asset_id, sort_key, _lat, _lon in batch.eligible:
+            value = contract.normalize_bound(sort_key)
+            assets.append({'asset_id': asset_id, 'media_type': 'video' if asset_id in videos else 'photo',
+                           'display_time': {'source': 'capture', 'value': value}, 'group_key': value[:10],
+                           'anchor': encode((sort_key, asset_id)), 'thumbnail_url': f'/api/v1/assets/{asset_id}/thumbnail'})
+        continuation = fallback_cursor or (encode(batch.cursor) if batch.cursor and not batch.exhausted else None)
+        return {'assets': assets, 'catalog_filter_revision': event_id,
+                'next_cursor': (assets[-1]['anchor'] if assets else None) if backwards else continuation,
+                'previous_cursor': continuation if backwards else None}
+
+    def ignored_members(self, catalog: Any, ignore_id: str, *, cursor: str | None = None) -> dict[str, Any]:
+        return self.members(catalog, '', cursor=cursor, include_locations=False, ignored_identity=ignore_id)
 
     def people_page(self, catalog: Any, event_id: str, *, cursor: str | None = None) -> dict[str, Any]:
         page = self.members(catalog, event_id, cursor=cursor, include_locations=False,
@@ -520,8 +635,8 @@ class EventDiscovery:
                 if not _valid_state(state, dt.date.today()):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
                 _prepare_progress(state)
-                if (event_id in self.hidden_event_ids or not any(
-                        event['event_id'] == event_id for event in _display(state, binding)['events'])):
+                event = next((item for item in _display(state, binding)['events'] if item['event_id'] == event_id), None)
+                if event is None or ignored.is_ignored(catalog.connection, event):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
             return photo_collections.create_collection(
                 catalog, name, request_id, asset_ids=prepared['asset_ids'], require_present=True,
@@ -530,29 +645,54 @@ class EventDiscovery:
         finally:
             self.lock.release()
 
+    def ignored_page(self, catalog: Any, *, cursor: str | None = None) -> dict[str, Any]:
+        """List human decisions independently from the derived event cache."""
+        with catalog.read_snapshot() as connection:
+            return ignored.page(connection, cursor)
+
+    def ignored_detail(self, catalog: Any, ignore_id: str) -> dict[str, Any]:
+        with catalog.read_snapshot() as connection:
+            event = ignored.get(connection, ignore_id)
+        if event is None:
+            raise ApiError('PHOTO_EVENTS_STALE', '已忽略事件不存在或已恢复', status=409)
+        return {'event': event}
+
     def hide(self, catalog: Any, event_id: str) -> dict[str, Any]:
-        """Hide this current candidate until successful scanning or process restart."""
+        """Persist an exact event-range decision in the catalog transaction."""
         if not self.lock.acquire(blocking=False):
             raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
         try:
-            with catalog.read_snapshot() as connection:
+            with catalog.write() as connection:
                 binding = snapshot_binding(connection, self.database, self.data_root)
                 state = self.cache.load(binding)
                 if not _valid_state(state, dt.date.today()):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
                 _prepare_progress(state)
-                if (event_id in self.hidden_event_ids or not any(
-                        event['event_id'] == event_id for event in _display(state, binding)['events'])):
+                event = next((item for item in _display(state, binding)['events'] if item['event_id'] == event_id), None)
+                if event is None or ignored.is_ignored(connection, event):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
                 cancelled = getattr(catalog, '_catalog_cancel_event', None)
                 if cancelled is not None and cancelled.is_set():
                     raise EventScanInterrupted()
-                self.hidden_event_ids.add(event_id)
+                connection.execute('INSERT INTO metadata(key,value) VALUES(?,?)',
+                                   (ignored.key_for_id(ignored.ignore_id(event)), ignored.snapshot(event)))
             return {'hidden': True}
         except EventTimeNotReady as error:
             raise ApiError('PHOTO_EVENTS_TIME_PENDING', '拍摄时间尚未整理完成', status=409) from error
         except EventScanInterrupted as error:
             raise ApiError('PHOTO_EVENTS_CANCELLED', '操作已取消', status=499) from error
+        finally:
+            self.lock.release()
+
+    def restore_ignored(self, catalog: Any, ignore_id: str) -> dict[str, Any]:
+        """Restore an ignored range even when it is absent from the current scan."""
+        key = ignored.key_for_id(ignore_id)
+        if not self.lock.acquire(blocking=False):
+            raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
+        try:
+            with catalog.write() as connection:
+                cursor = connection.execute('DELETE FROM metadata WHERE key=?', (key,))
+            return {'restored': bool(cursor.rowcount)}
         finally:
             self.lock.release()
 
@@ -568,12 +708,12 @@ class EventDiscovery:
             with catalog.write() as connection:
                 binding = snapshot_binding(connection, self.database, self.data_root)
                 state = self.cache.load(binding)
-                if not _valid_state(state, dt.date.today()) or event_id in self.hidden_event_ids:
+                if not _valid_state(state, dt.date.today()):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
                 _prepare_progress(state)
                 event = next((item for item in _display(state, binding)['events']
                               if item['event_id'] == event_id), None)
-                if event is None:
+                if event is None or ignored.is_ignored(connection, event):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
                 row = connection.execute(
                     "SELECT a.sha256 FROM assets a JOIN asset_effective_times e ON e.asset_id=a.asset_id "

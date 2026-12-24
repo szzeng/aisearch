@@ -12,19 +12,19 @@
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
     <link rel="stylesheet" href="/web/styles.css?v=p4-photo-batch-export-a-1-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-personal-album-b-1-personal-album-c-5-p4-ui-flat-icon-theme-a-1-global-consistency-2-global-header-2-page-title-13-timeline-spacing-1" />
     <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1-timeline-spacing-1" />
-    <link rel="stylesheet" href="/web/memories.css?v=events-media-timeline-1-p4-photo-events-people-avatars-1-p4-photo-memories-ux-a-1-browse-consistency-1-browse-simplify-a-1-personal-album-b-1-event-location-1" />
+    <link rel="stylesheet" href="/web/memories.css?v=event-ignored-1-p4-photo-events-people-avatars-1-p4-photo-memories-ux-a-1-browse-consistency-1-browse-simplify-a-1-personal-album-b-1-event-location-1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b-baidu-only-a-1" defer></script>
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1-baidu-only-a-1-context-menu-f1-4" />
     <script src="/web/photo-export.js?v=p4-photo-batch-export-native-a-1" defer></script>
     <script src="/web/favorites-ui.js?v=p4-photo-batch-export-native-a-1-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1" defer></script>
     <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1-viewer-map-interaction-a-1-coordinate-fix-a-1-address-a-2-reverse-lite-a-2-baidu-only-a-1-context-menu-f1-3-effective-time-a-1-display-issues-2" defer></script>
-    <script src="/web/photo-events.js?v=p4-photo-events-people-all-1" defer></script>
+    <script src="/web/photo-events.js?v=p4-photo-events-history-1" defer></script>
     <script src="/web/memories.js?v=events-media-timeline-1-p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-1-personal-album-b-1-effective-time-a-1" defer></script>
     <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-memories-timeline-a-1-context-folder-a-f1-1-effective-time-a-1-display-issues-2" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1-effective-time-a-1" defer></script>
-    <script src="/web/app.js?v=p4-photo-batch-export-a-1-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1-context-folder-a-f1-2-effective-time-a-1-favorites-layout-2-pause-diagnostics-f1-1-photo-events-a-1-display-issues-1" defer></script>
+    <script src="/web/app.js?v=events-history-1-p4-photo-batch-export-a-1-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1-context-folder-a-f1-2-effective-time-a-1-favorites-layout-2-pause-diagnostics-f1-1-photo-events-a-1-display-issues-1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1-page-title-13" defer></script>
   </head>
 <body class="app-shell">
@@ -374,14 +374,30 @@
           <div id="photo-events-cards">
             <p class="hint">事件根据照片和视频的拍摄时间、地点自动识别，仅供参考。升级后需重新整理；更早内容可继续向前扫描。</p>
             <p class="home-actions"><button id="photo-events-continue" type="button" hidden>继续整理</button><button id="photo-events-older" type="button" hidden>扫描更早的照片和视频</button></p>
+            <p class="home-actions"><button id="photo-events-ignored-toggle" type="button" aria-expanded="false">已忽略事件</button></p>
             <div id="photo-events-list" class="photo-event-sections"></div>
+          </div>
+          <div id="photo-events-ignored-panel" hidden>
+            <p><button id="photo-events-ignored-back" type="button">返回精彩事件</button></p>
+            <h2>已忽略事件</h2>
+            <p id="photo-events-ignored-status" role="status" aria-live="polite"></p>
+            <div id="photo-events-ignored-list" class="memories-grid"></div>
+            <button id="photo-events-ignored-more" type="button" hidden>加载更多已忽略事件</button>
+          </div>
+          <div id="photo-events-ignored-detail" hidden>
+            <p><button id="photo-events-ignored-detail-back" type="button">返回已忽略事件</button></p>
+            <p id="photo-events-ignored-detail-title" class="page-intro"></p>
+            <p class="home-actions"><button id="photo-events-ignored-restore" type="button">恢复事件</button></p>
+            <p id="photo-events-ignored-detail-status" role="status" aria-live="polite"></p>
+            <div id="photo-events-ignored-assets" class="grid memories-assets" aria-label="已忽略事件中的照片和视频"></div>
+            <button id="photo-events-ignored-assets-more" type="button" hidden>加载更多</button>
           </div>
           <div id="photo-events-detail" hidden>
             <p><button id="photo-events-back" type="button">返回精彩事件</button></p>
             <p id="photo-events-detail-title" class="page-intro"></p>
             <div id="photo-events-people" class="photo-event-people" hidden></div>
             <p id="photo-events-people-status" class="hint" hidden></p><button id="photo-events-people-retry" type="button" hidden>继续查找人物</button>
-            <p class="home-actions"><button id="photo-events-save" type="button">保存为照片合集</button><button id="photo-events-cover" type="button" aria-pressed="false">设置封面</button><button id="photo-events-delete" type="button">移除事件</button></p>
+            <p class="home-actions"><button id="photo-events-save" type="button">保存为照片合集</button><button id="photo-events-cover" type="button" aria-pressed="false">设置封面</button><button id="photo-events-delete" type="button">忽略事件</button></p>
             <div id="photo-events-assets" class="grid memories-assets" aria-label="事件中的全部照片和视频"></div>
             <p class="hint">按拍摄时间从近到远排序。</p>
             <p class="home-actions"><button id="photo-events-first" type="button" hidden>回到开始</button><button id="photo-events-previous" type="button" hidden>加载较新的内容</button><button id="photo-events-more" type="button" hidden>加载更多</button></p>

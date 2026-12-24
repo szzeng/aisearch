@@ -75,3 +75,28 @@ def test_event_people_failure_does_not_block_event_and_can_retry():
 def test_event_delete_dialog_blocks_page_and_media_actions_until_resolved():
     root = Path(__file__).resolve().parents[2]
     subprocess.run(['node', 'tests/unit/photo_events_delete_mutex_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_ignored_event_list_and_restore_flow():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_ignored_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_ignored_list_rejects_late_scan_and_serializes_restore():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_ignored_race_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_event_uses_shared_timeline_and_cover_beyond_first_page():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_timeline_mount_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_browser_history_reopens_ignored_list_and_event_detail():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_history_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_history_reopens_ignored_timeline_after_leaving():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_history_timeline_probe.js'], cwd=root, check=True, timeout=15)

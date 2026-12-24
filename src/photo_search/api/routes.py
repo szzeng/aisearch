@@ -1471,10 +1471,51 @@ async def list_photo_events(request: Request, verify: bool = Query(default=False
                                              include_locations=not verify, include_covers=not verify)
 
 
+@router.get("/memories/events/ignored", summary="List permanently ignored events")
+async def list_ignored_photo_events(request: Request, cursor: str | None = Query(default=None, max_length=64)) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().ignored_page, cursor=cursor)
+
+
+@router.get("/memories/events/ignored/{ignore_id}", summary="Read an ignored event")
+async def ignored_photo_event(request: Request, ignore_id: str) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().ignored_detail,
+                                             ignore_id=ignore_id)
+
+
+@router.get("/memories/events/ignored/{ignore_id}/timeline", summary="Browse an ignored event timeline")
+async def ignored_photo_event_timeline(request: Request, ignore_id: str,
+        cursor: str | None = None, anchor: str | None = None,
+        before_cursor: str | None = None, before_anchor: str | None = None) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().timeline_page,
+        event_id='', ignored_identity=ignore_id, cursor=cursor, anchor=anchor,
+        before_cursor=before_cursor, before_anchor=before_anchor)
+
+
+@router.get("/memories/events/ignored/{ignore_id}/assets", summary="Page an ignored event")
+async def ignored_photo_event_assets(request: Request, ignore_id: str,
+                                     cursor: str | None = Query(default=None, max_length=2048)) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().ignored_members,
+                                             ignore_id=ignore_id, cursor=cursor)
+
+
+@router.delete("/memories/events/ignored/{ignore_id}", summary="Restore an ignored event")
+async def restore_ignored_photo_event(request: Request, ignore_id: str) -> dict[str, Any]:
+    context = context_of(request)
+    return await context.run_foreground_write("photo_event_restore", discovery=context.photo_events(), ignore_id=ignore_id)
+
+
 @router.post("/memories/events/scan", summary="Inspect one bounded photo-event batch")
 async def scan_photo_events(request: Request, older: bool = Query(default=False)) -> dict[str, Any]:
     return await _memory_disconnectable_read(request, context_of(request).photo_events().run,
                                              action="older" if older else "scan")
+
+
+@router.get("/memories/events/{event_id}/timeline", summary="Browse a photo event timeline")
+async def photo_event_timeline(request: Request, event_id: str,
+        cursor: str | None = None, anchor: str | None = None,
+        before_cursor: str | None = None, before_anchor: str | None = None) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().timeline_page,
+        event_id=event_id, cursor=cursor, anchor=anchor, before_cursor=before_cursor, before_anchor=before_anchor)
 
 
 @router.get("/memories/events/{event_id}/assets", summary="Page a photo event")
@@ -1492,9 +1533,10 @@ async def photo_event_people(request: Request, event_id: str,
                                              event_id=event_id, cursor=cursor)
 
 
-@router.delete("/memories/events/{event_id}", summary="Temporarily hide a discovered photo event")
+@router.delete("/memories/events/{event_id}", summary="Permanently ignore a discovered photo event")
 async def hide_photo_event(request: Request, event_id: str) -> dict[str, Any]:
-    return await _memory_disconnectable_read(request, context_of(request).photo_events().hide, event_id=event_id)
+    context = context_of(request)
+    return await context.run_foreground_write("photo_event_hide", discovery=context.photo_events(), event_id=event_id)
 
 
 @router.put("/memories/events/{event_id}/cover", summary="Set a photo event cover")

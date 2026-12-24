@@ -40,6 +40,8 @@ def read_scan_batch(
     cursor: tuple[int, int] | None = None,
     limit: int = BATCH_SIZE,
     cancelled: threading.Event | None = None,
+    backwards: bool = False,
+    inclusive: bool = False,
 ) -> ScanBatch:
     """Inspect at most 400 time-index entries, including ineligible entries.
 
@@ -57,13 +59,15 @@ def read_scan_batch(
         raise ValueError("invalid scan cursor")
     if cancelled is not None and cancelled.is_set():
         raise EventScanInterrupted()
-    boundary = " AND (e.effective_time_sort,e.asset_id) < (?,?)" if cursor else ""
+    operator = ('>=' if inclusive else '>') if backwards else ('<=' if inclusive else '<')
+    boundary = f" AND (e.effective_time_sort,e.asset_id) {operator} (?,?)" if cursor else ""
+    direction = 'ASC' if backwards else 'DESC'
     sql = (
         "WITH candidates AS MATERIALIZED ("
         "SELECT e.asset_id,e.effective_time_sort,e.effective_time_source "
         "FROM asset_effective_times e INDEXED BY idx_effective_time_sort "
         "WHERE e.effective_time_sort>=? AND e.effective_time_sort<?" + boundary +
-        " ORDER BY e.effective_time_sort DESC,e.asset_id DESC LIMIT ?) "
+        f" ORDER BY e.effective_time_sort {direction},e.asset_id {direction} LIMIT ?) "
         "SELECT c.asset_id,c.effective_time_sort,"
         "(c.effective_time_source='CAPTURE' AND a.state='ACTIVE' AND "
         "EXISTS (SELECT 1 FROM file_locations p INDEXED BY idx_file_locations_present_asset "
@@ -74,7 +78,7 @@ def read_scan_batch(
         "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED') "
         "LEFT JOIN asset_geo_facts g ON g.asset_id=a.asset_id AND g.status='VALID' "
         "AND g.datum_status IN ('WGS84','ASSUMED_WGS84') AND g.input_revision=a.sha256 "
-        "ORDER BY c.effective_time_sort DESC,c.asset_id DESC"
+        f"ORDER BY c.effective_time_sort {direction},c.asset_id {direction}"
     )
     args = (low, high, *(cursor or ()), limit)
     deadline = time.monotonic() + SQL_BUDGET_SECONDS
@@ -107,6 +111,8 @@ def read_scan_batch(
         else:
             connection.set_progress_handler(None, 0)
     eligible = tuple((int(row[0]), int(row[1]), row[3], row[4]) for row in rows if row[2])
+    if backwards:
+        eligible = tuple(reversed(eligible))
     next_cursor = (int(rows[-1][1]), int(rows[-1][0])) if rows else cursor
     return ScanBatch(eligible, len(rows), next_cursor, len(rows) < limit)
 
@@ -218,11 +224,14 @@ def has_present_image(connection: sqlite3.Connection, asset_id: int, *,
 
 def next_scan_candidate(connection: sqlite3.Connection, low: int, high: int,
                         cursor: tuple[int, int] | None = None, *,
-                        cancelled: threading.Event | None = None) -> tuple | None:
+                        cancelled: threading.Event | None = None,
+                        backwards: bool = False, inclusive: bool = False) -> tuple | None:
     """Find one index candidate for the resumable exceptional path."""
     if cancelled is not None and cancelled.is_set():
         raise EventScanInterrupted()
-    boundary = ' AND (e.effective_time_sort,e.asset_id)<(?,?)' if cursor else ''
+    operator = ('>=' if inclusive else '>') if backwards else ('<=' if inclusive else '<')
+    boundary = f' AND (e.effective_time_sort,e.asset_id){operator}(?,?)' if cursor else ''
+    direction = 'ASC' if backwards else 'DESC'
     deadline = time.monotonic() + SQL_BUDGET_SECONDS
     timed_out = False
 
@@ -245,7 +254,7 @@ def next_scan_candidate(connection: sqlite3.Connection, low: int, high: int,
         "LEFT JOIN asset_geo_facts g ON g.asset_id=a.asset_id AND g.status='VALID' "
             "AND g.datum_status IN ('WGS84','ASSUMED_WGS84') AND g.input_revision=a.sha256 "
             'WHERE e.effective_time_sort>=? AND e.effective_time_sort<?' + boundary +
-            ' ORDER BY e.effective_time_sort DESC,e.asset_id DESC LIMIT 1',
+            f' ORDER BY e.effective_time_sort {direction},e.asset_id {direction} LIMIT 1',
             (low, high, *(cursor or ())),
         ).fetchone()
         if cancelled is not None and cancelled.is_set():

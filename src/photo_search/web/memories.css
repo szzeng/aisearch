@@ -42,5 +42,9 @@
 .photo-event-person__avatar img[hidden], .photo-event-person__fallback[hidden] { display:none; }
 .photo-event-person__name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
-#photo-events-detail-title { font-size: 1.25rem; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
+#photo-events-detail-title, #photo-events-ignored-detail-title { font-size: 1.25rem; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
 .photo-event-day { grid-column: 1 / -1; margin: 1rem 0 0; font-size: 1.05rem; }
+
+.photo-event-ignored-list { display:grid; gap:.75rem; }
+.photo-event-ignored-row { display:flex; align-items:center; justify-content:space-between; gap:1rem; padding:.75rem; border:1px solid var(--border); border-radius:var(--radius-sm,8px); }
+.photo-event-ignored-row__label { min-width:0; overflow-wrap:anywhere; }

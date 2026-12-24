@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   var api, isCurrent, makeNavigation, state = { active:false, version:0, controller:null, timer:null,
-    result:null, event:null, items:[], cursor:null, pageCursor:null, history:[], lastDay:null, observer:null, autoRemaining:4, peopleMap:{}, peopleNext:null, peoplePending:false, peopleTimer:null, peopleController:null, loading:false, scroll:0, requestId:null, scanning:false, verified:false, viewer:null };
+    result:null, event:null, items:[], cursor:null, pageCursor:null, history:[], lastDay:null, observer:null, autoRemaining:4, peopleMap:{}, peopleNext:null, peoplePending:false, ignoredOpen:false, ignoredCursor:null, ignoredBusy:false, ignoredEvent:null, ignoredAssetCursor:null, ignoredItems:[], timelineMount:null, timelineKey:null, peopleTimer:null, peopleController:null, loading:false, scroll:0, requestId:null, scanning:false, verified:false, viewer:null };
   function id(name) { return document.getElementById("photo-events-" + name); }
   function node(tag, cls, text) { var el = document.createElement(tag); if (cls) el.className = cls; if (text != null) el.textContent = text; return el; }
   function alive(version) { return state.active && version === state.version && isCurrent() && !document.hidden; }
@@ -27,6 +27,7 @@
     if (state.peopleController) state.peopleController.abort(); state.peopleController = null;
   }
   function stop() {
+    if (state.timelineMount && state.timelineMount.suspend) state.timelineMount.suspend();
     pausePeople();
     state.active = false; state.verified = false; state.scanning = false; state.loading = false; state.actionPending = false; state.coverMode = false; state.version += 1;
     id("progress").hidden = true;
@@ -202,12 +203,12 @@
   }
 
   function scan(older, remaining, version) {
-    if (!alive(version) || remaining <= 0) return;
+    if (!alive(version) || state.ignoredOpen || remaining <= 0) return;
     id("continue").disabled = id("older").disabled = true;
     var scheduled = false;
     id("status").textContent = "正在整理精彩事件…";
     call("/memories/events/scan" + (older ? "?older=true" : ""), {method:"POST"}, version).then(function (body) {
-      if (!body || !alive(version)) return;
+      if (!body || !alive(version) || state.ignoredOpen) return;
       state.result = body; renderCards();
       if (body.paused_reason) { id("status").textContent = "本批整理超时，已保存先前进度，请点击继续整理。"; return; }
       if (!body.complete && remaining > 1) { scheduled = true; state.timer = setTimeout(function () { state.timer = null; scan(false, remaining - 1, version); }, 500); }
@@ -222,7 +223,7 @@
       .finally(function () { if (alive(version) && !scheduled) { state.scanning = false; id("continue").disabled = id("older").disabled = false; } });
   }
   function beginScan(older) {
-    if (!state.active || state.scanning) return;
+    if (!state.active || state.scanning || state.ignoredOpen) return;
     state.scanning = true; scan(older, 4, state.version);
   }
   function returnStale() {
@@ -267,7 +268,7 @@
   }
   function setCover(asset) {
     if (!state.active || !state.verified || state.loading || state.actionPending ||
-        !state.items.some(function (item) { return String(item.asset_id) === String(asset.asset_id); })) return;
+        (!state.timelineMount && !state.items.some(function (item) { return String(item.asset_id) === String(asset.asset_id); }))) return;
     var version = state.version, eventId = state.event;
     mutationPending(true); id("status").textContent = "正在设置封面…";
     call("/memories/events/" + encodeURIComponent(eventId) + "/cover?asset_id=" + encodeURIComponent(asset.asset_id),
@@ -281,12 +282,174 @@
       id("status").textContent = "设置封面失败：" + (error.message || "请重试");
     } }).finally(function () { if (alive(version)) mutationPending(false); });
   }
+  function loadIgnored(cursor, append, version) {
+    if (!alive(version) || !state.ignoredOpen || state.ignoredBusy) return;
+    state.ignoredBusy = true;
+    id("ignored-status").textContent = "正在读取已忽略事件…";
+    id("ignored-more").disabled = true;
+    call("/memories/events/ignored" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""), {}, version)
+      .then(function (body) {
+        if (!body || !alive(version) || !state.ignoredOpen) return;
+        var list = id("ignored-list"); if (!append) list.replaceChildren();
+        (body.events || []).forEach(function (event) {
+          var kinds = {travel:"旅行", multiday:"多日活动", activity:"精彩活动"};
+          var card = node("article", "memory-card card-tile"), button = node("button", "memory-card__open");
+          button.type = "button"; button.setAttribute("aria-label", "查看已忽略的" + detailTitle(event));
+          var image = node("img", "thumbnail"); image.alt = ""; image.loading = "lazy";
+          image.src = "/api/v1/assets/" + encodeURIComponent(event.preview[0]) + "/thumbnail?verify_original=0";
+          var frame = node("span", "media-thumbnail-frame"), copy = node("span", "memory-card__copy");
+          var placeholder = node("span", "media-thumbnail-placeholder photo-event-cover-placeholder", "缩略图不可用");
+          placeholder.hidden = true; image.addEventListener("error", function () { image.hidden = true; placeholder.hidden = false; });
+          frame.append(image, placeholder); copy.append(node("strong", "", kinds[event.kind] || "精彩事件"), node("small", "", detailTitle(event)));
+          button.append(frame, copy); button.addEventListener("click", function () { openIgnoredDetail(event); });
+          card.appendChild(button); list.appendChild(card);
+        });
+        state.ignoredCursor = body.next_cursor || null; id("ignored-more").hidden = !state.ignoredCursor;
+        id("ignored-status").textContent = list.children.length ? "" : "没有已忽略的事件。";
+      }).catch(function (error) { if (alive(version) && state.ignoredOpen) id("ignored-status").textContent = "读取失败：" + (error.message || "请重试"); })
+      .finally(function () { if (alive(version)) { state.ignoredBusy = false; id("ignored-more").disabled = false; } });
+  }
+  function mountEventTimeline(event, ignoredMode) {
+    if (!window.PhotoTimeline || !window.PhotoTimeline.mount) return false;
+    var key = (ignoredMode ? "ignored:" + event.ignore_id : "event:" + event.event_id);
+    var host = id(ignoredMode ? "ignored-assets" : "assets");
+    if (host.classList) host.classList.remove("grid", "memories-assets");
+    if (state.timelineMount && state.timelineKey === key) { state.timelineMount.resume(); return true; }
+    if (state.timelineMount) state.timelineMount.dispose();
+    state.timelineKey = key;
+    var path = ignoredMode ? "/memories/events/ignored/" + encodeURIComponent(event.ignore_id) + "/timeline"
+                           : "/memories/events/" + encodeURIComponent(event.event_id) + "/timeline";
+    var deferred = null;
+    var owner = window.PhotoTimeline.mount({host:host, simple:true, timeBasis:"capture", groupBy:"day", scope:{kind:"all"}, adapter:{
+      fetchPage:function (params, signal) {
+        var query = new URLSearchParams();
+        ["cursor", "anchor", "before_cursor", "before_anchor"].forEach(function (name) { if (params[name]) query.set(name, params[name]); });
+        var requestKey = query.toString();
+        if (deferred && deferred.key === requestKey) query = new URLSearchParams(deferred.query);
+        else deferred = null;
+        var reverse = query.has("before_cursor") || query.has("before_anchor"), attempts = 0;
+        function read() {
+          return api(path + (query.toString() ? "?" + query.toString() : ""), {signal:signal}).then(function (response) {
+            var body = response.body, next = reverse ? body.previous_cursor : body.next_cursor;
+            if (!(body.assets || []).length && next) {
+              query.delete("anchor"); query.delete("before_anchor");
+              query.set(reverse ? "before_cursor" : "cursor", next);
+              if (++attempts >= 4) { deferred = {key:requestKey, query:query.toString()}; throw new Error("已检查部分内容，请重试继续加载"); }
+              return read();
+            }
+            deferred = null; return body;
+          });
+        }
+        return read();
+      },
+      renderAsset:function (asset) {
+        var card = node("button", "photo-timeline__card"); card.type = "button";
+        card.setAttribute("aria-label", "查看照片或视频 " + asset.asset_id);
+        var image = node("img"); image.alt = ""; image.loading = "lazy";
+        image.src = asset.thumbnail_url + "?verify_original=0";
+        card.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, asset) : image);
+        card.appendChild(node("span", "photo-timeline__date", asset.display_time.value)); return card;
+      },
+      onOpen:function (asset) {
+        if (!ignoredMode && state.coverMode) { setCover(asset); return; }
+        if (!window.AIPhotoInfo || !state.active || state.actionPending) return;
+        pausePeople();
+        var currentEvent = state.event, navigation = owner.viewerNavigation(asset);
+        var viewerState = {handle:null, navigation:navigation, assetId:String(asset.asset_id)};
+        state.viewer = viewerState;
+        var viewer = window.AIPhotoInfo.open(String(asset.asset_id), {mediaType:asset.media_type, title:"精彩事件", alt:"事件照片或视频", navigation:navigation,
+          returnFocus:function (assetId) { return owner.viewerFocusTarget(assetId); },
+          onAssetChange:function (assetId) { viewerState.assetId = String(assetId); },
+          onClose:function () { if (state.viewer === viewerState) state.viewer = null;
+            if (!ignoredMode && state.peoplePending && viewerValid(currentEvent)) loadMorePeople(state.version);
+            var last = navigation && navigation.current(); var valid = navigation && navigation.valid();
+            var moved = navigation && navigation.needsRestore && navigation.needsRestore();
+            if (navigation) navigation.dispose();
+            if (valid && last && moved && state.timelineMount === owner) owner.restoreViewerAsset(last.asset_id, last.anchor);
+          }});
+        viewerState.handle = viewer;
+        if (navigation) navigation.bind(viewer);
+      }
+    }});
+    state.timelineMount = owner; return true;
+  }
+  function ignoredUrl(identity) {
+    var url = new URL(window.location.href);
+    url.searchParams.delete("event"); url.searchParams.set("ignored", "1");
+    if (identity) url.searchParams.set("ignored_event", identity); else url.searchParams.delete("ignored_event");
+    return url.pathname + url.search + url.hash;
+  }
+  function showIgnoredList() {
+    state.ignoredOpen = true; state.ignoredBusy = false; state.ignoredEvent = null;
+    id("cards").hidden = true; id("detail").hidden = true; id("ignored-detail").hidden = true;
+    id("ignored-panel").hidden = false; id("progress").hidden = true; id("status").textContent = "";
+    if (state.timelineMount) state.timelineMount.dispose(); state.timelineMount = null; state.timelineKey = null;
+    loadIgnored(null, false, state.version);
+  }
+  function openIgnoredDetail(event, fromHistory) {
+    if (!state.active || !state.ignoredOpen || state.ignoredBusy) return;
+    if (!fromHistory) window.history.pushState({photoEventIgnored:true}, "", ignoredUrl(event.ignore_id));
+    state.ignoredEvent = event; state.ignoredAssetCursor = null; state.ignoredItems = [];
+    if (state.timelineMount) state.timelineMount.dispose(); state.timelineMount = null; state.timelineKey = null;
+    id("ignored-panel").hidden = true; id("ignored-detail").hidden = false;
+    id("ignored-detail-title").textContent = detailTitle(event); id("ignored-assets").replaceChildren();
+    id("ignored-restore").disabled = false;
+    if (!mountEventTimeline(event, true)) loadIgnoredAssets(null, state.version);
+  }
+  function loadIgnoredAssets(cursor, version) {
+    if (!alive(version) || !state.ignoredEvent || state.ignoredBusy) return;
+    state.ignoredBusy = true; id("ignored-assets-more").disabled = true;
+    id("ignored-detail-status").textContent = "正在读取事件内容…";
+    var event = state.ignoredEvent;
+    var path = "/memories/events/ignored/" + encodeURIComponent(event.ignore_id) + "/assets";
+    if (cursor) path += "?cursor=" + encodeURIComponent(cursor);
+    call(path, {}, version).then(function (body) {
+      if (!body || !alive(version) || state.ignoredEvent !== event) return;
+      if (state.ignoredItems.length >= 400) { state.ignoredItems = []; id("ignored-assets").replaceChildren(); }
+      var previousDay = state.ignoredItems.length ? (state.ignoredItems[state.ignoredItems.length - 1].display_time || {}).value : null;
+      previousDay = previousDay ? previousDay.slice(0,10) : null;
+      (body.assets || []).forEach(function (asset) {
+        var day = asset.display_time && asset.display_time.value && asset.display_time.value.slice(0,10);
+        if (day && day !== previousDay) { id("ignored-assets").appendChild(node("h3", "photo-event-day", day)); previousDay = day; }
+        state.ignoredItems.push(asset);
+        id("ignored-assets").appendChild(window.PhotoMemoriesUI.tile(asset, function (item) {
+          if (window.AIPhotoInfo && state.active && state.ignoredEvent === event)
+            window.AIPhotoInfo.open(String(item.asset_id), {mediaType:item.media_type || "photo", title:"已忽略事件", alt:"事件照片或视频"});
+        }, {hideLocation:true}));
+      });
+      state.ignoredAssetCursor = body.next_cursor || null;
+      id("ignored-assets-more").hidden = !state.ignoredAssetCursor;
+      id("ignored-detail-status").textContent = state.ignoredItems.length ? "" : "当前范围没有可用的照片或视频。";
+    }).catch(function (error) { if (alive(version) && state.ignoredEvent === event) {
+      id("ignored-detail-status").textContent = "读取失败：" + (error.message || "请重试"); id("ignored-assets-more").hidden = false;
+    } }).finally(function () { if (alive(version)) { state.ignoredBusy = false; id("ignored-assets-more").disabled = false; } });
+  }
+  function closeIgnoredDetail() {
+    if (state.controller) state.controller.abort(); state.controller = null;
+    state.version += 1; state.ignoredBusy = false; state.ignoredEvent = null; state.ignoredItems = [];
+    if (state.timelineMount) state.timelineMount.dispose(); state.timelineMount = null; state.timelineKey = null;
+    id("ignored-detail").hidden = true; id("ignored-panel").hidden = false;
+    loadIgnored(null, false, state.version);
+  }
+  function restoreIgnored() {
+    if (!state.active || !state.ignoredEvent || state.ignoredBusy) return;
+    var version = state.version, event = state.ignoredEvent; state.ignoredBusy = true;
+    id("ignored-restore").disabled = true;
+    call("/memories/events/ignored/" + encodeURIComponent(event.ignore_id), {method:"DELETE"}, version)
+      .then(function (body) { if (body && alive(version) && state.ignoredEvent === event) {
+        window.history.replaceState({photoEventIgnored:true}, "", ignoredUrl(null)); closeIgnoredDetail();
+      } })
+      .catch(function (error) { if (alive(version) && state.ignoredEvent === event) {
+        state.ignoredBusy = false; id("ignored-restore").disabled = false;
+        id("ignored-detail-status").textContent = "恢复失败：" + (error.message || "请重试");
+      } });
+  }
   function removeEvent() {
     if (!state.active || !state.verified || state.loading || state.actionPending || !window.AIPhotoInfo) return;
     var version = state.version, eventId = state.event;
     mutationPending(true);
-    window.AIPhotoInfo.actionDialog({kind:"confirm", title:"移除精彩事件",
-      message:"仅从本次列表中移除；重新整理或重启后可能再次出现。照片和已保存的合集不会删除。", confirmLabel:"移除"})
+    window.AIPhotoInfo.actionDialog({kind:"confirm", title:"忽略精彩事件",
+      message:"将持续隐藏这个事件。可在“已忽略事件”中恢复；照片和已保存的合集不会删除。", confirmLabel:"忽略"})
       .then(function (confirmed) {
         if (!confirmed || !alive(version) || state.event !== eventId) return;
         return call("/memories/events/" + encodeURIComponent(eventId), {method:"DELETE"}, version)
@@ -338,8 +501,12 @@
         state.peopleMap = {}; state.peopleNext = null; state.peoplePending = true;
       }
       id("assets").hidden = false; renderAssets(body.assets || []);
+      if (direction === "first" && mountEventTimeline(body.event, false)) {
+        id("more").hidden = id("previous").hidden = id("first").hidden = true;
+      }
       id("previous").hidden = !state.history.length; id("first").hidden = state.pageCursor === null;
-      id("more").textContent = state.items.length >= 400 ? "继续浏览更早内容" : "加载更多";
+      if (state.timelineMount) id("more").hidden = true;
+      id("more").textContent = state.items.length >= 400 ? "继续加载本事件的照片和视频" : "加载更多";
       id("status").textContent = state.coverMode ? "请选择照片或视频作为封面。" :
         (state.cursor && !(body.assets || []).length ? "已检查部分照片，请继续加载下一页。" : "");
     }).catch(function (error) { if (alive(version)) {
@@ -369,6 +536,7 @@
   function enter(request, current, eventId, navigationFactory, suppressScan) {
     var sameDetail = eventId && state.event === eventId && state.items.length > 0;
     if (state.event !== eventId) {
+      if (state.timelineMount) state.timelineMount.dispose(); state.timelineMount = null; state.timelineKey = null;
       state.items = []; state.cursor = null; state.pageCursor = null; state.history = []; state.requestId = null; state.peopleLoaded = false; state.detailEvent = null;
       state.peopleVisible = false; state.peopleMap = {}; state.peopleNext = null; state.peoplePending = false; id("people-status").hidden = id("people-retry").hidden = true; state.autoRemaining = 4; state.lastDay = null; id("people").replaceChildren(); id("people").hidden = true;
       id("assets").replaceChildren(); id("detail-title").textContent = ""; id("save").disabled = true;
@@ -376,12 +544,35 @@
     }
     stop(); api = request; isCurrent = current; makeNavigation = navigationFactory || makeNavigation; state.active = true; var version = state.version;
     state.event = eventId || null; state.verified = false; updateCoverMode(); id("panel").hidden = false; id("progress").hidden = true;
+    var route = new URL(window.location.href), ignoredRoute = route.searchParams.get("ignored") === "1";
+    var ignoredIdentity = ignoredRoute ? route.searchParams.get("ignored_event") : null;
+    if (ignoredRoute && !eventId) {
+      state.ignoredOpen = true; state.ignoredBusy = false; state.ignoredEvent = null;
+      id("cards").hidden = id("detail").hidden = true; id("ignored-detail").hidden = true;
+      id("ignored-panel").hidden = false; id("status").textContent = "";
+      if (!ignoredIdentity) { showIgnoredList(); return; }
+      id("ignored-status").textContent = "正在读取已忽略事件…";
+      call("/memories/events/ignored/" + encodeURIComponent(ignoredIdentity), {}, version)
+        .then(function (body) { if (body && alive(version)) openIgnoredDetail(body.event, true); })
+        .catch(function (error) { if (alive(version)) {
+          if (error && (error.code === "PHOTO_EVENTS_STALE" || error.status === 404)) {
+            window.history.replaceState({photoEventIgnored:true}, "", ignoredUrl(null));
+            showIgnoredList(); return;
+          }
+          id("ignored-list").replaceChildren(); id("ignored-more").hidden = true;
+          id("ignored-status").textContent = "读取失败：" + (error.message || "请重试");
+        } });
+      return;
+    }
     if (eventId) {
       id("assets").hidden = true; id("detail-title").hidden = true; id("people").hidden = true;
       id("save").disabled = id("cover").disabled = id("delete").disabled = true;
       id("more").disabled = id("previous").disabled = id("first").disabled = true;
     }
     id("cards").hidden = Boolean(eventId); id("detail").hidden = !eventId;
+    state.ignoredOpen = false; state.ignoredBusy = false; state.ignoredEvent = null;
+    id("ignored-panel").hidden = true; id("ignored-detail").hidden = true; id("list").hidden = false;
+    id("ignored-toggle").setAttribute("aria-expanded", "false");
     if (!eventId) id("continue").disabled = id("older").disabled = true;
     id("status").textContent = "正在读取精彩事件…";
     call("/memories/events" + (eventId ? "?verify=true" : ""), {}, version).then(function (body) {
@@ -398,7 +589,8 @@
         setViewerVerified(true); id("assets").hidden = false; id("detail-title").hidden = false;
         id("people").hidden = !state.peopleVisible; if (state.peoplePending) loadMorePeople(version);
         id("more").disabled = id("previous").disabled = id("first").disabled = false;
-        id("status").textContent = ""; id("more").hidden = !state.cursor; id("save").disabled = id("cover").disabled = id("delete").disabled = false;
+        id("status").textContent = ""; id("more").hidden = state.timelineMount ? true : !state.cursor;
+        if (state.timelineMount) state.timelineMount.resume(); id("save").disabled = id("cover").disabled = id("delete").disabled = false;
         window.requestAnimationFrame(function () { window.scrollTo(0, state.detailScroll || 0); });
       }
       else if (eventId) {
@@ -430,6 +622,12 @@
   document.addEventListener("visibilitychange", function () {
     if (document.hidden && state.active) stop();
     else if (!document.hidden && !state.active && isCurrent && isCurrent()) {
+      if (state.ignoredOpen) {
+        state.active = true; state.ignoredBusy = false;
+        if (state.ignoredEvent) { if (state.timelineMount) state.timelineMount.resume(); else { state.ignoredItems = []; id("ignored-assets").replaceChildren(); loadIgnoredAssets(null, state.version); } }
+        else loadIgnored(null, false, state.version);
+        return;
+      }
       if (state.event) { enter(api, isCurrent, state.event, makeNavigation); return; }
       enter(api, isCurrent, null, makeNavigation, true);
     }
@@ -445,6 +643,28 @@
       state.observer.observe(id("more"));
     }
     id("people-retry").addEventListener("click", function () { if (state.active) loadMorePeople(state.version); });
+    id("ignored-toggle").addEventListener("click", function () {
+      if (!state.active || state.event || state.ignoredOpen) return;
+      if (state.timer) clearTimeout(state.timer); state.timer = null;
+      if (state.controller) state.controller.abort(); state.controller = null; state.scanning = false;
+      state.version += 1; window.history.pushState({photoEventIgnored:true}, "", ignoredUrl(null));
+      showIgnoredList();
+    });
+    id("ignored-back").addEventListener("click", function () {
+      if (!state.active) return;
+      var url = new URL(window.location.href); url.searchParams.delete("ignored"); url.searchParams.delete("ignored_event");
+      window.history.pushState({photoEventBack:true}, "", url.pathname + url.search + url.hash);
+      enter(api, isCurrent, null, makeNavigation, true);
+    });
+    id("ignored-detail-back").addEventListener("click", function () {
+      if (!state.active) return;
+      window.history.pushState({photoEventIgnored:true}, "", ignoredUrl(null)); closeIgnoredDetail();
+    });
+    id("ignored-restore").addEventListener("click", restoreIgnored);
+    id("ignored-assets-more").addEventListener("click", function () { if (state.active) loadIgnoredAssets(state.ignoredAssetCursor, state.version); });
+    id("ignored-more").addEventListener("click", function () {
+      if (state.ignoredCursor) loadIgnored(state.ignoredCursor, true, state.version);
+    });
     id("continue").addEventListener("click", function () { if (state.active) beginScan(false); });
     id("older").addEventListener("click", function () { if (state.active) beginScan(true); });
     id("more").addEventListener("click", function () { if (state.active && (state.cursor || !state.items.length)) { state.autoRemaining = 4; loadPage(state.cursor, state.version, state.cursor ? "next" : "first"); } });

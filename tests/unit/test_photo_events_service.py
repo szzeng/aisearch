@@ -690,3 +690,61 @@ def test_video_only_event_and_v6_cache_invalidation(catalog):
     assert event['count'] == 25
     page = service.members(catalog, event['event_id'], today=today, include_locations=False)
     assert len(page['assets']) == 25 and all(a['media_type'] == 'video' for a in page['assets'])
+
+
+def test_event_timeline_forward_reverse_anchor_and_ignore_resume(catalog):
+    from photo_search.api.photo_events_ignored import ignore_id
+
+    today = dt.date.today()
+    day = today - dt.timedelta(days=1)
+    with catalog.write() as db:
+        for asset_id in range(1, 26):
+            db.execute('UPDATE asset_effective_times SET effective_time_sort=? WHERE asset_id=?',
+                       (contract.civil_key(day.year, day.month, day.day, 12, (asset_id % 3) * 10), asset_id))
+        for asset_id in range(1000, 1120):
+            name = f'timeline-{asset_id}.jpg'
+            db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')", (asset_id, f'{asset_id:064x}'))
+            db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,?,?,?,1,1,'PRESENT')", (name, name, asset_id))
+            db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (asset_id, contract.civil_key(day.year, day.month, day.day, 12, (asset_id % 3) * 10)))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    event = service.run(catalog, action='scan', today=today, include_locations=False)['events'][0]
+    first = service.timeline_page(catalog, event['event_id'])
+    second = service.timeline_page(catalog, event['event_id'], cursor=first['next_cursor'])
+    assert len(first['assets']) == len(second['assets']) == 50
+    replay = service.timeline_page(catalog, event['event_id'], anchor=first['assets'][0]['anchor'])
+    assert [a['asset_id'] for a in replay['assets']] == [a['asset_id'] for a in first['assets']]
+    previous = service.timeline_page(catalog, event['event_id'], before_cursor=second['assets'][0]['anchor'])
+    assert [a['asset_id'] for a in previous['assets']] == [a['asset_id'] for a in first['assets']]
+    service.hide(catalog, event['event_id'])
+    ignored_page = service.timeline_page(catalog, '', ignored_identity=ignore_id(event))
+    assert [a['asset_id'] for a in ignored_page['assets']] == [a['asset_id'] for a in first['assets']]
+    service.restore_ignored(catalog, ignore_id(event))
+    with pytest.raises(ApiError) as error:
+        service.timeline_page(catalog, '', ignored_identity=ignore_id(event))
+    assert error.value.code == 'PHOTO_EVENTS_STALE'
+
+
+def test_timeline_timeout_falls_back_to_bounded_paths_and_resumes(catalog, monkeypatch):
+    from photo_search.api import photo_events
+
+    day = dt.date.today() - dt.timedelta(days=1)
+    with catalog.write() as db:
+        for asset_id in range(1, 26):
+            db.execute('UPDATE asset_effective_times SET effective_time_sort=? WHERE asset_id=?',
+                       (contract.civil_key(day.year, day.month, day.day, 12, (asset_id % 3) * 10), asset_id))
+        db.execute('UPDATE asset_effective_times SET effective_time_sort=? WHERE asset_id=25',
+                   (contract.civil_key(day.year, day.month, day.day, 12, 20),))
+        db.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=25")
+        db.executemany("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,?,?,25,1,1,'MISSING')", [(f'old-{i}.mov', f'old-{i}.mov') for i in range(450)])
+        db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,'new-25.jpg','new-25.jpg',25,1,1,'PRESENT')")
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    event = service.run(catalog, action='scan', include_locations=False)['events'][0]
+    with monkeypatch.context() as patch:
+        def timeout(*args, **kwargs):
+            raise photo_events.EventScanBudgetExceeded()
+        patch.setattr(photo_events, 'read_scan_batch', timeout)
+        first = service.timeline_page(catalog, event['event_id'])
+    assert not first['assets'] and first['next_cursor']
+    second = service.timeline_page(catalog, event['event_id'], cursor=first['next_cursor'])
+    assert [item['asset_id'] for item in second['assets']] == [25]
+    assert second['next_cursor']

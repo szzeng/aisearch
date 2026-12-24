@@ -5346,6 +5346,8 @@
     url.searchParams.delete("type");
     url.searchParams.delete("year");
     url.searchParams.delete("event");
+    url.searchParams.delete("ignored");
+    url.searchParams.delete("ignored_event");
     window.history.pushState({memorySection: section}, "", url.pathname + url.search);
     loadMemoriesRoute();
   }

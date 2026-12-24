@@ -54,7 +54,7 @@ def test_invalid_cover_preserves_existing_human_choice(event_catalog):  # noqa: 
     assert probe['cover_asset_id'] == 2
 
 
-def test_hide_is_temporary_and_blocks_members_and_save(event_catalog):  # noqa: F811
+def test_ignore_persists_and_blocks_members_and_save(event_catalog):  # noqa: F811
     catalog = event_catalog
     today = dt.date(2024, 5, 2)
     service = EventDiscovery(catalog.db_path, catalog.data_root)
@@ -67,9 +67,12 @@ def test_hide_is_temporary_and_blocks_members_and_save(event_catalog):  # noqa: 
         with pytest.raises(ApiError) as exc:
             operation()
         assert exc.value.code == 'PHOTO_EVENTS_STALE'
-    assert service.run(catalog, action='scan', today=today)['events'][0]['event_id'] == event['event_id']
-    service.hide(catalog, event['event_id'])
+    assert service.run(catalog, action='scan', today=today)['events'] == []
     restarted = EventDiscovery(catalog.db_path, catalog.data_root)
+    assert restarted.run(catalog, today=today)['events'] == []
+    records = restarted.ignored_page(catalog)['events']
+    assert len(records) == 1 and records[0]['start'] == event['start']
+    assert restarted.restore_ignored(catalog, records[0]['ignore_id']) == {'restored': True}
     assert restarted.run(catalog, today=today)['events'][0]['event_id'] == event['event_id']
     assert catalog.read_one('SELECT COUNT(*) FROM assets')[0] == 25
 
@@ -185,7 +188,7 @@ def test_hidden_event_rejects_member_page_already_in_flight(event_catalog, monke
     assert result[0].code == 'PHOTO_EVENTS_STALE'
 
 
-def test_hide_remains_during_paused_scan_and_clears_after_progress(event_catalog, monkeypatch):  # noqa: F811
+def test_ignore_remains_during_paused_and_successful_scan(event_catalog, monkeypatch):  # noqa: F811
     from photo_search.api import photo_events
 
     catalog = event_catalog
@@ -199,8 +202,105 @@ def test_hide_remains_during_paused_scan_and_clears_after_progress(event_catalog
         patch.setattr(photo_events, 'read_scan_batch', timeout)
         paused = service.run(catalog, action='older', today=today)
     assert paused['paused_reason'] == 'budget'
-    assert event['event_id'] in service.hidden_event_ids
+    assert len(service.ignored_page(catalog)['events']) == 1
     assert not any(item['event_id'] == event['event_id'] for item in paused['events'])
     finished = service.run(catalog, action='scan', today=today)
-    assert not service.hidden_event_ids
-    assert any(item['event_id'] == event['event_id'] for item in finished['events'])
+    assert len(service.ignored_page(catalog)['events']) == 1
+    assert not any(item['event_id'] == event['event_id'] for item in finished['events'])
+
+
+def test_ignore_survives_revision_and_backup_then_can_restore_without_cache(event_catalog, tmp_path):  # noqa: F811
+    from photo_search.api.photo_events_ignored import ignore_id
+
+    catalog = event_catalog
+    today = dt.date(2024, 5, 2)
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    event = service.run(catalog, action='scan', today=today)['events'][0]
+    service.hide(catalog, event['event_id'])
+    backup = sqlite3.connect(tmp_path / 'ignored-backup.db')
+    try:
+        catalog.connection.backup(backup)
+        assert backup.execute("SELECT COUNT(*) FROM metadata WHERE key LIKE 'photo_event_ignored_v1:%'").fetchone()[0] == 1
+    finally:
+        backup.close()
+    with catalog.write() as db:
+        db.execute('UPDATE map_member_revision SET revision=revision+1 WHERE singleton=1')
+    restarted = EventDiscovery(catalog.db_path, catalog.data_root)
+    assert restarted.ignored_page(catalog)['events'][0]['ignore_id'] == ignore_id(event)
+    assert restarted.run(catalog, action='scan', today=today)['events'] == []
+    assert restarted.restore_ignored(catalog, ignore_id(event)) == {'restored': True}
+    assert restarted.run(catalog, today=today)['events'][0]['start'] == event['start']
+
+
+def test_ignore_matches_exact_range_not_partial_overlap(event_catalog):  # noqa: F811
+    from photo_search.api.photo_events_ignored import PREFIX, ignore_id, ignored_keys
+
+    catalog = event_catalog
+    event = EventDiscovery(catalog.db_path, catalog.data_root).run(catalog, action='scan', today=dt.date(2024, 5, 2))['events'][0]
+    with catalog.write() as db:
+        db.execute('INSERT INTO metadata(key,value) VALUES(?,?)', (PREFIX + ignore_id(event), '{}'))
+    with catalog.read_snapshot() as db:
+        changed = dict(event, end=event['end'] + 1)
+        assert ignored_keys(db, [event, changed]) == {PREFIX + ignore_id(event)}
+
+
+def test_ignore_write_failure_rolls_back_without_hiding(event_catalog):  # noqa: F811
+    catalog = event_catalog
+    today = dt.date(2024, 5, 2)
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    event = service.run(catalog, action='scan', today=today)['events'][0]
+    with catalog.write() as db:
+        db.execute("CREATE TEMP TRIGGER fail_ignored BEFORE INSERT ON metadata WHEN NEW.key LIKE 'photo_event_ignored_v1:%' BEGIN SELECT RAISE(ABORT, 'simulated'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        service.hide(catalog, event['event_id'])
+    assert service.ignored_page(catalog)['events'] == []
+    assert service.run(catalog, today=today)['events'][0]['event_id'] == event['event_id']
+
+
+def test_ignored_list_is_bounded_and_works_without_event_cache(event_catalog):  # noqa: F811
+    from photo_search.api import photo_events_ignored as ignored
+
+    catalog = event_catalog
+    start = 63800000000000
+    with catalog.write() as db:
+        for i in range(55):
+            event = {'kind': 'activity', 'start': start + i * 1000, 'end': start + i * 1000 + 1,
+                     'count': 1, 'preview': [1]}
+            db.execute('INSERT INTO metadata(key,value) VALUES(?,?)',
+                       (ignored.key_for_id(ignored.ignore_id(event)), ignored.snapshot(event)))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    first = service.ignored_page(catalog)
+    assert len(first['events']) == 50 and first['next_cursor']
+    second = service.ignored_page(catalog, cursor=first['next_cursor'])
+    assert len(second['events']) == 5 and second['next_cursor'] is None
+    assert len({item['ignore_id'] for item in first['events'] + second['events']}) == 55
+    identity = second['events'][0]['ignore_id']
+    assert service.restore_ignored(catalog, identity) == {'restored': True}
+    assert service.restore_ignored(catalog, identity) == {'restored': False}
+
+
+def test_restore_write_failure_preserves_ignored_record(event_catalog):  # noqa: F811
+    from photo_search.api.photo_events_ignored import ignore_id
+
+    catalog = event_catalog
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    event = service.run(catalog, action='scan', today=dt.date(2024, 5, 2))['events'][0]
+    service.hide(catalog, event['event_id'])
+    with catalog.write() as db:
+        db.execute("CREATE TEMP TRIGGER fail_restore BEFORE DELETE ON metadata WHEN OLD.key LIKE 'photo_event_ignored_v1:%' BEGIN SELECT RAISE(ABORT, 'simulated'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        service.restore_ignored(catalog, ignore_id(event))
+    assert service.ignored_page(catalog)['events'][0]['ignore_id'] == ignore_id(event)
+
+
+def test_ignored_event_cannot_be_saved_from_prepared_snapshot(event_catalog):  # noqa: F811
+    catalog = event_catalog
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    event = service.run(catalog, action='scan', today=dt.date(2024, 5, 2))['events'][0]
+    prepared = service.prepare_save(catalog, event['event_id'])
+    service.hide(catalog, event['event_id'])
+    with pytest.raises(ApiError) as error:
+        service.commit_save(catalog, event_id=event['event_id'], prepared=prepared, name='ignored',
+                            request_id='ignored-before-commit', request_payload_hash='hash', auth_session_hash='session')
+    assert error.value.code == 'PHOTO_EVENTS_STALE'
+    assert catalog.read_one('SELECT COUNT(*) FROM photo_collections')[0] == 0
