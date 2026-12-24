@@ -23,6 +23,7 @@ const a={event_id:'A',kind:'activity',start_date:'2024-01-01',end_date:'2024-01-
 const request=(path)=>{
   if(path.includes('/A/assets')) return Promise.resolve({body:{event:a,assets:[{asset_id:1,media_type:'video'}],next_cursor:null}});
   if(failList) return Promise.reject({status:503,message:'busy'});
+  if(path === '/memories/events/A') return Promise.resolve({body:{event:a}});
   return Promise.resolve({body:{events:[a],complete:true,can_scan_older:false}});
 };
 const navigationFactory=(items, valid)=>{validNavigation=valid; return {changed(){}};};

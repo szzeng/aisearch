@@ -1510,6 +1510,11 @@ async def scan_photo_events(request: Request, older: bool = Query(default=False)
                                              action="older" if older else "scan")
 
 
+@router.get("/memories/events/{event_id}", summary="Read a photo event")
+async def photo_event_detail(request: Request, event_id: str) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().detail, event_id=event_id)
+
+
 @router.get("/memories/events/{event_id}/timeline", summary="Browse a photo event timeline")
 async def photo_event_timeline(request: Request, event_id: str,
         cursor: str | None = None, anchor: str | None = None,

@@ -748,3 +748,247 @@ def test_timeline_timeout_falls_back_to_bounded_paths_and_resumes(catalog, monke
     second = service.timeline_page(catalog, event['event_id'], cursor=first['next_cursor'])
     assert [item['asset_id'] for item in second['assets']] == [25]
     assert second['next_cursor']
+
+
+def test_display_snapshot_reuses_work_and_invalidates(catalog, monkeypatch):
+    import os
+    from photo_search.api import photo_events
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    today = dt.date(2024, 5, 2)
+    event = service.run(catalog, action='scan', today=today)['events'][0]
+    count = {'display': 0, 'load': 0}
+    display, load = photo_events._display, service.cache.load
+    def track_display(*args):
+        count['display'] += 1
+        return display(*args)
+    def track_load(*args):
+        count['load'] += 1
+        return load(*args)
+    monkeypatch.setattr(photo_events, '_display', track_display)
+    monkeypatch.setattr(service.cache, 'load', track_load)
+    for _ in range(3):
+        result = service.run(catalog, today=today, target_event_id=event['event_id'], include_covers=False)
+        result['events'][0]['preview'].append(99999)
+        service.members(catalog, event['event_id'], today=today, include_locations=False)
+    assert count == {'display': 1, 'load': 1}
+    assert 99999 not in service.run(catalog, today=today)['events'][0]['preview']
+    path = service.cache.path
+    replacement = path.with_name('replacement.json')
+    replacement.write_bytes(path.read_bytes())
+    os.replace(replacement, path)
+    service.run(catalog, today=today, include_locations=False, include_covers=False)
+    assert count == {'display': 2, 'load': 2}
+    service.run(catalog, action='scan', today=today, include_locations=False, include_covers=False)
+    service.run(catalog, today=today, include_locations=False, include_covers=False)
+    assert count == {'display': 4, 'load': 4}
+    with catalog.write() as db:
+        db.execute('UPDATE map_member_revision SET revision=revision+1 WHERE singleton=1')
+    assert not service.run(catalog, today=today, include_locations=False, include_covers=False)['events']
+    assert count == {'display': 5, 'load': 5}
+
+
+def test_display_snapshot_oversized_falls_back(catalog, monkeypatch):
+    from photo_search.api import photo_events
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    today = dt.date(2024, 5, 2)
+    service.run(catalog, action='scan', today=today)
+    original = photo_events._display
+    def large(*args):
+        result = original(*args)
+        result['oversized'] = 'x' * (4 * 1_048_576)
+        return result
+    monkeypatch.setattr(photo_events, '_display', large)
+    service.run(catalog, today=today, include_locations=False, include_covers=False)
+    assert service._display_snapshot is None
+    service.run(catalog, today=today, include_locations=False, include_covers=False)
+    assert service._display_snapshot is None
+
+
+def test_display_snapshot_timing_observation(catalog):
+    import json
+    import statistics
+    import time
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    today = dt.date(2024, 5, 2)
+    event = service.run(catalog, action='scan', today=today)['events'][0]
+    samples = {'rebuild': [], 'reuse': []}
+    for _ in range(30):
+        for name in samples:
+            if name == 'rebuild':
+                service._display_snapshot = None
+            start = time.perf_counter_ns()
+            result = service.run(catalog, today=today, target_event_id=event['event_id'],
+                                 include_locations=False, include_covers=False)
+            samples[name].append((time.perf_counter_ns() - start) / 1_000_000)
+            assert result['events'][0]['event_id'] == event['event_id']
+    print('EVENT_DETAIL_TIMING_MS', json.dumps({name: {'p50': statistics.median(values),
+        'p95': sorted(values)[28], 'max': max(values)} for name, values in samples.items()}))
+
+
+def test_snapshot_does_not_retain_dynamic_locations_or_covers(catalog, monkeypatch):
+    from photo_search.places import event_locations
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    today = dt.date(2024, 5, 2)
+    event = service.run(catalog, action='scan', today=today, include_locations=False)['events'][0]
+    label = ['first']
+    def locations(_catalog, _root, events):
+        for item in events:
+            item['location_summary'] = {'locations': [{'label': label[0]}]}
+    monkeypatch.setattr(event_locations, 'summaries', locations)
+    first = service.run(catalog, today=today, target_event_id=event['event_id'])['events'][0]
+    assert first['location_summary']['locations'][0]['label'] == 'first'
+    assert all('location_summary' not in e and 'cover_asset_id' not in e
+               and 'manual_cover' not in e for e in service._display_snapshot[1]['events'])
+    snapshot = service._display_snapshot
+    service.set_cover(catalog, event_id=event['event_id'], asset_id=1)
+    label[0] = 'second'
+    second = service.run(catalog, today=today, target_event_id=event['event_id'])['events'][0]
+    assert second['manual_cover'] is True and second['cover_asset_id'] == 1
+    assert service._display_snapshot is snapshot
+    assert second['location_summary']['locations'][0]['label'] == 'second'
+    assert all('location_summary' not in e and 'cover_asset_id' not in e
+               and 'manual_cover' not in e for e in service._display_snapshot[1]['events'])
+
+
+def test_multi_event_pages_performance_and_snapshot_memory(catalog, monkeypatch):
+    import json
+    import statistics
+    import time
+    import tracemalloc
+    from photo_search.api import photo_events
+    from photo_search.api.photo_events_cache import snapshot_binding
+
+    today = dt.date.today()
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    state = photo_events._new_state(today)
+    expected = []
+    with catalog.write() as db:
+        for n in range(3):
+            day = today - dt.timedelta(days=n + 1)
+            start = contract.civil_key(day.year, day.month, day.day, 12)
+            ids = list(range(1000 + n * 120, 1120 + n * 120))
+            for i, asset_id in enumerate(ids):
+                db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')", (asset_id, f'{asset_id:064x}'))
+                db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,?,?,?,1,1,'PRESENT')", (f'{asset_id}.jpg', f'{asset_id}.jpg', asset_id))
+                db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (asset_id, start + i * 1000))
+            state['accumulator']['events'].append({'kind': 'activity', 'start': start, 'end': start + 120000, 'count': 120, 'preview': ids[:24]})
+            expected.append(set(ids))
+    state['complete'] = True
+    assert photo_events._valid_state(state, today)
+    with catalog.read_snapshot() as db:
+        binding = snapshot_binding(db, catalog.db_path, catalog.data_root)
+    assert service.cache.save(binding, state)
+    calls = {'display': 0, 'load': 0}
+    original_display, original_load = photo_events._display, service.cache.load
+    def tracked_display(*args):
+        calls['display'] += 1
+        return original_display(*args)
+    def tracked_load(*args):
+        calls['load'] += 1
+        return original_load(*args)
+    monkeypatch.setattr(photo_events, '_display', tracked_display)
+    monkeypatch.setattr(service.cache, 'load', tracked_load)
+    tracemalloc.start()
+    before, _ = tracemalloc.get_traced_memory()
+    listing = service.run(catalog, include_locations=False, include_covers=False)
+    current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    events = listing['events']
+    assert len(events) == 3
+    for event, ids in zip(events, expected):
+        first = service.timeline_page(catalog, event['event_id'])
+        second = service.timeline_page(catalog, event['event_id'], cursor=first['next_cursor'])
+        assert len(first['assets']) == len(second['assets']) == 50
+        first_ids = {a['asset_id'] for a in first['assets']}
+        second_ids = {a['asset_id'] for a in second['assets']}
+        assert first_ids.isdisjoint(second_ids) and first_ids | second_ids <= ids
+        members = service.members(catalog, event['event_id'], include_locations=False)
+        assert len(members['assets']) == 100 and members['next_cursor']
+        tail = service.members(catalog, event['event_id'], cursor=members['next_cursor'], include_locations=False)
+        first_ids = {item['asset_id'] for item in members['assets']}
+        tail_ids = {item['asset_id'] for item in tail['assets']}
+        assert first_ids.isdisjoint(tail_ids) and first_ids | tail_ids == ids
+    assert calls == {'display': 1, 'load': 1}
+    samples = {'rebuild': [], 'reuse': []}
+    for _ in range(30):
+        for name in samples:
+            if name == 'rebuild':
+                service._display_snapshot = None
+            event = events[_ % len(events)]
+            start = time.perf_counter_ns()
+            first = service.timeline_page(catalog, event['event_id'])
+            if name == 'rebuild':
+                service._display_snapshot = None
+            second = service.timeline_page(catalog, event['event_id'], cursor=first['next_cursor'])
+            samples[name].append((time.perf_counter_ns() - start) / 1_000_000)
+            assert len(first['assets']) == len(second['assets']) == 50
+            pair = ([a['asset_id'] for a in first['assets']], [a['asset_id'] for a in second['assets']])
+            if name == 'rebuild':
+                expected_pair = pair
+            else:
+                assert pair == expected_pair
+    assert calls == {'display': 61, 'load': 61}
+    from pathlib import Path
+    evidence_path = Path('test-results/events-detail-multipage-samples.json')
+    evidence_path.parent.mkdir(exist_ok=True)
+    evidence_path.write_text(json.dumps(samples), encoding='utf-8')
+    print('EVENT_MULTI_PAGE_EVIDENCE', json.dumps({'events': len(events), 'assets': 360,
+        'snapshot_retained_bytes_delta': current-before, 'snapshot_peak_bytes_delta': peak-before,
+        'snapshot_json_bytes': len(json.dumps(service._display_snapshot[1], ensure_ascii=False, separators=(',', ':')).encode()),
+        'timing_ms': {name: {'p50': statistics.median(values), 'p95': sorted(values)[28], 'max': max(values)}
+                      for name, values in samples.items()}, 'display_calls': calls['display'], 'load_calls': calls['load']}))
+
+
+def test_large_display_snapshot_memory_observation(catalog):
+    import json
+    import tracemalloc
+    from pathlib import Path
+    from photo_search.api import photo_events
+    from photo_search.api.photo_events_cache import snapshot_binding
+    today = dt.date.today()
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    state = photo_events._new_state(today)
+    day = today - dt.timedelta(days=1)
+    start = contract.civil_key(day.year, day.month, day.day)
+    state['accumulator']['events'] = [
+        {'kind': 'activity', 'start': start + i * 2000, 'end': start + i * 2000 + 1000,
+         'count': 24, 'preview': list(range(1, 25))} for i in range(10000)]
+    assert photo_events._valid_state(state, today)
+    with catalog.read_snapshot() as db:
+        binding = snapshot_binding(db, catalog.db_path, catalog.data_root)
+    assert service.cache.save(binding, state)
+    del state
+    tracemalloc.start()
+    base, _ = tracemalloc.get_traced_memory()
+    with catalog.read_snapshot() as db:
+        result = service._read_display(binding, today)
+    current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert len(result['events']) == 10000 and service._display_snapshot is not None
+    size = len(json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode())
+    evidence = {'events': 10000, 'json_bytes': size, 'retained_traced_bytes': current-base,
+                'peak_traced_bytes': peak-base}
+    target = Path('test-results/events-detail-memory.json')
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(json.dumps(evidence), encoding='utf-8')
+    print('EVENT_MEMORY_EVIDENCE', json.dumps(evidence))
+
+
+def test_real_manual_location_remains_live_in_warm_snapshot(catalog):
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    today = dt.date(2024, 5, 2)
+    event = service.run(catalog, action='scan', today=today, include_locations=False)['events'][0]
+    asset_id = event['preview'][0]
+    with catalog.write() as db:
+        place_id = db.execute("INSERT INTO places(kind,canonical_name,normalized_name,origin,lifecycle,revision,created_at,updated_at) VALUES('city','First City','first city','USER','ACTIVE',1,1,1)").lastrowid
+        db.execute("INSERT INTO place_operations(operation_id,request_id,payload_sha256,operation_type,operation_revision,actor,atomic,status,created_at,committed_at) VALUES('op-loc','req-loc',?,'ASSIGN',1,'LOCAL_USER',1,'COMMITTED',1,1)", ('a' * 64,))
+        db.execute("INSERT INTO asset_place_assignments(asset_id,assignment_id,place_id,mode,origin,manual_lock,revision,record_state,actor,operation_id,created_at,updated_at) VALUES(?,'asg-loc',?,'MANUAL_ASSIGNED','MANUAL',1,1,'ACTIVE','LOCAL_USER','op-loc',1,1)", (asset_id, place_id))
+    first = service.run(catalog, today=today, target_event_id=event['event_id'], include_covers=False)['events'][0]
+    assert first['location_summary']['locations'] == [{'label': 'First City', 'source': 'MANUAL'}]
+    snapshot = service._display_snapshot
+    with catalog.write() as db:
+        db.execute("UPDATE places SET canonical_name='Second City',normalized_name='second city' WHERE place_id=?", (place_id,))
+    second = service.run(catalog, today=today, target_event_id=event['event_id'], include_covers=False)['events'][0]
+    assert second['location_summary']['locations'] == [{'label': 'Second City', 'source': 'MANUAL'}]
+    assert service._display_snapshot is snapshot
+    assert 'location_summary' not in snapshot[1]['events'][0]

@@ -320,8 +320,9 @@
     var path = ignoredMode ? "/memories/events/ignored/" + encodeURIComponent(event.ignore_id) + "/timeline"
                            : "/memories/events/" + encodeURIComponent(event.event_id) + "/timeline";
     var deferred = null;
-    var owner = window.PhotoTimeline.mount({host:host, simple:true, timeBasis:"capture", groupBy:"day", scope:{kind:"all"}, adapter:{
+    var owner = window.PhotoTimeline.mount({host:host, simple:true, deferInitialLoad:true, timeBasis:"capture", groupBy:"day", scope:{kind:"all"}, adapter:{
       fetchPage:function (params, signal) {
+        var requestVersion = state.version;
         var query = new URLSearchParams();
         ["cursor", "anchor", "before_cursor", "before_anchor"].forEach(function (name) { if (params[name]) query.set(name, params[name]); });
         var requestKey = query.toString();
@@ -330,6 +331,9 @@
         var reverse = query.has("before_cursor") || query.has("before_anchor"), attempts = 0;
         function read() {
           return api(path + (query.toString() ? "?" + query.toString() : ""), {signal:signal}).then(function (response) {
+            if (!alive(requestVersion) || (signal && signal.aborted) || state.timelineMount !== owner) {
+              var cancelled = new Error("事件读取已取消"); cancelled.name = "AbortError"; throw cancelled;
+            }
             var body = response.body, next = reverse ? body.previous_cursor : body.next_cursor;
             if (!(body.assets || []).length && next) {
               query.delete("anchor"); query.delete("before_anchor");
@@ -340,7 +344,17 @@
             deferred = null; return body;
           });
         }
-        return read();
+        return read().catch(function (error) {
+          if (!ignoredMode && error.code === "PHOTO_EVENTS_STALE" && alive(requestVersion) &&
+              !(signal && signal.aborted) && state.timelineMount === owner && state.event === event.event_id) returnStale();
+          throw error;
+        });
+      },
+      onPage:function () {
+        if (!ignoredMode && state.active && state.event === event.event_id && !state.peopleLoaded) {
+          state.peopleLoaded = true; state.peopleMap = {}; state.peopleNext = null; state.peoplePending = true;
+          loadMorePeople(state.version);
+        }
       },
       renderAsset:function (asset) {
         var card = node("button", "photo-timeline__card"); card.type = "button";
@@ -371,7 +385,7 @@
         if (navigation) navigation.bind(viewer);
       }
     }});
-    state.timelineMount = owner; return true;
+    state.timelineMount = owner; owner.reset(); return true;
   }
   function ignoredUrl(identity) {
     var url = new URL(window.location.href);
@@ -388,7 +402,7 @@
   }
   function openIgnoredDetail(event, fromHistory) {
     if (!state.active || !state.ignoredOpen || state.ignoredBusy) return;
-    if (!fromHistory) window.history.pushState({photoEventIgnored:true}, "", ignoredUrl(event.ignore_id));
+    if (!fromHistory) window.history.pushState({photoEventIgnoredDetail:true}, "", ignoredUrl(event.ignore_id));
     state.ignoredEvent = event; state.ignoredAssetCursor = null; state.ignoredItems = [];
     if (state.timelineMount) state.timelineMount.dispose(); state.timelineMount = null; state.timelineKey = null;
     id("ignored-panel").hidden = true; id("ignored-detail").hidden = false;
@@ -437,7 +451,8 @@
     id("ignored-restore").disabled = true;
     call("/memories/events/ignored/" + encodeURIComponent(event.ignore_id), {method:"DELETE"}, version)
       .then(function (body) { if (body && alive(version) && state.ignoredEvent === event) {
-        window.history.replaceState({photoEventIgnored:true}, "", ignoredUrl(null)); closeIgnoredDetail();
+        if (window.history.state && window.history.state.photoEventIgnoredDetail) window.history.back();
+        else { window.history.replaceState({photoEventIgnored:true}, "", ignoredUrl(null)); closeIgnoredDetail(); }
       } })
       .catch(function (error) { if (alive(version) && state.ignoredEvent === event) {
         state.ignoredBusy = false; id("ignored-restore").disabled = false;
@@ -534,7 +549,7 @@
       .finally(function () { if (alive(version)) mutationPending(false); });
   }
   function enter(request, current, eventId, navigationFactory, suppressScan) {
-    var sameDetail = eventId && state.event === eventId && state.items.length > 0;
+    var sameDetail = eventId && state.event === eventId && (state.items.length > 0 || (state.timelineMount && state.timelineKey === "event:" + eventId));
     if (state.event !== eventId) {
       if (state.timelineMount) state.timelineMount.dispose(); state.timelineMount = null; state.timelineKey = null;
       state.items = []; state.cursor = null; state.pageCursor = null; state.history = []; state.requestId = null; state.peopleLoaded = false; state.detailEvent = null;
@@ -556,8 +571,9 @@
         .then(function (body) { if (body && alive(version)) openIgnoredDetail(body.event, true); })
         .catch(function (error) { if (alive(version)) {
           if (error && (error.code === "PHOTO_EVENTS_STALE" || error.status === 404)) {
-            window.history.replaceState({photoEventIgnored:true}, "", ignoredUrl(null));
-            showIgnoredList(); return;
+            if (window.history.state && window.history.state.photoEventIgnoredDetail) window.history.back();
+            else { window.history.replaceState({photoEventIgnored:true}, "", ignoredUrl(null)); showIgnoredList(); }
+            return;
           }
           id("ignored-list").replaceChildren(); id("ignored-more").hidden = true;
           id("ignored-status").textContent = "读取失败：" + (error.message || "请重试");
@@ -575,16 +591,16 @@
     id("ignored-toggle").setAttribute("aria-expanded", "false");
     if (!eventId) id("continue").disabled = id("older").disabled = true;
     id("status").textContent = "正在读取精彩事件…";
-    call("/memories/events" + (eventId ? "?verify=true" : ""), {}, version).then(function (body) {
-      if (!body || !alive(version)) return; state.result = body;
-      state.verified = !eventId || (body.events || []).some(function (item) { return item.event_id === eventId; });
+    call(eventId ? "/memories/events/" + encodeURIComponent(eventId) : "/memories/events", {}, version).then(function (body) {
+      if (!body || !alive(version)) return; if (!eventId) state.result = body;
+      state.verified = !eventId || (body.event && body.event.event_id === eventId);
       if (eventId && !state.verified) {
         state.items = []; state.cursor = null; id("assets").replaceChildren(); id("detail-title").textContent = "";
         id("more").hidden = id("previous").hidden = id("first").hidden = true;
         returnStale(); return;
       }
       if (eventId && sameDetail) {
-        var current = state.detailEvent || (body.events || []).find(function (item) { return item.event_id === eventId; });
+        var current = body.event; state.detailEvent = current;
         id("detail-title").textContent = detailTitle(current);
         setViewerVerified(true); id("assets").hidden = false; id("detail-title").hidden = false;
         id("people").hidden = !state.peopleVisible; if (state.peoplePending) loadMorePeople(version);
@@ -597,7 +613,11 @@
         state.items = []; state.cursor = null; state.pageCursor = null; state.history = [];
         id("assets").replaceChildren(); id("detail-title").textContent = ""; id("save").disabled = true;
         id("more").hidden = id("previous").hidden = id("first").hidden = true;
-        loadPage(null, version, "first");
+        state.detailEvent = body.event;
+        id("detail-title").textContent = detailTitle(body.event); id("detail-title").hidden = false;
+        id("assets").hidden = false; id("save").disabled = id("cover").disabled = id("delete").disabled = false;
+        id("status").textContent = "";
+        if (!mountEventTimeline(body.event, false)) loadPage(null, version, "first");
       }
       else {
         renderCards();
@@ -616,6 +636,7 @@
     }).catch(function (error) { if (alive(version)) {
       id("continue").hidden = Boolean(eventId); id("more").hidden = true;
       if (!eventId) { id("continue").disabled = false; id("older").hidden = true; }
+      if (eventId && error.code === "PHOTO_EVENTS_STALE") { returnStale(); return; }
       id("status").textContent = "读取失败：" + (error.message || "请重试");
     } });
   }
@@ -647,18 +668,19 @@
       if (!state.active || state.event || state.ignoredOpen) return;
       if (state.timer) clearTimeout(state.timer); state.timer = null;
       if (state.controller) state.controller.abort(); state.controller = null; state.scanning = false;
-      state.version += 1; window.history.pushState({photoEventIgnored:true}, "", ignoredUrl(null));
+      state.version += 1; window.history.pushState({photoEventIgnoredList:true}, "", ignoredUrl(null));
       showIgnoredList();
     });
     id("ignored-back").addEventListener("click", function () {
       if (!state.active) return;
       var url = new URL(window.location.href); url.searchParams.delete("ignored"); url.searchParams.delete("ignored_event");
-      window.history.pushState({photoEventBack:true}, "", url.pathname + url.search + url.hash);
-      enter(api, isCurrent, null, makeNavigation, true);
+      if (window.history.state && window.history.state.photoEventIgnoredList) window.history.back();
+      else { window.history.replaceState({photoEventBack:true}, "", url.pathname + url.search + url.hash); enter(api, isCurrent, null, makeNavigation, true); }
     });
     id("ignored-detail-back").addEventListener("click", function () {
       if (!state.active) return;
-      window.history.pushState({photoEventIgnored:true}, "", ignoredUrl(null)); closeIgnoredDetail();
+      if (window.history.state && window.history.state.photoEventIgnoredDetail) window.history.back();
+      else { window.history.replaceState({photoEventIgnored:true}, "", ignoredUrl(null)); closeIgnoredDetail(); }
     });
     id("ignored-restore").addEventListener("click", restoreIgnored);
     id("ignored-assets-more").addEventListener("click", function () { if (state.active) loadIgnoredAssets(state.ignoredAssetCursor, state.version); });

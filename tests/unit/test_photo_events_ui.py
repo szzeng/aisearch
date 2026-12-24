@@ -100,3 +100,8 @@ def test_browser_history_reopens_ignored_list_and_event_detail():
 def test_history_reopens_ignored_timeline_after_leaving():
     root = Path(__file__).resolve().parents[2]
     subprocess.run(['node', 'tests/unit/photo_events_history_timeline_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_event_detail_stale_races_and_direct_url_buttons():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_detail_edges_probe.js'], cwd=root, check=True, timeout=15)

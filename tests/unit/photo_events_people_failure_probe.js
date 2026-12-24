@@ -6,7 +6,7 @@ const window={location:{href:'http://127.0.0.1/?section=events'},scrollY:0,scrol
 vm.runInNewContext(fs.readFileSync('src/photo_search/web/photo-events.js','utf8'),{window,document,AbortController,URL,setTimeout,clearTimeout,console});listeners.DOMContentLoaded();
 const event={event_id:'e',kind:'activity',start_date:'2024-01-01',end_date:'2024-01-01',count:1,preview:[1]};
 let fail=true;
-function request(path){if(path.includes('/people')){if(fail)return Promise.reject({status:503});return Promise.resolve({body:{people:[{person_id:1,name:'A'}],next_cursor:null}})}
+function request(path){if (path === '/memories/events/' + encodeURIComponent(event.event_id)) return Promise.resolve({body:{event}});if(path.includes('/people')){if(fail)return Promise.reject({status:503});return Promise.resolve({body:{people:[{person_id:1,name:'A'}],next_cursor:null}})}
  if(path.includes('/assets'))return Promise.resolve({body:{event,assets:[{asset_id:1}],next_cursor:null}});
  return Promise.resolve({body:{events:[event],complete:true}})}
 window.PhotoEventsUI.enter(request,()=>true,'e');

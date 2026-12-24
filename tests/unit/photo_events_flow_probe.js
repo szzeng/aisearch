@@ -16,7 +16,7 @@ const sandbox = {window, document, AbortController, URL, setTimeout, clearTimeou
 vm.runInNewContext(fs.readFileSync("src/photo_search/web/photo-events.js", "utf8"), sandbox);
 listeners.DOMContentLoaded();
 const event = {event_id:"event1", kind:"activity", start_date:"2024-01-01", end_date:"2024-01-01", count:101, preview:[1]};
-const request = (path, options) => {
+const request = (path, options) => {if (path === '/memories/events/' + encodeURIComponent(event.event_id)) return Promise.resolve({body:{event}});
   requests.push(path);
   if (path.endsWith('/save')) {saved=options.body; return Promise.resolve({body:{ok:true}});}
   if (path.includes('/assets')) {

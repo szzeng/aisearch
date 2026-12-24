@@ -21,6 +21,8 @@ const request=(path)=>{
   if(path.includes('/A/assets')) return Promise.resolve({body:{event:a,assets:[{asset_id:1}],next_cursor:null}});
   if(path.includes('/B/assets')) return Promise.reject({message:'expired'});
   if (failList) return Promise.reject({status:503,message:'busy'});
+  if(path === '/memories/events/A') return Promise.resolve({body:{event:a}});
+  if(path === '/memories/events/B') return Promise.resolve({body:{event:b}});
   return Promise.resolve({body:{events:[a,b],complete:true,can_scan_older:false}});
 };
 window.PhotoEventsUI.enter(request,()=>true,'A');

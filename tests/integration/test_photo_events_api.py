@@ -18,7 +18,9 @@ def test_event_discover_members_and_save_idempotently(api_env, monkeypatch):
 
     def track(catalog, root, events):
         calls.append([event['event_id'] for event in events])
-        return original_summaries(catalog, root, events)
+        original_summaries(catalog, root, events)
+        for event in events:
+            event['location_summary'] = {'locations': [{'label': 'Synthetic place'}]}
 
     monkeypatch.setattr(event_locations, 'summaries', track)
     seeded = seed_library(api_env, {**{f'event-{i}.jpg': [] for i in range(25)}, 'unrelated.jpg': []})
@@ -51,6 +53,16 @@ def test_event_discover_members_and_save_idempotently(api_env, monkeypatch):
         assert body['progress']['position_date'] == body['progress']['range_start_date']
         event = body['events'][0]
         assert event['count'] == 25 and event['kind'] == 'activity'
+        calls.clear()
+        detail = await client.get(f"/api/v1/memories/events/{event['event_id']}")
+        assert detail.status_code == 200, detail.text
+        assert set(detail.json()) == {'event'} and detail.json()['event']['event_id'] == event['event_id']
+        assert detail.json()['event']['location_summary']['locations'][0]['label'] == 'Synthetic place'
+        assert calls == [[event['event_id']]]
+        stale = await client.get('/api/v1/memories/events/not-an-event')
+        assert stale.status_code == 409
+        verify = await client.get('/api/v1/memories/events?verify=true')
+        assert verify.status_code == 200 and verify.json()['events'][0]['event_id'] == event['event_id']
         calls.clear()
         members = await client.get(f"/api/v1/memories/events/{event['event_id']}/assets")
         assert members.status_code == 200, members.text
@@ -155,6 +167,10 @@ def test_event_cover_and_persistent_ignore_api(api_env):
         assert (await client.get('/api/v1/memories/events')).json()['events'] == []
         stale = await client.get(f'/api/v1/memories/events/{event_id}/assets')
         assert stale.status_code == 409 and stale.json()['code'] == 'PHOTO_EVENTS_STALE'
+        stale_detail = await client.get(f'/api/v1/memories/events/{event_id}')
+        assert stale_detail.status_code == 409 and stale_detail.json()['code'] == 'PHOTO_EVENTS_STALE'
+        stale_timeline = await client.get(f'/api/v1/memories/events/{event_id}/timeline')
+        assert stale_timeline.status_code == 409 and stale_timeline.json()['code'] == 'PHOTO_EVENTS_STALE'
         payload = {'name':'隐藏后不可新建', 'create_request_id':'hidden-event-save'}
         assert (await client.post(f'/api/v1/memories/events/{event_id}/save', headers=headers, json=payload)).status_code == 409
         assert catalog.read_one('SELECT COUNT(*) FROM photo_collections')[0] == 0

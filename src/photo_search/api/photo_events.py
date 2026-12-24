@@ -292,10 +292,38 @@ class EventDiscovery:
         self.data_root = Path(data_root)
         self.cache = EventCacheFile(self.data_root)
         self.lock = threading.Lock()
+        self._display_snapshot = None
+
+    def _read_display(self, binding: dict[str, Any], today: dt.date) -> dict[str, Any]:
+        def identity():
+            try:
+                info = self.cache.path.stat()
+                if not info.st_ino:
+                    return None
+                return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            except OSError:
+                return None
+
+        before = identity()
+        key = (binding, today, before)
+        if before is not None and self._display_snapshot and self._display_snapshot[0] == key:
+            return self._display_snapshot[1]
+        self._display_snapshot = None
+        state = self.cache.load(binding)
+        valid = _valid_state(state, today)
+        if not valid:
+            state = _new_state(today)
+        _prepare_progress(state)
+        result = _display(state, binding)
+        if valid and before is not None and identity() == before and len(result['events']) <= 20000:
+            size = len(json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+            if size <= 4 * 1_048_576:
+                self._display_snapshot = (key, result, {event['event_id']: event for event in result['events']})
+        return result
 
     def run(self, catalog: Any, *, action: str = 'read', today: dt.date | None = None,
             include_locations: bool = True, location_event_id: str | None = None,
-            include_covers: bool = True) -> dict[str, Any]:
+            include_covers: bool = True, target_event_id: str | None = None) -> dict[str, Any]:
         if action not in {'read', 'scan', 'older'}:
             raise ApiError('PHOTO_EVENTS_INVALID', '整理请求无效', status=422)
         today = today or dt.date.today()
@@ -309,10 +337,12 @@ class EventDiscovery:
             try:
                 with catalog.read_snapshot() as connection:
                     binding = snapshot_binding(connection, self.database, self.data_root)
-                    state = self.cache.load(binding)
-                    if not _valid_state(state, today):
-                        state = _new_state(today)
-                    _prepare_progress(state)
+                    state = None
+                    if action != 'read':
+                        state = self.cache.load(binding)
+                        if not _valid_state(state, today):
+                            state = _new_state(today)
+                        _prepare_progress(state)
                     if action == 'older':
                         if not state['complete']:
                             raise ApiError('PHOTO_EVENTS_INCOMPLETE', '请先完成当前范围整理', status=409)
@@ -322,7 +352,17 @@ class EventDiscovery:
                     paused = False
                     if action in {'scan', 'older'} and not state['complete']:
                         paused = self._step(connection, state, cancelled)
-                    result = _display(state, binding)
+                    if action == 'read':
+                        base = self._read_display(binding, today)
+                        if target_event_id is not None:
+                            index = self._display_snapshot[2] if self._display_snapshot else None
+                            event = index.get(target_event_id) if index is not None else next(
+                                (item for item in base['events'] if item['event_id'] == target_event_id), None)
+                            result = {**base, 'events': [copy.deepcopy(event)] if event else []}
+                        else:
+                            result = copy.deepcopy(base)
+                    else:
+                        result = _display(state, binding)
                     hidden_keys = ignored.ignored_keys(connection, result['events'])
                     if hidden_keys:
                         result['events'] = [event for event in result['events']
@@ -356,6 +396,7 @@ class EventDiscovery:
                     if snapshot_binding(connection, self.database, self.data_root) != binding:
                         raise ApiError('PHOTO_EVENTS_STALE', '图库已变化，请重新整理', status=409)
                 if action != 'read':
+                    self._display_snapshot = None
                     if not self.cache.save(binding, state):
                         message = ('事件缓存已达到容量上限，进度保留在上一批' if self.cache.last_save_too_large
                                    else '整理进度无法保存，请重试')
@@ -375,13 +416,19 @@ class EventDiscovery:
         finally:
             self.lock.release()
 
+    def detail(self, catalog: Any, event_id: str) -> dict[str, Any]:
+        listing = self.run(catalog, action='read', target_event_id=event_id, include_covers=False)
+        if not listing['events']:
+            raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+        return {'event': listing['events'][0]}
+
     def members(self, catalog: Any, event_id: str, *, cursor: str | None = None,
                 today: dt.date | None = None, include_locations: bool = True,
                 include_people: bool = False, include_media_types: bool = True,
                 ignored_identity: str | None = None) -> dict[str, Any]:
         if ignored_identity is None:
             listing = self.run(catalog, action='read', today=today, include_locations=include_locations,
-                               location_event_id=event_id, include_covers=False)
+                               location_event_id=event_id, include_covers=False, target_event_id=event_id)
             event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
         else:
             with catalog.read_snapshot() as connection:
@@ -488,7 +535,7 @@ class EventDiscovery:
         if len(supplied) > 1:
             raise ApiError('PHOTO_EVENTS_CURSOR_STALE', '事件时间轴位置无效', status=409)
         if ignored_identity is None:
-            listing = self.run(catalog, action='read', include_locations=False, include_covers=False)
+            listing = self.run(catalog, action='read', include_locations=False, include_covers=False, target_event_id=event_id)
             event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
         else:
             with catalog.read_snapshot() as connection:

@@ -12,7 +12,7 @@ listeners.DOMContentLoaded();
 const person=n=>({person_id:n,name:'Person '+n,thumbnail_url:'/api/v1/faces/'+'a'.repeat(64)+'/thumbnail'});
 const event={event_id:'event',kind:'activity',start_date:'2024-01-01',end_date:'2024-01-01',count:101,preview:[1],people_details:[person(1),person(2),person(3),person(4)]};
 let peopleRequests=0;
-function request(path){
+function request(path){if (path === '/memories/events/' + encodeURIComponent(event.event_id)) return Promise.resolve({body:{event}});
  if(path.includes('/people')){peopleRequests++;return Promise.resolve({body:path.includes('cursor=')?{people:[person(1),person(5)],next_cursor:null}:{people:event.people_details,next_cursor:'next'}})}
  if(path.includes('/assets'))return Promise.resolve({body:{event,assets:[{asset_id:1}],next_cursor:'next'}});
  return Promise.resolve({body:{events:[event],complete:true,can_scan_older:false}});
