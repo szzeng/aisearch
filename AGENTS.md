@@ -26,7 +26,7 @@
 ### Project Location
 
 - All project files must remain under:
-  `D:\SZ\projects\aisearch` (the current repository location, explicitly authorized by the user on 2026-10-18)
+  `D:\SZ\project\aisearch` (the current repository location, corrected and authorized by the user on 2026-12-26)
 
 - Do not create or modify project files outside the project directory unless explicitly requested.
 

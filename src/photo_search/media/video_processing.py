@@ -185,6 +185,18 @@ def prepare_asset(
                 continue
             if cancelled():
                 raise VideoProcessCancelled("video process cancelled")
+            eligibility_changed = poster_time is not None and (
+                payload is not None or previous is None or previous["input_revision"] != digest
+                or previous["processor_id"] != POSTER_PROCESSOR_ID
+                or previous["probe_status"] != "READY" or previous["poster_time_ms"] is None
+            )
+            if eligibility_changed:
+                # Persist the rewind before publishing a file: a crash after cache
+                # publication must not leave an old completed selector cursor behind.
+                from photo_search.refresh.classification_checkpoint import invalidate_asset
+
+                with catalog.write() as connection:
+                    invalidate_asset(connection, asset_id, now_ms=catalog.now_ms())
             if payload is not None:
                 cache.publish(poster, payload)
             with catalog.write() as connection:
@@ -196,6 +208,8 @@ def prepare_asset(
                     observed_mtime_ns=int(row["mtime_ns"]), facts=facts,
                     poster_time_ms=poster_time, now_ms=catalog.now_ms(),
                 )
+                if accepted and eligibility_changed:
+                    invalidate_asset(connection, asset_id, now_ms=catalog.now_ms())
             if accepted:
                 if not facts.supported_codec:
                     return "UNSUPPORTED"

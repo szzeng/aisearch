@@ -351,13 +351,16 @@ def refresh_library(
 
     # ------------------------------------------------------------------ A. fast scan
     status.set_state("SCANNING")
-    requested = (
-        [int(value) for value in source_ids]
-        if source_ids is not None
-        else [int(row["source_id"]) for row in catalog.read_all(
-            "SELECT source_id FROM source_roots ORDER BY source_id"
-        )]
-    )
+    global_root_fingerprint = None
+    if source_ids is None:
+        root_rows = catalog.read_all("SELECT source_id,root_path FROM source_roots ORDER BY source_id")
+        requested = [int(row["source_id"]) for row in root_rows]
+        if build:
+            from photo_search.refresh import classification_checkpoint as durable_classification
+
+            global_root_fingerprint = durable_classification.fingerprint_roots([list(row) for row in root_rows])
+    else:
+        requested = [int(value) for value in source_ids]
     status.set_counters(sources_requested=len(requested))
     status.set_activity(
         phase="scanning",
@@ -499,7 +502,7 @@ def refresh_library(
         semantic = _semantic_build_stage(
             catalog,
             status,
-            scopes=scopes,
+            scopes=[None] if source_ids is None else scopes,
             content_delta=content_delta,
             delta_overflow=overflow,
             encoder_factory=encoder_factory,
@@ -509,6 +512,7 @@ def refresh_library(
             cancel_check=cancel_check,
             encoder_release=encoder_release,
             pause_control=pause_control,
+            global_root_fingerprint=global_root_fingerprint,
         )
     else:
         semantic = _semantic_stage(
@@ -1323,6 +1327,7 @@ def _semantic_build_stage(
     cancel_check: Callable[[], bool] | None,
     encoder_release: Callable[[], None] | None = None,
     pause_control: Any | None = None,
+    global_root_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     # Keep a successfully preloaded worker owned until execution takes over,
     # including cancellation or failure during classification.
@@ -1333,6 +1338,7 @@ def _semantic_build_stage(
             manifest_path=manifest_path, device=device, device_policy=device_policy,
             cancel_check=cancel_check, encoder_release=encoder_release,
             pause_control=pause_control, preflight_resources=preflight_resources,
+            global_root_fingerprint=global_root_fingerprint,
         )
 
 
@@ -1351,6 +1357,7 @@ def _semantic_build_stage_impl(
     encoder_release: Callable[[], None] | None = None,
     pause_control: Any | None = None,
     preflight_resources: ExitStack,
+    global_root_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """First build of a source: classify the scope, then encode it in bounded batches.
 
@@ -1539,30 +1546,56 @@ def _semantic_build_stage_impl(
         wait_for_classification_pause()
         return not (cancel_check is not None and cancel_check())
 
+    from photo_search.refresh import classification_checkpoint as durable_classification
+
     for scope in scopes:
-        cursor = 0
+        checkpoint_value, checkpoint_raw = durable_classification.begin(
+            catalog, scope, space_id=space_id, processor_id=processor_id, generation_id=generation_id
+        )
+        if scope is None and global_root_fingerprint is not None and checkpoint_value["root_fingerprint"] != global_root_fingerprint:
+            classification_complete = False
+            break
+        cursor = int(checkpoint_value["last_asset_id"])
         scope_complete = False
         pending_targets: list[dict[str, Any]] = []
+        batch_checked = batch_classified = batch_excluded = 0
         enqueue_limit = max(1, min(BUILD_PAGE_SIZE, 1024))
 
         def flush_classified_targets() -> None:
+            nonlocal batch_classified
             if pending_targets:
                 with classification_operation("registering_candidates"):
-                    semantic.enqueue_targets(
+                    _, job_ids = semantic.enqueue_targets(
                         catalog, pending_targets, space_id=space_id, processor_id=processor_id,
                         now_ms=catalog.now_ms(), device=semantic.job_device(device), source_id=scope,
                     )
+                    batch_classified += len(job_ids)
                     pending_targets.clear()
 
         def classification_checkpoint() -> None:
             if pause_control is not None and pause_control.requested():
                 wait_for_classification_pause()
-                # Preserve the existing shutdown wake-up flush; a new pause must wait
-                # before starting ordinary registration after a resume.
                 flush_classified_targets()
-                # A request can arrive while that transaction is in flight. Do not
-                # return to candidate selection until its new pause is observed.
                 wait_for_classification_pause()
+
+        def save_classification(complete: bool) -> bool:
+            nonlocal checkpoint_raw, batch_checked, batch_classified, batch_excluded
+            flush_classified_targets()
+            candidate = dict(checkpoint_value)
+            candidate.update(
+                last_asset_id=cursor,
+                checked=int(checkpoint_value["checked"]) + batch_checked,
+                classified=int(checkpoint_value["classified"]) + batch_classified,
+                excluded=int(checkpoint_value["excluded"]) + batch_excluded,
+                state="COMPLETE" if complete else "PARTIAL",
+            )
+            new_raw = durable_classification.commit(catalog, scope, checkpoint_raw, candidate)
+            if new_raw is None:
+                return False
+            checkpoint_value.update(candidate)
+            checkpoint_raw = new_raw
+            batch_checked = batch_classified = batch_excluded = 0
+            return True
 
         while pages < page_cap:
             classification_checkpoint()
@@ -1587,52 +1620,42 @@ def _semantic_build_stage_impl(
             )
             targets = list(selection["targets"])
             pending_targets.extend(targets)
-            checked += int(selection["checked"])
-            out_of_scope += int(selection["out_of_scope"]["count"])
+            page_checked = int(selection["checked"])
+            page_excluded = int(selection["out_of_scope"]["count"])
+            checked += page_checked
+            out_of_scope += page_excluded
             classified += len(targets)
+            batch_checked += page_checked
+            batch_excluded += page_excluded
             pages += 1
             status.set_activity(
-                phase="semantic",
-                detail="classifying_images",
-                completed=checked,
-                total=None,
-                cycle=semantic_cycle,
-                candidates=classified,
-                excluded=out_of_scope,
-                rate_count=checked,
+                phase="semantic", detail="classifying_images", completed=checked,
+                total=None, cycle=semantic_cycle, candidates=classified,
+                excluded=out_of_scope, rate_count=checked,
             )
-            if len(pending_targets) >= enqueue_limit:
-                classification_checkpoint()
-                if cancel_check is not None and cancel_check():
-                    cancelled = True
-                    break
-                flush_classified_targets()
-                classification_checkpoint()
-                if cancel_check is not None and cancel_check():
-                    cancelled = True
-                    break
-            last_asset = int(selection["after_asset_id"])
-            if selection["coverage_complete"]:
-                scope_complete = True
-                break
-            if last_asset <= cursor:
-                break
-            cursor = last_asset
             if cancel_check is not None and cancel_check():
+                cancelled = True
                 break
-        if cancel_check is not None and cancel_check():
-            cancelled = True
-            break
-        classification_checkpoint()
-        if cancel_check is not None and cancel_check():
-            cancelled = True
-            break
-        flush_classified_targets()
-        classification_checkpoint()
+            last_asset = int(selection["after_asset_id"])
+            progressed = last_asset > cursor
+            cursor = last_asset
+            scope_complete = bool(selection["coverage_complete"])
+            if batch_checked >= enqueue_limit or scope_complete:
+                classification_checkpoint()
+                if cancel_check is not None and cancel_check():
+                    cancelled = True
+                    break
+                if not save_classification(scope_complete):
+                    scope_complete = False
+                    break
+            if scope_complete or not progressed:
+                break
         if cancel_check is not None and cancel_check():
             cancelled = True
             break
         if not scope_complete:
+            if batch_checked and not save_classification(False):
+                pass
             classification_complete = False
             break
     if not cancelled and classification_complete:
@@ -1641,8 +1664,12 @@ def _semantic_build_stage_impl(
         if not _mark_scopes_built(
             catalog, scopes=scopes, checkpoint=classification_boundary,
             operation=classification_operation,
+            global_checkpoint_raw=checkpoint_raw if scopes == [None] else None,
         ):
-            cancelled = True
+            if cancel_check is not None and cancel_check():
+                cancelled = True
+            else:
+                classification_complete = False
     report["classified"] = classified
     report["checked"] = checked
     report["classification_excluded"] = out_of_scope
@@ -1996,6 +2023,7 @@ def _mark_scopes_built(
     catalog: Any, *, scopes: Sequence[int | None],
     checkpoint: Callable[[], bool] | None = None,
     operation: Callable[[str], Any] | None = None,
+    global_checkpoint_raw: str | None = None,
 ) -> bool:
     """Record durably that a build has classified these scopes (P4-02Y-I review F2).
 
@@ -2009,6 +2037,23 @@ def _mark_scopes_built(
 
     if checkpoint is not None and not checkpoint():
         return False
+    if scopes == [None] and global_checkpoint_raw is not None:
+        from photo_search.refresh import classification_checkpoint as durable_classification
+
+        with operation("marking_source_built") if operation is not None else nullcontext():
+            with catalog.write() as connection:
+                value = durable_classification.parse(global_checkpoint_raw)
+                if value is None or durable_classification.raw_value(connection, None) != global_checkpoint_raw:
+                    return False
+                current = durable_classification.identity(connection, None, value["space_id"], value["processor_id"], value["generation_id"])
+                if any(value.get(k) != v for k, v in current.items()):
+                    return False
+                identifiers = [int(row[0]) for row in connection.execute("SELECT source_id FROM source_roots ORDER BY source_id")]
+                connection.executemany(
+                    "INSERT INTO metadata(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [(progress_module.built_marker_key(source_id), str(catalog.now_ms())) for source_id in identifiers],
+                )
+        return checkpoint is None or checkpoint()
     if scopes == [None] or None in scopes:
         with operation("marking_source_built") if operation is not None else nullcontext():
             identifiers = [

@@ -32,6 +32,7 @@ from typing import Any
 
 from photo_search.artifacts.store import generation_id_for
 from photo_search.ocr import contract as ocr_contract
+from photo_search.refresh import classification_checkpoint
 
 #: The frozen semantic task type (P2/P4 spelling), the same constant
 #: :mod:`photo_search.refresh.pipeline` routes on.
@@ -660,6 +661,7 @@ def source_progress(
         }
     return {
         "source_id": int(source_id),
+        "classification": classification_checkpoint.summary(catalog.connection, int(source_id), binding=binding),
         "scan": scan,
         # ``built`` is exactly "a build has classified this source" (or at least one image of
         # it is classified, for a library built before this marker existed) - a durable fact

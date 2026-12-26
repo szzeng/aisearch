@@ -85,6 +85,8 @@
     sourceBuildStatusError: null,
     buildStatusCheckRequested: false,
     buildContinueSourceIds: [],
+    globalClassification: null,
+    sourceClassifications: {},
     buildContinueSubmitting: false,
     sourceStatisticsSnapshots: {},
     sourceStatisticsRestoreSeq: 0,
@@ -553,6 +555,8 @@
     state.sourceBuildRevision += 1;
     if (state.sourceStatisticsController) state.sourceStatisticsController.abort();
     state.sourceBuildProgress = {};
+    state.sourceClassifications = {};
+    state.globalClassification = null;
     updateGlobalRefreshActions();
     invalidateSourceDetails(new Set([...Object.keys(state.sourceDetails), ...Object.keys(state.sourceDetailRequests)]));
     state.sourcePathsLoaded = false;
@@ -564,6 +568,8 @@
           return;
         }
         state.sourcesLoading = false;
+        state.globalClassification = (result.body && result.body.classification) || null;
+        state.sourceClassifications = (result.body && result.body.source_classifications) || {};
         var sources = (result.body && result.body.sources) || [];
         reconcileSourceDetails(sources);
         state.sources = sources;
@@ -1244,6 +1250,8 @@
           var semanticValue = element("dd"); semanticValue.appendChild(semanticStateValue(row[1])); overview.appendChild(semanticValue);
         } else overview.appendChild(element("dd", null, row ? row[1] : "未知"));
       });
+      overview.appendChild(element("dt", null, "分类检查"));
+      overview.appendChild(element("dd", null, classificationProgressText(state.sourceClassifications[key])));
       card.appendChild(overview);
       var actions = element("div", "source-card-actions");
       var open = element("button", "view-source source-primary", "看照片");
@@ -1255,8 +1263,10 @@
         showView("browse");
       });
       var summaryActions = element("p", "source-actions source-primary-actions");
-      var sourceProgress = state.sourceBuildProgress[key] ? {progress: state.sourceBuildProgress[key]} : null;
-      var actionMode = sourceProgress ? sourceActionMode(sourceProgress.progress) : "unknown";
+      var sourceProgress = state.sourceBuildProgress[key] ? Object.assign({}, state.sourceBuildProgress[key]) : null;
+      if (sourceProgress && state.sourceClassifications[key]) sourceProgress.classification = state.sourceClassifications[key];
+      var actionMode = sourceProgress ? sourceActionMode(sourceProgress) : "unknown";
+      if (state.sourceClassifications[key] && ["PARTIAL", "RECHECK_REQUIRED"].indexOf(state.sourceClassifications[key].state) >= 0) actionMode = "continue";
       var buildAction = element("button", "source-primary", actionMode === "build"
         ? "开始建库" : (actionMode === "continue" ? "继续建库" : "建库/补齐"));
       buildAction.type = "button";
@@ -1566,6 +1576,13 @@
       });
   }
 
+  function classificationProgressText(value) {
+    if (!value || value.state === "NOT_STARTED") return "尚未开始";
+    if (value.state === "UNAVAILABLE") return "模型状态不可用";
+    var labels = {PARTIAL: "可继续", RECHECK_REQUIRED: "需要重新核对", COMPLETE: "分类完成"};
+    return (labels[value.state] || "状态未知") + "（已检查 " + String(value.checked || 0) + "，已登记候选 " + String(value.classified || 0) + "，已排除 " + String(value.excluded || 0) + "）";
+  }
+
   function renderSourceDetail(source, detail, container, historical, actionsOnly) {
     var counts = detail.counts || {};
     var progress = detail.progress || null;
@@ -1594,6 +1611,7 @@
         ],
         ["画面搜索索引", semanticProgressText(progress)],
         ["语义状态", semanticStateText(progress)],
+        ["分类检查", classificationProgressText(progress && progress.classification)],
       );
       if (!historical) ENRICHMENT_LABELS.forEach(function (pair) {
         var stage = progress && progress.stages ? progress.stages[pair[0]] : null;
@@ -1676,7 +1694,10 @@
   }
 
   function updatePrimarySourceActions(sourceId, progress) {
+    var authoritative = state.sourceClassifications[String(sourceId)];
+    if (progress && authoritative) progress = Object.assign({}, progress, {classification: authoritative});
     var mode = sourceActionMode(progress);
+    if (authoritative && ["PARTIAL", "RECHECK_REQUIRED"].indexOf(authoritative.state) >= 0) mode = "continue";
     Array.prototype.forEach.call(els.sourcesList.querySelectorAll("[data-primary-build]"), function (button) {
       if (Number(button.getAttribute("data-primary-build")) !== Number(sourceId)) return;
       button.hidden = false;
@@ -1754,6 +1775,7 @@
       }
       if (["UNBUILT", "NO_IMAGES", "UNINDEXABLE", "BUILDING", "SEARCHABLE"].indexOf(semantic.state) < 0) { known = false; unknownReasons.push("图库「" + sourceName + "」索引状态未识别"); }
     });
+    var globalPending = state.globalClassification && ["PARTIAL", "RECHECK_REQUIRED"].indexOf(state.globalClassification.state) >= 0;
     var sourcesRead = state.sources.every(function (source) {
       var progress = state.sourceBuildProgress[String(source.source_id)];
       return Boolean(progress && progress.stages && progress.stages.semantic && progress.stages.semantic.state);
@@ -1762,6 +1784,10 @@
     state.buildContinueSourceIds = checked ? unfinishedIds : [];
     els.buildAllLibrary.hidden = noSources || !checked || !unfinishedIds.length;
     els.buildAllLibrary.disabled = noSources || !checked || state.buildContinueSubmitting;
+    if (els.buildGlobalLibrary) {
+      els.buildGlobalLibrary.disabled = noSources || state.sourcesLoading || !state.sourcesLoaded || state.sourcesLoadFailed || state.refreshRunning || state.sourceStatisticsActive || state.sourceStatisticsStartPending;
+      els.buildGlobalLibrary.textContent = globalPending ? "继续全部建库" : "全部建库";
+    }
     var retry = typeof document.getElementById === "function" ? document.getElementById("build-status-retry") : null;
     var unknown = typeof document.getElementById === "function" ? document.getElementById("build-status-unknown") : null;
     if (retry) {
@@ -2008,6 +2034,7 @@
       return "build";
     }
     var semantic = progress.stages.semantic || {};
+    if (progress.classification && ["PARTIAL", "RECHECK_REQUIRED"].indexOf(progress.classification.state) >= 0) return "continue";
     if (!progress.built || semantic.state === "UNBUILT" || semantic.state === "UNAVAILABLE") {
       return "build";
     }
@@ -6767,6 +6794,7 @@
       sourcesStatus: document.getElementById("sources-status"),
       refreshLibrary: document.getElementById("refresh-library"),
       buildAllLibrary: document.getElementById("build-all-library"),
+      buildGlobalLibrary: document.getElementById("build-global-library"),
       storageSummary: document.getElementById("storage-summary"),
       storageMaintenancePreview: document.getElementById("storage-maintenance-preview"),
       storageBackupDirectory: document.getElementById("storage-backup-directory"),
@@ -7227,6 +7255,7 @@
       refreshLibrary(null, "refresh");
     });
     els.buildAllLibrary.addEventListener("click", continueCheckedBuild);
+    els.buildGlobalLibrary.addEventListener("click", function () { refreshLibrary(null, "build"); });
     document.getElementById("build-status-retry").addEventListener("click", retryBuildStatus);
     document.getElementById("storage-summary-refresh").addEventListener("click", loadStorageSummary);
     document.getElementById("storage-deep-check").addEventListener("click", runStorageDeepCheck);

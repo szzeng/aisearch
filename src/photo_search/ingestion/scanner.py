@@ -903,6 +903,7 @@ class _ScanRun:
 
                 revision_before = read_filter_revision(connection)
                 effective_affected: set[int] = set()
+                classification_affected: set[int] = set()
                 for observation in batch:
                     observed = store.observe_location_detailed(
                         connection,
@@ -919,6 +920,12 @@ class _ScanRun:
                     if creation_changed and observed.asset_id is not None and not observed.changed and not observed.restored:
                         effective_affected.add(int(observed.asset_id))
                     self._note_observation(observed)
+                    if (observed.changed or observed.renamed or observed.restored) and observed.previous_asset_id is not None:
+                        classification_affected.add(observed.previous_asset_id)
+                if classification_affected:
+                    from photo_search.refresh.classification_checkpoint import invalidate
+
+                    invalidate(connection, self.source_id, min(classification_affected), now_ms=now_ms)
                 if effective_affected:
                     from photo_search.taken_time.effective_catalog import (
                         refresh_assets_in_transaction,
@@ -1121,7 +1128,7 @@ class _ScanRun:
                     connection, worker=self.worker, lease_seconds=self.lease, now_ms=now_ms
                 )
                 self.execution.require(connection, now_ms=now_ms)
-                location_id = store.observe_location_detailed(
+                observed = store.observe_location_detailed(
                     connection,
                     source_id=self.source_id,
                     scan_id=self.scan_id,
@@ -1130,7 +1137,12 @@ class _ScanRun:
                     size=current.size,
                     mtime_ns=current.mtime_ns,
                     now_ms=now_ms,
-                ).location_id
+                )
+                location_id = observed.location_id
+                if (observed.changed or observed.renamed or observed.restored) and observed.previous_asset_id is not None:
+                    from photo_search.refresh.classification_checkpoint import invalidate
+
+                    invalidate(connection, self.source_id, observed.previous_asset_id, now_ms=now_ms)
                 self._write_progress(
                     connection, _processing_progress(self.processed, total), now_ms
                 )

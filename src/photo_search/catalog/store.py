@@ -286,6 +286,7 @@ class LocationObservation:
     #: created position and for one whose changed stat cleared the binding. Purely additive -
     #: the frozen P1-02 contract only reads ``location_id``/``created``/``changed``.
     asset_id: int | None = None
+    previous_asset_id: int | None = None
 
 
 def observe_location_detailed(
@@ -411,6 +412,7 @@ def observe_location_detailed(
             renamed=renamed,
             restored=restored,
             asset_id=None,
+            previous_asset_id=kept_asset_id,
         )
     connection.execute(
         "UPDATE file_locations SET relative_path = ?, last_seen_scan_id = ?, availability = 'PRESENT' "
@@ -424,6 +426,7 @@ def observe_location_detailed(
         renamed=renamed,
         restored=restored,
         asset_id=kept_asset_id,
+        previous_asset_id=kept_asset_id,
     )
 
 
@@ -591,6 +594,10 @@ def bind_location_content(
     connection.execute(
         "UPDATE file_locations SET asset_id = ? WHERE location_id = ?", (asset_id, location_id)
     )
+    if previous_asset_id != asset_id:
+        from photo_search.refresh.classification_checkpoint import invalidate
+
+        invalidate(connection, int(row["source_id"]), asset_id, now_ms=now_ms)
     if adds_visibility:
         # The newly confirmed asset becomes visible to Timeline in this same authority
         # transaction, or a changed binding adds it to this source's Timeline. Keep the
@@ -666,6 +673,12 @@ def reconcile_missing_detail(
         ).rowcount
         if changed != count:
             raise RuntimeError("missing reconciliation count changed inside the transaction")
+        if count:
+            from photo_search.refresh.classification_checkpoint import invalidate
+
+            ids = [int(item["asset_id"]) for item in sample[:limit]]
+            affected = None if len(sample) > limit or not ids else min(ids)
+            invalidate(connection, int(source_id), affected, now_ms=time.time_ns() // 1_000_000)
         connection.execute("RELEASE SAVEPOINT reconcile_missing_detail")
         savepoint = False
         if started and (connection.autocommit is True or connection.isolation_level is None):
@@ -829,6 +842,10 @@ def delete_source(
             "SELECT location_id FROM file_locations WHERE source_id = ?)",
             (source_id,),
         )
+    from photo_search.refresh.classification_checkpoint import invalidate, key
+
+    connection.execute("DELETE FROM metadata WHERE key=?", (key(source_id),))
+    invalidate(connection, None, None, now_ms=now_ms)
     # The locations go first: their ``AFTER DELETE`` trigger re-queues the filename
     # projection of every asset that was bound here, which is what makes a removed source's
     # filenames stop being searchable (P4-02Y-I §5).

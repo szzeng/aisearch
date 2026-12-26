@@ -148,6 +148,8 @@ class SourceSummary(BaseModel):
 
 class SourceSummaryResponse(BaseModel):
     sources: list[SourceSummary]
+    classification: dict[str, Any] | None = None
+    source_classifications: dict[str, dict[str, Any]] = {}
 
 
 class SourcePath(BaseModel):

@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-LIBRARY-CLASSIFICATION-RESUME-A — IMPLEMENTED / VALIDATION PENDING**：语义分类持久断点、事务失效及单库/全局恢复已实施；合成恢复和独立 Sol / low 复核完成；两项回归基线失败、用户浏览器及实际进程重启待验。[任务卡](tasks/P4-LIBRARY-CLASSIFICATION-RESUME-A.md) · [报告](reports/P4-LIBRARY-CLASSIFICATION-RESUME-A.md)。
+
 - **P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A — IMPLEMENTED / VALIDATION PENDING**：手动持续整理、点击停止及离开页面取消已实施；80 项受影响测试和独立复核完成，用户浏览器待验。[任务卡](tasks/P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A.md) · [报告](reports/P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A.md)。
 
 - **P4-PHOTO-TIMELINE-INITIAL-PAGING-F1 — IMPLEMENTED / VALIDATION PENDING**：修复首屏及滚动续页触发缺口，受影响组合 53 项及测试增量 5 项通过，独立 Sol low 复核问题已修并复看；隔离浏览器启动受工作区规则阻挡，用户打包场景原因及复测待确认。[任务卡](tasks/P4-PHOTO-TIMELINE-INITIAL-PAGING-F1.md) · [报告](reports/P4-PHOTO-TIMELINE-INITIAL-PAGING-F1.md)。

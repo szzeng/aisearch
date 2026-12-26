@@ -153,6 +153,10 @@ def test_source_summary_is_rootless_lightweight_and_session_protected(api_env, m
     unauthenticated_status, body = api_env.scenario(scenario)
     assert unauthenticated_status == 401
     assert body == {
+        "classification": {"state": "NOT_STARTED", "checked": 0, "classified": 0,
+                           "excluded": 0, "updated_at_ms": None},
+        "source_classifications": {"1": {"state": "NOT_STARTED", "checked": 0, "classified": 0,
+                                          "excluded": 0, "updated_at_ms": None}},
         "sources": [
             {
                 "source_id": 1,

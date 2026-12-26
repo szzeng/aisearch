@@ -1111,15 +1111,29 @@ async def _refresh_source_statistics(request: Request, source_id: int, *, cancel
 )
 async def list_source_summaries(request: Request) -> dict[str, Any]:
     """Return only catalog identity fields; do not count assets or probe source roots."""
+    from photo_search.refresh.classification_checkpoint import summaries
+
+    service = service_of(request)
+    context = context_of(request)
+    with service.catalog.read_snapshot() as connection:
+        sources = service.list_sources()
+        try:
+            binding = refresh_progress.served_binding(
+                service.catalog, manifest_path=context.refresh_manifest_path(),
+                device_policy=context.refresh_device_policy(),
+            )
+        except (CatalogError, OSError, ValueError):
+            binding = None
+        classification, source_classifications = summaries(connection, sources, binding)
     return {
+        "classification": classification,
+        "source_classifications": source_classifications,
         "sources": [
-            {
-                key: row[key]
-                for key in ("source_id", "display_name", "volume_hint", "status", "last_successful_scan")
-            }
-            for row in service_of(request).list_sources()
-        ]
+            {key: row[key] for key in ("source_id", "display_name", "volume_hint", "status", "last_successful_scan")}
+            for row in sources
+        ],
     }
+
 
 
 @router.get(
