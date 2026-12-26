@@ -947,7 +947,9 @@ def test_the_sources_page_wires_the_refresh_entry(env: RefreshEnv) -> None:
     served = env.scenario(scenario)
     assert 'id="refresh-library"' in served["shell"]
     assert 'id="refresh-status"' in served["shell"]
-    assert "同步变化" in served["shell"]
+    assert 'id="refresh-library" disabled>同步全部图库</button>' in served["shell"]
+    assert 'var refreshAction = element("button", null, "同步变化");' in served["script"]
+    assert 'refreshLibrary([Number(source.source_id)], "refresh");' in served["script"]
     assert '"/library/refresh"' in served["script"]
     assert "SEARCH_READY" in served["script"]
     assert "ENRICHING" in served["script"]

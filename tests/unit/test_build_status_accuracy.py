@@ -98,7 +98,7 @@ source = source.replace('  if (document.readyState === "loading") {',
 const elements = {};
 function element() { return {children: [], textContent: "", className:"", disabled:false,
   replaceChildren() {this.children = [];}, appendChild(x) {this.children.push(x);}, addEventListener() {}}; }
-const context = {document: {readyState:"loading", addEventListener(){}, createElement:element,
+const context = {window: {}, document: {readyState:"loading", addEventListener(){}, createElement:element,
   getElementById(id){return elements[id] || null;}}, Date:{now:()=>100000}};
 vm.createContext(context); vm.runInContext(source, context);
 const ui = context.ui;

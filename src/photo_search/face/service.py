@@ -22,15 +22,17 @@ degradation instead of hiding it).
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+import time
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from functools import wraps
 from pathlib import Path
 from typing import Any
 
 from photo_search.catalog.db import Catalog
-from photo_search.catalog.errors import CatalogError
+from photo_search.catalog.errors import LEASE_CONFLICT, STALE_LEASE, CatalogError
 from photo_search.face import contract, weights
 from photo_search.face.engine import FaceEngineCache
 from photo_search.face.index import FaceIndexCoordinator, reconcile
@@ -45,6 +47,9 @@ from photo_search.runtime.device import CPU_PROVIDER, CUDA_PROVIDER
 from photo_search.runtime.machine_model_slot import MachineModelSlot
 from photo_search.scheduler import engine as scheduler_engine
 from photo_search.scheduler.contracts import RuntimeCapabilities
+from photo_search.scheduler.lease_heartbeat import JobLeaseHeartbeat
+
+logger = logging.getLogger(__name__)
 
 BACKGROUND_MODEL_SLOT = MachineModelSlot()
 
@@ -473,15 +478,26 @@ def run_queue(
     with resource():
         if release_semantic_worker is not None and str(device).lower() != "cpu":
             release_semantic_worker()
-        evidence = record_runtime_evidence(
-            scheduler,
-            spec,
-            cache,
-            data_root=data_root if data_root is not None else catalog.data_root,
-            device=str(device),
-            now_ms=catalog.now_ms(),
-            observation_clock=catalog.now_ms,
-        )
+        def report_probe(operation: str | None) -> None:
+            if progress_callback is not None:
+                try:
+                    progress_callback({"steps": 0, "detail": "processing_faces", "operation": operation,
+                                       "current_task": 0})
+                except Exception:
+                    pass
+        report_probe("loading_model")
+        try:
+            evidence = record_runtime_evidence(
+                scheduler,
+                spec,
+                cache,
+                data_root=data_root if data_root is not None else catalog.data_root,
+                device=str(device),
+                now_ms=catalog.now_ms(),
+                observation_clock=catalog.now_ms,
+            )
+        finally:
+            report_probe(None)
     scheduler.capability_revision = str(evidence["capability_revision"])
     executor = face_executor(
         catalog,
@@ -492,60 +508,116 @@ def run_queue(
         clock=clock,
         preserve_source_detail=source_detail,
         video_source_ids=video_source_ids,
+        **({"progress_callback": lambda operation: report_progress(operation)} if progress_callback is not None else {}),
     )
     steps = 0
+    last_counts_steps = -1
+    counts: dict[str, int] = {}
 
-    def report_progress() -> None:
+    def report_progress(operation: str | None = None, *, active: bool = False) -> None:
         if progress_callback is None:
             return
+        nonlocal last_counts_steps, counts
+        if operation is None and last_counts_steps < 0:
+            last_counts_steps = steps
+            try:
+                counts = job_counts(catalog, task_type=spec.task_type)
+            except Exception:
+                logger.warning("Face task status count failed", exc_info=True)
         try:
-            progress_callback({"steps": steps, "detail": "processing_faces"})
+            progress_callback({"steps": steps, "detail": "processing_faces", "operation": operation,
+                               "current_task": steps + 1 if active or operation else 0, "jobs": counts})
         except Exception:
             pass
 
+    task_clock = clock or time.monotonic
+    task_started = 0.0
+    budget = contract.DEFAULT_DEADLINE_MS if deadline_ms is None else int(deadline_ms)
+
+    def execute(request: dict[str, Any]) -> dict[str, Any]:
+        result = executor(request)
+        report_progress("submitting_result")
+        return result
+
+    def guard_result(result: Any) -> Any:
+        if result.state != "SUCCEEDED" or (task_clock() - task_started) * 1000.0 <= budget:
+            return result
+        envelope = result.to_envelope()
+        envelope.update(state="RETRY_WAIT", progress=0.0, artifacts=[], error={
+            "code": "FACE_DEADLINE_EXCEEDED", "message": "the face task budget was exhausted",
+            "retryable": True, "blocking_reason": None,
+        })
+        return scheduler_engine.JobResult.from_envelope(envelope)
+
+    execution_started = False
+
+    @contextmanager
+    def monitor(request: Any) -> Any:
+        nonlocal execution_started, task_started
+        execution_started = True
+        task_started = task_clock()
+        with heartbeat.track(request, worker_id):
+            report_progress("resolving_source", active=True)
+            try:
+                yield
+            finally:
+                report_progress()
+
+    heartbeat = JobLeaseHeartbeat(
+        catalog, lease_seconds=catalog.lease_seconds, clock=catalog.lease_now_ms,
+        budget_seconds=(contract.DEFAULT_DEADLINE_MS if deadline_ms is None else max(0, int(deadline_ms))) / 1000,
+    )
     if progress_callback is not None:
         report_progress()
-    while limit is None or steps < max(0, int(limit)):
-        if claim_check is not None and not claim_check():
-            break
-        if cancel is not None and cancel():
-            break
-        try:
-            # Taking the slot before run_once also precedes the job claim and lease.
-            with resource():
-                if stopped():
-                    break
-                if release_semantic_worker is not None and str(device).lower() != "cpu":
-                    release_semantic_worker()
-                ran = scheduler.run_once(executor, worker_id=worker_id, now_ms=catalog.now_ms())
-        except (BackgroundSlotBusy, BackgroundSlotCancelled) as error:
-            return {
-                "steps": steps, "jobs": job_counts(catalog, task_type=spec.task_type),
-                "pending_jobs": pending_job_count(catalog, task_type=spec.task_type),
-                "reason": "CANCELLED" if isinstance(error, BackgroundSlotCancelled)
-                else "BACKGROUND_MODEL_SLOT_BUSY", **evidence,
-            }
-        if not ran:
-            break
-        steps += 1
-        report_progress()
+    try:
+        while limit is None or steps < max(0, int(limit)):
+            if claim_check is not None and not claim_check():
+                break
+            if cancel is not None and cancel():
+                break
+            try:
+                # Taking the slot before run_once also precedes the job claim and lease.
+                with resource():
+                    if stopped():
+                        break
+                    if release_semantic_worker is not None and str(device).lower() != "cpu":
+                        release_semantic_worker()
+                    execution_started = False
+                    ran = scheduler.run_once(execute, worker_id=worker_id, now_ms=catalog.lease_now_ms(),
+                                             completion_clock=catalog.lease_now_ms,
+                                             lease_monitor=None if video_poster or video_hd else monitor,
+                                             **({} if video_poster or video_hd else {"result_guard": guard_result}))
+            except CatalogError as error:
+                if not execution_started or error.code not in (STALE_LEASE, LEASE_CONFLICT):
+                    raise
+                logger.warning("Face result rejected after lease loss: %s", error.code)
+                ran = True
+            except (BackgroundSlotBusy, BackgroundSlotCancelled) as error:
+                final_counts = job_counts(catalog, task_type=spec.task_type)
+                return {
+                    "steps": steps, "jobs": final_counts,
+                    "pending_jobs": sum(count for state, count in final_counts.items()
+                                        if state in ("QUEUED", "RUNNING", "RETRY_WAIT")),
+                    "reason": "CANCELLED" if isinstance(error, BackgroundSlotCancelled)
+                    else "BACKGROUND_MODEL_SLOT_BUSY", **evidence,
+                }
+            if not ran:
+                break
+            steps += 1
+            report_progress()
+    finally:
+        heartbeat.close()
+    counts = job_counts(catalog, task_type=spec.task_type)
+    last_counts_steps = steps
+    report_progress()
     return {
         "steps": steps,
-        "jobs": job_counts(
-            catalog,
-            task_type=(
-                contract.FACE_DETAIL_AUTO_TASK_TYPE
-                if automatic_detail
-                else contract.FACE_DETAIL_TASK_TYPE
-                if source_detail
-                else f"{contract.FACE_VIDEO_HD_TASK_TYPE}_{int(video_poster_time)}" if video_hd
-                else contract.video_face_task_type(int(video_poster_time)) if video_poster and video_poster_time is not None
-                else contract.FACE_TASK_TYPE
-            ),
-        ),
-        "pending_jobs": pending_job_count(catalog, task_type=spec.task_type),
+        "jobs": counts,
+        "pending_jobs": sum(count for state, count in counts.items()
+                            if state in ("QUEUED", "RUNNING", "RETRY_WAIT")),
         **evidence,
     }
+
 
 
 def catch_up_index(

@@ -997,7 +997,7 @@ def test_face_queue_yields_after_each_committed_job_before_next_claim(monkeypatc
     monkeypatch.setattr(face_service, "face_executor", lambda *args, **kwargs: lambda request: {})
     monkeypatch.setattr(face_service, "job_counts", lambda *args, **kwargs: {})
     monkeypatch.setattr(face_service, "pending_job_count", lambda *args, **kwargs: 0)
-    catalog = SimpleNamespace(now_ms=lambda: 1, data_root=None)
+    catalog = SimpleNamespace(now_ms=lambda: 1, lease_now_ms=lambda: 1, lease_seconds=120, data_root=None)
     def release_semantic():
         assert background_slot_owned_by_current_thread()
         releases.append(True)
@@ -1051,7 +1051,7 @@ def test_face_queue_explicit_cpu_does_not_acquire_gpu_slot(monkeypatch):
     monkeypatch.setattr(face_service, "face_executor", lambda *args, **kwargs: lambda request: {})
     monkeypatch.setattr(face_service, "job_counts", lambda *args, **kwargs: {})
     monkeypatch.setattr(face_service, "pending_job_count", lambda *args, **kwargs: 0)
-    result = face_service.run_queue(SimpleNamespace(now_ms=lambda: 1, data_root=None), device="cpu", limit=1)
+    result = face_service.run_queue(SimpleNamespace(now_ms=lambda: 1, lease_now_ms=lambda: 1, lease_seconds=120, data_root=None), device="cpu", limit=1)
     assert result["steps"] == 1
 
 

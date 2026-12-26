@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-FACE-RESILIENCE-A — IMPLEMENTED / VALIDATION PENDING**：限时续租、单图阶段及超时检查已实施；任务卡、调度器及产物组合 268 通过、16 项真实权重跳过，守卫和故障增量 45 通过，人脸 Scheduler 产物接管及独立测试进程退出恢复已验证；用户浏览器、实际图库及完整应用重启待验。[任务卡](tasks/P4-FACE-RESILIENCE-A.md) · [报告](reports/P4-FACE-RESILIENCE-A.md)。
+
 - **P4-LIBRARY-CLASSIFICATION-RESUME-A — IMPLEMENTED / VALIDATION PENDING**：语义分类持久断点、事务失效及单库/全局恢复已实施；合成恢复和独立 Sol / low 复核完成；两项回归基线失败、用户浏览器及实际进程重启待验。[任务卡](tasks/P4-LIBRARY-CLASSIFICATION-RESUME-A.md) · [报告](reports/P4-LIBRARY-CLASSIFICATION-RESUME-A.md)。
 
 - **P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A — IMPLEMENTED / VALIDATION PENDING**：手动持续整理、点击停止及离开页面取消已实施；80 项受影响测试和独立复核完成，用户浏览器待验。[任务卡](tasks/P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A.md) · [报告](reports/P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A.md)。

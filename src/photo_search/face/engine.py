@@ -420,6 +420,7 @@ def analyze_image(
     deadline_ms: int | None = None,
     clock: Callable[[], float] | None = None,
     preserve_source_detail: bool = False,
+    progress_callback: Callable[[str], None] | None = None,
 ) -> FaceDocument:
     """Detect, align, embed and score every face of one already-decoded image."""
     now = clock or time.monotonic
@@ -453,7 +454,10 @@ def analyze_image(
     source_scale_y = original_size[1] / float(working.size[1])
     blob, detect_scale, detect_offset = build_canvas(working)
     check()
+    if progress_callback is not None:
+        progress_callback("detecting_faces")
     outputs = engine.detect(blob)
+    check()
     detected = decode_detections(outputs, scale=detect_scale, offset=detect_offset)
     if len(detected) > contract.MAX_FACES:
         raise CatalogError(
@@ -465,6 +469,8 @@ def analyze_image(
     records: list[FaceRecord] = []
     for face in detected:
         check()
+        if progress_callback is not None:
+            progress_callback("aligning_face")
         if preserve_source_detail:
             source_box = tuple(
                 _round(value * (source_scale_x if index % 2 == 0 else source_scale_y))
@@ -481,7 +487,11 @@ def analyze_image(
         else:
             aligned = warp_aligned(raster, face.landmarks)
             pixels = min(face.bbox[2] - face.bbox[0], face.bbox[3] - face.bbox[1])
+        check()
+        if progress_callback is not None:
+            progress_callback("recognizing_face")
         vector = engine.recognize(aligned)
+        check()
         blur = laplacian_variance(aligned)
         # Geometry is stored in the orientation-normalised source frame. The quality size
         # describes the actual recognition input: source pixels for the opt-in path and
@@ -513,6 +523,7 @@ def analyze_image(
                 ),
             )
         )
+    check()
     check()
     return FaceDocument(
         original_size=original_size,

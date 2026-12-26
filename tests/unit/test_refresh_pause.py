@@ -308,7 +308,7 @@ def test_face_queue_stops_claiming_after_current_image(monkeypatch):
     monkeypatch.setattr(service, 'face_executor', lambda *args, **kwargs: lambda job: {})
     monkeypatch.setattr(service, 'job_counts', lambda *args, **kwargs: {})
     monkeypatch.setattr(service, 'pending_job_count', lambda *args, **kwargs: 1)
-    catalog = SimpleNamespace(now_ms=lambda: 1, data_root=None)
+    catalog = SimpleNamespace(now_ms=lambda: 1, lease_now_ms=lambda: 1, lease_seconds=120, data_root=None)
     result = service.run_queue(catalog, engine_cache=object(), claim_check=lambda: not pause.requested())
     assert result['steps'] == 1 and len(calls) == 1
     assert not BACKGROUND_MODEL_SLOT.owned_by_current_thread()

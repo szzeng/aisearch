@@ -196,17 +196,21 @@ class ArtifactStore:
         return PreparedArtifact(ref, payload, target, storage_uri, temporary, False)
 
     def discard(self, prepared: list[PreparedArtifact], *, remove_published: bool = False) -> None:
+        """Discard staging files; retain finals for later age-gated orphan cleanup.
+
+        ``remove_published`` remains accepted for existing callers, but final paths may
+        already belong to another transaction and must not be unlinked here.
+        """
         for item in prepared:
             if item.temporary is not None:
                 try:
                     item.temporary.unlink()
                 except OSError:
                     pass
-            if remove_published and not item.target_preexisted:
-                try:
-                    item.target.unlink()
-                except OSError:
-                    pass
+            # Final files are content-addressed and another transaction may have
+            # published or adopted the same path.  A rollback cannot safely infer
+            # ownership after releasing SQLite's write lock; leave unreferenced final
+            # files for the existing age-gated orphan cleanup.
 
     def _publish_file(self, item: PreparedArtifact) -> None:
         if item.temporary is None:
@@ -511,7 +515,7 @@ class ArtifactStore:
             self.discard([prepared])
             return prepared.target
         except BaseException:
-            self.discard([prepared], remove_published=True)
+            self.discard([prepared])
             raise
 
     def prune_orphans(

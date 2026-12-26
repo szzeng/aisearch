@@ -382,6 +382,7 @@ class Scheduler:
     def submit(
         self, result: JobResult, *, now_ms: int,
         qualification_clock: Callable[[], int] | None = None,
+        result_guard: Callable[[JobResult], JobResult] | None = None,
     ) -> jobs.Job:
         """Validate, publish and atomically commit artifact/outbox plus job state."""
         now_ms = self._lease_time(now_ms)
@@ -426,12 +427,24 @@ class Scheduler:
                     processor_id=result.processor_id,
                 )
                 self._validate_result_identity(job, result)
+                if result_guard is not None:
+                    original = result
+                    result = result_guard(result)
+                    identity_fields = ("job_id", "lease_token", "input_revision", "task_type", "processor_id",
+                                       "resolved_device", "runtime_provider", "precision")
+                    if (not isinstance(result, JobResult)
+                            or any(getattr(result, key) != getattr(original, key) for key in identity_fields)
+                            or (result != original and (original.state != jobs.STATE_SUCCEEDED
+                                or result.state != jobs.STATE_RETRY_WAIT or result.artifacts
+                                or result.progress != 0.0 or result.error is None or not result.error.retryable))):
+                        raise CatalogError(INVALID_JOB_RESULT, "the result guard produced an invalid transition")
+                effective_prepared = prepared if result.artifacts else []
                 self.artifact_store.persist_result(
                     connection,
                     job=job,
                     result=result,
                     spec=spec,
-                    prepared=prepared,
+                    prepared=effective_prepared,
                     now_ms=int(now_ms),
                 )
                 # P2-03A: a structured GPS fact becomes the asset's current GeoFact in the
@@ -445,7 +458,7 @@ class Scheduler:
                         connection,
                         job=job,
                         result=result,
-                        prepared=prepared,
+                        prepared=effective_prepared,
                         now_ms=int(now_ms),
                     )
                 # P2-03B: a qualified nearby-city result becomes the immutable machine
@@ -460,7 +473,7 @@ class Scheduler:
                         connection,
                         job=job,
                         result=result,
-                        prepared=prepared,
+                        prepared=effective_prepared,
                         now_ms=int(now_ms),
                     )
                 # P3-01: a qualified OCR document becomes the asset's current OCR text (the
@@ -477,7 +490,7 @@ class Scheduler:
                         connection,
                         job=job,
                         result=result,
-                        prepared=prepared,
+                        prepared=effective_prepared,
                         now_ms=int(now_ms),
                     )
                 # P3-02: a qualified face document becomes the asset's current face facts
@@ -498,7 +511,7 @@ class Scheduler:
                         connection,
                         job=job,
                         result=result,
-                        prepared=prepared,
+                        prepared=effective_prepared,
                         now_ms=int(now_ms),
                     )
                 # P4-00B: a qualified taken-time fact becomes the asset's current
@@ -514,7 +527,7 @@ class Scheduler:
                         connection,
                         job=job,
                         result=result,
-                        prepared=prepared,
+                        prepared=effective_prepared,
                         now_ms=int(now_ms),
                     )
                 run_after_ms: int | None = None
@@ -559,9 +572,9 @@ class Scheduler:
             self.artifact_store.discard(prepared)
             return jobs.get_job(self.catalog.connection, job.job_id)
         except BaseException:
-            # If a file was published before SQLite rolled back, it is an unreferenced
-            # orphan and is safe to remove. Pre-existing content-addressed files stay.
-            self.artifact_store.discard(prepared, remove_published=True)
+            # A final file may now belong to a different successful transaction.
+            # Discard temporary files and leave final-path cleanup to orphan handling.
+            self.artifact_store.discard(prepared)
             raise
 
     @staticmethod
@@ -686,6 +699,7 @@ class Scheduler:
         self, executor: Executor, *, worker_id: str, now_ms: int,
         completion_clock: Callable[[], int] | None = None,
         lease_monitor: Callable[[JobRequest], Any] | None = None,
+        result_guard: Callable[[JobResult], JobResult] | None = None,
     ) -> bool:
         """Claim, dispatch and commit at most one job; ``False`` when nothing ran."""
         now_ms = self._lease_time(now_ms)
@@ -719,9 +733,11 @@ class Scheduler:
                 result = self._run_executor(executor, request, now_ms=now_ms)
                 completed_now = int(completion_clock()) if completion_clock is not None else now_ms
                 if completion_clock is None:
-                    self.submit(result, now_ms=completed_now)
+                    self.submit(result, now_ms=completed_now,
+                                **({"result_guard": result_guard} if result_guard is not None else {}))
                 else:
-                    self.submit(result, now_ms=completed_now, qualification_clock=completion_clock)
+                    self.submit(result, now_ms=completed_now, qualification_clock=completion_clock,
+                                **({"result_guard": result_guard} if result_guard is not None else {}))
         finally:
             if heartbeat is not None:
                 heartbeat.close()

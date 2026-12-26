@@ -404,6 +404,7 @@ def extract_for_asset(
     deadline_ms: int | None = None,
     clock: Callable[[], float] | None = None,
     preserve_source_detail: bool = False,
+    progress_callback: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Read the registered original, find its faces and return the document payload."""
     now = clock or time.monotonic
@@ -420,7 +421,12 @@ def extract_for_asset(
                 details={"deadline_ms": budget_ms},
             )
 
+    def stage(name: str) -> None:
+        if progress_callback is not None:
+            progress_callback(name)
+
     check_task()
+    stage("resolving_source")
     row = catalog.read_one("SELECT sha256 FROM assets WHERE asset_id = ?", (int(asset_id),))
     if row is None:
         raise CatalogError(
@@ -438,7 +444,9 @@ def extract_for_asset(
         prepare_coordinate_frames(catalog, asset_id=asset_id)
     location = _resolve_location(catalog, int(asset_id))
     observed = _stat_pair(location)
-    digest = _hash_file(location["absolute_path"])
+    stage("hashing_source")
+    digest = _hash_file(location["absolute_path"], check=check_task)
+    check_task()
     if digest != str(input_revision):
         raise CatalogError(
             INPUT_UNSTABLE,
@@ -447,12 +455,17 @@ def extract_for_asset(
     from photo_search.media.raw_cr2 import processing_slot
 
     with processing_slot(location["absolute_path"], check=check_task):
+        check_task()
+        stage("decoding_image")
         decoded = _decode(location["absolute_path"], preserve_source_detail=preserve_source_detail)
         try:
             _verify_unchanged(location, observed)
             check_task()
             cache = engine_cache or FaceEngineCache()
+            check_task()
+            stage("loading_model")
             engine = cache.engine(data_root if data_root is not None else catalog.data_root, device=str(device))
+            check_task()
             remaining_ms = max(1, budget_ms - int((now() - started) * 1000.0))
             document = analyze_image(
                 engine,
@@ -461,9 +474,12 @@ def extract_for_asset(
                 deadline_ms=remaining_ms,
                 clock=clock,
                 preserve_source_detail=preserve_source_detail,
+                progress_callback=progress_callback,
             )
         finally:
             decoded.image.close()
+    check_task()
+    stage("building_result")
     payload = build_payload(
         input_revision=str(input_revision),
         location_id=int(location["location_id"]),
@@ -472,6 +488,7 @@ def extract_for_asset(
         source_detail=preserve_source_detail,
     )
     validate_payload(payload)
+    check_task()
     return payload
 
 
@@ -625,11 +642,14 @@ def _verify_unchanged(location: Mapping[str, Any], observed: tuple[int, int]) ->
         )
 
 
-def _hash_file(path: Path, *, chunk_bytes: int = 1024 * 1024) -> str:
+def _hash_file(path: Path, *, chunk_bytes: int = 1024 * 1024,
+               check: Callable[[], None] | None = None) -> str:
     digest = hashlib.sha256()
     try:
         with path.open("rb") as stream:
             while True:
+                if check is not None:
+                    check()
                 chunk = stream.read(chunk_bytes)
                 if not chunk:
                     break
@@ -674,6 +694,7 @@ def face_executor(
     wall_clock: Callable[[], int] | None = None,
     preserve_source_detail: bool = False,
     video_source_ids: Sequence[int | None] | None = None,
+    progress_callback: Callable[[str], None] | None = None,
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """Build the scheduler executor for ``image_face`` jobs over one catalog.
 
@@ -745,6 +766,7 @@ def face_executor(
                     deadline_ms=deadline_ms,
                     clock=clock,
                     preserve_source_detail=preserve_source_detail,
+                    **({"progress_callback": progress_callback} if progress_callback is not None else {}),
                 )
         except FaceCancelled:
             result.update(

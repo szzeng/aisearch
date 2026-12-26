@@ -2643,6 +2643,21 @@ def _stage(
     return payload
 
 
+def _face_activity(status: RefreshStatus | None, update: dict[str, Any], *,
+                   offset: int, total: int, cycle: str) -> None:
+    jobs = update.get("jobs") or {}
+    _set_activity(status, phase="face", detail="processing_faces",
+                  succeeded=jobs.get("SUCCEEDED", 0) if jobs else None, failed=jobs.get("FAILED", 0) if jobs else None,
+                  blocked=jobs.get("BLOCKED", 0) if jobs else None, retrying=jobs.get("RETRY_WAIT", 0) if jobs else None,
+                  pending=sum(int(jobs.get(key, 0)) for key in ("QUEUED", "RUNNING", "RETRY_WAIT")) if jobs else None,
+                  completed=offset + int(update.get("steps") or 0), total=total,
+                  current_task=(offset + int(update["current_task"]) if update.get("current_task") else 0),
+                  cycle=cycle)
+    setter = getattr(status, "set_current_operation", None)
+    if callable(setter):
+        setter(update.get("operation"))
+
+
 def _set_activity(status: RefreshStatus | None, **fields: Any) -> None:
     if status is not None:
         publish = getattr(status, "set_activity", None)
@@ -3298,13 +3313,8 @@ def _photo_face_stage(
                 include_decisions=False,
                 **({"claim_check": face_claim_allowed} if pause_control is not None or cancel_check is not None else {}),
                 **({"release_semantic_worker": release_semantic_worker} if release_semantic_worker is not None else {}),
-                progress_callback=lambda update: _set_activity(
-                    status,
-                    phase="face",
-                    detail=str(update.get("detail") or "processing_faces"),
-                    completed=total_steps + int(update.get("steps") or 0),
-                    total=face_total,
-                    cycle=face_cycle,
+                progress_callback=lambda update: _face_activity(
+                    status, update, offset=total_steps, total=face_total, cycle=face_cycle,
                 ),
             )
             total_steps += int(result["run"]["steps"])

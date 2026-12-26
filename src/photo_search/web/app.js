@@ -2303,7 +2303,7 @@
         (waiting ? "正在等待模型资源" : (REFRESH_ACTIVITY_TITLE[activity.phase] || "")));
     if (!title) return null;
     var lines = [title];
-    if (status.pause_state === "PAUSING") {
+    if (status.pause_state === "PAUSING" || activity.phase === "face") {
       var operationText = {
         reading_candidate_page: "正在读取当前批次的候选照片。",
         checking_image_format: "正在检查当前照片格式。",
@@ -2311,10 +2311,16 @@
         checking_alternate_location: "正在检查照片副本。",
         registering_candidates: "正在登记当前批次的待编码任务。",
         marking_source_built: "正在记录图库建库状态。",
-        counting_backlog: "正在统计待编码任务。"
+        counting_backlog: "正在统计待编码任务。",
+        resolving_source: "正在确认照片位置。", hashing_source: "正在校验照片内容。",
+        decoding_image: "正在解码原图。", loading_model: "正在加载人脸模型。",
+        detecting_faces: "正在检测人脸。", aligning_face: "正在人脸对齐。",
+        recognizing_face: "正在提取人脸特征。", building_result: "正在整理识别结果。",
+        submitting_result: "正在提交识别结果。"
       };
       var currentOperation = operationText[activity.current_operation];
-      lines.push(currentOperation || "正在等待当前建库操作到达安全暂停点。");
+      if (currentOperation) lines.push("当前操作：" + currentOperation);
+      else if (status.pause_state === "PAUSING") lines.push("正在等待当前建库操作到达安全暂停点。");
       var operationStarted = Number(activity.operation_started_at_ms);
       if (currentOperation && isFinite(operationStarted) && operationStarted > 0) {
         var operationSeconds = Math.max(0, Math.floor((Date.now() - operationStarted) / 1000));
@@ -2330,8 +2336,11 @@
         (activity.detail === "preparing_index" ? "已处理索引队列：" :
         (activity.detail === "processing_live_photos" ? "已检查位置：" :
         ((activity.detail === "classifying_images" || activity.detail === "rechecking_images") ? "已检查：" :
-        (activity.detail === "encoding_images" ? "画面索引覆盖：" : "已完成："))));
-      lines.push(countLabel + completed + (isFinite(total) && total > 0 ? " / " + total : ""));
+        (activity.detail === "encoding_images" ? "画面索引覆盖：" : (activity.phase === "face" ? "本轮已执行：" : "已完成：")))));
+      lines.push(countLabel + completed + (activity.phase !== "face" && isFinite(total) && total > 0 ? " / " + total : ""));
+      if (activity.phase === "face" && isFinite(total) && total > 0) lines.push("候选照片：" + total);
+      if (activity.phase === "face" && activity.current_task > 0) lines.push("当前任务：第 " + Number(activity.current_task) + " 个执行任务");
+      if (activity.phase === "face" && activity.succeeded != null) lines.push("任务状态（该类型，最近统计）：成功 " + Number(activity.succeeded) + "，失败 " + Number(activity.failed || 0) + "，受阻 " + Number(activity.blocked || 0) + "，重试 " + Number(activity.retrying || 0) + "，待处理 " + Number(activity.pending || 0));
       if (activity.detail === "classifying_images") {
         if (activity.candidates != null) lines.push("待编码：" + Number(activity.candidates));
         if (activity.excluded != null) lines.push("不支持或异常：" + Number(activity.excluded));
@@ -2372,7 +2381,11 @@
       Number(status.progress_updated_at_ms) > 0 &&
       Date.now() - Number(status.progress_updated_at_ms) >= 30000
     ) {
-      lines.push("暂未报告新的处理进度，请检查运行状态。");
+      if (activity.phase === "face" && activity.current_operation) {
+        lines.push("当前操作尚未返回；暂未报告新的处理进度。");
+        if (Number(activity.task_started_at_ms) > 0 && Date.now() - Number(activity.task_started_at_ms) >= 120000)
+          lines.push("任务可能超时，或原生调用尚未返回。");
+      } else lines.push("暂未报告新的处理进度，请检查运行状态。");
     }
     return lines;
   }

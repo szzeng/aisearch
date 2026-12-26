@@ -148,6 +148,9 @@ class RefreshStatus:
         batch_total: int | None = None,
         pending: int | None = None,
         failed: int | None = None,
+        succeeded: int | None = None,
+        blocked: int | None = None,
+        retrying: int | None = None,
         work_state: str | None = None,
         confirmed_incomplete: bool | None = None,
     ) -> None:
@@ -175,7 +178,7 @@ class RefreshStatus:
                 completed = max(0, int(completed))
             if total is not None:
                 total = max(0, int(total))
-                if completed is not None:
+                if completed is not None and phase != "face":
                     completed = min(completed, total)
             activity: dict[str, Any] = {
                 "phase": str(phase),
@@ -215,9 +218,15 @@ class RefreshStatus:
                 self._rate_sample = None
             for key, value in (("run_confirmed", run_confirmed), ("processed", processed),
                                ("current_task", current_task), ("batch_total", batch_total),
-                               ("pending", pending), ("failed", failed)):
+                               ("pending", pending), ("failed", failed), ("succeeded", succeeded),
+                               ("blocked", blocked), ("retrying", retrying)):
                 if value is not None:
                     activity[key] = max(0, int(value))
+            if current_task is not None and int(current_task) > 0:
+                activity["task_started_at_ms"] = (
+                    previous.get("task_started_at_ms", observed)
+                    if previous.get("current_task") == int(current_task) else observed
+                )
             if confirmed_incomplete is not None:
                 activity["confirmed_incomplete"] = bool(confirmed_incomplete)
             if work_state is not None:
@@ -251,7 +260,9 @@ class RefreshStatus:
         allowed = {
             "reading_candidate_page", "checking_image_format", "checking_video_poster",
             "checking_alternate_location", "registering_candidates", "marking_source_built",
-            "counting_backlog",
+            "counting_backlog", "resolving_source", "hashing_source", "decoding_image",
+            "loading_model", "detecting_faces", "aligning_face", "recognizing_face",
+            "building_result", "submitting_result",
         }
         if operation is not None and operation not in allowed:
             raise ValueError("unknown refresh operation")
@@ -264,7 +275,8 @@ class RefreshStatus:
                 activity.pop("operation_started_at_ms", None)
             else:
                 activity["current_operation"] = operation
-                activity["operation_started_at_ms"] = int(time.time_ns() // 1_000_000)
+                activity["operation_started_at_ms"] = (int(self._now_ms()) if self._now_ms is not None
+                                                       else int(time.time_ns() // 1_000_000))
 
     def reset_activity_rate(self) -> None:
         """Discard throughput across pause/resume without changing actual progress time."""

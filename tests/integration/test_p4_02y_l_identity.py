@@ -2035,7 +2035,7 @@ def test_gpu_ocr_waits_for_existing_background_model_work(
         monkeypatch.setattr(face_service, "pending_job_count", lambda *args, **kwargs: 0)
     def hold_owner():
         if owner == "face":
-            face_service.run_queue(SimpleNamespace(now_ms=lambda: 1, data_root=None), limit=1)
+            face_service.run_queue(SimpleNamespace(now_ms=lambda: 1, lease_now_ms=lambda: 1, lease_seconds=120, data_root=None), limit=1)
         else:
             with pipeline._background_model_slot():
                 owner_entered.set()
