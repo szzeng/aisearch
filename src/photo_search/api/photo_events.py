@@ -18,6 +18,7 @@ from photo_search.api import photo_events_ignored as ignored
 from photo_search.api import photo_events_routine as routine
 from photo_search.api.errors import ApiError
 from photo_search.api.photo_events_cache import EventCacheFile, EventTimeNotReady, snapshot_binding
+from photo_search.api.photo_events_filter import suppression_reason
 from photo_search.api.photo_events_scan import (
     EventScanBudgetExceeded,
     EventScanInterrupted,
@@ -387,26 +388,8 @@ def _display(state: dict[str, Any], binding: dict[str, Any], kept: frozenset[str
         low = state['high'] - (index + 1) * span
         key = str(low)
         window = windows.get(key)
-        reason = None
-        if window and window['complete'] and low <= item['start'] < item['end'] <= low + span:
-            reasons = window_reasons[key]
-            reason = reasons.get((item['start'], item['end']))
-            protected = reason in {'new_destination', 'special_activity'}
-            if protected:
-                reason = None
-            if item['kind'] == 'activity' and not protected:
-                reason = item.get('quality_reason') or reason
-            elif item['kind'] in {'multiday', 'travel'}:
-                first, last = item['start'] // 86_400_000, (item['end'] - 1) // 86_400_000
-                days = [by_day.get(day) for day in range(first, last + 1)]
-                if (all(days) and item['start'] == days[0]['first'] and item['end'] == days[-1]['last'] + 1):
-                    protected_days = {start // 86_400_000 for (start, _end), value in reasons.items() if value in {'new_destination', 'special_activity'}}
-                    if any(day['day'] in protected_days for day in days):
-                        reason = None
-                    elif item['kind'] == 'multiday' and any(day.get('quality') for day in days):
-                        reason = 'low_daily_quality'
-                    elif all(reasons.get((day['first'], day['last'] + 1)) in {'frequent_place', 'routine_route'} for day in days):
-                        reason = 'repeated_daily_activity'
+        reason = suppression_reason(item, low=low, high=low + span, window=window, by_day=by_day,
+                                    reasons=window_reasons.get(key))
         identity = ignored.ignore_id(item)
         # Never hide a candidate unless it is kept in the bounded recovery list.
         if reason and identity not in kept and counts.get(key, 0) < 200:
@@ -477,7 +460,7 @@ class EventDiscovery:
 
     def _assert_event_current(self, connection: sqlite3.Connection, event_id: str,
                               event: dict[str, Any], ignored_identity: str | None,
-                              today: dt.date | None = None) -> None:
+                              today: dt.date | None = None, *, suppressed: bool = False) -> None:
         hidden, kept = ignored.decisions(connection)
         if ignored_identity is not None:
             if ignored_identity not in hidden:
@@ -488,7 +471,8 @@ class EventDiscovery:
             raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
         display = self._read_display(binding, today or dt.date.today(), frozenset(kept))
         index = self._display_snapshot[2] if self._display_snapshot else None
-        current = event_id in index if index is not None else any(item['event_id'] == event_id for item in display['events'])
+        current = (any(item['event_id'] == event_id for item in display['suppressed_events']) if suppressed else
+                   event_id in index if index is not None else any(item['event_id'] == event_id for item in display['events']))
         if not current:
             raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
 
@@ -614,8 +598,15 @@ class EventDiscovery:
     def members(self, catalog: Any, event_id: str, *, cursor: str | None = None,
                 today: dt.date | None = None, include_locations: bool = True,
                 include_people: bool = False, include_media_types: bool = True,
-                ignored_identity: str | None = None) -> dict[str, Any]:
-        if ignored_identity is None:
+                ignored_identity: str | None = None, suppressed: bool = False) -> dict[str, Any]:
+        if suppressed and ignored_identity is not None:
+            raise ApiError('PHOTO_EVENTS_INVALID', '事件请求无效', status=422)
+        if suppressed:
+            listing = self.run(catalog, action='read', today=today, include_locations=False, include_covers=False)
+            if listing.get('updating'):
+                raise ApiError('PHOTO_EVENTS_STALE', '事件正在更新，请稍后重试', status=409)
+            event = next((item for item in listing['suppressed_events'] if item['event_id'] == event_id), None)
+        elif ignored_identity is None:
             listing = self.run(catalog, action='read', today=today, include_locations=include_locations,
                                location_event_id=event_id, include_covers=False, target_event_id=event_id)
             event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
@@ -708,7 +699,7 @@ class EventDiscovery:
             raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
         try:
             with catalog.read_snapshot() as connection:
-                self._assert_event_current(connection, event_id, event, ignored_identity, today)
+                self._assert_event_current(connection, event_id, event, ignored_identity, today, suppressed=suppressed)
         finally:
             self.lock.release()
         return {'event': event, 'assets': [

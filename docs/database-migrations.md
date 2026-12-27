@@ -30,6 +30,8 @@
 
 *这是一份轻量防事故规则，不要求单独 CI 平台、迁移登记表、所有历史版本测试矩阵或额外任务卡。*
 
-## 当前工作区：Schema 52
+## 当前工作区：Schema 53（未完成任务）
 
 `0052_asset_effective_times.sql` 增加资产统一时间、时间排序/来源索引、回填进度和扫描待确认位置表；不改写旧拍摄事实、资产身份或人工数据。迁移只建结构，应用取得数据根所有权后固定转换基准并通过既有写队列分批回填。升级后旧版本不保证能打开，回退须使用升级前备份。有效时间与兼容 API 见[统一时间说明](effective-time.md)，验证及未完成项见[任务报告](reports/P4-PHOTO-EFFECTIVE-TIME-A.md)。
+
+`0053_photo_event_day_revision.sql` 新增精彩事件日期输入版本及追踪世代，不修改旧 migration 或原有全局 revision。当前仅完成基础追踪及隔离测试，增量发布尚未接通；备份恢复、写入性能及完整受影响面仍须验证，详见[任务报告](reports/P4-PHOTO-EVENTS-INCREMENTAL-A.md)。

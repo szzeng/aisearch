@@ -95,8 +95,9 @@ PLACE_LEGACY_MAX_FLOOR = 16
 # 0048–0049 add file-time and retention authorization facts. 0050 only permits
 # guarded deletion of machine results during asset retention; package data and
 # resolution generation semantics remain unchanged.
-# Migration 52 only adds effective-time tables and does not change place data.
-PLACE_COMPAT_REVIEWED_THROUGH = 52
+# Migration 52 adds effective-time tables; 53 tracks event-day changes. Neither
+# changes place package data or resolution semantics.
+PLACE_COMPAT_REVIEWED_THROUGH = 53
 
 #: Earth radius used by the deterministic haversine distance, in metres.
 EARTH_RADIUS_M = 6371008.8

@@ -384,3 +384,36 @@ def test_restore_rejects_a_real_lower_or_higher_schema_catalog(
         restore_backup(bundle=bundle, data_root=target)
     assert error.value.code == "BACKUP_SCHEMA_MISMATCH"
     assert not target.exists()
+
+
+def test_restore_renews_event_tracking_generation_without_changing_backup(tmp_path: Path) -> None:
+    source, bundle, target = tmp_path / 'source', tmp_path / 'bundle', tmp_path / 'restored'
+    _seed(source)
+    with Catalog.open(data_root=source) as catalog:
+        generation = catalog.read_one('SELECT generation FROM photo_event_tracking WHERE singleton=1')[0]
+    create_backup(data_root=source, destination=bundle, stopped=True)
+    backup_hash = hashlib.sha256((bundle / 'catalog' / 'catalog.db').read_bytes()).hexdigest()
+    restore_backup(bundle=bundle, data_root=target)
+    with Catalog.open(data_root=target) as catalog:
+        restored_generation = catalog.read_one('SELECT generation FROM photo_event_tracking WHERE singleton=1')[0]
+        assert restored_generation != generation
+        assert catalog.read_one("SELECT value FROM metadata WHERE key='backup_probe'")[0] == 'preserved'
+    assert hashlib.sha256((bundle / 'catalog' / 'catalog.db').read_bytes()).hexdigest() == backup_hash
+
+
+def test_restore_generation_failure_never_publishes_partial_target(tmp_path: Path, monkeypatch) -> None:
+    from photo_search import backup
+
+    source, bundle, target = tmp_path / 'source', tmp_path / 'bundle', tmp_path / 'restored'
+    _seed(source)
+    create_backup(data_root=source, destination=bundle, stopped=True)
+
+    def fail(_root):
+        raise OSError('injected generation failure')
+
+    monkeypatch.setattr(backup, '_renew_event_tracking_generation', fail)
+    with pytest.raises(OSError, match='injected'):
+        restore_backup(bundle=bundle, data_root=target)
+    assert not target.exists()
+    assert not list(tmp_path.glob('.restored.restore-staging-*'))
+    assert (bundle / 'catalog' / 'catalog.db').exists()

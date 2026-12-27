@@ -1252,3 +1252,251 @@ def test_older_history_probe_timeout_runs_once_per_request(catalog, monkeypatch)
     result = service.run(catalog, action='older', today=today, include_locations=False)
     assert result['paused_reason'] == 'budget' and not result['full_history']
     assert count == 1
+
+
+def test_simplified_adapter_preserves_event_detail_cover_and_ignore(catalog):
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    today = dt.date(2024, 5, 2)
+    result = service.run(catalog, action='scan', today=today)
+    assert result['complete'] and len(result['events']) == 1
+    event = result['events'][0]
+    page = service.members(catalog, event['event_id'], today=today, include_locations=False)
+    assert len(page['assets']) == 25 and event['count'] == 25
+    assert service.set_cover(catalog, event_id=event['event_id'], asset_id=1)['cover_asset_id'] == 1
+    assert service.hide(catalog, event['event_id'])['hidden']
+    assert service.run(catalog, today=today)['events'] == []
+    identity = f"{event['start']}:{event['end']}"
+    assert service.restore_ignored(catalog, identity)['restored']
+    assert len(service.run(catalog, today=today)['events']) == 1
+
+
+def test_simplified_adapter_rechecks_prepared_collection_before_write(catalog):
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    event = service.run(catalog, action='scan', today=dt.date(2024, 5, 2))['events'][0]
+    prepared = service.prepare_save(catalog, event['event_id'])
+    assert len(prepared['asset_ids']) == 25
+    service.hide(catalog, event['event_id'])
+    with pytest.raises(ApiError) as error:
+        service.commit_save(catalog, event_id=event['event_id'], prepared=prepared, name='kept safe',
+                            request_id='simple-stale-save', request_payload_hash='hash', auth_session_hash='session')
+    assert error.value.code == 'PHOTO_EVENTS_STALE'
+    assert catalog.read_one('SELECT COUNT(*) FROM photo_collections')[0] == 0
+
+
+def test_simplified_adapter_saves_exact_members(catalog):
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    event = service.run(catalog, action='scan', today=dt.date(2024, 5, 2))['events'][0]
+    prepared = service.prepare_save(catalog, event['event_id'])
+    result = service.commit_save(catalog, event_id=event['event_id'], prepared=prepared, name='event collection',
+                                 request_id='simple-save-1', request_payload_hash='hash', auth_session_hash='session')
+    assert result and catalog.read_one('SELECT COUNT(*) FROM photo_collections')[0] == 1
+    assert catalog.read_one('SELECT COUNT(*) FROM photo_collection_members')[0] == 25
+
+
+def test_simplified_adapter_reuses_display_and_refreshes_manual_cover(catalog, monkeypatch):
+    from photo_search.api import photo_events
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    today = dt.date(2024, 5, 2)
+    initial = service.run(catalog, action='scan', today=today)
+    event = initial['events'][0]
+    original = photo_events._display
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(photo_events, '_display', record)
+    service.run(catalog, today=today)
+    service.run(catalog, today=today)
+    assert calls == []
+    service.set_cover(catalog, event_id=event['event_id'], asset_id=1)
+    calls.clear()
+    result = service.run(catalog, today=today)
+    assert result['events'][0]['cover_asset_id'] == 1
+    # The write uses the real current day while this fixture pins 2024, so it
+    # may invalidate the old-day memo once. Repeated reads must then be warm.
+    assert len(calls) <= 1
+    calls.clear()
+    service.run(catalog, today=today)
+    assert calls == []
+
+
+def test_simplified_adapter_continues_partial_legacy_scan(catalog, monkeypatch):
+    from photo_search.api import photo_events
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    legacy = EventDiscovery(catalog.db_path, catalog.data_root)
+    original = photo_events.read_scan_batch
+    with monkeypatch.context() as patch:
+        def one(db, low, high, **kwargs):
+            return original(db, low, high, limit=1, **kwargs)
+        patch.setattr(photo_events, 'read_scan_batch', one)
+        first = legacy.run(catalog, action='scan', today=today)
+    assert not first['complete'] and first['progress']['checked_assets'] == 1
+    adapter = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    result = adapter.run(catalog, action='scan', today=today)
+    assert result['complete'] and result['events'][0]['count'] == 25
+    assert result['legacy_pending'] and not adapter.simple.path.exists()
+    next_result = adapter.run(catalog, today=today)
+    assert next_result['events'][0]['count'] == 25
+
+
+def test_simplified_adapter_requires_confirmation_for_unverifiable_legacy(catalog):
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    service.cache.path.parent.mkdir(parents=True, exist_ok=True)
+    service.cache.path.write_bytes(b'{damaged')
+    result = service.run(catalog, today=dt.date(2024, 5, 2))
+    assert result['requires_rebuild'] and result['updating'] and result['events'] == []
+    assert service.cache.path.read_bytes() == b'{damaged'
+    with pytest.raises(ApiError):
+        service.start_full(catalog, confirmed=False)
+    assert service.start_full(catalog, confirmed=True)['started']
+    assert service.cache.path.read_bytes() == b'{damaged'
+
+
+def test_simplified_confirmed_rebuild_preserves_mismatched_or_corrupt_cache(catalog):
+    import sqlite3
+
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    service.run(catalog, action='scan', today=dt.date(2024, 5, 2))
+    with service.simple._cache() as cache:
+        cache.execute("UPDATE event_cache_meta SET binding='different'")
+    assert service.run(catalog)['requires_rebuild']
+    assert service.start_full(catalog, confirmed=True)['started']
+    preserved = list(service.simple.path.parent.glob('photo-events-simple.preserved-*.db'))
+    assert len(preserved) == 1 and preserved[0].is_file()
+    with sqlite3.connect(preserved[0]) as old:
+        assert old.execute('SELECT binding FROM event_cache_meta').fetchone()[0] == 'different'
+
+
+def test_simplified_confirmed_rebuild_preserves_malformed_snapshot(catalog):
+    import sqlite3
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    service.run(catalog, action='scan', today=dt.date(2024, 5, 2))
+    with service.simple._cache() as cache:
+        cache.execute("UPDATE simple_snapshot SET payload=x'7b' WHERE singleton=1")
+    service.simple._memo = None
+    assert service.run(catalog)['requires_rebuild']
+    assert service.start_full(catalog, confirmed=True)['started']
+    preserved = list(service.simple.path.parent.glob('photo-events-simple.preserved-*.db'))
+    assert len(preserved) == 1
+    with sqlite3.connect(preserved[0]) as old:
+        assert old.execute('SELECT payload FROM simple_snapshot').fetchone()[0] == b'{'
+    for _ in range(10):
+        result = service.run(catalog, action='scan')
+        if result['complete']:
+            break
+    assert result['complete'] and not result['updating']
+
+
+def test_simplified_memo_never_hides_another_instance_rebuild(catalog):
+    from photo_search.api.photo_events_day_store import DayStoreError
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    first = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert first.run(catalog, action='scan', today=today)['complete']
+    first.run(catalog, today=today)
+    key, result = first.simple._memo
+    other = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    other.simple.start_full(catalog, today=today, confirmed=True)
+    # Simulate a concurrent writer committing between rendering and the
+    # first instance's final file-identity read.
+    first.simple._memo = ((*key[:4], first.simple._identity()), result)
+    with catalog.read_snapshot() as source:
+        with pytest.raises(DayStoreError, match='being updated'):
+            first.simple.current_display(source, today=today)
+
+
+def test_simplified_confirmed_rebuild_preserves_wrong_snapshot_generation(catalog):
+    import sqlite3
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    service.run(catalog, action='scan', today=dt.date(2024, 5, 2))
+    with service.simple._cache() as cache:
+        cache.execute("UPDATE simple_snapshot SET generation='other' WHERE singleton=1")
+    service.simple._memo = None
+    assert service.run(catalog)['requires_rebuild']
+    assert service.start_full(catalog, confirmed=True)['started']
+    preserved = list(service.simple.path.parent.glob('photo-events-simple.preserved-*.db'))
+    assert len(preserved) == 1
+    with sqlite3.connect(preserved[0]) as old:
+        assert old.execute('SELECT generation FROM simple_snapshot').fetchone()[0] == 'other'
+    assert service.run(catalog, action='scan')['complete']
+
+
+@pytest.mark.parametrize('corrupt_payload', [b'{', b'{"scanned":1e999}'])
+def test_simplified_rebuild_clears_corrupt_partial_day_in_batches(catalog, corrupt_payload):
+    import sqlite3
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    today = dt.date.today()
+    service.run(catalog, action='scan', today=today)
+    with service.simple._cache() as cache:
+        cache.executemany('INSERT OR REPLACE INTO event_day_build VALUES(?,0,1,?)',
+                          [(day, b'{}') for day in range(401)])
+        cache.execute('INSERT INTO event_day_build VALUES(999999,0,0,?)', (corrupt_payload,))
+    service.simple.start_full(catalog, today=today, confirmed=True)
+    with catalog.read_snapshot() as source, service.simple._cache() as cache:
+        assert service.simple._step(cache, source, today=today)['phase'] == 'clear_full'
+        assert cache.execute('SELECT 1 FROM event_day_build WHERE day=999999').fetchone()
+        state = service.simple._view(cache, source, today=today)
+        assert state['updating'] and state['update_progress']['phase'] == 'prepare'
+    for _ in range(20):
+        result = service.run(catalog, action='scan', today=today)
+        if result['complete']:
+            break
+    assert result['complete'] and not result['updating']
+
+
+def test_simplified_output_matches_existing_v8_for_same_photos(catalog, tmp_path):
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    old = EventDiscovery(catalog.db_path, catalog.data_root).run(
+        catalog, action='scan', today=today, include_locations=False, include_covers=False)
+    new = SimpleEventDiscovery(catalog.db_path, tmp_path / 'separate-cache').run(
+        catalog, action='scan', today=today, include_locations=False, include_covers=False)
+    fields = ('kind', 'start', 'end', 'count', 'preview')
+    def values(result, category):
+        return [tuple(event[field] for field in fields) for event in result[category]]
+    assert values(new, 'events') == values(old, 'events')
+    assert values(new, 'suppressed_events') == values(old, 'suppressed_events')
+    assert new['progress']['eligible_photos'] == old['progress']['eligible_photos']
+
+
+def test_simplified_controls_report_unready_time_index(catalog, monkeypatch):
+    from photo_search.api.photo_events_cache import EventTimeNotReady
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    def unready(*args, **kwargs):
+        raise EventTimeNotReady()
+    for name, invoke in (
+        ('set_paused', lambda: service.set_paused(catalog, paused=True)),
+        ('start_full', lambda: service.start_full(catalog, confirmed=True)),
+        ('prepare_write', lambda: service.hide(catalog, 'synthetic')),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(service.simple, name, unready)
+            with pytest.raises(ApiError) as error:
+                invoke()
+            assert error.value.code == 'PHOTO_EVENTS_TIME_PENDING'

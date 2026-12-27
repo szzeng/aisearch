@@ -2,7 +2,12 @@ import json
 
 import pytest
 
-from photo_search.api.photo_events_accumulator import add_rows, finish, initial_state
+from photo_search.api.photo_events_accumulator import (
+    add_day_snapshot,
+    add_rows,
+    finish,
+    initial_state,
+)
 from photo_search.api.photo_events_rules import DAY_MS
 
 
@@ -153,3 +158,44 @@ def test_three_day_trip_compares_all_daily_representatives():
     state = json.loads(json.dumps(state))
     finish(state)
     assert any(event['kind'] == 'travel' and event['count'] == 12 for event in state['events'])
+
+
+def test_day_snapshot_replay_matches_raw_rows_across_midnight_and_group_boundary():
+    rows = []
+    for day in range(100, 117):
+        for i in range(20):
+            minute = (23 * 60 + 30 + (i % 3) * 10) if day == 100 else (i % 3) * 10
+            rows.append((day * 100 + i + 1, day * DAY_MS + minute * 60_000,
+                         0.0, 1.0 if day % 2 else 0.0))
+    rows.sort(key=lambda row: (row[1], row[0]), reverse=True)
+    direct = initial_state()
+    add_rows(direct, tuple(rows))
+    finish(direct)
+
+    snapshots = []
+    for day in range(116, 99, -1):
+        build = initial_state()
+        add_rows(build, tuple(row for row in rows if row[1] // DAY_MS == day))
+        snapshots.append(json.loads(json.dumps([build['day'], build['last_key']])))
+    replay = initial_state()
+    for day, key in snapshots:
+        add_day_snapshot(replay, day, key)
+        replay = json.loads(json.dumps(replay))
+    finish(replay)
+    assert replay == direct
+    assert any(event['kind'] == 'travel' for event in replay['events'])
+    assert any(event['kind'] == 'multiday' and event['start'] // DAY_MS == 100
+               for event in replay['events'])
+
+
+def test_day_snapshot_rejects_duplicate_days_and_unfinished_raw_day():
+    day_state = initial_state()
+    add_rows(day_state, ((2, DAY_MS + 20, None, None), (1, DAY_MS + 10, None, None)))
+    replay = initial_state()
+    add_day_snapshot(replay, day_state['day'], day_state['last_key'])
+    with pytest.raises(ValueError):
+        add_day_snapshot(replay, day_state['day'], day_state['last_key'])
+    with pytest.raises(ValueError):
+        add_day_snapshot(day_state, day_state['day'], day_state['last_key'])
+    with pytest.raises(ValueError):
+        add_day_snapshot(initial_state(), day_state['day'], [DAY_MS + 11, 1])

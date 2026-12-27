@@ -118,10 +118,12 @@ def test_api_rejects_suppressed_cached_event_and_saves_retained_event(api_env, m
         scanned = (await client.post('/api/v1/memories/events/scan', headers=headers)).json()
         activity = scanned['events'][0]
         service = api_env.context.photo_events()
-        binding = snapshot_binding(catalog.connection, catalog.db_path, catalog.data_root)
-        state = service.cache.load(binding)
-        state['accumulator']['events'].append({'kind':'travel', 'start':activity['start']-1, 'end':activity['end']+1, 'count':25, 'preview':activity['preview']})
-        assert service.cache.save(binding, state)
+        with service.simple._cache() as cache:
+            state = json.loads(cache.execute('SELECT payload FROM simple_snapshot WHERE singleton=1').fetchone()[0])
+            state['accumulator']['events'].append({'kind':'travel', 'start':activity['start']-1, 'end':activity['end']+1, 'count':25, 'preview':activity['preview']})
+            cache.execute('UPDATE simple_snapshot SET payload=? WHERE singleton=1',
+                          (json.dumps(state, ensure_ascii=False, separators=(',', ':')).encode(),))
+        service.simple._memo = None
         calls.clear()
         listing = await client.get('/api/v1/memories/events')
         assert listing.status_code == 200
@@ -253,4 +255,43 @@ def test_suppressed_candidate_restore_and_api_consistency(api_env):
         final = await client.get('/api/v1/memories/events')
         assert final.status_code == 200 and final.json()['events'][0]['cover_asset_id'] == selected
         assert (await client.get(path)).status_code == 200
+    api_env.scenario(scenario)
+
+
+def test_simplified_adapter_api_discovery_members_and_save(api_env, monkeypatch):
+    from photo_search.api import photo_events
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    monkeypatch.setattr(photo_events, 'EventDiscovery', SimpleEventDiscovery)
+    test_event_discover_members_and_save_idempotently(api_env, monkeypatch)
+
+
+def test_simplified_api_pause_and_confirmed_rebuild(api_env):
+    seeded = seed_library(api_env, {f'pause-{i}.jpg': [] for i in range(25)})
+    day = dt.date.today() - dt.timedelta(days=1)
+    catalog = api_env.service.catalog
+    with catalog.write() as db:
+        db.execute("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (contract.RULES_VERSION_KEY, str(contract.RULES_VERSION)))
+        db.execute('INSERT INTO effective_time_backfill VALUES(1,1,0,0,1) ON CONFLICT(singleton) DO UPDATE SET rules_version=1,complete=1')
+        for index, item in enumerate(seeded.values()):
+            db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE') ON CONFLICT(asset_id) DO UPDATE SET effective_time_sort=excluded.effective_time_sort,effective_time_source='CAPTURE'", (item['asset_id'], contract.civil_key(day.year, day.month, day.day, 12, (index % 3) * 10)))
+            _seed_event_gps(db, item['asset_id'])
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        assert (await client.post('/api/v1/memories/events/scan', headers=headers)).json()['complete']
+        assert (await client.post('/api/v1/memories/events/full', headers=headers)).status_code == 409
+        assert (await client.post('/api/v1/memories/events/full?confirmed=true')).status_code == 403
+        assert (await client.post('/api/v1/memories/events/full?confirmed=true', headers=headers)).status_code == 200
+        paused = await client.post('/api/v1/memories/events/pause?paused=true', headers=headers)
+        assert paused.status_code == 200 and paused.json()['paused']
+        state = (await client.get('/api/v1/memories/events')).json()
+        assert state['paused'] and state['updating'] and state['events']
+        assert not (await client.post('/api/v1/memories/events/scan', headers=headers)).json()['complete']
+        assert (await client.post('/api/v1/memories/events/pause?paused=false', headers=headers)).status_code == 200
+        for _ in range(20):
+            state = (await client.post('/api/v1/memories/events/scan', headers=headers)).json()
+            if state['complete']:
+                break
+        assert state['complete'] and not state['updating'] and state['events']
     api_env.scenario(scenario)

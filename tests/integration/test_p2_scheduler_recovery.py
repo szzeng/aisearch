@@ -164,6 +164,11 @@ V6_TABLES = (
     "file_location_creation_times",
     "retention_place_cleanup_guard",
     "place_retention_receipts",
+    # Schema 53: local event input and human-decision revision tracking.
+    "photo_event_tracking",
+    "photo_event_day_revision",
+    "photo_event_decision_revision",
+    "photo_event_decision_day_revision",
 )
 
 SUPPORTED = int(schema.SUPPORTED_SCHEMA_VERSION)

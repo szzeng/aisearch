@@ -123,6 +123,10 @@ CORE_TABLES = {
     "person_collection_members",
     "person_collection_face_members",
     # P4-PHOTO-COLLECTION-A (0036): ordinary photo collection directory and static membership.
+    "photo_event_tracking",
+    "photo_event_decision_revision",
+    "photo_event_decision_day_revision",
+    "photo_event_day_revision",
     "photo_collections",
     "photo_collection_members",
     "photo_collection_search_appends",
@@ -1429,7 +1433,7 @@ def test_effective_time_0052_upgrade_and_failure_rollback(tmp_path: Path, monkey
     assert conn.execute("SELECT COUNT(*) FROM asset_favorites").fetchone()[0] == 1
     conn.close()
     result = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert result.previous_version == 51 and result.applied == (52,)
+    assert result.previous_version == 51 and result.applied == tuple(range(52, SUPPORTED + 1))
     conn = connect_rw(db_path)
     assert conn.execute("SELECT COUNT(*) FROM asset_favorites").fetchone()[0] == 1
     assert not list(conn.execute("PRAGMA foreign_key_check"))
@@ -1437,4 +1441,45 @@ def test_effective_time_0052_upgrade_and_failure_rollback(tmp_path: Path, monkey
     conn.execute("INSERT INTO asset_effective_times VALUES (1,?,?)", (100, "FILE_MTIME"))
     conn.execute("DELETE FROM assets WHERE asset_id=1")
     assert conn.execute("SELECT COUNT(*) FROM asset_effective_times").fetchone()[0] == 0
+    conn.close()
+
+
+def test_photo_event_0053_upgrade_preserves_data_and_rolls_back_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = _db_path(tmp_path)
+    _create_historical_catalog(db_path, 52)
+    conn = connect_rw(db_path)
+    conn.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(1,?,1,1,'ACTIVE')", ('a' * 64,))
+    conn.execute("INSERT INTO asset_favorites(asset_id,added_at_ms) VALUES(1,1)")
+    conn.execute("INSERT INTO asset_effective_times VALUES(1,100,'CAPTURE')")
+    conn.execute("INSERT INTO metadata(key,value) VALUES('photo_event_ignored_v1:1:2','ignored')")
+    conn.execute("INSERT INTO metadata(key,value) VALUES('photo_event_kept_v1:3:4','kept')")
+    conn.execute("INSERT INTO metadata(key,value) VALUES('photo_event_cover_v1:5:6','cover')")
+    conn.close()
+    broken = tmp_path / 'migrations-0053-broken'
+    shutil.copytree(schema.MIGRATIONS_DIR, broken)
+    migration = broken / '0053_photo_event_day_revision.sql'
+    migration.write_text(migration.read_text(encoding='utf-8') + '\nSELECT injected_failure;\n', encoding='utf-8')
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, 'MIGRATIONS_DIR', broken)
+        with pytest.raises(CatalogError) as failure:
+            migrate_database(db_path, data_root=_data_root(tmp_path))
+        assert failure.value.code == MIGRATION_FAILED
+        assert inspect_database(db_path) == 52
+    conn = open_readonly(db_path)
+    assert 'photo_event_tracking' not in schema.business_tables(conn)
+    assert conn.execute('SELECT COUNT(*) FROM asset_favorites').fetchone()[0] == 1
+    conn.close()
+    result = migrate_database(db_path, data_root=_data_root(tmp_path))
+    assert result.previous_version == 52 and result.applied == (53,)
+    assert result.backup_path is not None
+    assert inspect_database(db_path) == 53
+    conn = connect_rw(db_path)
+    assert conn.execute('SELECT COUNT(*) FROM asset_favorites').fetchone()[0] == 1
+    assert conn.execute('SELECT COUNT(*) FROM asset_effective_times').fetchone()[0] == 1
+    assert conn.execute('SELECT COUNT(*) FROM photo_event_day_revision').fetchone()[0] == 0
+    assert dict(conn.execute("SELECT key,value FROM metadata WHERE key LIKE 'photo_event_%'")) == {
+        'photo_event_ignored_v1:1:2': 'ignored', 'photo_event_kept_v1:3:4': 'kept',
+        'photo_event_cover_v1:5:6': 'cover',
+    }
+    assert not list(conn.execute('PRAGMA foreign_key_check'))
     conn.close()

@@ -3,10 +3,11 @@
   "use strict";
   var api, isCurrent, makeNavigation, state = { active:false, version:0, controller:null, timer:null,
     result:null, event:null, items:[], cursor:null, pageCursor:null, history:[], lastDay:null, observer:null, autoRemaining:4, peopleMap:{}, peopleNext:null, peoplePending:false, ignoredOpen:false, ignoredCursor:null, ignoredBusy:false, ignoredEvent:null, ignoredAssetCursor:null, ignoredItems:[], timelineMount:null, timelineKey:null, peopleTimer:null, peopleController:null, loading:false, scroll:0, requestId:null, scanning:false, scanEpoch:0, scanPaused:false, olderPending:false, verified:false, viewer:null };
+  var pauseChain = Promise.resolve();
   function id(name) { return document.getElementById("photo-events-" + name); }
   function node(tag, cls, text) { var el = document.createElement(tag); if (cls) el.className = cls; if (text != null) el.textContent = text; return el; }
   function alive(version) { return state.active && version === state.version && isCurrent() && !document.hidden; }
-  function scanMessage(message) { return message + (state.restoreNotice ? " " + state.restoreNotice : ""); }
+  function scanMessage(message) { return message + (state.result && state.result.updating ? " 上次结果仅供参考。" : "") + (state.restoreNotice ? " " + state.restoreNotice : ""); }
   function viewerValid(eventId) {
     return state.active && state.verified && state.event === eventId && isCurrent() && !document.hidden;
   }
@@ -157,6 +158,13 @@
     } else {
       count = "已检查 " + progress.checked_assets.toLocaleString("zh-CN") + " 个带时间的资产，其中符合条件的照片和视频 " + progress.eligible_photos.toLocaleString("zh-CN") + " 项。";
     }
+    if (state.result.updating && state.result.simple_mode) {
+      var current = state.result.update_progress || {}, currentText = "正在准备整理。";
+      if (current.phase === "scan") currentText = "当前日期已检查 " + Number(current.checked || 0).toLocaleString("zh-CN") + " 项。";
+      else if (current.phase === "replay") currentText = "正在整理已检查的 " + Number(current.checked || 0).toLocaleString("zh-CN") + " 项。";
+      output.textContent = currentText + (state.result.has_saved_result ? " 上次整理：" + count : "");
+      output.hidden = false; return;
+    }
     if (state.result.full_history && state.result.complete) {
       output.textContent = count + " 已扫描全部历史（按资料时间）。";
       output.hidden = false; return;
@@ -193,6 +201,7 @@
       var grid = node("div", "memories-grid");
       entries.forEach(function (event) {
         var card = node("article", "memory-card card-tile"), button = node("button", "memory-card__open"); button.type = "button";
+        button.disabled = Boolean(state.result.updating);
         button.setAttribute("aria-label", detailTitle(event));
         var img = node("img", "thumbnail"); img.alt = ""; img.loading = "lazy";
         img.src = "/api/v1/assets/" + encodeURIComponent(event.cover_asset_id || event.preview[0]) + "/thumbnail?verify_original=0";
@@ -201,7 +210,7 @@
         if (titleParts.length > 1) copy.appendChild(node("small", "", titleParts.slice(1).join(" · ")));
         var location = locationText(event);
         if (location) { var label = node("small", "photo-event-location", "📍 " + location); label.title = location + "（代表照片地点，仅供参考）"; copy.appendChild(label); }
-        copy.appendChild(node("small", "", event.count + " 项照片和视频"));
+        copy.appendChild(node("small", "", event.count + " 项照片和视频" + (state.result.updating ? "（上次结果）" : "")));
         var frame = node("span", "media-thumbnail-frame");
         var placeholder = node("span", "media-thumbnail-placeholder photo-event-cover-placeholder", "缩略图不可用");
         placeholder.hidden = true;
@@ -229,8 +238,8 @@
         image.src = "/api/v1/assets/" + encodeURIComponent(event.preview[0]) + "/thumbnail?verify_original=0";
         var copy = node("div", "memory-card__copy");
         copy.appendChild(node("strong", "", title(event)));
-        copy.appendChild(node("small", "", event.count + " 项照片和视频 · " + (reasonText[event.suppression_reason] || "自动过滤候选")));
-        var restore = node("button", "", "恢复为精彩事件"); restore.type = "button"; restoreButtons.push(restore);
+        copy.appendChild(node("small", "", event.count + " 项照片和视频" + (state.result.updating ? "（上次结果）" : "") + " · " + (reasonText[event.suppression_reason] || "自动过滤候选")));
+        var restore = node("button", "", "恢复为精彩事件"); restore.type = "button"; restore.disabled = Boolean(state.result.updating); restoreButtons.push(restore);
         var restoreFocus = "restore:" + event.event_id;
         restore.setAttribute("data-suppressed-focus", restoreFocus);
         if (focusKey === restoreFocus) focusTarget = restore;
@@ -292,7 +301,10 @@
       ? (state.result.full_history ? (events.length ? "已整理全部历史。" : "全部历史没有发现候选事件。") : (events.length ? "已整理当前范围。" : "当前范围没有发现候选事件。"))
       : "正在整理日常拍摄模式，当前事件为临时候选。";
     if (state.result.complete && suppressed.length) id("status").textContent += " 已过滤部分日常拍摄和低可信度候选。";
-    if (state.scanPaused && !state.scanning) id("status").textContent = "整理已停止，已保存的进度会保留。";
+    if (state.result.updating) id("status").textContent = state.result.requires_rebuild
+      ? "旧日期的照片发生变化，请确认重新整理全部。上次结果仅供参考。"
+      : "事件正在更新，显示的是上次结果；更新完成后可打开。";
+    if (state.scanPaused && !state.scanning) id("status").textContent = scanMessage("整理已停止，已保存的进度会保留。");
     if (state.restoreNotice) id("status").textContent += " " + state.restoreNotice;
   }
 
@@ -302,7 +314,20 @@
     if (state.controller) state.controller.abort(); state.controller = null;
     id("continue").textContent = "继续整理"; id("continue").disabled = false;
     id("older").disabled = false;
-    if (showStatus) id("status").textContent = "整理已停止，已保存的进度会保留。";
+    if (showStatus) id("status").textContent = scanMessage("整理已停止，已保存的进度会保留。");
+    if (showStatus) setPause(true, 6).catch(function () { if (state.active) id("status").textContent = "停止状态保存失败，请重试。"; });
+  }
+  function setPause(paused, retries) {
+    if (!state.result || !state.result.simple_mode) return Promise.resolve();
+    function attempt(left) {
+      return api("/memories/events/pause?paused=" + (paused ? "true" : "false"), {method:"POST"})
+        .catch(function (error) {
+          if (!error || error.code !== "PHOTO_EVENTS_BUSY" || left <= 0) throw error;
+          return new Promise(function (resolve) { setTimeout(resolve, 500); }).then(function () { return attempt(left - 1); });
+        });
+    }
+    pauseChain = pauseChain.catch(function () {}).then(function () { return attempt(retries); });
+    return pauseChain;
   }
   function scan(older, remaining, version, epoch, continuous, lastProgress, stalled, busyRetries) {
     if (!alive(version) || !state.scanning || epoch !== state.scanEpoch || state.ignoredOpen) return;
@@ -360,7 +385,16 @@
     if (older) { state.olderPending = true; state.olderStart = state.result && (state.result.range_start || (state.result.progress && state.result.progress.range_start_date)); }
     state.scanPaused = false; state.scanning = true; state.scanEpoch += 1;
     var version = state.version, epoch = state.scanEpoch;
-    if (!resumeOlder) { scan(older, 4, version, epoch, Boolean(continuous), null, 0, 0); return; }
+    if (!resumeOlder) {
+      setPause(false, 6).then(function () {
+        if (alive(version) && state.scanning && epoch === state.scanEpoch)
+          scan(older, 4, version, epoch, Boolean(continuous), null, 0, 0);
+      }).catch(function (error) {
+        if (!alive(version)) return; state.scanning = false; state.scanPaused = true;
+        id("status").textContent = "无法继续整理：" + (error.message || "请重试");
+      });
+      return;
+    }
     id("continue").hidden = false; id("continue").disabled = false; id("continue").textContent = "停止整理";
     id("older").disabled = true; id("status").textContent = "正在读取整理进度…";
     readEventView("/memories/events", version, 6, function () {
@@ -821,10 +855,11 @@
           if ((body.events || []).some(function (event) { return event.event_id === restoreEventId; }))
             window.requestAnimationFrame(function () { if (alive(version) && !state.event) window.scrollTo(0, state.scroll); });
         }
-        if ((!body.complete || body.can_scan_older) && !suppressScan && !state.scanPaused) beginScan(body.complete, true);
+        if (body.paused) state.scanPaused = true;
+        if ((!body.complete || body.can_scan_older) && !suppressScan && !state.scanPaused && !body.requires_rebuild) beginScan(body.complete, true);
         else {
           id("continue").disabled = id("older").disabled = false;
-          if (!body.complete && (suppressScan || state.scanPaused)) id("status").textContent = "整理已暂停，点击继续整理。";
+          if (!body.complete && (suppressScan || state.scanPaused)) id("status").textContent = scanMessage("整理已暂停，点击继续整理。");
         }
       }
     }).catch(function (error) { if (alive(version)) {
@@ -893,6 +928,21 @@
       } else if (state.scanning) stopScan(true); else beginScan(false, true);
     });
     id("older").addEventListener("click", function () { if (state.active) beginScan(true, true); });
+    id("rebuild").addEventListener("click", function () {
+      if (!state.active || state.event || state.actionPending) return;
+      if (!window.confirm("将重新计算当前图库的全部精彩事件，保留原始照片、人工设置及已保存的照片合集。整理可以暂停并继续。")) return;
+      if (state.scanning) stopScan(false);
+      state.actionPending = true;
+      pauseChain.catch(function () {}).then(function () {
+        return api("/memories/events/full?confirmed=true", {method:"POST"});
+      }).then(function () {
+        state.actionPending = false; state.scanPaused = false;
+        if (state.active) beginScan(false, true);
+      }).catch(function (error) {
+        state.actionPending = false;
+        if (state.active) id("status").textContent = "无法重新整理：" + (error.message || "请重试");
+      });
+    });
     id("more").addEventListener("click", function () { if (state.active && (state.cursor || !state.items.length)) { state.autoRemaining = 4; loadPage(state.cursor, state.version, state.cursor ? "next" : "first"); } });
     id("previous").addEventListener("click", function () { if (state.active && state.history.length) loadPage(state.history[state.history.length - 1], state.version, "previous"); });
     id("first").addEventListener("click", function () { if (state.active) loadPage(null, state.version, "first"); });

@@ -309,3 +309,33 @@ def test_ignored_event_cannot_be_saved_from_prepared_snapshot(event_catalog):  #
                             request_id='ignored-before-commit', request_payload_hash='hash', auth_session_hash='session')
     assert error.value.code == 'PHOTO_EVENTS_STALE'
     assert catalog.read_one('SELECT COUNT(*) FROM photo_collections')[0] == 0
+
+
+def test_simplified_cover_survives_unrelated_revision_without_rescan(event_catalog, monkeypatch):
+    from photo_search.api import photo_events_day_scan
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    service = SimpleEventDiscovery(event_catalog.db_path, event_catalog.data_root)
+    today = dt.date(2024, 5, 2)
+    event = service.run(event_catalog, action='scan', today=today)['events'][0]
+    service.set_cover(event_catalog, event_id=event['event_id'], asset_id=1)
+    with event_catalog.write() as db:
+        db.execute('UPDATE map_member_revision SET revision=revision+1 WHERE singleton=1')
+    monkeypatch.setattr(photo_events_day_scan, 'read_scan_batch', lambda *a, **k: pytest.fail('unexpected scan'))
+    refreshed = service.run(event_catalog, today=today)['events'][0]
+    assert refreshed['cover_asset_id'] == 1 and refreshed['manual_cover'] is True
+    assert (refreshed['start'], refreshed['end']) == (event['start'], event['end'])
+
+
+def test_simplified_ignored_event_rejects_prepared_save(event_catalog, monkeypatch):
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    monkeypatch.setitem(globals(), 'EventDiscovery', SimpleEventDiscovery)
+    test_ignored_event_cannot_be_saved_from_prepared_snapshot(event_catalog)
+
+
+def test_simplified_ignore_in_flight_recheck(event_catalog, monkeypatch):
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    monkeypatch.setitem(globals(), 'EventDiscovery', SimpleEventDiscovery)
+    test_hidden_event_rejects_member_page_already_in_flight(event_catalog, monkeypatch)

@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from photo_search.api.photo_events_revisions import revision_head
 from photo_search.places.revision import read_filter_revision
 from photo_search.taken_time import contract, effective_catalog
 
@@ -41,6 +42,32 @@ def snapshot_binding(connection: sqlite3.Connection, database: Path, data_root: 
         'map_member_revision': int(map_revision[0]),
         'capture_rules_version': contract.RULES_VERSION,
         'effective_time_backfill': list(backfill),
+    }
+
+
+def incremental_binding(connection: sqlite3.Connection, database: Path, data_root: Path) -> dict[str, Any]:
+    """Bind incremental evidence to stable identity and rules, not global revisions.
+
+    The caller must separately validate date and dependency versions before use.
+    """
+    if not effective_catalog.is_ready(connection):
+        raise EventTimeNotReady()
+    info = database.stat()
+    if not info.st_ino:
+        raise OSError('database file identity is unavailable')
+    backfill = connection.execute(
+        'SELECT rules_version,offset_minutes,complete FROM effective_time_backfill WHERE singleton=1'
+    ).fetchone()
+    if backfill is None:
+        raise EventTimeNotReady()
+    return {
+        'algorithm': ALGORITHM_VERSION,
+        'workspace': str(data_root.resolve()),
+        'database': [str(database.resolve()), int(info.st_dev), int(info.st_ino),
+                     int(getattr(info, 'st_birthtime_ns', info.st_ctime_ns if os.name == 'nt' else 0))],
+        'tracking_generation': revision_head(connection).generation,
+        'capture_rules_version': contract.RULES_VERSION,
+        'effective_time_rules': list(backfill),
     }
 
 

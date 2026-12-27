@@ -1532,6 +1532,24 @@ async def scan_photo_events(request: Request, older: bool = Query(default=False)
                                              action="older" if older else "scan")
 
 
+@router.post("/memories/events/pause", summary="Pause or resume event organization")
+async def pause_photo_events(request: Request, paused: bool = Query(...)) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().set_paused, paused=paused)
+
+
+@router.post("/memories/events/full", summary="Start a confirmed complete event rebuild")
+async def rebuild_photo_events(request: Request, confirmed: bool = Query(default=False)) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().start_full, confirmed=confirmed)
+
+
+@router.get("/memories/events/suppressed/{event_id}/assets", summary="Browse a suppressed event")
+async def suppressed_photo_event_assets(request: Request, event_id: str,
+                                        cursor: str | None = Query(default=None, max_length=2048)) -> dict[str, Any]:
+    return await _memory_disconnectable_read(request, context_of(request).photo_events().members,
+                                             event_id=event_id, cursor=cursor, suppressed=True,
+                                             include_locations=False)
+
+
 @router.post("/memories/events/suppressed/{event_id}/restore", summary="Keep a suppressed event")
 async def keep_suppressed_photo_event(request: Request, event_id: str) -> dict[str, Any]:
     context = context_of(request)

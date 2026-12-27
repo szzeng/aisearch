@@ -93,7 +93,8 @@ from photo_search.catalog.errors import SCHEMA_INCONSISTENT, CatalogError
 # 0048 records file creation times; 0049 preserves per-candidate retention authority.
 # 0050 permits guarded retention cleanup of machine-only place resolutions.
 # 0052 adds derived asset effective time and resumable backfill state.
-SUPPORTED_SCHEMA_VERSION = 52
+# 0053 tracks event input changes by civil day, without modifying existing global revisions.
+SUPPORTED_SCHEMA_VERSION = 53
 SCHEMA_VERSION_KEY = "schema_version"
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

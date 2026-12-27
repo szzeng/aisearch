@@ -1,6 +1,8 @@
 """Incremental event aggregates whose unfinished state is JSON-serializable."""
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
 from typing import Any
 
 from photo_search.api.photo_events_routine import activity_quality, summarize_day
@@ -102,7 +104,7 @@ def _location_samples(records: list[list[Any]]) -> list[int]:
 
 
 
-def _finish_group(state: dict[str, Any]) -> None:
+def _finish_group(state: dict[str, Any], remove_event: Callable[[int, int], None] | None = None) -> None:
     group = state['group']
     if group is None:
         return
@@ -110,6 +112,8 @@ def _finish_group(state: dict[str, Any]) -> None:
               and group['gps_displacement_km'] >= TRAVEL_DISPLACEMENT_KM)
     if group['days'] >= TRAVEL_MIN_DAYS and (travel or group['all_dense']):
         start, end = group['earliest_key'], group['latest_key'] + 1
+        if remove_event is not None:
+            remove_event(start, end)
         state['events'] = [event for event in state['events'] if not (
             event['kind'] == 'multiday' and event['start'] == start and event['end'] == end)]
         state['events'].append({'kind': 'travel' if travel else 'multiday',
@@ -119,7 +123,7 @@ def _finish_group(state: dict[str, Any]) -> None:
     state['group'] = None
 
 
-def _finish_day(state: dict[str, Any]) -> None:
+def _finish_day(state: dict[str, Any], remove_event: Callable[[int, int], None] | None = None) -> None:
     day = state['day']
     if day is None:
         return
@@ -143,7 +147,7 @@ def _finish_day(state: dict[str, Any]) -> None:
     if group is not None and (day['day'] != group['low_day'] - 1
             or group['earliest_key'] - day['last'] > MAX_EVENT_GAP_MS
             or group['days'] >= MAX_MULTIDAY_DAYS):
-        _finish_group(state)
+        _finish_group(state, remove_event)
         group = None
     if group is None:
         group = {'low_day': day['day'], 'high_day': day['day'], 'days': 0,
@@ -183,6 +187,32 @@ def add_rows(state: dict[str, Any], rows: tuple[tuple[int, int, float | None, fl
         state['last_key'] = key
 
 
-def finish(state: dict[str, Any]) -> None:
-    _finish_day(state)
-    _finish_group(state)
+def add_day_snapshot(state: dict[str, Any], day: dict[str, Any], last_key: list[int], *,
+                     remove_event: Callable[[int, int], None] | None = None) -> None:
+    """Replay one complete day through the same rules as a raw-row scan.
+
+    The producer must retain the uncompressed ``new_day`` aggregate and its actual
+    final row key. A routine summary alone cannot reproduce travel and midnight
+    rules. Callers must validate persisted data and input revisions before replay.
+    """
+    if state['day'] is not None:
+        raise ValueError('cannot replay while a day is unfinished')
+    if (not isinstance(day, dict) or type(day.get('day')) is not int
+            or type(day.get('count')) is not int or day['count'] <= 0
+            or type(day.get('first')) is not int or type(day.get('last')) is not int
+            or not day['day'] * DAY_MS <= day['first'] <= day['last'] < (day['day'] + 1) * DAY_MS
+            or not isinstance(last_key, list) or len(last_key) != 2
+            or type(last_key[0]) is not int or type(last_key[1]) is not int
+            or last_key[0] != day['first'] or not 1 <= last_key[1] <= 2**63 - 1):
+        raise ValueError('invalid complete day snapshot')
+    previous = state['last_key']
+    if previous is not None and day['day'] >= previous[0] // DAY_MS:
+        raise ValueError('event days must be strictly descending')
+    state['day'] = copy.deepcopy(day)
+    state['last_key'] = list(last_key)
+    _finish_day(state, remove_event)
+
+
+def finish(state: dict[str, Any], *, remove_event: Callable[[int, int], None] | None = None) -> None:
+    _finish_day(state, remove_event)
+    _finish_group(state, remove_event)

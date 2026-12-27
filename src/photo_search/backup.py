@@ -319,6 +319,28 @@ def _restored_consistency(manifest: dict[str, Any]) -> dict[str, object]:
         "verification_scope": scope,
     }
 
+def _renew_event_tracking_generation(data_root: Path) -> None:
+    """Fence derived event caches copied from an earlier Catalog history."""
+    connection = sqlite3.connect(str(catalog_db_path(data_root)), isolation_level=None, timeout=30.0)
+    try:
+        connection.execute('BEGIN IMMEDIATE')
+        updated = connection.execute(
+            'UPDATE photo_event_tracking SET generation=lower(hex(randomblob(16))) WHERE singleton=1'
+        ).rowcount
+        if updated != 1:
+            raise _fail('BACKUP_INVALID', 'restored event tracking generation is missing')
+        connection.execute('COMMIT')
+        checkpoint = connection.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+        if checkpoint is not None and int(checkpoint[0]) != 0:
+            raise _fail('BACKUP_INVALID', 'restored event tracking checkpoint failed')
+    except BaseException:
+        if connection.in_transaction:
+            connection.execute('ROLLBACK')
+        raise
+    finally:
+        connection.close()
+
+
 def restore_backup(
     *, bundle: str | Path, data_root: str | Path, copy_hook: CopyHook | None = None
 ) -> dict[str, object]:
@@ -359,6 +381,7 @@ def restore_backup(
             _copy(source / relative, staging / relative, copy_hook)
         _verify(staging, restorable_members)
         version = _schema(staging, int(manifest["schema_version"]))
+        _renew_event_tracking_generation(staging)
         if target.exists():
             target.rmdir()
         _publish(staging, target)

@@ -300,9 +300,9 @@ class ApiContext:
 
     def photo_events(self) -> Any:
         if self._photo_events is None:
-            from photo_search.api.photo_events import EventDiscovery
+            from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
             catalog = self.service().catalog
-            self._photo_events = EventDiscovery(catalog.db_path, catalog.data_root)
+            self._photo_events = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
         return self._photo_events
 
     def recover_smart_refreshes_after_lock(self) -> bool:

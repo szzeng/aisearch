@@ -1597,3 +1597,25 @@ def test_missing_reconciliation_does_not_recompute_old_missing_assets(harness: H
     harness.service.run_scan(source)
     assert second_id in calls
     assert first_id not in calls
+
+
+def test_event_day_tracking_ignores_unchanged_scan_and_asset_preserving_move(harness: Harness, tmp_path: Path) -> None:
+    source = tmp_path / 'event-source'
+    _write(source / 'a.jpg', b'event-synthetic')
+    source_id = harness.service.register_source(display_name='events', root_path=source)['source_id']
+    assert harness.service.run_scan(source_id)['state'] == 'SUCCEEDED'
+    asset_id = _asset_id(harness, 'a.jpg')
+    assert asset_id is not None
+    connection = harness.service.catalog.connection
+    connection.execute("INSERT INTO asset_metadata(asset_id,taken_at_raw,taken_at_sort,time_source,time_confidence) "
+                       "VALUES(?, '2020:01:01 00:00:00', 86400001, 'EXIF_ORIGINAL', 'MEDIUM')", (asset_id,))
+    connection.execute("INSERT INTO asset_effective_times VALUES(?,86400001,'CAPTURE') "
+                       "ON CONFLICT(asset_id) DO UPDATE SET effective_time_sort=excluded.effective_time_sort, "
+                       "effective_time_source=excluded.effective_time_source", (asset_id,))
+    before = connection.execute('SELECT revision FROM photo_event_tracking WHERE singleton=1').fetchone()[0]
+    assert harness.service.run_scan(source_id)['state'] == 'SUCCEEDED'
+    assert connection.execute('SELECT revision FROM photo_event_tracking WHERE singleton=1').fetchone()[0] == before
+    os.replace(source / 'a.jpg', source / 'moved.jpg')
+    assert harness.service.run_scan(source_id)['state'] == 'SUCCEEDED'
+    assert _asset_id(harness, 'moved.jpg') == asset_id
+    assert connection.execute('SELECT revision FROM photo_event_tracking WHERE singleton=1').fetchone()[0] == before
