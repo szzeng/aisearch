@@ -157,3 +157,42 @@ def test_scope_progress_only_counts_finished_pages(monkeypatch) -> None:
                                    progress_callback=observed.append)
     assert observed == [2]
     assert result["state"] == "FAILED"
+
+
+def test_classification_history_does_not_move_progress_clock_or_create_rate():
+    clock = [1000]
+    status = RefreshStatus(refresh_id="cp", source_ids=[1], batch_size=2, started_at_ms=1,
+                           mode="build", now_ms=lambda: clock[0])
+    payload = {"checked_total": 12000, "checked_this_run": 0, "checked_saved": 12000}
+    status.set_activity(phase="semantic", detail="classifying_images", completed=0,
+                        cycle="scope-1", rate_count=0, classification_progress=payload,
+                        mark_progress=False)
+    assert status.snapshot()["progress_updated_at_ms"] is None
+    assert "rate_per_second" not in status.snapshot()["activity"]
+    clock[0] = 3000
+    status.set_activity(phase="semantic", detail="classifying_images", completed=4,
+                        cycle="scope-1", rate_count=4, classification_progress=payload)
+    assert status.snapshot()["activity"]["rate_per_second"] == 2
+    assert status.snapshot()["progress_updated_at_ms"] == 3000
+    clock[0] = 6000
+    status.set_activity(phase="semantic", detail="classifying_images", completed=4,
+                        cycle="scope-1", rate_count=4, classification_progress=payload)
+    assert status.snapshot()["progress_updated_at_ms"] == 3000
+    status.reset_activity_rate()
+    clock[0] = 9000
+    status.set_activity(phase="semantic", detail="classifying_images", completed=4,
+                        cycle="scope-1", rate_count=4, classification_progress=payload)
+    assert "rate_per_second" not in status.snapshot()["activity"]
+    assert status.snapshot()["progress_updated_at_ms"] == 3000
+
+
+def test_classification_progress_is_scoped_to_build_classification_only():
+    status = RefreshStatus(refresh_id="scope", source_ids=[1], batch_size=2, started_at_ms=1)
+    status.set_activity(phase="semantic", detail="classifying_images", completed=1,
+                        classification_progress={"checked_total": 99})
+    assert "classification_progress" not in status.snapshot()["activity"]
+    status = RefreshStatus(refresh_id="scope", source_ids=[1], batch_size=2, started_at_ms=1, mode="build")
+    status.set_activity(phase="face", detail="processing_faces", completed=1, current_task=2,
+                        classification_progress={"checked_total": 99})
+    activity = status.snapshot()["activity"]
+    assert "classification_progress" not in activity and activity["current_task"] == 2

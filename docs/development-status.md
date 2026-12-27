@@ -15,6 +15,7 @@
 - **P4-PHOTO-DATE-NAVIGATION-A — REPAIR / USER VERIFICATION PENDING**：用户反馈精彩事件查看器退出后未定位当前照片；已调整焦点与返回复查，定向 27 项通过，待用户浏览器复测。[任务卡](tasks/P4-PHOTO-DATE-NAVIGATION-A.md) · [报告](reports/P4-PHOTO-DATE-NAVIGATION-A.md)。
 
 
+- **P4-LIBRARY-CLASSIFICATION-PROGRESS-A — IMPLEMENTED / VALIDATION PENDING**：建库分类累计、本轮、已保存与登记状态已接入；指定组合 223 项、前端及分类增量 132 项通过，独立 Sol / low 复核完成；用户浏览器、真实图库及实际进程重启待验。[任务卡](tasks/P4-LIBRARY-CLASSIFICATION-PROGRESS-A.md) · [报告](reports/P4-LIBRARY-CLASSIFICATION-PROGRESS-A.md)。
 
 - **P4-FACE-RESILIENCE-A — IMPLEMENTED / VALIDATION PENDING**：限时续租、单图阶段及超时检查已实施；任务卡、调度器及产物组合 268 通过、16 项真实权重跳过，守卫和故障增量 45 通过，人脸 Scheduler 产物接管及独立测试进程退出恢复已验证；用户浏览器、实际图库及完整应用重启待验。[任务卡](tasks/P4-FACE-RESILIENCE-A.md) · [报告](reports/P4-FACE-RESILIENCE-A.md)。
 

@@ -153,6 +153,7 @@ class RefreshStatus:
         retrying: int | None = None,
         work_state: str | None = None,
         confirmed_incomplete: bool | None = None,
+        classification_progress: Mapping[str, Any] | None = None,
     ) -> None:
         """Publish the current in-memory activity without creating durable progress rows."""
         observed = (
@@ -227,6 +228,9 @@ class RefreshStatus:
                     previous.get("task_started_at_ms", observed)
                     if previous.get("current_task") == int(current_task) else observed
                 )
+            if (classification_progress is not None and self._data.get("mode") == "build"
+                    and phase == "semantic" and detail == "classifying_images"):
+                activity["classification_progress"] = dict(classification_progress)
             if confirmed_incomplete is not None:
                 activity["confirmed_incomplete"] = bool(confirmed_incomplete)
             if work_state is not None:

@@ -2280,6 +2280,10 @@
     return Math.floor(age / 3600000) + " 小时前";
   }
 
+  function classificationInvalidationText(progress) {
+    return progress.save_failed ? "保存分类进度失败，当前进度需要重新确认。" : "图库内容已变化，当前分类进度需要重新确认，可继续建库。";
+  }
+
   function refreshActivityText(status) {
     var activity = status && status.activity;
     if (status && status.running && status.worker_alive === false) {
@@ -2329,9 +2333,22 @@
     }
     var detail = REFRESH_DETAIL_TEXT[activity.detail] || "";
     if (!waiting && detail) lines.push("当前阶段：" + detail);
+    var cp = status.mode === "build" && activity.phase === "semantic" && activity.detail === "classifying_images" && activity.classification_progress && typeof activity.classification_progress === "object" ? activity.classification_progress : null;
+    if (cp && cp.invalidated) {
+      lines.push(classificationInvalidationText(cp));
+    } else if (cp) {
+      lines.push("累计已检查：" + Number(cp.checked_total));
+      lines.push("本轮检查：" + Number(cp.checked_this_run));
+      lines.push("已保存进度：" + Number(cp.checked_saved));
+      lines.push("已登记候选：" + Number(cp.registered_total));
+      if (Number(cp.pending_registration) > 0) lines.push("待登记候选：" + Number(cp.pending_registration));
+      if (Number(cp.excluded_total) > 0) lines.push("不支持或异常：" + Number(cp.excluded_total));
+      if (cp.recheck_required) lines.push("检测到图库内容变化，正在重新核对必要范围。");
+      else if (cp.resumed) lines.push("已恢复上次建库进度。");
+    }
     var completed = Number(activity.completed);
     var total = Number(activity.total);
-    if (isFinite(completed) && activity.completed !== null && activity.completed !== undefined) {
+    if (!cp && isFinite(completed) && activity.completed !== null && activity.completed !== undefined) {
       var countLabel = activity.metric === "visited" ? "已遍历资产：" :
         (activity.detail === "preparing_index" ? "已处理索引队列：" :
         (activity.detail === "processing_live_photos" ? "已检查位置：" :
@@ -2360,6 +2377,10 @@
       var currentName = currentSource && currentSource.display_name ? safeText(currentSource.display_name) : "图库 #" + String(activity.source_id);
       lines.push("当前扫描图库：" + currentName);
     }
+    if (cp && activity.source_total > 1 && activity.source_id != null) {
+      var currentClassificationSource = state.sources.find(function (source) { return String(source.source_id) === String(activity.source_id); });
+      lines.push("当前分类图库：" + (currentClassificationSource && currentClassificationSource.display_name ? safeText(currentClassificationSource.display_name) : "图库 #" + String(activity.source_id)));
+    }
     if (activity.source_index && activity.source_total) {
       lines.push("图库进度：" + activity.source_index + " / " + activity.source_total);
     }
@@ -2369,7 +2390,7 @@
       lines.push("阶段耗时：" + (stageSeconds >= 60 ? Math.floor(stageSeconds / 60) + " 分 " : "") + (stageSeconds % 60) + " 秒");
     }
     var rate = Number(activity.rate_per_second), rateAt = Number(activity.rate_at_ms);
-    if (!waiting && activity.work_state !== "confirming" && status.running && status.pause_state !== "PAUSED" && status.pause_state !== "PAUSING" &&
+    if (!waiting && !(cp && cp.invalidated) && activity.work_state !== "confirming" && status.running && status.pause_state !== "PAUSED" && status.pause_state !== "PAUSING" &&
         isFinite(rate) && rate > 0 && rateAt > 0 && Date.now() - rateAt < 30000) {
       lines.push((activity.detail === "encoding_images" ? "任务处理速度：" : "速度：") + (rate < 10 ? rate.toFixed(1) : Math.round(rate)) + (activity.metric === "visited" || activity.detail === "encoding_images" ? " 项/秒" : (activity.detail === "processing_video" ? " 个/秒" : " 张/秒")));
     }
@@ -2574,6 +2595,11 @@
           : (REFRESH_STATE_TEXT[status.state] || String(status.state || ""))));
     var activityLines = status.running ? refreshActivityText(status) : null;
     var parts = [];
+    var endedActivity = !status.running && status.mode === "build" && status.activity;
+    var endedClassification = endedActivity && endedActivity.phase === "semantic" && endedActivity.detail === "classifying_images" && endedActivity.classification_progress;
+    var endedSemantic = !status.running && status.mode === "build" && status.stages && status.stages.semantic;
+    if (endedClassification && endedClassification.invalidated) parts.push(classificationInvalidationText(endedClassification));
+    else if (endedSemantic && endedSemantic.classification_invalidated) parts.push(classificationInvalidationText({}));
     if (status.mode === "build") {
       parts.push("开始建库");
       if (status.running) {

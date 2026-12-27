@@ -159,3 +159,56 @@ def test_worker_liveness_is_separate_from_running_flag():
     assert refresher.status()["worker_alive"] is False
     refresher._running = False
     assert refresher.status()["running"] is False
+
+
+def test_classification_progress_frontend_compatibility():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    script = r'''
+const fs=require("fs"), vm=require("vm"), assert=require("assert/strict");
+let code=fs.readFileSync("src/photo_search/web/app.js","utf8");
+code=code.replace('  if (document.readyState === "loading") {', '  globalThis.ui={refreshActivityText,state};\n  if (document.readyState === "loading") {');
+const context={window:{},document:{readyState:"loading",addEventListener(){},getElementById(){return null}},Date:{now:()=>100000}};
+vm.createContext(context);vm.runInContext(code,context);const ui=context.ui;
+ui.state.sources=[{source_id:7,display_name:"旅行"}];
+let s={mode:"build",running:true,worker_alive:true,progress_updated_at_ms:90000,activity:{phase:"semantic",detail:"classifying_images",completed:350,total:null,source_id:7,source_index:2,source_total:5,classification_progress:{resumed:true,recheck_required:false,checked_total:12350,checked_this_run:350,checked_saved:12000,registered_total:8200,excluded_total:4150,pending_registration:230}}};
+let lines=ui.refreshActivityText(s).join(" ");
+for(const text of ["累计已检查：12350","本轮检查：350","已保存进度：12000","已登记候选：8200","待登记候选：230","不支持或异常：4150","已恢复上次建库进度","当前分类图库：旅行","图库进度：2 / 5"]) assert.ok(lines.includes(text),text);
+assert.ok(!lines.includes("已检查：350"));
+s.activity.classification_progress.recheck_required=true;lines=ui.refreshActivityText(s).join(" ");assert.match(lines,/重新核对必要范围/);assert.doesNotMatch(lines,/已恢复上次/);
+s.activity.classification_progress={invalidated:true};lines=ui.refreshActivityText(s).join(" ");assert.match(lines,/需要重新确认/);assert.doesNotMatch(lines,/累计已检查/);
+delete s.activity.classification_progress;lines=ui.refreshActivityText(s).join(" ");assert.match(lines,/已检查：350/);
+s.activity={phase:"face",detail:"processing_faces",completed:3,total:10,current_task:4,succeeded:2,current_operation:"detecting_faces"};lines=ui.refreshActivityText(s).join(" ");assert.match(lines,/本轮已执行：3/);assert.match(lines,/正在检测人脸/);assert.match(lines,/成功 2/);
+s.activity={phase:"semantic",detail:"encoding_images",completed:5,total:10,run_confirmed:3};lines=ui.refreshActivityText(s).join(" ");assert.match(lines,/画面索引覆盖：5/);assert.match(lines,/本轮目标已确认：3/);
+'''
+    result = subprocess.run([shutil.which("node"), "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_terminal_classification_failure_keeps_user_facing_reason():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    script = r'''
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+let code=fs.readFileSync("src/photo_search/web/app.js","utf8");
+code=code.replace('  if (document.readyState === "loading") {',
+  '  globalThis.ui={renderRefresh, setup(node){els={refreshStatus:node,sourcesList:{}}; updateSourceActions=function(){}; updateGlobalRefreshActions=function(){}; setStatus=function(target){target.children=[]};}};\n  if (document.readyState === "loading") {');
+function node(){return {children:[],textContent:"",hidden:false,appendChild(x){this.children.push(x)},setAttribute(){}}}
+const context={window:{},document:{readyState:"loading",addEventListener(){},createElement:node,getElementById(){return null}},Date:{now:()=>100000}};
+vm.createContext(context);vm.runInContext(code,context);
+const output=node();context.ui.setup(output);
+let status={running:false,mode:"build",state:"FAILED",counters:{},failed_stages:[],activity:{phase:"semantic",detail:"classifying_images",classification_progress:{invalidated:true}}};
+context.ui.renderRefresh(status);assert.match(output.children.map(x=>x.textContent).join(" "),/图库内容已变化/);
+status.activity.classification_progress={invalidated:true,save_failed:true};context.ui.renderRefresh(status);
+assert.match(output.children.map(x=>x.textContent).join(" "),/保存分类进度失败/);
+status.activity={phase:"enrichment",detail:"final_checks"}; status.stages={semantic:{classification_invalidated:true}};context.ui.renderRefresh(status);
+assert.match(output.children.map(x=>x.textContent).join(" "),/图库内容已变化/);
+'''
+    result = subprocess.run([shutil.which("node"), "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr

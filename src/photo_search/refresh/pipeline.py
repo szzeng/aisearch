@@ -1512,16 +1512,17 @@ def _semantic_build_stage_impl(
     pages = 0
     cancelled = False
     classification_complete = True
+    classification_invalidated = False
     # Retain the existing round budget in terms of the original outer batch.
     selection_page = max(1, min(BUILD_PAGE_SIZE, semantic.SELECTION_PAGE_SIZE))
     page_cap = BUILD_ROUND_CAP * max(1, (BUILD_PAGE_SIZE + selection_page - 1) // selection_page)
     status.set_activity(
         phase="semantic",
         detail="classifying_images",
-        completed=0,
+        completed=None,
         total=None,
         cycle=semantic_cycle,
-        rate_count=0,
+        mark_progress=False,
     )
     operation_contexts = {
         name: _ClassificationOperation(status, name)
@@ -1548,18 +1549,67 @@ def _semantic_build_stage_impl(
 
     from photo_search.refresh import classification_checkpoint as durable_classification
 
-    for scope in scopes:
+    for scope_index, scope in enumerate(scopes, start=1):
         checkpoint_value, checkpoint_raw = durable_classification.begin(
             catalog, scope, space_id=space_id, processor_id=processor_id, generation_id=generation_id
         )
         if scope is None and global_root_fingerprint is not None and checkpoint_value["root_fingerprint"] != global_root_fingerprint:
+            status.set_activity(
+                phase="semantic", detail="classifying_images", completed=checked, total=None,
+                cycle=f"{semantic_cycle}:classification:{scope_index}:{scope}",
+                classification_progress={"invalidated": True}, mark_progress=False,
+            )
             classification_complete = False
+            classification_invalidated = True
             break
         cursor = int(checkpoint_value["last_asset_id"])
         scope_complete = False
         pending_targets: list[dict[str, Any]] = []
         batch_checked = batch_classified = batch_excluded = 0
+        scope_checked = 0
+        scope_cycle = f"{semantic_cycle}:classification:{scope_index}:{scope}"
+        resumed = cursor > 0 and checkpoint_value["state"] != "RECHECK_REQUIRED"
+        recheck_required = checkpoint_value["state"] == "RECHECK_REQUIRED"
+        checkpoint_rejected = False
+        page_live = {"checked": 0, "targets": 0, "excluded": 0}
         enqueue_limit = max(1, min(BUILD_PAGE_SIZE, 1024))
+
+        def publish_classification(
+            page_checked: int | None = None, page_targets: int | None = None,
+            page_excluded: int | None = None, *, mark_progress: bool = False,
+            invalidated: bool = False, save_failed: bool = False,
+        ) -> None:
+            page_checked = page_live["checked"] if page_checked is None else page_checked
+            page_targets = page_live["targets"] if page_targets is None else page_targets
+            page_excluded = page_live["excluded"] if page_excluded is None else page_excluded
+            payload: dict[str, Any] = {"invalidated": invalidated}
+            if invalidated and save_failed:
+                payload["save_failed"] = True
+            if not invalidated:
+                payload.update(
+                    resumed=resumed, recheck_required=recheck_required,
+                    checked_total=int(checkpoint_value["checked"]) + batch_checked + page_checked,
+                    checked_this_run=scope_checked + page_checked,
+                    checked_saved=int(checkpoint_value["checked"]),
+                    registered_total=int(checkpoint_value["classified"]) + batch_classified,
+                    excluded_total=int(checkpoint_value["excluded"]) + batch_excluded + page_excluded,
+                    pending_registration=len(pending_targets) + page_targets,
+                )
+            status.set_activity(
+                phase="semantic", detail="classifying_images", completed=checked + page_checked,
+                total=None, cycle=scope_cycle, candidates=classified + page_targets,
+                excluded=out_of_scope + page_excluded,
+                rate_count=None if invalidated else scope_checked + page_checked,
+                source_id=scope, source_index=scope_index if len(scopes) > 1 else None,
+                source_total=len(scopes) if len(scopes) > 1 else None,
+                classification_progress=payload, mark_progress=mark_progress,
+            )
+
+        publish_classification()
+
+        def page_progress(n: int, targets: int, excluded: int) -> None:
+            page_live.update(checked=n, targets=targets, excluded=excluded)
+            publish_classification(mark_progress=True)
 
         def flush_classified_targets() -> None:
             nonlocal batch_classified
@@ -1571,6 +1621,7 @@ def _semantic_build_stage_impl(
                     )
                     batch_classified += len(job_ids)
                     pending_targets.clear()
+                publish_classification()
 
         def classification_checkpoint() -> None:
             if pause_control is not None and pause_control.requested():
@@ -1579,7 +1630,7 @@ def _semantic_build_stage_impl(
                 wait_for_classification_pause()
 
         def save_classification(complete: bool) -> bool:
-            nonlocal checkpoint_raw, batch_checked, batch_classified, batch_excluded
+            nonlocal checkpoint_raw, batch_checked, batch_classified, batch_excluded, checkpoint_rejected, classification_invalidated
             flush_classified_targets()
             candidate = dict(checkpoint_value)
             candidate.update(
@@ -1589,12 +1640,22 @@ def _semantic_build_stage_impl(
                 excluded=int(checkpoint_value["excluded"]) + batch_excluded,
                 state="COMPLETE" if complete else "PARTIAL",
             )
-            new_raw = durable_classification.commit(catalog, scope, checkpoint_raw, candidate)
+            try:
+                new_raw = durable_classification.commit(catalog, scope, checkpoint_raw, candidate)
+            except Exception:
+                checkpoint_rejected = True
+                classification_invalidated = True
+                publish_classification(invalidated=True, save_failed=True)
+                raise
             if new_raw is None:
+                checkpoint_rejected = True
+                classification_invalidated = True
+                publish_classification(invalidated=True)
                 return False
             checkpoint_value.update(candidate)
             checkpoint_raw = new_raw
             batch_checked = batch_classified = batch_excluded = 0
+            publish_classification()
             return True
 
         while pages < page_cap:
@@ -1611,28 +1672,23 @@ def _semantic_build_stage_impl(
                 scan_limit=selection_page,
                 cancel_check=cancel_check,
                 checkpoint=classification_checkpoint,
-                progress_callback=lambda n, targets, excluded: status.set_activity(
-                    phase="semantic", detail="classifying_images", completed=checked + n,
-                    total=None, cycle=semantic_cycle, candidates=classified + targets,
-                    excluded=out_of_scope + excluded, rate_count=checked + n,
-                ),
+                progress_callback=page_progress,
                 operation=classification_operation,
             )
             targets = list(selection["targets"])
             pending_targets.extend(targets)
+            previously_reported = page_live["checked"]
+            page_live.update(checked=0, targets=0, excluded=0)
             page_checked = int(selection["checked"])
             page_excluded = int(selection["out_of_scope"]["count"])
             checked += page_checked
+            scope_checked += page_checked
             out_of_scope += page_excluded
             classified += len(targets)
             batch_checked += page_checked
             batch_excluded += page_excluded
             pages += 1
-            status.set_activity(
-                phase="semantic", detail="classifying_images", completed=checked,
-                total=None, cycle=semantic_cycle, candidates=classified,
-                excluded=out_of_scope, rate_count=checked,
-            )
+            publish_classification(mark_progress=page_checked > previously_reported)
             if cancel_check is not None and cancel_check():
                 cancelled = True
                 break
@@ -1654,7 +1710,7 @@ def _semantic_build_stage_impl(
             cancelled = True
             break
         if not scope_complete:
-            if batch_checked and not save_classification(False):
+            if batch_checked and not checkpoint_rejected and not save_classification(False):
                 pass
             classification_complete = False
             break
@@ -1670,6 +1726,9 @@ def _semantic_build_stage_impl(
                 cancelled = True
             else:
                 classification_complete = False
+                classification_invalidated = True
+                publish_classification(invalidated=True)
+    report["classification_invalidated"] = classification_invalidated
     report["classified"] = classified
     report["checked"] = checked
     report["classification_excluded"] = out_of_scope
