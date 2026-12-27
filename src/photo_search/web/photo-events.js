@@ -189,7 +189,7 @@
     var focusKey = previousFocus && previousFocus.getAttribute ? previousFocus.getAttribute("data-suppressed-focus") : null;
     var expanded = previousFold ? previousFold.open : Boolean(state.suppressedExpanded);
     state.suppressedExpanded = expanded; list.replaceChildren();
-    var events = state.result.events || [];
+    var focusTarget = null, events = state.result.events || [];
     [{kind:"travel", label:"旅行"}, {kind:"multiday", label:"多日活动"},
       {kind:"activity", label:"精彩活动"}].forEach(function (group) {
       var entries = events.filter(function (event) { return event.kind === group.kind; }).sort(function (a, b) {
@@ -203,6 +203,7 @@
         var card = node("article", "memory-card card-tile"), button = node("button", "memory-card__open"); button.type = "button";
         button.disabled = Boolean(state.result.updating);
         button.setAttribute("aria-label", detailTitle(event));
+        if (state.restoreSuppressedId === event.event_id) focusTarget = button;
         var img = node("img", "thumbnail"); img.alt = ""; img.loading = "lazy";
         img.src = "/api/v1/assets/" + encodeURIComponent(event.cover_asset_id || event.preview[0]) + "/thumbnail?verify_original=0";
         var copy = node("span", "memory-card__copy"), titleParts = title(event).split(" · ");
@@ -223,7 +224,7 @@
     });
     var suppressed = state.result.suppressed_events || [];
     if (suppressed.length) {
-      var fold = node("details", "photo-event-section"), focusTarget = null;
+      var fold = node("details", "photo-event-section");
       fold.setAttribute("data-event-suppressed", ""); fold.open = expanded;
       fold.addEventListener("toggle", function () { state.suppressedExpanded = fold.open; });
       var summary = node("summary", "photo-event-section__title", "已过滤的日常候选（" + suppressed.length + "）");
@@ -234,6 +235,10 @@
       var reasonText = {gps_insufficient:"GPS 信息不足", gps_dispersed:"拍摄位置较分散", frequent_place:"常去地点的日常拍摄", routine_route:"重复路线上的日常拍摄", low_daily_quality:"每日活动证据不足", repeated_daily_activity:"多日日常拍摄"};
       suppressed.forEach(function (event) {
         var card = node("article", "memory-card card-tile");
+        var open = node("button", "memory-card__open"); open.type = "button";
+        open.disabled = Boolean(state.result.updating); open.setAttribute("aria-label", "查看候选 " + title(event));
+        open.addEventListener("click", function () { openSuppressed(event, false); });
+        if (state.restoreSuppressedId === event.event_id) focusTarget = open;
         var image = node("img", "thumbnail"); image.alt = ""; image.loading = "lazy";
         image.src = "/api/v1/assets/" + encodeURIComponent(event.preview[0]) + "/thumbnail?verify_original=0";
         var copy = node("div", "memory-card__copy");
@@ -290,11 +295,16 @@
               }
             });
         });
-        card.append(image, copy, restore); hiddenGrid.appendChild(card);
+        open.append(image, copy); card.append(open, restore); hiddenGrid.appendChild(card);
       });
       fold.appendChild(hiddenGrid); list.appendChild(fold);
-      if (focusTarget && focusTarget.focus) focusTarget.focus({preventScroll:true});
+      if (!focusTarget && state.restoreSuppressedId) focusTarget = summary;
     }
+    if (state.restoreSuppressedId) {
+      if (!focusTarget) focusTarget = id("ignored-toggle");
+      state.restoreSuppressedId = null;
+    }
+    if (focusTarget && focusTarget.focus) focusTarget.focus({preventScroll:true});
     id("continue").hidden = state.result.complete && !state.scanning;
     id("older").hidden = !state.result.complete || !state.result.can_scan_older;
     id("status").textContent = state.result.complete
@@ -475,6 +485,84 @@
       if (error.code === "PHOTO_EVENTS_STALE") { returnStale(); return; }
       id("status").textContent = "设置封面失败：" + (error.message || "请重试");
     } }).finally(function () { if (alive(version)) mutationPending(false); });
+  }
+  function openSuppressed(event, fromHistory) {
+    if (!state.active || state.actionPending || (state.result && state.result.updating)) return;
+    if (state.scanning) stopScan(false);
+    if (!fromHistory) { var url = new URL(window.location.href); url.searchParams.set("suppressed_event", event.event_id);
+      window.history.pushState({photoEventSuppressed:true}, "", url.pathname + url.search + url.hash); }
+    if (state.controller) state.controller.abort(); state.controller = null;
+    state.version += 1; state.suppressedEvent = event; state.suppressedCursor = null; state.suppressedPage = null; state.suppressedHistory = [];
+    state.suppressedItems = []; state.suppressedBusy = false;
+    id("cards").hidden = true; id("suppressed-detail").hidden = false;
+    id("suppressed-title").textContent = detailTitle(event);
+    id("suppressed-assets").replaceChildren(); id("suppressed-more").hidden = true;
+    id("suppressed-restore").disabled = true; id("suppressed-first").hidden = id("suppressed-previous").hidden = true;
+    if (id("suppressed-back").focus) id("suppressed-back").focus({preventScroll:true});
+    loadSuppressed(null, state.version);
+  }
+  function loadSuppressed(cursor, version, direction) {
+    if (!alive(version) || !state.suppressedEvent || state.suppressedBusy) return;
+    var event = state.suppressedEvent;
+    state.suppressedBusy = true; id("suppressed-more").disabled = true;
+    id("suppressed-status").textContent = "正在读取照片和视频…";
+    var path = "/memories/events/suppressed/" + encodeURIComponent(event.event_id) + "/assets";
+    if (cursor) path += "?cursor=" + encodeURIComponent(cursor);
+    readEventView(path, version, 6).then(function (body) {
+      if (!body || !alive(version) || state.suppressedEvent !== event) return;
+      var replace = direction === "previous" || direction === "first" || state.suppressedItems.length >= 400;
+      if (replace) {
+        if (direction === "previous") state.suppressedHistory.pop();
+        else if (direction === "first") state.suppressedHistory = [];
+        else { state.suppressedHistory.push(state.suppressedPage); if (state.suppressedHistory.length > 50) state.suppressedHistory.shift(); }
+        state.suppressedPage = cursor; state.suppressedItems = []; id("suppressed-assets").replaceChildren();
+      }
+      (body.assets || []).forEach(function (asset) {
+        state.suppressedItems.push(asset);
+        id("suppressed-assets").appendChild(window.PhotoMemoriesUI.tile(asset, function (item) {
+          if (!window.AIPhotoInfo || !state.active || state.suppressedEvent !== event) return;
+          var navigation = makeNavigation ? makeNavigation(function () { return state.suppressedItems; },
+            function () { return state.active && state.suppressedEvent === event && isCurrent() && !document.hidden; }) : null;
+          window.AIPhotoInfo.open(String(item.asset_id), {mediaType:item.media_type || "photo", title:"候选照片和视频", alt:"候选照片和视频", navigation:navigation || undefined,
+            onAssetChange:function (assetId, viewer) { if (navigation) navigation.changed(assetId, viewer); }});
+        }, {hideLocation:true}));
+      });
+      state.suppressedCursor = body.next_cursor || null;
+      id("suppressed-more").hidden = !state.suppressedCursor;
+      id("suppressed-first").hidden = state.suppressedPage === null;
+      id("suppressed-previous").hidden = !state.suppressedHistory.length;
+      id("suppressed-restore").disabled = false;
+      id("suppressed-status").textContent = state.suppressedItems.length ? "" : "当前范围没有可用的照片或视频。";
+    }).catch(function (error) {
+      if (!alive(version) || state.suppressedEvent !== event) return;
+      id("suppressed-restore").disabled = true;
+      id("suppressed-status").textContent = (error.code === "PHOTO_EVENTS_STALE" || error.code === "PHOTO_EVENTS_CURSOR_STALE")
+        ? "候选或分页已变化，请返回列表刷新后重试。" : "读取失败：" + (error.message || "请重试");
+      if (error.code === "PHOTO_EVENTS_STALE" || error.code === "PHOTO_EVENTS_CURSOR_STALE")
+        id("suppressed-more").hidden = id("suppressed-first").hidden = id("suppressed-previous").hidden = true;
+      else id("suppressed-more").hidden = false;
+    }).finally(function () { if (alive(version) && state.suppressedEvent === event) {
+      state.suppressedBusy = false; id("suppressed-more").disabled = false;
+    } });
+  }
+  function closeSuppressed() {
+    state.restoreSuppressedId = state.suppressedEvent && state.suppressedEvent.event_id;
+    state.suppressedEvent = null; state.suppressedItems = [];
+    id("suppressed-detail").hidden = true;
+    var url = new URL(window.location.href); url.searchParams.delete("suppressed_event");
+    if (window.history.state && window.history.state.photoEventSuppressed) window.history.back();
+    else { window.history.replaceState({photoEventBack:true}, "", url.pathname + url.search + url.hash); enter(api, isCurrent, null, makeNavigation, true); }
+  }
+  function restoreSuppressedDetail() {
+    if (!state.active || !state.suppressedEvent || state.suppressedBusy || id("suppressed-restore").disabled) return;
+    var event = state.suppressedEvent, version = state.version;
+    state.suppressedBusy = true; id("suppressed-restore").disabled = true;
+    call("/memories/events/suppressed/" + encodeURIComponent(event.event_id) + "/restore", {method:"POST"}, version)
+      .then(function (body) { if (body && alive(version) && state.suppressedEvent === event) closeSuppressed(); })
+      .catch(function (error) { if (alive(version) && state.suppressedEvent === event) {
+        id("suppressed-status").textContent = error.code === "PHOTO_EVENTS_STALE" ? "候选已变化，请返回列表刷新后重试。" : "恢复失败：" + (error.message || "请重试");
+        if (error.code !== "PHOTO_EVENTS_STALE") id("suppressed-restore").disabled = false;
+      } }).finally(function () { if (alive(version) && state.suppressedEvent === event) state.suppressedBusy = false; });
   }
   function loadIgnored(cursor, append, version) {
     if (!alive(version) || !state.ignoredOpen || state.ignoredBusy) return;
@@ -785,7 +873,10 @@
       id("assets").replaceChildren(); id("detail-title").textContent = ""; id("save").disabled = true;
       id("more").hidden = id("previous").hidden = id("first").hidden = true;
     }
+    if (!eventId && state.suppressedEvent && !new URL(window.location.href).searchParams.get("suppressed_event"))
+      state.restoreSuppressedId = state.suppressedEvent.event_id;
     stop(); api = request; isCurrent = current; makeNavigation = navigationFactory || makeNavigation; state.active = true; var version = state.version;
+    state.suppressedEvent = null; id("suppressed-detail").hidden = true;
     state.event = eventId || null; state.verified = false; updateCoverMode(); id("panel").hidden = false; id("progress").hidden = true;
     var route = new URL(window.location.href), ignoredRoute = route.searchParams.get("ignored") === "1";
     var ignoredIdentity = ignoredRoute ? route.searchParams.get("ignored_event") : null;
@@ -806,6 +897,20 @@
           id("ignored-list").replaceChildren(); id("ignored-more").hidden = true;
           id("ignored-status").textContent = "读取失败：" + (error.message || "请重试");
         } });
+      return;
+    }
+    var suppressedIdentity = !eventId && route.searchParams.get("suppressed_event");
+    if (suppressedIdentity) {
+      id("cards").hidden = true; id("detail").hidden = true; id("suppressed-detail").hidden = false;
+      id("suppressed-title").textContent = "正在读取候选…"; id("suppressed-restore").disabled = true;
+      id("suppressed-assets").replaceChildren(); id("suppressed-status").textContent = "";
+      readEventView("/memories/events", version, 6).then(function (body) {
+        if (!body || !alive(version)) return;
+        state.result = body;
+        var candidate = (body.suppressed_events || []).find(function (item) { return item.event_id === suppressedIdentity; });
+        if (!candidate || body.updating) { id("suppressed-status").textContent = "候选已变化，请返回列表刷新后重试。"; return; }
+        openSuppressed(candidate, true);
+      }).catch(function (error) { if (alive(version)) id("suppressed-status").textContent = "读取失败：" + (error.message || "请重试"); });
       return;
     }
     if (eventId) {
@@ -872,6 +977,11 @@
   document.addEventListener("visibilitychange", function () {
     if (document.hidden && state.active) stop();
     else if (!document.hidden && !state.active && isCurrent && isCurrent()) {
+      if (state.suppressedEvent) {
+        state.active = true; state.suppressedBusy = false; state.suppressedItems = []; state.suppressedCursor = null; state.suppressedPage = null; state.suppressedHistory = [];
+        id("suppressed-restore").disabled = true; id("suppressed-first").hidden = id("suppressed-previous").hidden = true;
+        id("suppressed-assets").replaceChildren(); loadSuppressed(null, state.version); return;
+      }
       if (state.ignoredOpen) {
         state.active = true; state.ignoredBusy = false;
         if (state.ignoredEvent) { if (state.timelineMount) state.timelineMount.resume(); else { state.ignoredItems = []; id("ignored-assets").replaceChildren(); loadIgnoredAssets(null, state.version); } }
@@ -892,6 +1002,11 @@
       }, {rootMargin:"500px"});
       state.observer.observe(id("more"));
     }
+    id("suppressed-back").addEventListener("click", closeSuppressed);
+    id("suppressed-more").addEventListener("click", function () { loadSuppressed(state.suppressedCursor, state.version); });
+    id("suppressed-first").addEventListener("click", function () { loadSuppressed(null, state.version, "first"); });
+    id("suppressed-previous").addEventListener("click", function () { if (state.suppressedHistory.length) loadSuppressed(state.suppressedHistory[state.suppressedHistory.length - 1], state.version, "previous"); });
+    id("suppressed-restore").addEventListener("click", restoreSuppressedDetail);
     id("people-retry").addEventListener("click", function () { if (state.active) loadMorePeople(state.version); });
     id("ignored-toggle").addEventListener("click", function () {
       if (!state.active || state.event || state.ignoredOpen || state.actionPending) return;

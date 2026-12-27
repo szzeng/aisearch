@@ -213,7 +213,7 @@ def test_event_cover_and_persistent_ignore_api(api_env):
 
 
 def test_suppressed_candidate_restore_and_api_consistency(api_env):
-    seeded = seed_library(api_env, {f'weak-{i}.jpg': [] for i in range(25)})
+    seeded = seed_library(api_env, {f'weak-{i}.jpg': [] for i in range(105)})
     day = dt.date.today() - dt.timedelta(days=1)
     with api_env.service.catalog.write() as db:
         db.execute("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (contract.RULES_VERSION_KEY, str(contract.RULES_VERSION)))
@@ -233,19 +233,29 @@ def test_suppressed_candidate_restore_and_api_consistency(api_env):
         assert (await client.get(path + '/assets')).status_code == 409
         assert (await client.get(path + '/timeline')).status_code == 409
         assert (await client.get(path + '/people')).status_code == 409
+        preview_path = '/api/v1/memories/events/suppressed/' + event['event_id'] + '/assets'
+        preview = await client.get(preview_path)
+        assert preview.status_code == 200, preview.text
+        cursor = preview.json()['next_cursor']
+        assert cursor
+        second = await client.get(preview_path, params={'cursor': cursor})
+        assert second.status_code == 200
+        assert {item['asset_id'] for item in preview.json()['assets'] + second.json()['assets']} == {item['asset_id'] for item in seeded.values()}
         assert (await client.post(path + '/save', headers=headers, json={'name': 'x', 'create_request_id': 'weak-save'})).status_code == 409
         assert (await client.post('/api/v1/memories/events/suppressed/' + event['event_id'] + '/restore')).status_code == 403
         restored = await client.post('/api/v1/memories/events/suppressed/' + event['event_id'] + '/restore', headers=headers)
         assert restored.status_code == 200, restored.text
+        assert (await client.get(preview_path)).status_code == 409
+        assert (await client.get(preview_path, params={'cursor': cursor})).status_code == 409
         assert (await client.get(path)).status_code == 200
-        assert len((await client.get(path + '/assets')).json()['assets']) == 25
+        assert len((await client.get(path + '/assets')).json()['assets']) == 100
         timeline = await client.get(path + '/timeline', params={'limit': 10})
         assert timeline.status_code == 200 and timeline.json()['assets']
         assert (await client.get(path + '/people')).status_code == 200
         selected = event['preview'][0]
         assert (await client.put(path + '/cover', params={'asset_id': selected}, headers=headers)).status_code == 200
         saved = await client.post(path + '/save', headers=headers, json={'name': '恢复活动', 'create_request_id': 'restored-save'})
-        assert saved.status_code == 200 and saved.json()['collection']['member_count'] == 25
+        assert saved.status_code == 200 and saved.json()['collection']['member_count'] == 105
         hidden = await client.delete(path, headers=headers)
         assert hidden.status_code == 200
         assert (await client.get(path)).status_code == 409

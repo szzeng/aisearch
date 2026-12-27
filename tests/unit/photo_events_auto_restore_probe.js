@@ -17,7 +17,7 @@ const flush=()=>new Promise(r=>setImmediate(r));function tick(){const pair=timer
 (async()=>{window.PhotoEventsUI.enter(request,()=>true,null);await flush();assert.equal(pending.length,1);
  let fold=elements['photo-events-list'].querySelector('details[data-event-suppressed]');fold.open=true;fold.listeners.toggle();fold.children[0].focus();
  pending.shift().resolve({body:body()});await flush();fold=elements['photo-events-list'].querySelector('details[data-event-suppressed]');assert(fold.open,'scan must preserve expanded candidates');assert.equal(document.activeElement,fold.children[0],'scan restores summary focus');
- tick();await flush();const scanning=pending.shift();fold.children[1].children[0].children[2].listeners.click();await flush();assert(scanning.aborted,'current scan yields for restore');assert.equal(postCount,1);assert.equal(timers.size,1,'busy restore schedules bounded retry');
+ tick();await flush();const scanning=pending.shift();fold.children[1].children[0].children[1].listeners.click();await flush();assert(scanning.aborted,'current scan yields for restore');assert.equal(postCount,1);assert.equal(timers.size,1,'busy restore schedules bounded retry');
  if(process.argv[2]==='stop-during-restore'){
   elements['photo-events-continue'].listeners.click();assert.equal(timers.size,1,'stop must not cancel the restore retry');
   tick();await flush();await flush();assert(kept);assert.equal(postCount,2);assert.equal(pending.length,0,'manual stop prevents automatic restart');assert(elements['photo-events-status'].textContent.includes('已停止'),'stopped status must remain truthful');

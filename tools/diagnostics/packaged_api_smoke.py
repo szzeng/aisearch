@@ -644,6 +644,8 @@ def run_smoke(
             # 409 means the synthetic catalog/candidate is not ready or is stale.
             event_restore = client.post('/api/v1/memories/events/suppressed/packaged-smoke/restore', headers=headers)
             checks["photo_event_restore_contract"] = event_restore.status_code == 409
+            event_preview = client.get('/api/v1/memories/events/suppressed/packaged-smoke/assets')
+            checks["photo_event_suppressed_preview_contract"] = event_preview.status_code == 409
             # Exercise routing and validation without changing the synthetic library.
             event_pause = client.post('/api/v1/memories/events/pause', headers=headers)
             event_full = client.post('/api/v1/memories/events/full', headers=headers)
@@ -1421,6 +1423,8 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("packaged photo events script")
     if not checks.get("photo_event_restore_contract"):
         problems.append("photo event restore API contract")
+    if not checks.get("photo_event_suppressed_preview_contract"):
+        problems.append("photo event suppressed preview API contract")
     if not checks.get("photo_event_controls_contract"):
         problems.append("photo event pause and rebuild API contract")
     if not checks.get("display_issues_contract"):

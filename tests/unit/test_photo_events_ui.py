@@ -146,3 +146,8 @@ def test_event_timeline_retries_busy_and_cancels_waits():
     root = Path(__file__).resolve().parents[2]
     result = subprocess.run(['node', 'tests/unit/photo_events_timeline_busy_probe.js'], cwd=root, check=True, timeout=15, capture_output=True, text=True)
     assert 'TIMELINE_BUSY_PROBE_COMPLETE' in result.stdout
+
+
+def test_suppressed_preview_pagination_and_stale_cursor():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_suppressed_pages_probe.js'], cwd=root, check=True, timeout=15)
