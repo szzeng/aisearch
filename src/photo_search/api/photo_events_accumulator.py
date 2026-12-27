@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from photo_search.api.photo_events_routine import activity_quality, summarize_day
 from photo_search.api.photo_events_rules import (
     DAY_MS,
     MAX_EVENT_GAP_MS,
@@ -22,7 +23,7 @@ from photo_search.api.photo_events_rules import (
 
 
 def initial_state() -> dict[str, Any]:
-    return {'day': None, 'group': None, 'edge': None, 'events': [], 'last_key': None}
+    return {'day': None, 'group': None, 'edge': None, 'events': [], 'last_key': None, 'routine_days': []}
 
 
 def _day_samples(day: dict[str, Any], center: list[float] | None) -> list[list[Any]]:
@@ -123,7 +124,12 @@ def _finish_day(state: dict[str, Any]) -> None:
     if day is None:
         return
     event = activity_event(day)
+    quality = activity_quality(event, day) if event is not None else None
+    summary = summarize_day(day)
+    summary['quality'] = quality
+    state['routine_days'].append(summary)
     if event is not None:
+        event['quality_reason'] = quality
         state['events'].append(event)
     # Midnight candidates are independent of the 14-day multi-day grouping boundary.
     if state['edge'] is not None:

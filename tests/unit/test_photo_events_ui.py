@@ -120,3 +120,29 @@ def test_continuous_scan_cancellation_races_and_bounded_stall():
 def test_continuous_scan_busy_retry_and_interrupted_older_scope():
     root = Path(__file__).resolve().parents[2]
     subprocess.run(['node', 'tests/unit/photo_events_scan_busy_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_filtered_candidates_are_collapsed_and_restorable():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_suppressed_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_automatic_scan_preserves_filtered_panel_and_resumes_after_restore():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_auto_restore_probe.js'], cwd=root, check=True, timeout=15)
+
+
+def test_stop_during_restore_does_not_interrupt_human_decision():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_auto_restore_probe.js', 'stop-during-restore'], cwd=root, check=True, timeout=15)
+
+
+def test_restore_failure_remains_visible_when_scan_resumes():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_auto_restore_probe.js', 'restore-error'], cwd=root, check=True, timeout=15)
+
+
+def test_event_timeline_retries_busy_and_cancels_waits():
+    root = Path(__file__).resolve().parents[2]
+    result = subprocess.run(['node', 'tests/unit/photo_events_timeline_busy_probe.js'], cwd=root, check=True, timeout=15, capture_output=True, text=True)
+    assert 'TIMELINE_BUSY_PROBE_COMPLETE' in result.stdout

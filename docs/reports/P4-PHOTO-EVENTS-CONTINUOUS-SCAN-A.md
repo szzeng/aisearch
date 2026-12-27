@@ -1,9 +1,21 @@
-# 精彩事件连续整理
+# 精彩事件自动连续整理
 
-状态：IMPLEMENTED / VALIDATION PENDING，用户浏览器验收待完成。
+状态：IMPLEMENTED / VALIDATION PENDING。用户自行进行浏览器和真实图库验收。
 
-手动点击“继续整理”后逐批持续运行，按钮变为“停止整理”；再次点击或切换页面/隐藏页面会取消当前请求与后续调度，返回页面不自动恢复。首次进入的自动整理仍限四批。“扫描更早”首批中途停止后，继续前读取已保存进度，以确定是否仍须扩展历史范围。重试遇到的 PHOTO_EVENTS_BUSY 最多六次、每次间隔 500ms；连续超时且进度无变化时暂停提示，避免无限空转。已完成批次可能在停止前后保存，按服务端的原子缓存及取消语义恢复；不改扫描范围、批量、SQL 预算或持久格式。
+进入精彩事件后自动按批整理；当前 90 天窗口完成后自动继续更早窗口，直到没有更早的时间记录。每批上限仍为 400 个资产、SQL 预算 75ms，批间间隔 500ms。每个完成窗口最多进行一次有界索引探测，若探测超时则不宣称历史结束。手动停止、离开或隐藏页面会取消扫描；重新进入或返回前台时，非手动停止的扫描自动继续。扫描完毕、发生错误或连续预算停滞时结束或暂停，避免空转。
 
-验证：`.venv\Scripts\python.exe -m pytest -q tests/unit/test_photo_events_ui.py tests/unit/test_photo_events_service.py tests/unit/test_photo_events_scan.py tests/unit/test_photo_events_cache.py tests/integration/test_photo_events_api.py --basetemp=.pytest-tmp/events-continuous-final2 --junitxml=test-results/events-continuous-final2.xml --tb=short`，80 passed。模拟覆盖超过四批、处理中和批间停止、继续、页面及可见性切换、延迟响应、忙等待重试、中断历史范围恢复、停滞及错误；这些不是浏览器或真实图库验收。`node --check` 和 `git diff --check` 通过。
+恢复过滤候选时，暂时取消当前批次并重试明确的 BUSY；完成后若用户未按停止则自动续扫。恢复期间按停止只停止续扫意图，保留正在进行的人工操作；恢复后控件解锁。候选过期时刷新列表；恢复失败或成功后刷新失败时保留提示。扫描刷新保留过滤面板展开和焦点。
 
-独立 GPT-6.2-Sol / low 复核发现取消后工作线程锁释放延迟、历史首批中断和进度读取重试竞争；已修复、补充测试并复看无阻断。用户自行浏览器验证；用户已授权提交并推送，未发布。
+验证采用组合证据：受影响组合 `test-results/photo-events-auto-scan-final2.xml` 187 项通过、0 失败/跳过；随后状态文案修复后的 UI 和历史探测增量 `test-results/photo-events-auto-scan-final-incremental.xml` 32 项通过、0 失败/跳过。组合证据不是一次最终全量运行。覆盖超过四批、跨窗口、最早记录、探测超时、重入、库修订、人工恢复与停止竞态、迟到响应和页面切换；此前失败 XML 保留。Ruff 和 diff-check 通过。
+
+独立 GPT-6.2-Sol / low 复核发现取消锁竞争、重复探测、过滤面板刷新、恢复时停止死锁及状态提示问题，已修复并复看；浏览器与真实图库待用户验收。现有 16 MiB 事件缓存上限仍在，触顶会暂停并保留上一批；未做 30 万资产或 Windows 打包测试。
+
+## 事件详情时间轴忙碌修复
+
+用户反馈外层已显示检查完成，进入事件仍出现“加载失败：精彩事件正在整理，请稍后重试”。代码核查：该文案可来自事件时间轴与扫描、人物读取竞争同一事件锁；外层“已检查完已有失败记录”属于独立的媒体问题检查，两者不应等同。用户实际触发原因尚未证实，缓存版本变化也可能要求重新整理。
+
+事件时间轴的首屏、分页及日期定位现在仅对 `PHOTO_EVENTS_BUSY` 重试最多 6 次、每次等待 500ms；等待中取消立即清理定时器并终止，其他错误保持原行为。该代码不保证持续占锁或 SQL 预算耗尽时能够成功，最终仍会提示。前端资源版本已更新。
+
+验证：`test-results/photo-events-timeline-busy-final.xml` 36 项通过、0 失败/跳过，包含模拟忙碌后成功、持续忙碌上限和等待中取消，以及事件 UI、日期导航和 API。扩大组合 `test-results/photo-events-timeline-busy-affected.xml` 有 6 项 `test_photo_window.py` 失败；对 HEAD 原始相关文件在隔离目录重跑同节点，`test-results/photo-events-timeline-busy-head-baseline.xml` 同样 6 项失败，未修改断言；这些旧问题不认作通过。Node 语法、Ruff、diff-check 通过。独立 GPT-6.2-Sol / low 复核无新增阻断，已按其建议为异步探针加入完成标记，避免虚假通过。用户真实浏览器的事件详情、切页/日期定位及实际锁争用仍待复测。
+
+用户反馈修复后简单测试可以；具体浏览器操作及覆盖范围未逐项说明，不据此认定全部真实图库或日期定位场景已验收。

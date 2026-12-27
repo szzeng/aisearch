@@ -1532,6 +1532,12 @@ async def scan_photo_events(request: Request, older: bool = Query(default=False)
                                              action="older" if older else "scan")
 
 
+@router.post("/memories/events/suppressed/{event_id}/restore", summary="Keep a suppressed event")
+async def keep_suppressed_photo_event(request: Request, event_id: str) -> dict[str, Any]:
+    context = context_of(request)
+    return await context.run_foreground_write("photo_event_keep", discovery=context.photo_events(), event_id=event_id)
+
+
 @router.get("/memories/events/{event_id}", summary="Read a photo event")
 async def photo_event_detail(request: Request, event_id: str) -> dict[str, Any]:
     return await _memory_disconnectable_read(request, context_of(request).photo_events().detail, event_id=event_id)

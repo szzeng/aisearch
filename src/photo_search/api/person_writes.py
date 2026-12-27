@@ -55,6 +55,7 @@ _CATALOG_OPERATIONS = {
     "photo_event_cover": (None, "photo_event_cover"),
     "photo_event_hide": (None, "photo_event_hide"),
     "photo_event_restore": (None, "photo_event_restore"),
+    "photo_event_keep": (None, "photo_event_keep"),
     "photo_collection_rename": ("photo_collections", "rename_collection"),
     "photo_collection_delete": ("photo_collections", "delete_collection"),
     "photo_collection_members": ("photo_collections", "edit_members"),
@@ -89,10 +90,11 @@ def _dispatch(service: CatalogService, operation: str, parameters: dict[str, Any
         answer = getattr(PlaceService(service.catalog), _PLACE_OPERATIONS[operation])(**parameters)
         return answer[0] if operation == "place_patch" else answer
     module, name = _CATALOG_OPERATIONS[operation]
-    if operation in {"photo_event_save", "photo_event_cover", "photo_event_hide", "photo_event_restore"}:
+    if operation in {"photo_event_save", "photo_event_cover", "photo_event_hide", "photo_event_restore", "photo_event_keep"}:
         discovery = parameters.pop("discovery")
         method = {"photo_event_save": discovery.commit_save, "photo_event_cover": discovery.set_cover,
-                  "photo_event_hide": discovery.hide, "photo_event_restore": discovery.restore_ignored}[operation]
+                  "photo_event_hide": discovery.hide, "photo_event_restore": discovery.restore_ignored,
+                  "photo_event_keep": discovery.restore_suppressed}[operation]
         return method(service.catalog, **parameters)
     if module is None:
         return getattr(service, name)(**parameters)

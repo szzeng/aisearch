@@ -11,7 +11,7 @@ from typing import Any
 from photo_search.places.revision import read_filter_revision
 from photo_search.taken_time import contract, effective_catalog
 
-ALGORITHM_VERSION = 'photo-events-v7'
+ALGORITHM_VERSION = 'photo-events-v8'
 MAX_CACHE_BYTES = 16 * 1_048_576
 
 

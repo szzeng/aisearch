@@ -15,6 +15,7 @@ from typing import Any
 
 from photo_search.api import photo_events_accumulator as accumulator
 from photo_search.api import photo_events_ignored as ignored
+from photo_search.api import photo_events_routine as routine
 from photo_search.api.errors import ApiError
 from photo_search.api.photo_events_cache import EventCacheFile, EventTimeNotReady, snapshot_binding
 from photo_search.api.photo_events_scan import (
@@ -59,13 +60,17 @@ def _new_state(today: dt.date) -> dict[str, Any]:
     return {'format': 2, 'today': today.isoformat(), 'low': _civil(high_date - dt.timedelta(days=WINDOW_DAYS)),
             'high': _civil(high_date), 'cursor': None, 'fallback': None, 'complete': False,
             'progress': {'checked_assets': 0, 'eligible_photos': 0, 'earlier_unknown': False},
-            'accumulator': accumulator.initial_state()}
+            'accumulator': accumulator.initial_state(), 'routine_windows': {}, 'history_exhausted': None}
 
 
 def _valid_state(state: Any, today: dt.date) -> bool:
     """Reject malformed derived data without discarding valid progress at midnight."""
     try:
         if not isinstance(state, dict) or state.get('format') != 2:
+            return False
+        if state.get('history_exhausted') is not None and type(state['history_exhausted']) is not bool:
+            return False
+        if state.get('history_exhausted') is True and state.get('complete') is not True:
             return False
         anchored_day = dt.date.fromisoformat(state['today'])
         if anchored_day > today:
@@ -105,11 +110,77 @@ def _valid_state(state: Any, today: dt.date) -> bool:
                                      or type(fallback['after_location_id']) is not int
                                      or not 0 <= fallback['after_location_id'] <= 2**63 - 1):
             return False
+        windows = state.get('routine_windows', {})
+        if not isinstance(windows, dict) or len(windows) > 40579:
+            return False
+        for key, entry in windows.items():
+            if (not isinstance(key, str) or not key.isdecimal() or str(int(key)) != key
+                    or not isinstance(entry, dict) or set(entry) != {'complete', 'decisions', 'daily'}
+                    or type(entry['complete']) is not bool or not isinstance(entry['decisions'], list)
+                    or len(entry['decisions']) > WINDOW_DAYS or not isinstance(entry['daily'], list)
+                    or len(entry['daily']) > WINDOW_DAYS):
+                return False
+            window_low = int(key)
+            if not low <= window_low < high or (high - window_low) % (WINDOW_DAYS * 86_400_000):
+                return False
+            for decision in entry['decisions']:
+                if (not isinstance(decision, list) or len(decision) != 3
+                        or type(decision[0]) is not int or type(decision[1]) is not int
+                        or not window_low <= decision[0] < decision[1] <= window_low + WINDOW_DAYS * 86_400_000
+                        or decision[2] not in {'frequent_place', 'routine_route', 'new_destination', 'special_activity'}):
+                    return False
+            if not entry['complete'] and entry['decisions']:
+                return False
+            for day in entry['daily']:
+                if (not isinstance(day, list) or len(day) != 4 or any(type(x) is not int for x in day[:3])
+                        or not window_low <= day[0] * 86_400_000 < window_low + WINDOW_DAYS * 86_400_000
+                        or not day[0] * 86_400_000 <= day[1] <= day[2] < (day[0] + 1) * 86_400_000
+                        or day[3] not in (None, 'gps_insufficient', 'gps_dispersed')):
+                    return False
         accum = state['accumulator']
-        if not isinstance(accum, dict) or set(accum) != {'day', 'group', 'edge', 'events', 'last_key'}:
+        if not isinstance(accum, dict) or set(accum) != {'day', 'group', 'edge', 'events', 'last_key', 'routine_days'}:
             return False
         if accum['last_key'] is not None and not key_ok(accum['last_key']):
             return False
+        routine_days = accum['routine_days']
+        if not isinstance(routine_days, list) or len(routine_days) > 3652059:
+            return False
+        previous_day = None
+        for summary in routine_days:
+            if (not isinstance(summary, dict) or set(summary) != {'day', 'count', 'gps_count', 'points',
+                    'first', 'last', 'complete', 'segments', 'segments_complete', 'quality'}
+                    or any(type(summary[k]) is not int for k in ('day', 'count', 'gps_count', 'first', 'last'))
+                    or not low <= summary['day'] * 86_400_000 < high
+                    or not summary['day'] * 86_400_000 <= summary['first'] <= summary['last'] < (summary['day'] + 1) * 86_400_000
+                    or summary['count'] < 1 or not 0 <= summary['gps_count'] <= summary['count']
+                    or (previous_day is not None and summary['day'] >= previous_day)
+                    or summary['quality'] not in (None, 'gps_insufficient', 'gps_dispersed')
+                    or type(summary['complete']) is not bool or type(summary['segments_complete']) is not bool
+                    or not isinstance(summary['points'], list) or len(summary['points']) > 24
+                    or not isinstance(summary['segments'], list) or len(summary['segments']) > 4):
+                return False
+            previous_day = summary['day']
+            indexes = []
+            previous_bucket = -1
+            for point in summary['points']:
+                if (not isinstance(point, list) or len(point) != 6 or type(point[0]) is not int
+                        or not previous_bucket < point[0] < 144 or not gps_ok(point[1]) or point[1] is None
+                        or type(point[2]) is not int or point[2] <= 0
+                        or type(point[3]) not in (int, float) or not math.isfinite(point[3]) or point[3] < 0
+                        or type(point[4]) is not int or not 1 <= point[4] <= 144
+                        or type(point[5]) is not int or not point[0] <= point[5] < 144):
+                    return False
+                previous_bucket = point[5]
+            if sum(point[2] for point in summary['points']) > summary['gps_count']:
+                return False
+            for segment in summary['segments']:
+                if not isinstance(segment, list) or any(type(i) is not int for i in segment):
+                    return False
+                indexes.extend(segment)
+            if indexes != list(range(len(summary['points']))) or summary['complete'] != summary['segments_complete']:
+                return False
+            if summary['complete'] and sum(point[2] for point in summary['points']) != summary['gps_count']:
+                return False
         events = accum['events']
         if not isinstance(events, list):
             return False
@@ -118,6 +189,7 @@ def _valid_state(state: Any, today: dt.date) -> bool:
                     or type(event.get('start')) is not int or type(event.get('end')) is not int
                     or not low <= event['start'] < event['end'] <= high
                     or ('gps_clustered' in event and type(event['gps_clustered']) is not bool)
+                    or event.get('quality_reason') not in (None, 'gps_insufficient', 'gps_dispersed')
                     or type(event.get('count')) is not int or event['count'] <= 0
                     or not preview_ok(event.get('preview')) or not event['preview']
                     or ('location_preview' in event and (not preview_ok(event['location_preview'])
@@ -264,23 +336,105 @@ def deduplicate_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-def _display(state: dict[str, Any], binding: dict[str, Any]) -> dict[str, Any]:
-    visible = copy.deepcopy(state['accumulator'])
+def _complete_routine_windows(state: dict[str, Any]) -> None:
+    """Publish only finished, fixed 90-day window evidence in the derived cache."""
+    windows = state.setdefault('routine_windows', {})
+    span = WINDOW_DAYS * 86_400_000
+    upper = state['high']
+    pending = []
+    while upper - span >= state['low']:
+        low = upper - span
+        passed = state['complete'] or (state['cursor'] is not None and state['cursor'][0] < low)
+        if str(low) not in windows and passed:
+            pending.append((low, upper))
+        upper = low
+    if pending:
+        visible = copy.deepcopy(state['accumulator']) if state['complete'] else state['accumulator']
+        if state['complete']:
+            accumulator.finish(visible)
+        for low, upper in pending:
+            days = [day for day in visible['routine_days'] if low <= day['day'] * 86_400_000 < upper]
+            events = [event for event in visible['events'] if low <= event['start'] < event['end'] <= upper]
+            decisions, complete = routine.evaluate_window(days, events, low_day=low // 86_400_000, complete=True)
+            windows[str(low)] = {'complete': complete,
+                                 'decisions': [[start, end, reason] for (start, end), reason in decisions.items()],
+                                 'daily': [[day['day'], day['first'], day['last'], day.get('quality')] for day in days]}
+    # Completed window summaries are reduced to daily facts; no GPS trace is
+    # needed once the window decisions are frozen under the same revisions.
+    finished = [(int(key), int(key) + span) for key in windows]
+    state['accumulator']['routine_days'] = [day for day in state['accumulator']['routine_days']
+        if not any(low <= day['day'] * 86_400_000 < high for low, high in finished)]
+
+
+def _display(state: dict[str, Any], binding: dict[str, Any], kept: frozenset[str] = frozenset()) -> dict[str, Any]:
+    visible = copy.deepcopy(state['accumulator']) if state['complete'] else state['accumulator']
     if state['complete']:
         accumulator.finish(visible)
-    ordered = sorted(deduplicate_events(visible['events']),
-                     key=lambda item: (item['start'], item['end'], item['kind']), reverse=True)
-    events = []
-    for item in ordered:
+    windows = state.get('routine_windows', {})
+    by_day = {day['day']: day for day in visible['routine_days']}
+    for entry in windows.values():
+        for day, first, last, quality in entry.get('daily', []):
+            by_day[day] = {'day': day, 'first': first, 'last': last, 'quality': quality}
+    span = WINDOW_DAYS * 86_400_000
+    selected = []
+    suppressed = []
+    counts: dict[str, int] = {}
+    window_reasons = {key: {(start, end): reason for start, end, reason in entry['decisions']}
+                      for key, entry in windows.items()}
+    for item in sorted(visible['events'], key=lambda event: (event['start'], event['end'], event['kind']), reverse=True):
+        midpoint = (item['start'] + item['end'] - 1) // 2
+        index = (state['high'] - 1 - midpoint) // span
+        low = state['high'] - (index + 1) * span
+        key = str(low)
+        window = windows.get(key)
+        reason = None
+        if window and window['complete'] and low <= item['start'] < item['end'] <= low + span:
+            reasons = window_reasons[key]
+            reason = reasons.get((item['start'], item['end']))
+            protected = reason in {'new_destination', 'special_activity'}
+            if protected:
+                reason = None
+            if item['kind'] == 'activity' and not protected:
+                reason = item.get('quality_reason') or reason
+            elif item['kind'] in {'multiday', 'travel'}:
+                first, last = item['start'] // 86_400_000, (item['end'] - 1) // 86_400_000
+                days = [by_day.get(day) for day in range(first, last + 1)]
+                if (all(days) and item['start'] == days[0]['first'] and item['end'] == days[-1]['last'] + 1):
+                    protected_days = {start // 86_400_000 for (start, _end), value in reasons.items() if value in {'new_destination', 'special_activity'}}
+                    if any(day['day'] in protected_days for day in days):
+                        reason = None
+                    elif item['kind'] == 'multiday' and any(day.get('quality') for day in days):
+                        reason = 'low_daily_quality'
+                    elif all(reasons.get((day['first'], day['last'] + 1)) in {'frequent_place', 'routine_route'} for day in days):
+                        reason = 'repeated_daily_activity'
+        identity = ignored.ignore_id(item)
+        # Never hide a candidate unless it is kept in the bounded recovery list.
+        if reason and identity not in kept and counts.get(key, 0) < 200:
+            counts[key] = counts.get(key, 0) + 1
+            suppressed.append({**item, 'suppression_reason': reason})
+        else:
+            selected.append(item)
+    ordered = deduplicate_events(selected)
+    present = {(item['kind'], item['start'], item['end']) for item in ordered}
+    for item in selected:
+        identity = (item['kind'], item['start'], item['end'])
+        if ignored.ignore_id(item) in kept and identity not in present:
+            ordered.append(item)
+            present.add(identity)
+    ordered.sort(key=lambda item: (item['start'], item['end'], item['kind']), reverse=True)
+    def decorate(item: dict[str, Any]) -> dict[str, Any]:
         start_civil = contract.normalize_bound(item['start'])
         end_civil = contract.normalize_bound(item['end'] - 1)
-        events.append({**item, 'event_id': _event_id(binding, item),
-                       'start_date': start_civil[:10], 'end_date': end_civil[:10],
-                       'start_civil': start_civil, 'end_civil': end_civil})
-    return {'events': events, 'complete': state['complete'], 'progress': _progress_view(state),
+        return {**item, 'event_id': _event_id(binding, item),
+                'start_date': start_civil[:10], 'end_date': end_civil[:10],
+                'start_civil': start_civil, 'end_civil': end_civil}
+    return {'events': [decorate(item) for item in ordered],
+            'suppressed_events': [decorate(item) for item in suppressed],
+            'complete': state['complete'], 'progress': _progress_view(state),
             'range_start': contract.normalize_bound(state['low']),
             'range_end': contract.normalize_bound(state['high']),
-            'can_scan_older': state['low'] > 0, 'full_history': state['low'] == 0,
+            'can_scan_older': state['low'] > 0 and state.get('history_exhausted') is not True,
+            'full_history': state['low'] == 0 or state.get('history_exhausted') is True,
             'fallback': state['fallback'] is not None}
 
 
@@ -294,7 +448,7 @@ class EventDiscovery:
         self.lock = threading.Lock()
         self._display_snapshot = None
 
-    def _read_display(self, binding: dict[str, Any], today: dt.date) -> dict[str, Any]:
+    def _read_display(self, binding: dict[str, Any], today: dt.date, kept: frozenset[str] = frozenset()) -> dict[str, Any]:
         def identity():
             try:
                 info = self.cache.path.stat()
@@ -305,7 +459,7 @@ class EventDiscovery:
                 return None
 
         before = identity()
-        key = (binding, today, before)
+        key = (binding, today, before, kept)
         if before is not None and self._display_snapshot and self._display_snapshot[0] == key:
             return self._display_snapshot[1]
         self._display_snapshot = None
@@ -314,12 +468,29 @@ class EventDiscovery:
         if not valid:
             state = _new_state(today)
         _prepare_progress(state)
-        result = _display(state, binding)
+        result = _display(state, binding, kept)
         if valid and before is not None and identity() == before and len(result['events']) <= 20000:
             size = len(json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
             if size <= 4 * 1_048_576:
                 self._display_snapshot = (key, result, {event['event_id']: event for event in result['events']})
         return result
+
+    def _assert_event_current(self, connection: sqlite3.Connection, event_id: str,
+                              event: dict[str, Any], ignored_identity: str | None,
+                              today: dt.date | None = None) -> None:
+        hidden, kept = ignored.decisions(connection)
+        if ignored_identity is not None:
+            if ignored_identity not in hidden:
+                raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+            return
+        binding = snapshot_binding(connection, self.database, self.data_root)
+        if ignored.ignore_id(event) in hidden or _event_id(binding, event) != event_id:
+            raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+        display = self._read_display(binding, today or dt.date.today(), frozenset(kept))
+        index = self._display_snapshot[2] if self._display_snapshot else None
+        current = event_id in index if index is not None else any(item['event_id'] == event_id for item in display['events'])
+        if not current:
+            raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
 
     def run(self, catalog: Any, *, action: str = 'read', today: dt.date | None = None,
             include_locations: bool = True, location_event_id: str | None = None,
@@ -337,23 +508,40 @@ class EventDiscovery:
             try:
                 with catalog.read_snapshot() as connection:
                     binding = snapshot_binding(connection, self.database, self.data_root)
+                    hidden_ids, kept_ids = ignored.decisions(connection)
+                    kept = frozenset(kept_ids)
                     state = None
                     if action != 'read':
                         state = self.cache.load(binding)
                         if not _valid_state(state, today):
                             state = _new_state(today)
                         _prepare_progress(state)
+                    paused = False
                     if action == 'older':
                         if not state['complete']:
                             raise ApiError('PHOTO_EVENTS_INCOMPLETE', '请先完成当前范围整理', status=409)
-                        if state['low'] > 0:
-                            state['low'] = 0
+                        if state['low'] > 0 and state.get('history_exhausted') is None:
+                            try:
+                                state['history_exhausted'] = next_scan_candidate(
+                                    connection, 0, state['low'], cancelled=cancelled) is None
+                            except EventScanBudgetExceeded:
+                                paused = True
+                        if not paused and state['low'] > 0 and not state.get('history_exhausted'):
+                            state['low'] = max(0, state['low'] - WINDOW_DAYS * 86_400_000)
                             state['complete'] = False
-                    paused = False
-                    if action in {'scan', 'older'} and not state['complete']:
+                            state['history_exhausted'] = None
+                    if action in {'scan', 'older'} and not state['complete'] and not paused:
                         paused = self._step(connection, state, cancelled)
+                    if action in {'scan', 'older'} and not paused and state['complete'] and state['low'] > 0 and state.get('history_exhausted') is None:
+                        try:
+                            state['history_exhausted'] = next_scan_candidate(
+                                connection, 0, state['low'], cancelled=cancelled) is None
+                        except EventScanBudgetExceeded:
+                            paused = True
+                    if action != 'read':
+                        _complete_routine_windows(state)
                     if action == 'read':
-                        base = self._read_display(binding, today)
+                        base = self._read_display(binding, today, kept)
                         if target_event_id is not None:
                             index = self._display_snapshot[2] if self._display_snapshot else None
                             event = index.get(target_event_id) if index is not None else next(
@@ -362,11 +550,12 @@ class EventDiscovery:
                         else:
                             result = copy.deepcopy(base)
                     else:
-                        result = _display(state, binding)
-                    hidden_keys = ignored.ignored_keys(connection, result['events'])
-                    if hidden_keys:
+                        result = _display(state, binding, kept)
+                    if hidden_ids:
                         result['events'] = [event for event in result['events']
-                                            if ignored.PREFIX + ignored.ignore_id(event) not in hidden_keys]
+                                            if ignored.ignore_id(event) not in hidden_ids]
+                        result['suppressed_events'] = [event for event in result['suppressed_events']
+                                                       if ignored.ignore_id(event) not in hidden_ids]
                     if include_locations:
                         from photo_search.places.event_locations import summaries
                         events = result['events'] if location_event_id is None else [
@@ -519,8 +708,7 @@ class EventDiscovery:
             raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
         try:
             with catalog.read_snapshot() as connection:
-                if ignored.is_ignored(connection, event) != (ignored_identity is not None):
-                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+                self._assert_event_current(connection, event_id, event, ignored_identity, today)
         finally:
             self.lock.release()
         return {'event': event, 'assets': [
@@ -622,8 +810,7 @@ class EventDiscovery:
             raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
         try:
             with catalog.read_snapshot() as connection:
-                if ignored.is_ignored(connection, event) != (ignored_identity is not None):
-                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+                self._assert_event_current(connection, event_id, event, ignored_identity)
         finally:
             self.lock.release()
         assets = []
@@ -742,7 +929,7 @@ class EventDiscovery:
                 if not _valid_state(state, dt.date.today()):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
                 _prepare_progress(state)
-                event = next((item for item in _display(state, binding)['events'] if item['event_id'] == event_id), None)
+                event = next((item for item in _display(state, binding, frozenset(ignored.decisions(catalog.connection)[1]))['events'] if item['event_id'] == event_id), None)
                 if event is None or ignored.is_ignored(catalog.connection, event):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
             return photo_collections.create_collection(
@@ -775,14 +962,17 @@ class EventDiscovery:
                 if not _valid_state(state, dt.date.today()):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
                 _prepare_progress(state)
-                event = next((item for item in _display(state, binding)['events'] if item['event_id'] == event_id), None)
+                event = next((item for item in _display(state, binding, frozenset(ignored.decisions(catalog.connection)[1]))['events'] if item['event_id'] == event_id), None)
                 if event is None or ignored.is_ignored(connection, event):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
                 cancelled = getattr(catalog, '_catalog_cancel_event', None)
                 if cancelled is not None and cancelled.is_set():
                     raise EventScanInterrupted()
+                identity = ignored.ignore_id(event)
+                connection.execute('DELETE FROM metadata WHERE key=?', (ignored.kept_key(identity),))
                 connection.execute('INSERT INTO metadata(key,value) VALUES(?,?)',
-                                   (ignored.key_for_id(ignored.ignore_id(event)), ignored.snapshot(event)))
+                                   (ignored.key_for_id(identity), ignored.snapshot(event)))
+                self._display_snapshot = None
             return {'hidden': True}
         except EventTimeNotReady as error:
             raise ApiError('PHOTO_EVENTS_TIME_PENDING', '拍摄时间尚未整理完成', status=409) from error
@@ -799,7 +989,39 @@ class EventDiscovery:
         try:
             with catalog.write() as connection:
                 cursor = connection.execute('DELETE FROM metadata WHERE key=?', (key,))
-            return {'restored': bool(cursor.rowcount)}
+                restored = bool(cursor.rowcount)
+                if restored:
+                    connection.execute('INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                                       (ignored.kept_key(ignore_id), '1'))
+                    self._display_snapshot = None
+            return {'restored': restored}
+        finally:
+            self.lock.release()
+
+    def restore_suppressed(self, catalog: Any, event_id: str) -> dict[str, Any]:
+        """Keep a currently suppressed candidate using an atomic human decision."""
+        if not self.lock.acquire(blocking=False):
+            raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
+        try:
+            with catalog.write() as connection:
+                binding = snapshot_binding(connection, self.database, self.data_root)
+                state = self.cache.load(binding)
+                if not _valid_state(state, dt.date.today()):
+                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+                _prepare_progress(state)
+                hidden, kept = ignored.decisions(connection)
+                item = next((event for event in _display(state, binding, frozenset(kept))['suppressed_events']
+                             if event['event_id'] == event_id and ignored.ignore_id(event) not in hidden), None)
+                if item is None:
+                    raise ApiError('PHOTO_EVENTS_STALE', '候选已变化，请重新整理', status=409)
+                identity = ignored.ignore_id(item)
+                connection.execute('DELETE FROM metadata WHERE key=?', (ignored.key_for_id(identity),))
+                connection.execute('INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                                   (ignored.kept_key(identity), '1'))
+                self._display_snapshot = None
+            return {'restored': True}
+        except EventTimeNotReady as error:
+            raise ApiError('PHOTO_EVENTS_TIME_PENDING', '拍摄时间尚未整理完成', status=409) from error
         finally:
             self.lock.release()
 
@@ -818,7 +1040,7 @@ class EventDiscovery:
                 if not _valid_state(state, dt.date.today()):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
                 _prepare_progress(state)
-                event = next((item for item in _display(state, binding)['events']
+                event = next((item for item in _display(state, binding, frozenset(ignored.decisions(catalog.connection)[1]))['events']
                               if item['event_id'] == event_id), None)
                 if event is None or ignored.is_ignored(connection, event):
                     raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)

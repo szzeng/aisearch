@@ -9,6 +9,7 @@ from photo_search.api.errors import ApiError
 from photo_search.taken_time import contract
 
 PREFIX = 'photo_event_ignored_v1:'
+KEPT_PREFIX = 'photo_event_kept_v1:'
 _ID = re.compile(r'^(0|[1-9][0-9]{0,14}):(0|[1-9][0-9]{0,14})$')
 
 
@@ -22,6 +23,26 @@ def key_for_id(value: str) -> str:
         raise ApiError('PHOTO_EVENTS_INVALID', '忽略事件标识无效', status=422)
     return PREFIX + value
 
+
+
+def kept_key(value: str) -> str:
+    key_for_id(value)
+    return KEPT_PREFIX + value
+
+
+def decisions(connection: Any) -> tuple[set[str], set[str]]:
+    """Read both kinds of human decision with one indexed metadata query."""
+    rows = connection.execute(
+        'SELECT key FROM metadata WHERE (key>=? AND key<?) OR (key>=? AND key<?)',
+        (PREFIX, PREFIX + '\uffff', KEPT_PREFIX, KEPT_PREFIX + '\uffff'))
+    hidden, kept = set(), set()
+    for row in rows:
+        key = str(row[0])
+        if key.startswith(PREFIX):
+            hidden.add(key[len(PREFIX):])
+        elif key.startswith(KEPT_PREFIX):
+            kept.add(key[len(KEPT_PREFIX):])
+    return hidden, kept
 
 def ignored_keys(connection: Any, events: list[dict[str, Any]]) -> set[str]:
     keys = list(dict.fromkeys(PREFIX + ignore_id(event) for event in events))

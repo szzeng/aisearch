@@ -18,5 +18,5 @@ function tick(){let [id,fn]=timers.entries().next().value;timers.delete(id);fn()
  assert.equal(timers.size,0);assert.equal(els['photo-events-continue'].textContent,'继续整理');assert(els['photo-events-status'].textContent.includes('超时'));
  click();await flush();pending.shift().reject({message:'network'});await flush();assert(els['photo-events-status'].textContent.includes('network'));assert.equal(els['photo-events-continue'].textContent,'继续整理');
  click();await flush();let after=pending.shift();window.PhotoEventsUI.stop();await flush();after.resolve(result(88));await flush();assert.equal(timers.size,0);let num=scans.length;
- window.PhotoEventsUI.enter(request,()=>true,null);await flush();assert.equal(scans.length,num);
+ window.PhotoEventsUI.enter(request,()=>true,null);await flush();assert.equal(scans.length,num+1);window.PhotoEventsUI.stop();
 })().catch(e=>{console.error(e);process.exitCode=1});

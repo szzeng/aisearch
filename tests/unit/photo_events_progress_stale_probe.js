@@ -22,7 +22,7 @@ const request=(path)=>{
   if(reads===1) return Promise.resolve({body:{events:[oldEvent],complete:true,can_scan_older:true,progress}});
   return new Promise(resolve=>{finishRead=resolve;});
 };
-window.PhotoEventsUI.enter(request,()=>true,null);
+window.PhotoEventsUI.enter(request,()=>true,null,undefined,true);
 setTimeout(()=>{
   assert.strictEqual(elements['photo-events-list'].children.length,1);
   assert.strictEqual(elements['photo-events-older'].hidden,false);

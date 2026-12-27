@@ -10,6 +10,11 @@ from p3_persons_page_fixtures import seed_library
 from photo_search.taken_time import contract
 
 
+def _seed_event_gps(db, asset_id):
+    digest = db.execute('SELECT sha256 FROM assets WHERE asset_id=?', (asset_id,)).fetchone()[0]
+    db.execute("INSERT INTO asset_geo_facts(asset_id,geo_fact_id,input_revision,fact_revision,status,source,processor_id,raw_fields_checksum_sha256,raw_gps_json,latitude,longitude,datum_status,created_at,updated_at) VALUES(?,?,?,1,'VALID','EXIF_GPS','test',?,'{}',30,120,'WGS84',1,1)", (asset_id, f'event-fixture-{asset_id}', digest, digest))
+
+
 def test_event_discover_members_and_save_idempotently(api_env, monkeypatch):
     from photo_search.places import event_locations
 
@@ -37,6 +42,7 @@ def test_event_discover_members_and_save_idempotently(api_env, monkeypatch):
             db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE') ON CONFLICT(asset_id) "
                        "DO UPDATE SET effective_time_sort=excluded.effective_time_sort,effective_time_source='CAPTURE'",
                        (item['asset_id'], key))
+            _seed_event_gps(db, item['asset_id'])
 
     async def scenario(client: AsyncClient) -> None:
         csrf = await api_env.authenticate(client)
@@ -99,6 +105,7 @@ def test_api_rejects_suppressed_cached_event_and_saves_retained_event(api_env, m
         db.execute('INSERT INTO effective_time_backfill VALUES(1,1,0,0,1) ON CONFLICT(singleton) DO UPDATE SET rules_version=1,complete=1')
         for index, item in enumerate(seeded.values()):
             db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE') ON CONFLICT(asset_id) DO UPDATE SET effective_time_sort=excluded.effective_time_sort,effective_time_source='CAPTURE'", (item['asset_id'], contract.civil_key(day.year, day.month, day.day, 12, (index % 3) * 10)))
+            _seed_event_gps(db, item['asset_id'])
     calls = []
     original = event_locations.summaries
     def track(catalog, root, events):
@@ -146,6 +153,7 @@ def test_event_cover_and_persistent_ignore_api(api_env):
         for index, (name, item) in enumerate(seeded.items()):
             hour, minute = (8, 0) if name == 'outside.jpg' else (12, (index % 3) * 10)
             db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE') ON CONFLICT(asset_id) DO UPDATE SET effective_time_sort=excluded.effective_time_sort,effective_time_source='CAPTURE'", (item['asset_id'], contract.civil_key(day.year, day.month, day.day, hour, minute)))
+            _seed_event_gps(db, item['asset_id'])
     async def scenario(client):
         csrf = await api_env.authenticate(client)
         headers = api_env.post_headers(csrf)
@@ -199,4 +207,50 @@ def test_event_cover_and_persistent_ignore_api(api_env):
         assert (await client.get(f'/api/v1/memories/events/ignored/{identity}')).status_code == 409
         assert (await client.get(f'/api/v1/memories/events/ignored/{identity}/assets')).status_code == 409
         assert (await client.get('/api/v1/memories/events')).json()['events'][0]['cover_asset_id'] == chosen
+    api_env.scenario(scenario)
+
+
+def test_suppressed_candidate_restore_and_api_consistency(api_env):
+    seeded = seed_library(api_env, {f'weak-{i}.jpg': [] for i in range(25)})
+    day = dt.date.today() - dt.timedelta(days=1)
+    with api_env.service.catalog.write() as db:
+        db.execute("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (contract.RULES_VERSION_KEY, str(contract.RULES_VERSION)))
+        db.execute('INSERT INTO effective_time_backfill VALUES(1,1,0,0,1) ON CONFLICT(singleton) DO UPDATE SET rules_version=1,complete=1')
+        for index, item in enumerate(seeded.values()):
+            db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE') ON CONFLICT(asset_id) DO UPDATE SET effective_time_sort=excluded.effective_time_sort,effective_time_source='CAPTURE'", (item['asset_id'], contract.civil_key(day.year, day.month, day.day, 12, (index % 3) * 10)))
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        scan = await client.post('/api/v1/memories/events/scan', headers=headers)
+        assert scan.status_code == 200, scan.text
+        body = scan.json()
+        assert not body['events'] and len(body['suppressed_events']) == 1
+        event = body['suppressed_events'][0]
+        path = '/api/v1/memories/events/' + event['event_id']
+        assert (await client.get(path)).status_code == 409
+        assert (await client.get(path + '/assets')).status_code == 409
+        assert (await client.get(path + '/timeline')).status_code == 409
+        assert (await client.get(path + '/people')).status_code == 409
+        assert (await client.post(path + '/save', headers=headers, json={'name': 'x', 'create_request_id': 'weak-save'})).status_code == 409
+        assert (await client.post('/api/v1/memories/events/suppressed/' + event['event_id'] + '/restore')).status_code == 403
+        restored = await client.post('/api/v1/memories/events/suppressed/' + event['event_id'] + '/restore', headers=headers)
+        assert restored.status_code == 200, restored.text
+        assert (await client.get(path)).status_code == 200
+        assert len((await client.get(path + '/assets')).json()['assets']) == 25
+        timeline = await client.get(path + '/timeline', params={'limit': 10})
+        assert timeline.status_code == 200 and timeline.json()['assets']
+        assert (await client.get(path + '/people')).status_code == 200
+        selected = event['preview'][0]
+        assert (await client.put(path + '/cover', params={'asset_id': selected}, headers=headers)).status_code == 200
+        saved = await client.post(path + '/save', headers=headers, json={'name': '恢复活动', 'create_request_id': 'restored-save'})
+        assert saved.status_code == 200 and saved.json()['collection']['member_count'] == 25
+        hidden = await client.delete(path, headers=headers)
+        assert hidden.status_code == 200
+        assert (await client.get(path)).status_code == 409
+        ignored = await client.get('/api/v1/memories/events/ignored')
+        identity = ignored.json()['events'][0]['ignore_id']
+        assert (await client.delete('/api/v1/memories/events/ignored/' + identity, headers=headers)).status_code == 200
+        final = await client.get('/api/v1/memories/events')
+        assert final.status_code == 200 and final.json()['events'][0]['cover_asset_id'] == selected
+        assert (await client.get(path)).status_code == 200
     api_env.scenario(scenario)

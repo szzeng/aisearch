@@ -76,6 +76,8 @@ def test_detail_people_are_requested_only_for_current_event(api_env, monkeypatch
         db.execute('UPDATE persons SET avatar_face_id=? WHERE person_id=?', (face_ids[1], person_id))
         for index, asset_id in enumerate(ids):
             db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (asset_id, contract.civil_key(day.year, day.month, day.day, 12, (index % 3) * 10)))
+            digest = db.execute('SELECT sha256 FROM assets WHERE asset_id=?', (asset_id,)).fetchone()[0]
+            db.execute("INSERT INTO asset_geo_facts(asset_id,geo_fact_id,input_revision,fact_revision,status,source,processor_id,raw_fields_checksum_sha256,raw_gps_json,latitude,longitude,datum_status,created_at,updated_at) VALUES(?,?,?,1,'VALID','EXIF_GPS','test',?,'{}',30,120,'WGS84',1,1)", (asset_id, f'people-geo-{asset_id}', digest, digest))
     calls = []
     original = photo_events_enrichment.people
     def track(connection, event, **kwargs):
@@ -166,7 +168,7 @@ def test_event_people_page_finds_single_occurrences_beyond_first_100(api_env):
                    (contract.RULES_VERSION_KEY, str(contract.RULES_VERSION)))
         db.execute('INSERT INTO effective_time_backfill VALUES(1,1,0,0,1) ON CONFLICT(singleton) DO UPDATE SET rules_version=1,complete=1')
         for index, asset_id in enumerate(ids):
-            minute = (10, 20, 30)[index % 3] if index < 105 else 0
+            minute = (10, 20, 30, 40, 50)[index % 5] if index < 105 else 0
             db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')",
                        (asset_id, contract.civil_key(day.year, day.month, day.day, 12, minute)))
     async def scenario(client):

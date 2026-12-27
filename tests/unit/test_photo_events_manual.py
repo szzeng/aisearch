@@ -193,6 +193,11 @@ def test_ignore_remains_during_paused_and_successful_scan(event_catalog, monkeyp
 
     catalog = event_catalog
     today = dt.date(2024, 5, 2)
+    with catalog.write() as db:
+        asset_id = 99999
+        db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')", (asset_id, f'{asset_id:064x}'))
+        db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,'oldest.jpg','oldest.jpg',?,1,1,'PRESENT')", (asset_id,))
+        db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (asset_id, photo_events._civil(dt.date(2023, 12, 1))))
     service = EventDiscovery(catalog.db_path, catalog.data_root)
     event = service.run(catalog, action='scan', today=today)['events'][0]
     service.hide(catalog, event['event_id'])

@@ -640,6 +640,10 @@ def run_smoke(
             checks["shell_has_photo_export_script"] = "/web/photo-export.js" in shell.text
             checks["photo_events_script_status"] = client.get("/web/photo-events.js").status_code
             checks["shell_has_photo_events_script"] = "/web/photo-events.js" in shell.text
+            # A nonexistent candidate must reach the authenticated restore endpoint;
+            # 409 means the synthetic catalog/candidate is not ready or is stale.
+            event_restore = client.post('/api/v1/memories/events/suppressed/packaged-smoke/restore', headers=headers)
+            checks["photo_event_restore_contract"] = event_restore.status_code == 409
             timeline_script = client.get("/web/photo-timeline.js")
             issue_response = client.get("/api/v1/media/display-issues")
             checks["display_issues_contract"] = (
@@ -1411,6 +1415,8 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("packaged photo export script")
     if checks.get("photo_events_script_status") != 200 or not checks.get("shell_has_photo_events_script"):
         problems.append("packaged photo events script")
+    if not checks.get("photo_event_restore_contract"):
+        problems.append("photo event restore API contract")
     if not checks.get("display_issues_contract"):
         problems.append("display issues API and browser entry")
     if not checks.get("photo_export_contract"):

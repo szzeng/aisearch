@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-EVENTS-ROUTINE-FILTER-A — IMPLEMENTED / VALIDATION PENDING**：按 90 天窗口整理全部历史、日常过滤和人工恢复已接入；188 项受影响测试及独立复核完成，用户浏览器和真实图库待验；16 MiB 缓存容量边界见报告，用户取消 30 万测试。[任务卡](tasks/P4-PHOTO-EVENTS-ROUTINE-FILTER-A.md) · [报告](reports/P4-PHOTO-EVENTS-ROUTINE-FILTER-A.md)。
+
 - **P4-PHOTO-DATE-NAVIGATION-A — REPAIR / USER VERIFICATION PENDING**：用户反馈精彩事件查看器退出后未定位当前照片；已调整焦点与返回复查，定向 27 项通过，待用户浏览器复测。[任务卡](tasks/P4-PHOTO-DATE-NAVIGATION-A.md) · [报告](reports/P4-PHOTO-DATE-NAVIGATION-A.md)。
 
 
@@ -21,7 +23,7 @@
 
 - **P4-LIBRARY-CLASSIFICATION-RESUME-A — IMPLEMENTED / VALIDATION PENDING**：语义分类持久断点、事务失效及单库/全局恢复已实施；合成恢复和独立 Sol / low 复核完成；两项回归基线失败、用户浏览器及实际进程重启待验。[任务卡](tasks/P4-LIBRARY-CLASSIFICATION-RESUME-A.md) · [报告](reports/P4-LIBRARY-CLASSIFICATION-RESUME-A.md)。
 
-- **P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A — IMPLEMENTED / VALIDATION PENDING**：手动持续整理、点击停止及离开页面取消已实施；80 项受影响测试和独立复核完成，用户浏览器待验。[任务卡](tasks/P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A.md) · [报告](reports/P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A.md)。
+- **P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A — IMPLEMENTED / VALIDATION PENDING**：自动跨窗口整理及停止已接入；事件详情忙碌重试修复后 36 项通过、独立复核完成，用户反馈简单测试可以（覆盖未逐项说明）；6 项窗口旧测试在 HEAD 复现，其他真实图库场景待验。[任务卡](tasks/P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A.md) · [报告](reports/P4-PHOTO-EVENTS-CONTINUOUS-SCAN-A.md)。
 
 - **P4-PHOTO-TIMELINE-INITIAL-PAGING-F1 — IMPLEMENTED / VALIDATION PENDING**：修复首屏及滚动续页触发缺口，受影响组合 53 项及测试增量 5 项通过，独立 Sol low 复核问题已修并复看；隔离浏览器启动受工作区规则阻挡，用户打包场景原因及复测待确认。[任务卡](tasks/P4-PHOTO-TIMELINE-INITIAL-PAGING-F1.md) · [报告](reports/P4-PHOTO-TIMELINE-INITIAL-PAGING-F1.md)。
 

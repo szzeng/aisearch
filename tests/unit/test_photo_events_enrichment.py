@@ -154,6 +154,7 @@ def test_midnight_gps_samples_survive_service_batch_restarts(event_catalog, monk
 
     catalog = event_catalog
     with catalog.write() as db:
+        db.execute('DELETE FROM asset_geo_facts')
         for asset_id in range(1, 26):
             day, hour, minute = ((1, 23, 40) if asset_id <= 7 else (2, 0, 0) if asset_id <= 14
                                  else (2, 0, 20) if asset_id <= 21 else (2, 8, 0))
