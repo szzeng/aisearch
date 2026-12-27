@@ -711,6 +711,7 @@ class EventDiscovery:
                       cursor: str | None = None, anchor: str | None = None,
                       before_cursor: str | None = None, before_anchor: str | None = None,
                       seek_date: str | None = None, navigation_range: bool = False, limit: int = 50) -> dict[str, Any]:
+        limit = max(1, min(int(limit), 50))
         supplied = [item for item in (cursor, anchor, before_cursor, before_anchor) if item is not None]
         if len(supplied) > 1:
             raise ApiError('PHOTO_EVENTS_CURSOR_STALE', '事件时间轴位置无效', status=409)
@@ -793,8 +794,12 @@ class EventDiscovery:
                         batch = ScanBatch(rows, 1 if done else 0, position, False)
                 except EventScanBudgetExceeded as error:
                     raise ApiError('PHOTO_EVENTS_BUSY', '读取事件时间轴超时，请重试', status=503) from error
+            eligible = batch.eligible
+            truncated = len(eligible) > limit
+            if truncated:
+                eligible = eligible[-limit:] if backwards else eligible[:limit]
             try:
-                videos = classify_video_ids(connection, [item[0] for item in batch.eligible], cancelled=cancelled)
+                videos = classify_video_ids(connection, [item[0] for item in eligible], cancelled=cancelled)
             except EventScanBudgetExceeded as error:
                 raise ApiError('PHOTO_EVENTS_BUSY', '读取媒体类型超时，请重试', status=503) from error
         if not self.lock.acquire(blocking=False):
@@ -805,12 +810,14 @@ class EventDiscovery:
         finally:
             self.lock.release()
         assets = []
-        for asset_id, sort_key, _lat, _lon in batch.eligible:
+        for asset_id, sort_key, _lat, _lon in eligible:
             value = contract.normalize_bound(sort_key)
             assets.append({'asset_id': asset_id, 'media_type': 'video' if asset_id in videos else 'photo',
                            'display_time': {'source': 'capture', 'value': value}, 'group_key': value[:10],
                            'anchor': encode((sort_key, asset_id)), 'thumbnail_url': f'/api/v1/assets/{asset_id}/thumbnail'})
         continuation = fallback_cursor or (encode(batch.cursor) if batch.cursor and not batch.exhausted else None)
+        if truncated:
+            continuation = assets[0 if backwards else -1]['anchor']
         return {'assets': assets, 'catalog_filter_revision': event_id,
                 'next_cursor': (assets[-1]['anchor'] if assets else None) if backwards else continuation,
                 'previous_cursor': continuation if backwards else None}

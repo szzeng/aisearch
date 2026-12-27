@@ -1210,8 +1210,10 @@
     // A viewer keeps only a small neighborhood; the timeline owns scope and revision.
     function viewerNavigation(opened, onChange, canMove) {
       state.returnEpoch += 1;
-      var generation = state.generation, revision = state.assetsRevision, distanceFromOpen = 0;
+      state.viewerSessionEpoch = (state.viewerSessionEpoch || 0) + 1;
+      var generation = state.generation, revision = state.assetsRevision, readVersion = state.assetsReadVersion, distanceFromOpen = 0;
       var sessionOpenedId = String(opened.asset_id);
+      var returnSession = {generation:generation}; state.returnSession = returnSession;
       function capturePosition(item) {
         var id = String(item.asset_id);
         var node = host.querySelector('.photo-timeline__item[data-asset-id="' + id + '"]');
@@ -1230,7 +1232,7 @@
       var handle = null, busy = false, alive = true, controller = null, invalid = false, lifecycle = 0;
       var thumbnailRows = [];
       function validScope() { return alive && !invalid && !state.disposed && generation === state.generation &&
-        String(state.assetsRevision) === String(revision); }
+        String(state.assetsRevision) === String(revision) && String(state.assetsReadVersion) === String(readVersion); }
       function valid() { return validScope() && handle && handle.dialog.open; }
       function update() {
         if (!handle) return;
@@ -1361,9 +1363,14 @@
           load(-1).then(function () { if (bindLifecycle === lifecycle && valid()) return load(1); }); },
         refresh: update,
         dispose: function () { if (entries[index]) saved = entries[index];
-          if (!validScope() || (saved && String(saved.asset_id) === sessionOpenedId)) state.returnPosition = null;
+          if (!validScope()) state.returnPosition = null;
           state.protectedId = null; lifecycle += 1; alive = false; if (controller) controller.abort(); entries = []; thumbnailRows = []; handle = null; },
+        canReopen: function (id) { return Boolean(saved && String(saved.asset_id) === String(id) && saved.anchor &&
+          !state.disposed && !state.suspended && returnSession === state.returnSession && returnSession.generation === state.generation &&
+          ((String(state.assetsRevision) === String(revision) && String(state.assetsReadVersion) === String(readVersion)) || (viewerRecovery && viewerRecovery.session === returnSession &&
+            viewerRecovery.generation === state.generation && viewerRecovery.id === String(id))) && binding() === originalBinding); },
         reopen: function (viewer, id) {
+          state.viewerSessionEpoch = (state.viewerSessionEpoch || 0) + 1;
           lifecycle += 1; var reopenLifecycle = lifecycle, recovery = viewerRecovery;
           var recoveryGeneration = recovery && recovery.generation;
           viewer.setNavigationEnabled(false, false);
@@ -1371,10 +1378,11 @@
             if (reopenLifecycle !== lifecycle || !viewer.dialog.open) return false;
             if (!saved || String(saved.asset_id) !== String(id) || !saved.anchor || state.disposed ||
                 (recovery && state.generation !== recoveryGeneration) ||
-                String(state.assetsRevision) !== String(revision) || binding() !== originalBinding) {
+                String(state.assetsRevision) !== String(revision) || String(state.assetsReadVersion) !== String(readVersion) || binding() !== originalBinding) {
               viewer.setNote("照片范围已变化，请关闭后重新定位时间轴。"); return false;
             }
             generation = state.generation; entries = [saved]; index = 0; previousMore = true; nextMore = true;
+            state.returnEpoch += 1;
             distanceFromOpen = 0; sessionOpenedId = String(saved.asset_id); capturePosition(saved);
             alive = true; invalid = false; busy = false; handle = viewer; update();
             load(-1).then(function () { if (reopenLifecycle === lifecycle && valid()) return load(1); });
@@ -1660,7 +1668,9 @@
         }
         state.restoredAssetId = id;
         var recovery = { promise: null, generation: 0, id: id, epoch: 0 };
-        recovery.promise = reset(anchor, null, true); recovery.generation = state.generation; recovery.epoch = state.returnEpoch; viewerRecovery = recovery;
+        var recoverySession = state.returnSession;
+        recovery.promise = reset(anchor, null, true); recovery.generation = state.generation; recovery.epoch = state.returnEpoch; recovery.session = recoverySession; viewerRecovery = recovery;
+        if (recoverySession && recoverySession === state.returnSession) recoverySession.generation = state.generation;
         recovery.promise.finally(function () { if (viewerRecovery === recovery) viewerRecovery = null; });
         return recovery.promise;
       },
@@ -1711,7 +1721,8 @@
         state.pages.forEach(releasePage); state.pages = []; state.active = [];
         host.replaceChildren(); host.classList.remove("photo-timeline");
       },
-      snapshot: function () { var visible = visibleAnchor(); return { generation: state.generation, suspended: state.suspended, inFlight: state.busy ? 1 : 0,
+      returnStamp: function () { return {generation:state.generation, returnEpoch:state.returnEpoch, viewerSessionEpoch:state.viewerSessionEpoch}; },
+      snapshot: function () { var visible = visibleAnchor(); return { generation: state.generation, returnEpoch:state.returnEpoch, suspended: state.suspended, inFlight: state.busy ? 1 : 0,
         timeBasis: state.basis, groupBy: state.group, bucket: state.bucket, year: state.year, month: state.month,
         catalogFilterRevision: state.assetsRevision,
         scope: Object.assign({}, state.scope),
@@ -1726,6 +1737,8 @@
     if (!owner || typeof root.setTimeout !== "function" || typeof root.clearTimeout !== "function" ||
         typeof root.addEventListener !== "function" || typeof root.removeEventListener !== "function") return;
     var cancelled = false, timer = null, events = ["wheel", "touchstart", "pointerdown", "keydown"];
+    var initialStamp = owner.returnStamp ? owner.returnStamp() : null;
+    var sessionEpoch = initialStamp ? initialStamp.viewerSessionEpoch : null;
     function cancel() {
       if (cancelled) return;
       cancelled = true; if (timer !== null) root.clearTimeout(timer);
@@ -1736,12 +1749,22 @@
     Promise.resolve(result).then(function (restored) {
       if (cancelled || !restored) { cancel(); return; }
       root.clearTimeout(timer);
-      var generation = owner.snapshot ? owner.snapshot().generation : null;
+      var snapshot = owner.returnStamp ? owner.returnStamp() : owner.snapshot ? owner.snapshot() : null;
+      if (initialStamp && snapshot && snapshot.viewerSessionEpoch !== sessionEpoch) { cancel(); return; }
+      var generation = snapshot ? snapshot.generation : null, epoch = snapshot ? snapshot.returnEpoch : null;
+      if (!initialStamp) sessionEpoch = snapshot ? snapshot.viewerSessionEpoch : null;
+      var initialRect = restored.getBoundingClientRect ? restored.getBoundingClientRect() : null;
+      var initialTop = initialRect && initialRect.top, initialWidth = root.innerWidth, initialHeight = root.innerHeight;
       timer = root.setTimeout(function () {
-        if (cancelled || !stillCurrent() || (generation !== null && owner.snapshot && owner.snapshot().generation !== generation)) { cancel(); return; }
+        var currentSnapshot = owner.returnStamp ? owner.returnStamp() : owner.snapshot ? owner.snapshot() : null;
+        if (cancelled || !stillCurrent() || (generation !== null && currentSnapshot &&
+            (currentSnapshot.generation !== generation || currentSnapshot.returnEpoch !== epoch || currentSnapshot.viewerSessionEpoch !== sessionEpoch))) { cancel(); return; }
         var card = owner.viewerFocusTarget && owner.viewerFocusTarget(assetId);
         var rect = card && card.getBoundingClientRect ? card.getBoundingClientRect() : null;
-        if (rect && (rect.bottom <= 0 || rect.top >= root.innerHeight) && typeof card.scrollIntoView === "function")
+        if (rect && Number.isFinite(initialTop) && initialWidth === root.innerWidth && initialHeight === root.innerHeight &&
+            typeof root.scrollBy === "function" && Math.abs(rect.top - initialTop) > 1)
+          root.scrollBy(0, rect.top - initialTop);
+        else if (rect && (rect.bottom <= 0 || rect.top >= root.innerHeight) && typeof card.scrollIntoView === "function")
           card.scrollIntoView({block:"center", inline:"nearest"});
         cancel();
       }, 120);

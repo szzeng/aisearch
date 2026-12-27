@@ -4315,8 +4315,6 @@
         }
         var lastTimelineItem = timelineNavigation && timelineNavigation.current();
         var timelineStillValid = timelineNavigation && timelineNavigation.valid();
-        var timelineMoved = timelineNavigation && (timelineNavigation.needsRestore ? timelineNavigation.needsRestore() :
-          lastTimelineItem && String(lastTimelineItem.asset_id) !== String(assetId));
         var traceId = lastTimelineItem && String(lastTimelineItem.asset_id);
         if (timelineNavigation) timelineNavigation.dispose();
         var lastFavorite = favoritesNavigation && favoritesNavigation.current(), favoriteStillValid = favoritesNavigation && favoritesValid();
@@ -4328,20 +4326,15 @@
           recheckPhotoReturn({viewerFocusTarget:function () { return lastFavorite; }}, lastFavorite.dataset.assetId, true, favoritesValid);
         }
         if (favoritesOwner) favoritesOwner.schedule();
-        if (timelineStillValid && lastTimelineItem && timelineMoved &&
+        if (timelineStillValid && lastTimelineItem &&
             state.browse.timelineMount === timelineMount && (state.browse.mode === "timeline" || state.browse.mode === "folder")) {
           var returnResult = (timelineMount.restoreViewerAsset || timelineMount.setReturnAnchor)(lastTimelineItem.asset_id, lastTimelineItem.anchor);
           var returnCheckSeq = ++photoReturnCheckSeq;
-          var returnGeneration = null;
-          recheckPhotoReturn(timelineMount, traceId, returnResult, function () {
+          window.PhotoTimeline.recheckReturn(timelineMount, traceId, returnResult, function () {
             if (state.detailViewer || state.browse.timelineMount !== timelineMount ||
                 (state.browse.mode !== "timeline" && state.browse.mode !== "folder") || photoReturnCheckSeq !== returnCheckSeq) return false;
-            return returnGeneration === null || !timelineMount.snapshot ||
-              timelineMount.snapshot().generation === returnGeneration;
+            return true;
           });
-          Promise.resolve(returnResult).then(function () {
-            if (timelineMount.snapshot) returnGeneration = timelineMount.snapshot().generation;
-          }, function () {});
         }
         if (state.detailRouteTransition) { state.detailRouteTransition = false; return; }
         if (state.browse.scope === "favorites" && returnTile && !returnTile.isConnected) {
@@ -5519,9 +5512,8 @@
             onFavoriteChanged:function (_id, result) { if (window.PhotoFavorites) window.PhotoFavorites.applyChange(host, result); },
             onClose:function () {
               var last = navigation && navigation.current(), valid = navigation && navigation.valid();
-              var moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(item.asset_id));
               if (navigation) navigation.dispose();
-              if (valid && last && moved && memory.timelineMount === owner) {
+              if (valid && last && memory.timelineMount === owner) {
                 var restored = owner.restoreViewerAsset(last.asset_id, last.anchor);
                 if (window.PhotoTimeline.recheckReturn) window.PhotoTimeline.recheckReturn(owner, last.asset_id, restored, function () {
                   return memory.timelineMount === owner && state.currentView === "memories" &&
@@ -6628,9 +6620,8 @@
               returnFocus:function (id) { return owner && owner.viewerFocusTarget ? owner.viewerFocusTarget(id) : null; },
               onFavoriteChanged:function (_id, result) { if (window.PhotoFavorites) window.PhotoFavorites.applyChange(els.photoCollectionTimeline, result); },
               onClose:function () { var last = navigation && navigation.current(), valid = navigation && navigation.valid();
-                var moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(item.asset_id));
                 if (navigation) navigation.dispose();
-                if (valid && last && moved && state.photoCollections.timelineMount === owner) {
+                if (valid && last && state.photoCollections.timelineMount === owner) {
                   var restored = (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
                   if (window.PhotoTimeline.recheckReturn) window.PhotoTimeline.recheckReturn(owner, last.asset_id, restored, function () {
                     return state.photoCollections.timelineMount === owner && state.currentView === "photoCollection" &&
@@ -7376,6 +7367,7 @@
       if (state.currentView === "memories") cancelMemoryRequests();
     });
     window.addEventListener("popstate", function (event) {
+      if (window.AIPhotoInfo && window.AIPhotoInfo.ownsHistoryTransition && window.AIPhotoInfo.ownsHistoryTransition(event)) return;
       if (state.detailViewer && state.detailViewer.dialog && state.detailViewer.dialog.open) return;
       var params = new URLSearchParams(String(location.search || ""));
       if (params.get("view") === "memories") {

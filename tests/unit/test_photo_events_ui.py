@@ -151,3 +151,6 @@ def test_event_timeline_retries_busy_and_cancels_waits():
 def test_suppressed_preview_pagination_and_stale_cursor():
     root = Path(__file__).resolve().parents[2]
     subprocess.run(['node', 'tests/unit/photo_events_suppressed_pages_probe.js'], cwd=root, check=True, timeout=15)
+
+def test_viewer_return_recheck_rejects_old_pending_session() -> None:
+    subprocess.run(['node', 'tests/unit/photo_timeline_return_session_probe.js'], cwd=Path(__file__).resolve().parents[2], check=True, timeout=15)

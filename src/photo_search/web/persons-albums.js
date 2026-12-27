@@ -2951,7 +2951,7 @@
         const moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(assetId));
         if (navigation) navigation.dispose();
         state.previewTimelineNavigation = null; state.previewTimelineOwner = null;
-        if (valid && last && moved && (state.timeline === owner || state.photoWindow === owner) && owner.setReturnAnchor) {
+        if (valid && last && (moved || state.timeline === owner) && (state.timeline === owner || state.photoWindow === owner) && owner.setReturnAnchor) {
           const restored = (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
           if (window.PhotoTimeline && window.PhotoTimeline.recheckReturn) window.PhotoTimeline.recheckReturn(owner, last.asset_id, restored,
             () => (state.timeline === owner || state.photoWindow === owner) && state.albumViewSeq === albumViewSeq && !state.previewHandle);

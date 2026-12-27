@@ -716,10 +716,41 @@ def test_event_timeline_forward_reverse_anchor_and_ignore_resume(catalog):
     first = service.timeline_page(catalog, event['event_id'])
     second = service.timeline_page(catalog, event['event_id'], cursor=first['next_cursor'])
     assert len(first['assets']) == len(second['assets']) == 50
+    middle = first['assets'][30]['anchor']
+    for direction in ('cursor', 'before_cursor'):
+        small = service.timeline_page(catalog, event['event_id'], **{direction: middle}, limit=10)
+        assert len(small['assets']) == 10, 'timeline must honor the requested thumbnail page size'
+        expected = first['assets'][31:41] if direction == 'cursor' else first['assets'][20:30]
+        assert [a['asset_id'] for a in small['assets']] == [a['asset_id'] for a in expected]
     replay = service.timeline_page(catalog, event['event_id'], anchor=first['assets'][0]['anchor'])
     assert [a['asset_id'] for a in replay['assets']] == [a['asset_id'] for a in first['assets']]
     previous = service.timeline_page(catalog, event['event_id'], before_cursor=second['assets'][0]['anchor'])
     assert [a['asset_id'] for a in previous['assets']] == [a['asset_id'] for a in first['assets']]
+    # Repeated small pages preserve the same membership and order as full pages.
+    def collect(limit, ignored_identity=None):
+        result, cursor = [], None
+        for _ in range(40):
+            page = service.timeline_page(catalog, event['event_id'], ignored_identity=ignored_identity,
+                                         cursor=cursor, limit=limit)
+            assert len(page['assets']) <= limit
+            result.extend(a['asset_id'] for a in page['assets'])
+            cursor = page['next_cursor']
+            if not cursor:
+                return result
+        pytest.fail('event timeline pagination did not terminate')
+    expected_all = collect(50)
+    assert collect(10) == expected_all
+    assert len(expected_all) == len(set(expected_all))
+    reverse_ids, before = [], None
+    tail = service.timeline_page(catalog, event['event_id'], cursor=first['assets'][30]['anchor'], limit=10)
+    before = tail['assets'][0]['anchor']
+    for _ in range(10):
+        page = service.timeline_page(catalog, event['event_id'], before_cursor=before, limit=10)
+        reverse_ids = [a['asset_id'] for a in page['assets']] + reverse_ids
+        before = page['previous_cursor']
+        if not before:
+            break
+    assert reverse_ids == expected_all[:31]
     span = service.timeline_page(catalog, event['event_id'], navigation_range=True)
     assert span['earliest'] == span['latest'] == day.isoformat()
     for wanted in ('1960-01-01', day.isoformat(), '9999-12-31'):
@@ -729,6 +760,7 @@ def test_event_timeline_forward_reverse_anchor_and_ignore_resume(catalog):
         assert all(item['group_key'] == day.isoformat() for item in sought['assets'])
         assert not any(item['asset_id'] == 26 for item in sought['assets'])
     service.hide(catalog, event['event_id'])
+    assert collect(10, ignore_id(event)) == expected_all
     ignored_page = service.timeline_page(catalog, '', ignored_identity=ignore_id(event))
     assert [a['asset_id'] for a in ignored_page['assets']] == [a['asset_id'] for a in first['assets']]
     ignored_span = service.timeline_page(catalog, '', ignored_identity=ignore_id(event), navigation_range=True)
@@ -739,6 +771,60 @@ def test_event_timeline_forward_reverse_anchor_and_ignore_resume(catalog):
     with pytest.raises(ApiError) as error:
         service.timeline_page(catalog, '', ignored_identity=ignore_id(event))
     assert error.value.code == 'PHOTO_EVENTS_STALE'
+
+
+def test_event_timeline_small_pages_keep_sparse_scanned_members(catalog):
+    today = dt.date.today()
+    day = today - dt.timedelta(days=1)
+    with catalog.write() as db:
+        for asset_id in range(1, 26):
+            db.execute('UPDATE asset_effective_times SET effective_time_sort=? WHERE asset_id=?',
+                       (contract.civil_key(day.year, day.month, day.day, 12, asset_id), asset_id))
+        for asset_id in range(1000, 1080):
+            name = f'sparse-{asset_id}.jpg'
+            db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')", (asset_id, f'{asset_id:064x}'))
+            availability = 'MISSING' if asset_id % 3 == 0 else 'PRESENT'
+            db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,?,?,?,1,1,?)", (name, name, asset_id, availability))
+            db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (asset_id, contract.civil_key(day.year, day.month, day.day, 12, asset_id % 60)))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    event = service.run(catalog, action='scan', today=today, include_locations=False)['events'][0]
+    def collect(limit):
+        result, cursor = [], None
+        for _ in range(50):
+            page = service.timeline_page(catalog, event['event_id'], cursor=cursor, limit=limit)
+            assert len(page['assets']) <= limit
+            result.extend(a['asset_id'] for a in page['assets'])
+            cursor = page['next_cursor']
+            if not cursor:
+                return result
+        pytest.fail('sparse timeline failed to advance')
+    expected = collect(50)
+    assert collect(7) == expected
+    assert len(expected) == len(set(expected))
+    first = service.timeline_page(catalog, event['event_id'], limit=1)
+    assert [a['asset_id'] for a in first['assets']] == expected[:1]
+    inclusive = service.timeline_page(catalog, event['event_id'], anchor=first['assets'][0]['anchor'], limit=1)
+    assert [a['asset_id'] for a in inclusive['assets']] == expected[:1]
+    last = None
+    for _ in range(50):
+        page = service.timeline_page(catalog, event['event_id'], cursor=last, limit=7)
+        if page['assets']:
+            tail_anchor = page['assets'][-1]['anchor']
+        last = page['next_cursor']
+        if not last:
+            break
+    else:
+        pytest.fail('sparse timeline failed to find tail')
+    reverse_ids, before = [], tail_anchor
+    for _ in range(50):
+        page = service.timeline_page(catalog, event['event_id'], before_cursor=before, limit=7)
+        reverse_ids = [a['asset_id'] for a in page['assets']] + reverse_ids
+        before = page['previous_cursor']
+        if not before:
+            break
+    else:
+        pytest.fail('sparse reverse timeline failed to terminate')
+    assert reverse_ids == expected[:-1]
 
 
 def test_multiday_event_date_navigation_keeps_event_members(catalog):

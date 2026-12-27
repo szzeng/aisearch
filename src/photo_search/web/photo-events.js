@@ -682,12 +682,14 @@
         var viewer = window.AIPhotoInfo.open(String(asset.asset_id), {mediaType:asset.media_type, title:"精彩事件", alt:"事件照片或视频", navigation:navigation,
           returnFocus:function (assetId) { return viewerState.restoring ? null : owner.viewerFocusTarget(assetId); },
           onAssetChange:function (assetId) { viewerState.assetId = String(assetId); },
+          canReopenHistory:function () { return state.active && state.timelineMount === owner &&
+            (ignoredMode ? state.ignoredEvent === event : state.event === currentEvent); },
+          onNavigationReopen:function () { if (state.active && state.timelineMount === owner) { viewerState.restoring = false; state.viewer = viewerState; } },
           onClose:function () { if (state.viewer === viewerState) state.viewer = null;
             if (!ignoredMode && state.peoplePending && viewerValid(currentEvent)) loadMorePeople(state.version);
             var last = navigation && navigation.current(); var valid = navigation && navigation.valid();
-            var moved = navigation && navigation.needsRestore && navigation.needsRestore();
             if (navigation) navigation.dispose();
-            if (valid && last && moved && state.timelineMount === owner) {
+            if (valid && last && state.timelineMount === owner) {
               viewerState.restoring = true;
               var restored = owner.restoreViewerAsset(last.asset_id, last.anchor);
               if (window.PhotoTimeline.recheckReturn) window.PhotoTimeline.recheckReturn(owner, last.asset_id, restored, function () {
@@ -940,7 +942,7 @@
         id("more").disabled = id("previous").disabled = id("first").disabled = false;
         id("status").textContent = ""; id("more").hidden = state.timelineMount ? true : !state.cursor;
         if (state.timelineMount) state.timelineMount.resume(); id("save").disabled = id("cover").disabled = id("delete").disabled = false;
-        window.requestAnimationFrame(function () { window.scrollTo(0, state.detailScroll || 0); });
+        if (!state.timelineMount) window.requestAnimationFrame(function () { window.scrollTo(0, state.detailScroll || 0); });
       }
       else if (eventId) {
         state.items = []; state.cursor = null; state.pageCursor = null; state.history = [];

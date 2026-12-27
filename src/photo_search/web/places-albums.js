@@ -371,9 +371,8 @@
         onFavoriteChanged: function (_id, result) { if (window.PhotoFavorites) window.PhotoFavorites.applyChange(photos, result); },
         onClose: function () {
           var last = navigation && navigation.current(), valid = navigation && navigation.valid();
-          var moved = navigation && (navigation.needsRestore ? navigation.needsRestore() : last && String(last.asset_id) !== String(assetId));
           if (navigation) navigation.dispose();
-          if (valid && last && moved && timeline === owner) {
+          if (valid && last && timeline === owner) {
             var restored = (owner.restoreViewerAsset || owner.setReturnAnchor)(last.asset_id, last.anchor);
             if (window.PhotoTimeline && window.PhotoTimeline.recheckReturn) window.PhotoTimeline.recheckReturn(owner, last.asset_id, restored,
               function () { return timeline === owner && previewEpoch === thisPreview &&

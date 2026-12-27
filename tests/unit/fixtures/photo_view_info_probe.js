@@ -857,6 +857,7 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   const historyStack=[{state:null}], popstateListeners=new Set(); let historyIndex=0;
   window.history={
     get state(){return historyStack[historyIndex].state;},
+    replaceState(state){historyStack[historyIndex].state=state;},
     pushState(state){historyPushes++;historyStack.splice(historyIndex+1);historyStack.push({state});historyIndex++;},
     back(){historyBacks++;if(historyIndex){historyIndex--;popstateListeners.forEach(listener=>listener({state:this.state}));}},
     forward(){if(historyIndex+1<historyStack.length){historyIndex++;popstateListeners.forEach(listener=>listener({state:this.state}));}},
@@ -887,14 +888,16 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   blocked.dialog.close(); await flush();
   assert.equal(historyBacks,1,"ordinary close keeps the viewer's existing history behavior");
   historyStack[historyIndex].state={searchHistoryEntry:true,searchHistoryEntryId:"search-entry-test",searchSnapshotToken:"search-snapshot-test"};
-  const historyClosed=[];
+  const historyClosed=[], ownership=[];
+  const routeListener=event=>ownership.push(context.window.AIPhotoInfo.ownsHistoryTransition(event));
+  window.addEventListener("popstate",routeListener);
   const backForwardViewer=context.window.AIPhotoInfo.open(105,{onClose:id=>historyClosed.push(id)});
   backForwardViewer.setAsset(135);
   const navigatedCollectionButton=all(backForwardViewer.dialog,n=>n.className==="photo-viewer-collection")[0];
   assert(navigatedCollectionButton.children.some(icon=>icon.tagName==="svg"&&icon.children.some(use=>use.attributes.href==="/web/assets/icons/sprite.svg#collection-add")),"changing the viewed asset restores the collection icon");
   assert.equal(window.history.state.searchHistoryEntryId,"search-entry-test","the viewer marker preserves the owning search history entry");
   assert.equal(window.history.state.searchSnapshotToken,"search-snapshot-test","the viewer marker preserves the owning search snapshot");
-  assert.equal(popstateListeners.size,1,"opening a new viewer releases the closed viewer listener whose Forward entry was replaced");
+  assert.equal(popstateListeners.size,2,"opening a new viewer releases the closed viewer listener whose Forward entry was replaced");
   window.history.back();
   assert.equal(backForwardViewer.dialog.open,false,"Back closes the viewer and returns to its prior page state");
   assert.deepEqual(historyClosed,["135"],"Back closes once with the last viewed asset");
@@ -902,6 +905,9 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(backForwardViewer.dialog.open,true,"Forward reopens the viewer state without adding another history entry");
   assert.equal(historyPushes,2,"restoring a viewer through Forward reuses its existing history entry");
   backForwardViewer.close();
+  assert.deepEqual(ownership,[true,true,true],"Back, Forward and button close belong to the same viewer session");
+  assert.equal(context.window.AIPhotoInfo.ownsHistoryTransition({state:{unrelated:true}}),false,"same URL with a different history state remains page navigation");
+  window.removeEventListener("popstate",routeListener);
   assert.equal(historyBacks,3,"closing a Forward-restored viewer returns to its prior page state");
   historyStack.splice(historyIndex+1); historyStack.push({state:{searchHistoryEntry:true,searchHistoryEntryId:"search-entry-restored",searchSnapshotToken:"search-snapshot-restored",photoViewerKey:"restored-search-viewer"}}); historyIndex++;
   const beforeRestoredViewerPushes=historyPushes;

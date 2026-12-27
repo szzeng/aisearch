@@ -1223,6 +1223,7 @@
       photoObjectUrl = null;
     }
     var historyKey = options.historyEntryKey || "photo-viewer-" + serial;
+    var originUrl = window.location.href, originMarker = null, pendingHistoryClose = false;
     function viewerHistoryState() {
       var current = window.history.state && typeof window.history.state === "object"
         ? Object.assign({}, window.history.state) : {};
@@ -1696,10 +1697,15 @@
         if (typeof options.onSimilarNavigationError === "function") options.onSimilarNavigationError(error);
       }
     });
+    function canReopenHistory() {
+      return (!options.navigation || !options.navigation.canReopen || options.navigation.canReopen(currentAssetId)) &&
+        (!options.canReopenHistory || options.canReopenHistory());
+    }
     var onPopState = function (event) {
       if (!historyOwned) return;
       if (event && event.state && event.state.photoViewerKey === historyKey) {
         if (dialog.open) return;
+        if (!canReopenHistory()) return;
         closingFromHistory = false;
         var restoreHandle = null;
         var restoreOptions = Object.assign({}, options, {
@@ -1715,7 +1721,7 @@
           onClose: function (id) {
             currentAssetId = String(id);
             if (typeof options.onClose === "function") options.onClose(id, handle);
-            if (historyOwned && !closingFromHistory && window.history.back) window.history.back();
+            if (historyOwned && !closingFromHistory && window.history.back) { pendingHistoryClose = true; window.history.back(); }
           },
           onOpenFullDetails: function (id, activeHandle) {
             if (typeof options.onOpenFullDetails === "function") return options.onOpenFullDetails(id, activeHandle);
@@ -1943,7 +1949,7 @@
         window.removeEventListener("pointercancel", onWindowPointerEnd);
         window.removeEventListener("blur", onWindowBlur);
       }
-      if (historyOwned && !closingFromHistory && !navigatingToDetails && window.history.back) window.history.back();
+      if (historyOwned && !closingFromHistory && !navigatingToDetails && window.history.back) { pendingHistoryClose = true; window.history.back(); }
       stripEpoch += 1; if (stripRequest) { stripRequest.abort(); stripRequest = null; }
       if (options.navigation && options.navigation.setThumbnailEdges) options.navigation.setThumbnailEdges(null, null);
       if (viewerLocationSession) viewerLocationSession.live = false;
@@ -1968,10 +1974,23 @@
       }
       var currentHistoryState = window.history.state;
       if (!(currentHistoryState && currentHistoryState.photoViewerKey === historyKey)) {
+        if (window.history.replaceState) {
+          originMarker = historyKey + "-origin";
+          var markedOrigin = Object.assign({}, currentHistoryState || {}, {photoViewerOriginKey:originMarker});
+          window.history.replaceState(markedOrigin, "", window.location.href);
+        }
         window.history.pushState(viewerHistoryState(), "", window.location.href);
       }
       historyOwned = true; window.addEventListener("popstate", onPopState);
-      activeHistoryOwner = { listener: onPopState, isOpen: function () { return dialog.open; } };
+      activeHistoryOwner = { listener: onPopState, isOpen: function () { return dialog.open; },
+        ownsTransition: function (event) {
+          if (!historyOwned || window.location.href !== originUrl) return false;
+          var target = event && event.state;
+          if (target && target.photoViewerKey === historyKey) return !dialog.open && canReopenHistory();
+          var origin = Boolean(originMarker && target && target.photoViewerOriginKey === originMarker);
+          if (!origin || (!dialog.open && !pendingHistoryClose)) return false;
+          pendingHistoryClose = false; return true;
+        } };
     }
     close.focus();
     setAsset(assetId, {mediaType: options.mediaType});
@@ -1986,7 +2005,7 @@
       primary.click();
     });
   }
-  window.AIPhotoInfo = { contextBounds: contextBounds, render: render, renderAdvanced: renderAdvanced, open: open, navigateToDetails: saveDetailReturn, consumeDetailReturn: consumeDetailReturn, restoreDetailReturn: restoreDetailReturn, wholeCard: wholeCard,
+  window.AIPhotoInfo = { ownsHistoryTransition: function (event) { return Boolean(activeHistoryOwner && activeHistoryOwner.ownsTransition && activeHistoryOwner.ownsTransition(event)); }, contextBounds: contextBounds, render: render, renderAdvanced: renderAdvanced, open: open, navigateToDetails: saveDetailReturn, consumeDetailReturn: consumeDetailReturn, restoreDetailReturn: restoreDetailReturn, wholeCard: wholeCard,
     reverseLocation: { schedule: reverseSchedule, cancel: reverseCancel },
     actionDialog: actionDialog, liveBadge: liveBadge, mediaBadge: mediaBadge, decorateThumbnail: decorateThumbnail, thumbnailFrame: thumbnailFrame };
 })();

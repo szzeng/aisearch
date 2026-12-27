@@ -197,6 +197,10 @@ def test_event_cover_and_persistent_ignore_api(api_env):
         later = await client.get(f'/api/v1/memories/events/ignored/{identity}/timeline', params={'cursor':middle})
         earlier = await client.get(f'/api/v1/memories/events/ignored/{identity}/timeline', params={'before_cursor':middle})
         assert len(later.json()['assets']) == 14 and len(earlier.json()['assets']) == 10
+        limited_before = await client.get(f'/api/v1/memories/events/ignored/{identity}/timeline', params={'before_cursor':middle, 'limit':3})
+        limited_after = await client.get(f'/api/v1/memories/events/ignored/{identity}/timeline', params={'cursor':middle, 'limit':3})
+        assert [a['asset_id'] for a in limited_before.json()['assets']] == [a['asset_id'] for a in timeline.json()['assets'][7:10]]
+        assert [a['asset_id'] for a in limited_after.json()['assets']] == [a['asset_id'] for a in timeline.json()['assets'][11:14]]
         assert not ({a['asset_id'] for a in later.json()['assets']} & {a['asset_id'] for a in earlier.json()['assets']})
         ignored_snapshot = await client.get(f'/api/v1/memories/events/ignored/{identity}')
         assert ignored_snapshot.status_code == 200 and ignored_snapshot.json()['event']['ignore_id'] == identity

@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-VIEWER-RETURN-UNIFY-A — IN PROGRESS / VALIDATION PENDING**：公共查看器历史与时间轴返回及精彩事件分页上限修复已实施，独立 Sol / low 复核并修复；基线复现 7 项既有失败，增量 84 项通过；用户反馈浏览器简单测试 OK（覆盖未逐项说明）；完整组合和请求数对照仍待完成。[任务卡](tasks/P4-PHOTO-VIEWER-RETURN-UNIFY-A.md) · [报告](reports/P4-PHOTO-VIEWER-RETURN-UNIFY-A.md)。
+
 - **P4-PHOTO-EVENTS-INCREMENTAL-A — SIMPLIFIED / VALIDATION PENDING**：已过滤候选查看及恢复已接入，自动化和独立复核完成，用户浏览器待验；全相册视频时间问题待专项核查。按日期扫描、摘要复用、旧缓存保护、暂停及确认重整已接入；独立复核问题已修并复看，受影响组合及清理后增量通过。完整回归 5511 通过、33 失败、51 跳过：其中 29 项在隔离基线复现，3 项定向重跑通过，1 项测试清单已修复；未称全套通过。用户负责浏览器及真实图库验收，大图库内存和耗时未验证。[任务卡](tasks/P4-PHOTO-EVENTS-INCREMENTAL-A.md) · [报告](reports/P4-PHOTO-EVENTS-INCREMENTAL-A.md)。
 
 - **P4-PHOTO-EVENTS-ROUTINE-FILTER-A — IMPLEMENTED / VALIDATION PENDING**：按 90 天窗口整理全部历史、日常过滤和人工恢复已接入；188 项受影响测试及独立复核完成，用户浏览器和真实图库待验；16 MiB 缓存容量边界见报告，用户取消 30 万测试。[任务卡](tasks/P4-PHOTO-EVENTS-ROUTINE-FILTER-A.md) · [报告](reports/P4-PHOTO-EVENTS-ROUTINE-FILTER-A.md)。
