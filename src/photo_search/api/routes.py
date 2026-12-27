@@ -18,9 +18,11 @@ import secrets
 import sqlite3
 import sys
 import threading
+from bisect import bisect_right
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+from datetime import date
 from email.utils import formatdate
 from functools import partial
 from pathlib import Path
@@ -1418,12 +1420,15 @@ async def get_favorites(
     before_cursor: str | None = Query(default=None, max_length=2048),
     anchor: str | None = Query(default=None, max_length=2048),
     before_anchor: str | None = Query(default=None, max_length=2048),
+    seek_date: str | None = Query(default=None, min_length=10, max_length=10),
+    navigation_range: bool = False,
     order: Literal["recent", "capture_desc", "effective_desc"] = "recent",
 ) -> dict[str, Any]:
     service = service_of(request)
     return await run_catalog_read(
         service.catalog, list_favorites, service.media_cache(), limit=limit, cursor=cursor, order=order,
-        before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor
+        before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
+        seek_date=seek_date, navigation_range=navigation_range,
     )
 
 
@@ -1499,10 +1504,13 @@ async def ignored_photo_event(request: Request, ignore_id: str) -> dict[str, Any
 @router.get("/memories/events/ignored/{ignore_id}/timeline", summary="Browse an ignored event timeline")
 async def ignored_photo_event_timeline(request: Request, ignore_id: str,
         cursor: str | None = None, anchor: str | None = None,
-        before_cursor: str | None = None, before_anchor: str | None = None) -> dict[str, Any]:
+        before_cursor: str | None = None, before_anchor: str | None = None,
+        seek_date: str | None = Query(default=None, min_length=10, max_length=10),
+        navigation_range: bool = False, limit: int = Query(default=50, ge=1, le=50)) -> dict[str, Any]:
     return await _memory_disconnectable_read(request, context_of(request).photo_events().timeline_page,
         event_id='', ignored_identity=ignore_id, cursor=cursor, anchor=anchor,
-        before_cursor=before_cursor, before_anchor=before_anchor)
+        before_cursor=before_cursor, before_anchor=before_anchor, seek_date=seek_date,
+        navigation_range=navigation_range, limit=limit)
 
 
 @router.get("/memories/events/ignored/{ignore_id}/assets", summary="Page an ignored event")
@@ -1532,9 +1540,12 @@ async def photo_event_detail(request: Request, event_id: str) -> dict[str, Any]:
 @router.get("/memories/events/{event_id}/timeline", summary="Browse a photo event timeline")
 async def photo_event_timeline(request: Request, event_id: str,
         cursor: str | None = None, anchor: str | None = None,
-        before_cursor: str | None = None, before_anchor: str | None = None) -> dict[str, Any]:
+        before_cursor: str | None = None, before_anchor: str | None = None,
+        seek_date: str | None = Query(default=None, min_length=10, max_length=10),
+        navigation_range: bool = False, limit: int = Query(default=50, ge=1, le=50)) -> dict[str, Any]:
     return await _memory_disconnectable_read(request, context_of(request).photo_events().timeline_page,
-        event_id=event_id, cursor=cursor, anchor=anchor, before_cursor=before_cursor, before_anchor=before_anchor)
+        event_id=event_id, cursor=cursor, anchor=anchor, before_cursor=before_cursor, before_anchor=before_anchor,
+        seek_date=seek_date, navigation_range=navigation_range, limit=limit)
 
 
 @router.get("/memories/events/{event_id}/assets", summary="Page a photo event")
@@ -1855,6 +1866,8 @@ async def get_photo_smart_assets(request: Request, smart_id: int,
         before_cursor: str | None = Query(default=None, max_length=2048),
         anchor: str | None = Query(default=None, max_length=2048),
         before_anchor: str | None = Query(default=None, max_length=2048),
+        seek_date: str | None = Query(default=None, min_length=10, max_length=10),
+        navigation_range: bool = False,
         order: Literal["rank", "capture_desc", "effective_desc"] = "rank") -> dict[str, Any]:
     if sum(value is not None for value in (cursor, before_cursor, anchor, before_anchor)) > 1:
         raise ApiError(INVALID_CURSOR, "不能同时使用多个游标", status=409)
@@ -1863,6 +1876,11 @@ async def get_photo_smart_assets(request: Request, smart_id: int,
     info = await run_catalog_read(service.catalog, photo_smart_collections.detail, smart_id,
                                   instance_token=instance_token)
     collection, rule = info["collection"], info["rule"]
+    if (seek_date is not None or navigation_range) and collection["execution_kind"] != "FILTER" and collection["freshness"] != "CURRENT":
+        raise ApiError("PHOTO_SMART_NAVIGATION_UNAVAILABLE", "当前结果尚无可定位的稳定快照", status=409)
+    if (seek_date is not None or navigation_range) and (order != "effective_desc" or
+            any(value is not None for value in (cursor, before_cursor, anchor, before_anchor)) or (seek_date is not None and navigation_range)):
+        raise ApiError(VALIDATION_ERROR, "日期导航需要时间排序且不能与游标同时使用", status=422)
     if collection.get("strong_match_rebuild_required"):
         return {"collection": collection, "assets": [], "has_more": False, "next_cursor": None,
                 "freshness": collection["freshness"], "coverage": "BOUNDED",
@@ -1894,21 +1912,37 @@ async def get_photo_smart_assets(request: Request, smart_id: int,
             filter_order=order if order in {"capture_desc", "effective_desc"} else "asset_id",
             filter_capture_position=capture_position, filter_capture_reverse=reverse,
             filter_capture_inclusive=anchor is not None or before_anchor is not None,
-            filter_capture_limit=int(limit) if order in {"capture_desc", "effective_desc"} else None)
+            filter_capture_limit=int(limit) if order in {"capture_desc", "effective_desc"} else None,
+            filter_navigation=(seek_date, navigation_range) if seek_date is not None or navigation_range else None)
         selected = page.get("hits", [])
         ids = [int(hit["asset_id"]) for hit in selected]
         assets = _photo_smart_summaries(service, ids)
+        if seek_date is not None or navigation_range:
+            await run_catalog_read(service.catalog, _verify_smart_navigation_identity, smart_id,
+                                   instance_token=instance_token, rule_revision=int(collection["rule_revision"]),
+                                   exclusions_revision=int(collection["exclusions_revision"]),
+                                   filter_revision=int(page["catalog_filter_revision"]))
         has_more = bool(page.get("has_more"))
         start_position, end_position = page.get("smart_capture_start"), page.get("smart_capture_end")
         next_position = ([page.get("search_session_id"), page.get("next_cursor")] if order == "rank" else
                          end_position if reverse else page.get("smart_capture_position"))
-        return {"collection": collection, "assets": assets, "hits": selected,
+        result = {"collection": collection, "assets": assets, "hits": selected,
                 "has_more": bool(selected) if reverse else has_more,
                 "next_cursor": photo_smart_collections._cursor_encode("psf1", binding, next_position)
                     if next_position and (reverse or has_more) else None,
                 "start_cursor": photo_smart_collections._cursor_encode("psf1", binding, start_position) if start_position else None,
                 "end_cursor": photo_smart_collections._cursor_encode("psf1", binding, end_position) if end_position else None,
-                "freshness": "CURRENT", "coverage": "DYNAMIC"}
+                "freshness": "CURRENT", "coverage": "DYNAMIC",
+                "catalog_filter_revision": page.get("catalog_filter_revision"),
+                "navigation_scope": hashlib.sha256(json.dumps([page.get("navigation_scope"), int(smart_id),
+                    instance_token, collection["rule_revision"], collection["exclusions_revision"], collection.get("build_id")],
+                    separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()}
+        if navigation_range:
+            result.update(earliest=page.get("earliest"), latest=page.get("latest"))
+        if seek_date is not None:
+            result.update(seek_asset_id=page.get("seek_asset_id"),
+                          previous_cursor=result["start_cursor"] if page.get("navigation_has_previous") else None)
+        return result
     stale_browse = info["collection"]["freshness"] in {"STALE", "REFRESHING"}
     if stale_browse:
         if not info.get("build_id"):
@@ -1948,7 +1982,8 @@ async def get_photo_smart_assets(request: Request, smart_id: int,
         return page
     return await run_catalog_read(service.catalog, photo_smart_collections.ranked_assets_page,
         service.media_cache(), smart_id, instance_token=instance_token, limit=limit, cursor=cursor, order=order,
-        before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor)
+        before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
+        seek_date=seek_date, navigation_range=navigation_range)
 
 
 @router.post("/photo-smart-collections/{smart_id}/save-static",
@@ -2076,6 +2111,15 @@ async def save_photo_smart_collection_static(payload: PhotoSmartSaveStaticReques
                                    int(collection["rule_revision"]), int(collection["exclusions_revision"]),
                                    None if execution_kind == "FILTER" else str(info["build_id"])),
     )
+
+
+def _verify_smart_navigation_identity(catalog: Any, smart_id: int, *, instance_token: str,
+                                      rule_revision: int, exclusions_revision: int, filter_revision: int) -> None:
+    with catalog.read_snapshot() as connection:
+        row = connection.execute("SELECT instance_token,rule_revision,exclusions_revision FROM photo_smart_collections WHERE smart_id=?", (smart_id,)).fetchone()
+        if (row is None or str(row[0]) != instance_token or int(row[1]) != rule_revision or
+                int(row[2]) != exclusions_revision or place_revision.read_filter_revision(connection) != filter_revision):
+            raise ApiError(CATALOG_FILTER_REVISION_STALE, "智能合集范围已变化，请重新打开", status=409)
 
 
 def _photo_smart_summaries(service: Any, asset_ids: list[int]) -> list[dict[str, Any]]:
@@ -2535,6 +2579,8 @@ async def list_timeline_assets(
     month: int | None = Query(default=None, ge=1, le=12),
     seek_year: int | None = Query(default=None, ge=1, le=9999),
     seek_month: int | None = Query(default=None, ge=1, le=12),
+    seek_date: str | None = Query(default=None, min_length=10, max_length=10),
+    navigation_range: bool = False,
     cursor: str | None = Query(default=None, max_length=2048),
     anchor: str | None = Query(default=None, max_length=2048),
     before_cursor: str | None = Query(default=None, max_length=2048),
@@ -2571,6 +2617,8 @@ async def list_timeline_assets(
         month=month,
         seek_year=seek_year,
         seek_month=seek_month,
+        seek_date=seek_date,
+        navigation_range=navigation_range,
         cursor=cursor,
         anchor=anchor,
         before_cursor=before_cursor,
@@ -4095,6 +4143,7 @@ async def person_photos(
     anchor: str | None = Query(default=None, max_length=2048),
     before_anchor: str | None = Query(default=None, max_length=2048), include_locations: bool = False,
     order: Literal["capture_desc", "effective_desc"] = "capture_desc",
+    seek_date: str | None = Query(default=None, min_length=10, max_length=10), navigation_range: bool = False,
 ) -> dict[str, Any]:
     service = service_of(request)
     return await run_catalog_read(
@@ -4104,7 +4153,7 @@ async def person_photos(
         limit=clamp_person_limit(limit),
         cursor=cursor,
         before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
-        include_locations=include_locations, order=order,
+        include_locations=include_locations, order=order, seek_date=seek_date, navigation_range=navigation_range,
     )
 
 
@@ -4877,6 +4926,8 @@ async def search_session_time_page(
     before_anchor: str | None = Query(default=None, max_length=2048),
     include_locations: bool = False, windowed: bool = False,
     basis: Literal["capture", "effective"] = "capture",
+    seek_date: str | None = Query(default=None, min_length=10, max_length=10),
+    navigation_range: bool = False,
 ) -> dict[str, Any]:
     """Page by trusted capture time within one frozen, bounded semantic candidate set."""
     context = context_of(request)
@@ -4885,7 +4936,7 @@ async def search_session_time_page(
         service.catalog, _search_session_time_validated_worker, session_id,
         context=context, limit=limit, cursor=cursor,
         include_locations=include_locations, time_boundary=(before_cursor, anchor, before_anchor),
-        time_windowed=windowed, time_basis=basis,
+        time_windowed=windowed, time_basis=basis, seek_date=seek_date, navigation_range=navigation_range,
     )
 
 
@@ -4941,6 +4992,7 @@ def _search_session_time_worker(
     rank_window: tuple[str | None, str | None, str | None, str | None] | None = None,
     time_boundary: tuple[str | None, str | None, str | None] = (None, None, None),
     time_windowed: bool = False, asset_query_validated: bool = False, time_basis: str = "capture",
+    seek_date: str | None = None, navigation_range: bool = False,
 ) -> dict[str, Any]:
     session = sessions.get(session_id)
     if session is None:
@@ -5095,11 +5147,10 @@ def _search_session_time_worker(
                 "the search candidate snapshot is stale; run the query again",
                 details={"reason": "CATALOG_FILTER_REVISION_CHANGED"},
             )
+        if search_scope.place_state == "suggested" and int(place_revision.read_suggestion_revision(conn)) != int(session.suggestion_revision):
+            raise ApiError("PLACE_SUGGESTION_REVISION_STALE", "地点建议已变化，请重新搜索", status=409)
         if rank_window is not None:
             from photo_search.search.service import _render_page
-
-            if search_scope.place_state == "suggested" and int(place_revision.read_suggestion_revision(conn)) != int(session.suggestion_revision):
-                raise ApiError("PLACE_SUGGESTION_REVISION_STALE", "地点建议已变化，请重新搜索", status=409)
             supplied = [value for value in rank_window if value is not None]
             if len(supplied) > 1:
                 raise ApiError(INVALID_CURSOR, "不能同时使用多个游标", status=409)
@@ -5143,6 +5194,8 @@ def _search_session_time_worker(
         supplied = [value for value in (cursor, previous_cursor, first_anchor, last_anchor) if value is not None]
         if len(supplied) > 1 or (supplied and not supplied[0]):
             raise ApiError(INVALID_CURSOR, "不能同时使用多个游标", status=409)
+        if (seek_date is not None or navigation_range) and (not time_windowed or supplied or (seek_date is not None and navigation_range)):
+            raise ApiError("VALIDATION_ERROR", "日期导航需要时间窗口且不能与游标同时使用", status=422)
         token_offset = 0
         if supplied:
             try:
@@ -5168,7 +5221,12 @@ def _search_session_time_worker(
         ids = [entry.asset_id for entry in session.entries]
         where, scope_parameters = scope_condition(conn, search_scope)
         placeholders = ",".join("?" for _ in ids)
-        metadata = ({} if effective_ready else {
+        navigation = seek_date is not None or navigation_range
+        navigation_binding = (revision, time_rules_version, time_basis, effective_ready)
+        cached = session.extra.get("_date_navigation_order") if navigation else None
+        if not isinstance(cached, tuple) or cached[0] != navigation_binding:
+            cached = None
+        metadata = ({} if effective_ready or cached else {
             int(row[0]): (str(row[1]), None if row[2] is None else int(row[2]))
             for row in conn.execute(
                 f"SELECT asset_id,time_source,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN ({placeholders})",
@@ -5176,8 +5234,10 @@ def _search_session_time_worker(
             ).fetchall()
         })
         trusted = taken_time_read.rules_version_matches(conn)
-        ranked = list(enumerate(session.entries, start=1))
-        if effective_ready:
+        ranked = ([(index + 1, session.entries[index]) for index in cached[1]] if cached
+                  else list(enumerate(session.entries, start=1)))
+        effective_times: dict[int, Any] = {}
+        if effective_ready and not cached:
             effective_times = {}
             for start in range(0, len(ids), effective_catalog.MAX_BATCH_SIZE):
                 effective_times.update(effective_catalog.published_views(conn, ids[start:start + effective_catalog.MAX_BATCH_SIZE]))
@@ -5186,7 +5246,7 @@ def _search_session_time_worker(
                 -int(effective_times[pair[1].asset_id]["sort_key"]) if effective_times.get(pair[1].asset_id, {}).get("sort_key") is not None else 0,
                 -int(pair[1].asset_id),
             ))
-        else:
+        elif not effective_ready and not cached:
             ranked.sort(
             key=lambda pair: (
                 0
@@ -5204,7 +5264,39 @@ def _search_session_time_worker(
                 -int(pair[1].asset_id),
             )
             )
-        if previous_cursor is not None or last_anchor is not None:
+        if navigation:
+            if cached:
+                navigation_keys = cached[2]
+            else:
+                def nav_key(entry: Any) -> int | None:
+                    if effective_ready:
+                        return effective_times.get(entry.asset_id, {}).get("sort_key")
+                    source, key = metadata.get(entry.asset_id, ("", None))
+                    return key if trusted and source in {"EXIF_ORIGINAL", "EXIF_DIGITIZED", "VIDEO_CONTAINER"} else None
+                navigation_keys = tuple(nav_key(entry) for _, entry in ranked)
+                session.extra["_date_navigation_order"] = (navigation_binding,
+                    tuple(rank - 1 for rank, _entry in ranked), navigation_keys)
+            from photo_search.taken_time.contract import normalize_bound
+            valid_keys = [int(key) for key in navigation_keys if key is not None]
+            if navigation_range:
+                return {"search_session_id": session.session_id, "catalog_filter_revision": revision,
+                        "taken_time_rules_version": time_rules_version,
+                        "earliest": normalize_bound(valid_keys[-1])[:10] if valid_keys else None,
+                        "latest": normalize_bound(valid_keys[0])[:10] if valid_keys else None,
+                        "total_candidates": len(session.entries), "candidates_truncated": bool(session.candidates_truncated)}
+            wanted, boundary = timeline_queries._navigation_date(conn, seek_date, "effective")
+            if not valid_keys:
+                return {"search_session_id": session.session_id, "catalog_filter_revision": revision,
+                        "taken_time_rules_version": time_rules_version, "assets": [], "seek_asset_id": None}
+            index = bisect_right([-key for key in valid_keys], -boundary)
+            choices = [i for i in (index - 1, index) if 0 <= i < len(valid_keys)]
+            target_index = min(choices, key=lambda i: (abs((date.fromisoformat(normalize_bound(valid_keys[i])[:10]) - wanted).days), i))
+            token_offset = max(0, target_index - int(limit) // 2)
+            end_offset = min(len(ranked), token_offset + int(limit))
+            seek_asset_id = int(ranked[target_index][1].asset_id)
+        if seek_date is not None:
+            pass
+        elif previous_cursor is not None or last_anchor is not None:
             end_offset = token_offset + (1 if last_anchor is not None else 0)
             token_offset = max(0, end_offset - int(limit))
         else:
@@ -5212,6 +5304,8 @@ def _search_session_time_worker(
         page = ranked[token_offset:end_offset]
         has_more = end_offset < len(ranked)
         page_ids = [int(entry.asset_id) for _, entry in page]
+        if effective_ready and cached:
+            effective_times = effective_catalog.published_views(conn, page_ids)
         qualified_ids = set()
         if page_ids:
             page_placeholders = ",".join("?" for _ in page_ids)
@@ -5258,6 +5352,8 @@ def _search_session_time_worker(
             "search_session_id": session.session_id,
             "start_cursor": boundary_token(token_offset) if page else None,
             "end_cursor": boundary_token(end_offset - 1) if page else None,
+            **({"previous_cursor": boundary_token(token_offset) if token_offset else None,
+                "seek_asset_id": seek_asset_id} if seek_date is not None else {}),
             "has_more": has_more,
             "retrieval_mode": retrieval_mode,
             "order": "effective_time_desc" if effective_ready else "capture_time_desc",
@@ -5352,12 +5448,15 @@ async def post_filter_search_window(
     anchor: str | None = Query(default=None, max_length=4096),
     before_anchor: str | None = Query(default=None, max_length=4096),
     order: Literal["asset_id", "capture_desc", "effective_desc"] = "asset_id",
+    seek_date: str | None = Query(default=None, min_length=10, max_length=10), navigation_range: bool = False,
 ) -> dict[str, Any]:
     if payload.cursor is not None or payload.search_session_id is not None:
         raise ApiError(INVALID_CURSOR, "窗口请求不能包含旧分页游标", status=409)
     supplied = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
     if len(supplied) > 1 or (supplied and not supplied[0]):
         raise ApiError(INVALID_CURSOR, "不能同时使用多个游标", status=409)
+    if (seek_date is not None or navigation_range) and (order != "effective_desc" or supplied or (seek_date is not None and navigation_range)):
+        raise ApiError(VALIDATION_ERROR, "日期导航需要时间排序且不能与游标同时使用", status=422)
     if payload.retrieval_mode != "text" and payload.original_query.strip() and payload.intent_plan is None:
         raise ApiError(INVALID_CURSOR, "需要已确认的搜索计划，请重新搜索", status=409)
     context = context_of(request)
@@ -5368,12 +5467,15 @@ async def post_filter_search_window(
             context=context, data_root=service.data_root, filter_statistics=False,
             filter_time_window=True,
             filter_order=order, filter_capture_position=position,
+            filter_navigation=(seek_date, navigation_range) if seek_date is not None or navigation_range else None,
             filter_capture_reverse=before_cursor is not None or before_anchor is not None,
             filter_capture_inclusive=anchor is not None or before_anchor is not None, filter_capture_limit=limit)
         for target, source in (("start_cursor", "smart_capture_start"), ("end_cursor", "smart_capture_end"),
                                ("next_cursor", "smart_capture_position")):
             value = result.get(source)
             result[target] = photo_smart_collections._cursor_encode("fw1", [order], value) if value else None
+        if seek_date is not None:
+            result["previous_cursor"] = result.get("start_cursor") if result.get("navigation_has_previous") else None
         if isinstance(result.get("channels"), dict) and isinstance(result["channels"].get("authoritative"), dict):
             result["channels"]["authoritative"]["order"] = order
         result = await run_catalog_read(service.catalog, _search_page_capture_times, result)
@@ -5399,6 +5501,7 @@ def _place_aware_search_worker(
     filter_capture_inclusive: bool = False,
     filter_capture_limit: int | None = None,
     filter_time_window: bool = False,
+    filter_navigation: tuple[str | None, bool] | None = None,
     filter_asset_window: tuple[str | None, str | None, str | None, str | None, int] | None = None,
     ranked_candidate_build: tuple[int, str] | None = None,
     filter_authoritative_all: int | None = None,
@@ -6100,6 +6203,7 @@ def _place_aware_search_worker(
             order=filter_order,
             capture_position=filter_capture_position, capture_reverse=filter_capture_reverse,
             capture_inclusive=filter_capture_inclusive, capture_limit=filter_capture_limit,
+            navigation=filter_navigation,
             asset_window=filter_asset_window,
         )
         result["place_parse_notice"] = parse_notice
@@ -6135,6 +6239,7 @@ def _place_aware_search_worker(
             order=filter_order,
             capture_position=filter_capture_position, capture_reverse=filter_capture_reverse,
             capture_inclusive=filter_capture_inclusive, capture_limit=filter_capture_limit,
+            navigation=filter_navigation,
             asset_window=filter_asset_window,
         )
         result["original_query"] = original
@@ -6489,6 +6594,32 @@ def _filter_effective_desc_rows(catalog: Any, where: str, parameters: tuple[Any,
     return result
 
 
+def _filter_date_navigation(catalog: Any, where: str, parameters: tuple[Any, ...],
+                            navigation: tuple[str | None, bool]) -> dict[str, Any]:
+    """Seek only within the already validated filter scope, without materializing IDs."""
+    from photo_search.taken_time import effective_catalog
+    from photo_search.taken_time.contract import MAX_SORT_KEY, normalize_bound
+    if not effective_catalog.is_ready(catalog.connection):
+        raise ApiError("EFFECTIVE_TIME_PENDING", "照片时间正在整理，请稍后再定位", status=409)
+    dated = f"({where}) AND e.effective_time_sort IS NOT NULL"
+    def read(position: list[int], reverse: bool) -> list[Any]:
+        return _filter_effective_desc_rows(catalog, dated, parameters, limit=1, position=position, reverse=reverse)[:1]
+    if navigation[1]:
+        newest = read([1, MAX_SORT_KEY + 1, 0], False)
+        oldest = read([1, -1, 0], True)
+        return {"earliest": normalize_bound(int(oldest[0]["capture_sort"]))[:10] if oldest else None,
+                "latest": normalize_bound(int(newest[0]["capture_sort"]))[:10] if newest else None}
+    wanted, boundary = timeline_queries._navigation_date(catalog.connection, navigation[0], "effective")
+    candidates = read([1, boundary, 0], False) + read([1, boundary, 0], True)
+    if not candidates:
+        return {"seek_asset_id": None, "navigation_has_previous": False}
+    target = min(candidates, key=lambda row: (abs((date.fromisoformat(normalize_bound(int(row["capture_sort"]))[:10]) - wanted).days),
+                                               -int(row["capture_sort"]), -int(row["asset_id"])))
+    position = [1, int(target["capture_sort"]), int(target["asset_id"])]
+    return {"seek_asset_id": int(target["asset_id"]), "position": position,
+            "navigation_has_previous": bool(read(position, True))}
+
+
 def _attach_video_hit_facts(catalog: Any, hits: list[dict[str, Any]]) -> None:
     if not hits:
         return
@@ -6519,7 +6650,7 @@ def _attach_video_hit_facts(catalog: Any, hits: list[dict[str, Any]]) -> None:
             hit["duration_ms"] = fact["duration_ms"]
 
 
-def _filter_only_search_page(service: Any, request: SearchRequest, *, collection_scope: dict[str, Any] | None = None, additional_condition_sql: str | None = None, additional_condition_parameters: tuple[Any, ...] = (), time_identity: tuple[Any, ...] = (), favorites_only: bool = False, include_statistics: bool = True, order: str = "asset_id", capture_position: list[int] | None = None, capture_reverse: bool = False, capture_inclusive: bool = False, capture_limit: int | None = None, asset_window: tuple[str | None, str | None, str | None, str | None, int] | None = None) -> dict[str, Any]:
+def _filter_only_search_page(service: Any, request: SearchRequest, *, collection_scope: dict[str, Any] | None = None, additional_condition_sql: str | None = None, additional_condition_parameters: tuple[Any, ...] = (), time_identity: tuple[Any, ...] = (), favorites_only: bool = False, include_statistics: bool = True, order: str = "asset_id", capture_position: list[int] | None = None, capture_reverse: bool = False, capture_inclusive: bool = False, capture_limit: int | None = None, asset_window: tuple[str | None, str | None, str | None, str | None, int] | None = None, navigation: tuple[str | None, bool] | None = None) -> dict[str, Any]:
     """Unbounded keyset pages for pure filters, without materializing IDs or sessions."""
     from photo_search.search.service import _person_authority_base
 
@@ -6587,13 +6718,17 @@ def _filter_only_search_page(service: Any, request: SearchRequest, *, collection
     else:
         after = 0
     where, params = scope_condition(catalog.connection, scope)
+    navigation_data = _filter_date_navigation(catalog, where, tuple(params), navigation) if navigation else None
+    if navigation_data and "position" in navigation_data:
+        capture_after = navigation_data["position"]
+        capture_inclusive = True
     total = (int(catalog.read_one(f"SELECT COUNT(*) AS value FROM assets AS a WHERE {where}", tuple(params))["value"])
              if include_statistics else None)
     row_limit = (int(asset_window[4]) if asset_window is not None else
                  int(capture_limit) if order in {"capture_desc", "effective_desc"} and capture_limit is not None else int(request.page_size))
     reverse_window = bool(asset_window and (asset_window[1] is not None or asset_window[3] is not None))
     inclusive_window = bool(asset_window and (asset_window[2] is not None or asset_window[3] is not None))
-    rows = ((_filter_effective_desc_rows if order == "effective_desc" else _filter_capture_desc_rows)(catalog, where, tuple(params), limit=row_limit,
+    rows = ([] if navigation and (navigation[1] or navigation_data.get("seek_asset_id") is None) else (_filter_effective_desc_rows if order == "effective_desc" else _filter_capture_desc_rows)(catalog, where, tuple(params), limit=row_limit,
                                       position=capture_after, reverse=capture_reverse, inclusive=capture_inclusive)
             if order in {"capture_desc", "effective_desc"} else catalog.read_all(
                 f"SELECT a.asset_id,NULL AS capture_sort FROM assets AS a WHERE ({where}) AND a.asset_id"
@@ -6663,11 +6798,14 @@ def _filter_only_search_page(service: Any, request: SearchRequest, *, collection
         result["smart_capture_position"] = position_for(first if capture_reverse else last) if has_more else None
         result["smart_capture_start"] = position_for(first)
         result["smart_capture_end"] = position_for(last)
+        result["navigation_scope"] = hashlib.sha256(json.dumps(revisions, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+    if navigation_data is not None:
+        result.update({key: value for key, value in navigation_data.items() if key != "position"})
     _attach_favorites_echo(result, favorites_only=favorites_only, favorites_revision=favorites_revision)
     return result
 
 
-def _place_album_search_page(service: Any, request: SearchRequest, *, kind: str, key: str, album_ids: list[int], collection: dict[str, Any], place_block: dict[str, Any], original_query: str, person_collection: dict[str, Any] | None = None, membership_sql: str | None = None, membership_parameters: tuple[Any, ...] = (), additional_condition_sql: str | None = None, additional_condition_parameters: tuple[Any, ...] = (), time_identity: tuple[Any, ...] = (), favorites_only: bool = False, filter_exclusion_smart_id: int | None = None, include_statistics: bool = True, order: str = "asset_id", capture_position: list[Any] | None = None, capture_reverse: bool = False, capture_inclusive: bool = False, capture_limit: int | None = None, asset_window: tuple[str | None, str | None, str | None, str | None, int] | None = None) -> dict[str, Any]:
+def _place_album_search_page(service: Any, request: SearchRequest, *, kind: str, key: str, album_ids: list[int], collection: dict[str, Any], place_block: dict[str, Any], original_query: str, person_collection: dict[str, Any] | None = None, membership_sql: str | None = None, membership_parameters: tuple[Any, ...] = (), additional_condition_sql: str | None = None, additional_condition_parameters: tuple[Any, ...] = (), time_identity: tuple[Any, ...] = (), favorites_only: bool = False, filter_exclusion_smart_id: int | None = None, include_statistics: bool = True, order: str = "asset_id", capture_position: list[Any] | None = None, capture_reverse: bool = False, capture_inclusive: bool = False, capture_limit: int | None = None, asset_window: tuple[str | None, str | None, str | None, str | None, int] | None = None, navigation: tuple[str | None, bool] | None = None) -> dict[str, Any]:
     """Uncapped SQLite pages for a pure selected place; keeps album membership authoritative."""
     catalog = service.catalog
     favorites_revision = _favorites_revision(catalog) if favorites_only else None
@@ -6737,13 +6875,17 @@ def _place_album_search_page(service: Any, request: SearchRequest, *, kind: str,
     else:
         start = 0
     where, params = scope_condition(catalog.connection, scope)
+    navigation_data = _filter_date_navigation(catalog, where, tuple(params), navigation) if navigation else None
+    if navigation_data and "position" in navigation_data:
+        capture_after = navigation_data["position"]
+        capture_inclusive = True
     total = (int(catalog.read_one(f"SELECT COUNT(*) AS value FROM assets AS a WHERE {where}", tuple(params))["value"])
              if include_statistics else None)
     row_limit = (int(asset_window[4]) if asset_window is not None else
                  int(capture_limit) if order in {"capture_desc", "effective_desc"} and capture_limit is not None else int(request.page_size))
     reverse_window = bool(asset_window and (asset_window[1] is not None or asset_window[3] is not None))
     inclusive_window = bool(asset_window and (asset_window[2] is not None or asset_window[3] is not None))
-    rows = ((_filter_effective_desc_rows if order == "effective_desc" else _filter_capture_desc_rows)(catalog, where, tuple(params), limit=row_limit,
+    rows = ([] if navigation and (navigation[1] or navigation_data.get("seek_asset_id") is None) else (_filter_effective_desc_rows if order == "effective_desc" else _filter_capture_desc_rows)(catalog, where, tuple(params), limit=row_limit,
                                       position=capture_after, reverse=capture_reverse, inclusive=capture_inclusive)
             if order in {"capture_desc", "effective_desc"} else catalog.read_all(
                 f"SELECT a.asset_id,NULL AS capture_sort FROM assets AS a WHERE ({where}) AND a.asset_id"
@@ -6823,6 +6965,9 @@ def _place_album_search_page(service: Any, request: SearchRequest, *, kind: str,
         result["smart_capture_position"] = position_for(first if capture_reverse else last) if has_more else None
         result["smart_capture_start"] = position_for(first)
         result["smart_capture_end"] = position_for(last)
+        result["navigation_scope"] = hashlib.sha256(json.dumps(revisions, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+    if navigation_data is not None:
+        result.update({key: value for key, value in navigation_data.items() if key != "position"})
     _attach_favorites_echo(result, favorites_only=favorites_only, favorites_revision=favorites_revision)
     return result
 

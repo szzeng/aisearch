@@ -3760,7 +3760,7 @@
 
   function loadFavorites(reset, viewerRequest) {
     if (!reset) return state.browse.favoritesWindow ? state.browse.favoritesWindow.loadMore() : Promise.resolve(false);
-    var version = state.browse.requestVersion, order = state.browse.favoritesOrder, revision = null, owner;
+    var version = state.browse.requestVersion, order = state.browse.favoritesOrder, revision = null, catalogRevision = null, owner;
     state.browse.binding = browseFingerprint();
     if (!window.PhotoWindow) { setStatus(els.browseStatus, "照片浏览组件未加载，请刷新页面。", "error"); return Promise.resolve(false); }
     owner = window.PhotoWindow.create({host:els.assetGrid, itemTag:"li",
@@ -3772,11 +3772,18 @@
         var query = new URLSearchParams(params); query.set("order", order);
         return request("/favorites?" + query.toString(), {signal:signal}).then(function (result) { return result.body; });
       },
+      dateNavigation:{
+        getRange:function (signal) { return request("/favorites?" + new URLSearchParams({order:order,navigation_range:"true"}), {signal:signal}).then(function (result) { return result.body; }); },
+        seekDate:function (value, limit, signal) { return request("/favorites?" + new URLSearchParams({order:order,seek_date:value,limit:String(limit)}), {signal:signal}).then(function (result) { return result.body; }); },
+        previewDate:function (value, signal) { return request("/favorites?" + new URLSearchParams({order:order,seek_date:value,limit:"6"}), {signal:signal}).then(function (result) { return result.body; }); }
+      },
       validate:function (body) {
         if (version !== state.browse.requestVersion || state.browse.scope !== "favorites" || body.order !== order) return false;
         if (revision === null) revision = Number(body.favorites_revision);
-        return Number(body.favorites_revision) === revision;
+        if (catalogRevision === null) catalogRevision = Number(body.catalog_filter_revision);
+        return Number(body.favorites_revision) === revision && Number(body.catalog_filter_revision) === catalogRevision;
       },
+      onNavigate:function () { state.browse.count = 0; if (state.browse.photoSelection) state.browse.photoSelection.reset(); },
       renderAsset:buildTile,
       onRelease:function (page) { Array.prototype.forEach.call(page.querySelectorAll(".thumb-frame"), function (frame) {
         if (state.observer) state.observer.unobserve(frame);
@@ -5453,7 +5460,7 @@
     if (memory.timelineMount) memory.timelineMount.dispose();
     memory.timelineMount = null;
     if (!window.PhotoTimeline) { els.memoriesStatus.textContent = "时间轴暂不可用，请刷新重试。"; return; }
-    var owner = window.PhotoTimeline.mount({host:host, simple:true, timeBasis:"capture", groupBy:"day",
+    var owner = window.PhotoTimeline.mount({host:host, simple:true, dateNavigation:true, timeBasis:"capture", groupBy:"day",
       scope:{kind:"all"}, adapter:{
         fetchPage:function (params, signal) {
           var query = new URLSearchParams(params); query.set("memory_type", section);
@@ -6265,7 +6272,7 @@
       }
       if (!append && window.PhotoWindow) {
         smart.collection = collection; smart.rule = detail.body.rule || smart.rule;
-        var exclusionRevision = Number(collection.exclusions_revision), windowFreshness = null, owner = null;
+        var exclusionRevision = Number(collection.exclusions_revision), windowFreshness = null, windowScope = null, owner = null;
         els.photoSmartAssets.classList.remove("grid");
         owner = window.PhotoWindow.create({host:els.photoSmartAssets,
           groupFor:order === "effective_desc" && view !== "excluded" ? window.PhotoWindow.captureDateGroup : null,
@@ -6275,12 +6282,25 @@
             if (view !== "excluded") query.set("order", order);
             var path = "/photo-smart-collections/" + smartId + (view === "excluded" ? "/exclusions?" : "/assets?");
             return request(path + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
+          dateNavigation:view === "results" && order === "effective_desc" && (collection.execution_kind === "FILTER" || collection.freshness === "CURRENT") ? {
+            getRange:function (signal) { var query = new URLSearchParams({instance_token:collection.instance_token,order:order,navigation_range:"true"});
+              return request("/photo-smart-collections/" + smartId + "/assets?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
+            seekDate:function (value, limit, signal) { var query = new URLSearchParams({instance_token:collection.instance_token,order:order,seek_date:value,limit:String(limit)});
+              return request("/photo-smart-collections/" + smartId + "/assets?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
+            previewDate:function (value, signal) { var query = new URLSearchParams({instance_token:collection.instance_token,order:order,seek_date:value,limit:"6"});
+              return request("/photo-smart-collections/" + smartId + "/assets?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); }
+          } : null,
           validate:function (body) {
             if (!isContextLive() || photoSmartPageKey(smart.collection, epoch, view, order) !== pageKey) return false;
             if (view === "excluded") return Number(body.exclusions_revision) === exclusionRevision;
             var responseCollection = body.collection || collection;
             if (collection.build_id && !responseCollection.build_id) responseCollection = Object.assign({}, responseCollection, {build_id:collection.build_id});
             if (photoSmartPageKey(responseCollection, epoch, view, order) !== pageKey) return false;
+            if (collection.execution_kind === "FILTER") {
+              if (!body.navigation_scope) return false;
+              if (windowScope === null) windowScope = body.navigation_scope;
+              if (windowScope !== body.navigation_scope) return false;
+            }
             if (windowFreshness === null) windowFreshness = body.freshness || "";
             return (body.freshness || "") === windowFreshness;
           },

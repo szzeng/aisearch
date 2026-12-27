@@ -200,7 +200,7 @@ def test_person_cover_window_viewer_navigation_and_rebind() -> None:
     assert node is not None
     script = r'''
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
-const document={readyState:"loading",addEventListener(){}},window={};
+const document={readyState:"loading",addEventListener(){}},window={addEventListener(){}};
 let source=fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");
 source=source.replace('  if (document.readyState === "loading")','  globalThis.ui={state,personWindowNavigation}; preview=async id=>{globalThis.selected.push(id)};\n  if (document.readyState === "loading")');
 const context={window,document,selected:[]};vm.createContext(context);vm.runInContext(source,context);
@@ -227,7 +227,7 @@ const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
 class Element{constructor(){this.children=[];this.dataset={};this.classList={add(){},remove(){}};}append(...nodes){this.children.push(...nodes)}setAttribute(){}addEventListener(){} }
 const elements={},document={readyState:"loading",addEventListener(){},getElementById:id=>elements[id] ||= new Element(),createElement:()=>new Element()};
 let options,disposed=false,paths=[];const person={person_id:7,revision:2};
-const window={PhotoTimeline:{locationLabel:()=>"库 · a.jpg"},PhotoWindow:{create(value){options=value;return {tiles:()=>[],schedule(){},dispose(){disposed=true},snapshot:()=>({blocked:false}),reset:async()=>{let data=await value.fetchPage({limit:50});assert(value.validate(data));let card=value.renderAsset(data.assets[0]);assert(card.children.some(n=>String(n.className).includes("pa-photo-person")),"cover cards retain face badges");value.onChanged();value.onUpdate(data);return true;}};}},
+const window={addEventListener(){},PhotoTimeline:{locationLabel:()=>"库 · a.jpg"},PhotoWindow:{create(value){options=value;return {tiles:()=>[],schedule(){},dispose(){disposed=true},snapshot:()=>({blocked:false}),reset:async()=>{let data=await value.fetchPage({limit:50});assert(value.validate(data));let card=value.renderAsset(data.assets[0]);assert(card.children.some(n=>String(n.className).includes("pa-photo-person")),"cover cards retain face badges");value.onChanged();value.onUpdate(data);return true;}};}},
  __api:path=>{paths.push(path);return Promise.resolve({person,catalog_filter_revision:4,assets:[{asset_id:9,person_faces:[{thumbnail_url:"/api/v1/faces/"+"a".repeat(64)+"/thumbnail"}],current_location:{},location_count:1}],has_more:false});}};
 let source=fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");source=source.replace("async function api(path, body, method, signal) {","async function api(path, body, method, signal) { return window.__api(path);");
 source=source.replace('  if (document.readyState === "loading")','  globalThis.ui={state,loadPhotos}; albumHeading=()=>{};syncDirectoryPagers=()=>{};updatePreviewNavigation=()=>{};\n  if (document.readyState === "loading")');
@@ -289,7 +289,7 @@ const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
 class Element{constructor(){this.children=[];this.dataset={};this.classList={add(){},remove(){}};}append(...nodes){this.children.push(...nodes)}setAttribute(){}addEventListener(){} }
 const elements={},document={readyState:"loading",addEventListener(){},getElementById:id=>elements[id] ||= new Element(),createElement:()=>new Element()};
 let options,paths=[];const person={person_id:7,revision:2},session="search-one";
-const window={PhotoWindow:{create(value){options=value;return {tiles:()=>[],schedule(){},dispose(){},snapshot:()=>({blocked:false}),reset:async()=>{let data=await value.fetchPage({limit:50});assert(value.validate(data));value.renderAsset(data.assets[0]);value.onChanged();value.onUpdate(data);return true;}};}},
+const window={addEventListener(){},PhotoWindow:{create(value){options=value;return {tiles:()=>[],schedule(){},dispose(){},snapshot:()=>({blocked:false}),reset:async()=>{let data=await value.fetchPage({limit:50});assert(value.validate(data));value.renderAsset(data.assets[0]);value.onChanged();value.onUpdate(data);return true;}};}},
  __api:path=>{paths.push(path);return Promise.resolve({search_session_id:session,catalog_filter_revision:4,assets:[{asset_id:9}],has_more:false});}};
 let source=fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");source=source.replace("async function api(path, body, method, signal) {","async function api(path, body, method, signal) { return window.__api(path);");
 source=source.replace('  if (document.readyState === "loading")','  globalThis.ui={state,loadPersonSearchWindow}; syncDirectoryPagers=()=>{};updatePreviewNavigation=()=>{};\n  if (document.readyState === "loading")');
@@ -922,7 +922,7 @@ def test_timeline_scroll_retries_previously_visible_sentinel() -> None:
     assert node is not None
     script = r'''
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");let requested=0,cancelled=0;
-const ctx={state:{busy:false,failed:false,stalePaused:false,hasMore:true},lastScroll:0,direction:0,attempted:new Set(),coarseAttempts:0,
+ const ctx={navigation:null,state:{busy:false,failed:false,stalePaused:false,hasMore:true,cursor:"next"},lastScroll:0,direction:0,attempted:new Set(),coarseAttempts:0,
  continuationAllowed:false,sentinelVisible:true,sentinel:{getBoundingClientRect:()=>({top:100,bottom:110,left:0,right:100}),getClientRects:()=>[{}]},viewport:()=>({top:0,bottom:500}),
  scrollPosition:()=>10,cancelCoarseContinuation(){cancelled++},cancelAutomaticRecovery(){},adapter:{},host:{},reset(){},scheduleCheck(){},
  fetchNext(auto){assert.equal(auto,true);requested++}};

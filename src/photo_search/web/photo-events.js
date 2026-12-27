@@ -388,11 +388,11 @@
     var path = ignoredMode ? "/memories/events/ignored/" + encodeURIComponent(event.ignore_id) + "/timeline"
                            : "/memories/events/" + encodeURIComponent(event.event_id) + "/timeline";
     var deferred = null;
-    var owner = window.PhotoTimeline.mount({host:host, simple:true, deferInitialLoad:true, timeBasis:"capture", groupBy:"day", scope:{kind:"all"}, adapter:{
+    var owner = window.PhotoTimeline.mount({host:host, simple:true, dateNavigation:true, deferInitialLoad:true, timeBasis:"capture", groupBy:"day", scope:{kind:"all"}, adapter:{
       fetchPage:function (params, signal) {
         var requestVersion = state.version;
         var query = new URLSearchParams();
-        ["cursor", "anchor", "before_cursor", "before_anchor"].forEach(function (name) { if (params[name]) query.set(name, params[name]); });
+        ["cursor", "anchor", "before_cursor", "before_anchor", "seek_date", "navigation_range", "limit"].forEach(function (name) { if (params[name]) query.set(name, params[name]); });
         var requestKey = query.toString();
         if (deferred && deferred.key === requestKey) query = new URLSearchParams(deferred.query);
         else deferred = null;
@@ -437,17 +437,25 @@
         if (!window.AIPhotoInfo || !state.active || state.actionPending) return;
         pausePeople();
         var currentEvent = state.event, navigation = owner.viewerNavigation(asset);
-        var viewerState = {handle:null, navigation:navigation, assetId:String(asset.asset_id)};
+        var viewerState = {handle:null, navigation:navigation, assetId:String(asset.asset_id), restoring:false};
         state.viewer = viewerState;
         var viewer = window.AIPhotoInfo.open(String(asset.asset_id), {mediaType:asset.media_type, title:"精彩事件", alt:"事件照片或视频", navigation:navigation,
-          returnFocus:function (assetId) { return owner.viewerFocusTarget(assetId); },
+          returnFocus:function (assetId) { return viewerState.restoring ? null : owner.viewerFocusTarget(assetId); },
           onAssetChange:function (assetId) { viewerState.assetId = String(assetId); },
           onClose:function () { if (state.viewer === viewerState) state.viewer = null;
             if (!ignoredMode && state.peoplePending && viewerValid(currentEvent)) loadMorePeople(state.version);
             var last = navigation && navigation.current(); var valid = navigation && navigation.valid();
             var moved = navigation && navigation.needsRestore && navigation.needsRestore();
             if (navigation) navigation.dispose();
-            if (valid && last && moved && state.timelineMount === owner) owner.restoreViewerAsset(last.asset_id, last.anchor);
+            if (valid && last && moved && state.timelineMount === owner) {
+              viewerState.restoring = true;
+              var restored = owner.restoreViewerAsset(last.asset_id, last.anchor);
+              if (window.PhotoTimeline.recheckReturn) window.PhotoTimeline.recheckReturn(owner, last.asset_id, restored, function () {
+                return state.active && state.timelineMount === owner && !state.viewer &&
+                  (ignoredMode ? state.ignoredEvent === event : state.event === currentEvent) &&
+                  !(document.querySelector && document.querySelector("dialog.photo-viewer-dialog[open]"));
+              });
+            }
           }});
         viewerState.handle = viewer;
         if (navigation) navigation.bind(viewer);

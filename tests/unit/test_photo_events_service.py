@@ -715,13 +715,46 @@ def test_event_timeline_forward_reverse_anchor_and_ignore_resume(catalog):
     assert [a['asset_id'] for a in replay['assets']] == [a['asset_id'] for a in first['assets']]
     previous = service.timeline_page(catalog, event['event_id'], before_cursor=second['assets'][0]['anchor'])
     assert [a['asset_id'] for a in previous['assets']] == [a['asset_id'] for a in first['assets']]
+    span = service.timeline_page(catalog, event['event_id'], navigation_range=True)
+    assert span['earliest'] == span['latest'] == day.isoformat()
+    for wanted in ('1960-01-01', day.isoformat(), '9999-12-31'):
+        sought = service.timeline_page(catalog, event['event_id'], seek_date=wanted, limit=6)
+        assert len(sought['assets']) <= 6
+        assert sought['seek_asset_id'] in {item['asset_id'] for item in sought['assets']}
+        assert all(item['group_key'] == day.isoformat() for item in sought['assets'])
+        assert not any(item['asset_id'] == 26 for item in sought['assets'])
     service.hide(catalog, event['event_id'])
     ignored_page = service.timeline_page(catalog, '', ignored_identity=ignore_id(event))
     assert [a['asset_id'] for a in ignored_page['assets']] == [a['asset_id'] for a in first['assets']]
+    ignored_span = service.timeline_page(catalog, '', ignored_identity=ignore_id(event), navigation_range=True)
+    assert ignored_span['earliest'] == ignored_span['latest'] == day.isoformat()
+    ignored_seek = service.timeline_page(catalog, '', ignored_identity=ignore_id(event), seek_date=day.isoformat(), limit=6)
+    assert ignored_seek['seek_asset_id'] in {item['asset_id'] for item in ignored_seek['assets']}
     service.restore_ignored(catalog, ignore_id(event))
     with pytest.raises(ApiError) as error:
         service.timeline_page(catalog, '', ignored_identity=ignore_id(event))
     assert error.value.code == 'PHOTO_EVENTS_STALE'
+
+
+def test_multiday_event_date_navigation_keeps_event_members(catalog):
+    today = dt.date.today()
+    older, newer = today - dt.timedelta(days=2), today - dt.timedelta(days=1)
+    with catalog.write() as db:
+        for asset_id in range(1, 26):
+            day = older if asset_id <= 12 else newer
+            db.execute('UPDATE asset_effective_times SET effective_time_sort=? WHERE asset_id=?',
+                       (contract.civil_key(day.year, day.month, day.day, 23 if day == older else 0,
+                                           (30 if day == older else 0) + (asset_id % 3) * 10), asset_id))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    events = service.run(catalog, action='scan', today=today, include_locations=False)['events']
+    event = next(item for item in events if item['start_date'] == older.isoformat() and item['end_date'] == newer.isoformat())
+    span = service.timeline_page(catalog, event['event_id'], navigation_range=True)
+    assert (span['earliest'], span['latest']) == (older.isoformat(), newer.isoformat())
+    for day in (older, newer):
+        page = service.timeline_page(catalog, event['event_id'], seek_date=day.isoformat(), limit=6)
+        target = next(item for item in page['assets'] if item['asset_id'] == page['seek_asset_id'])
+        assert target['group_key'] == day.isoformat()
+        assert len(page['assets']) <= 6
 
 
 def test_timeline_timeout_falls_back_to_bounded_paths_and_resumes(catalog, monkeypatch):

@@ -37,6 +37,11 @@ def test_event_groups_titles_collection_name_and_return_scroll():
     subprocess.run(['node', 'tests/unit/photo_events_groups_probe.js'], cwd=root, check=True, timeout=15)
 
 
+def test_event_viewer_returns_to_last_photo_without_focus_race():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', 'tests/unit/photo_events_viewer_return_probe.js'], cwd=root, check=True, timeout=15)
+
+
 def test_event_save_conflict_stays_in_detail_and_stale_returns_to_list():
     root = Path(__file__).resolve().parents[2]
     subprocess.run(['node', 'tests/unit/photo_events_save_conflict_probe.js'], cwd=root, check=True, timeout=15)

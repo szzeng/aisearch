@@ -619,7 +619,7 @@ function assertLiteral(request){
   const freshSimilar=harness(new Map(),{search:"?similar_asset=101"});await flush();
   assert.equal(freshSimilar.get("asset-query-summary").hidden,false,"starting a new similar search shows the new reference summary");
   assert.equal(freshSimilar.get("asset-query-filename").textContent,"ref.jpg");
-  assert.equal(freshSimilar.get("asset-query-image").src,"/thumb/101");
+  assert.equal(freshSimilar.get("asset-query-image").src,"/thumb/101?verify_original=0");
   freshSimilar.setAnswer(()=>({ok:false,status:503,headers:{get:()=>"application/json"},json:async()=>({code:"UNAVAILABLE",message:"synthetic failure"})}));
   freshSimilar.get("search-form").fire("submit");
   assert.equal(freshSimilar.get("asset-query-summary").hidden,true,"switching away from a fresh similar search hides its reference before a failed request");

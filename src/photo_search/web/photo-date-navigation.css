@@ -1,0 +1,78 @@
+.photo-date-navigation {
+  position: sticky;
+  top: 6rem;
+  float: right;
+  z-index: 5;
+  width: 2.5rem;
+  height: min(52vh, 25rem);
+  margin-right: -0.25rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  color: var(--fg, #222);
+  font-size: 0.7rem;
+}
+.photo-date-navigation[hidden] { display: none; }
+.photo-date-navigation__latest, .photo-date-navigation__earliest {
+  flex: none;
+  min-height: 1.5rem;
+  padding: 0.1rem 0.3rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.photo-date-navigation__latest:focus-visible, .photo-date-navigation__earliest:focus-visible {
+  outline: 2px solid var(--accent, #247967);
+  outline-offset: 2px;
+}
+.photo-date-navigation input[type="range"] {
+  writing-mode: vertical-lr;
+  direction: ltr;
+  width: 1.5rem;
+  flex: 1;
+  min-height: 4rem;
+  cursor: pointer;
+  accent-color: var(--accent, #377dff);
+}
+.photo-date-navigation__panel {
+  display: none;
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: calc(100% + 3.75rem);
+  width: 12rem;
+  box-sizing: border-box;
+  padding: 0.6rem;
+  border: 1px solid var(--line, #d9e2dd);
+  border-radius: var(--radius-lg, 0.75rem);
+  background: var(--panel, #fff);
+  box-shadow: var(--shadow-soft, 0 4px 16px rgb(0 0 0 / 0.14));
+}
+.photo-date-navigation__panel::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: 3.75rem;
+}
+.photo-date-navigation:hover .photo-date-navigation__panel,
+.photo-date-navigation:focus-within .photo-date-navigation__panel { display: grid; gap: 0.5rem; }
+.photo-date-navigation__label { font-size: 0.875rem; font-weight: 600; white-space: nowrap; }
+.photo-date-navigation__preview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.25rem; }
+.photo-date-navigation__preview:empty { display: none; }
+.photo-date-navigation__preview img { width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--bg, #eee); border-radius: 0.25rem; }
+.photo-date-navigation__date-controls { display: flex; align-items: center; gap: 0.35rem; }
+.photo-date-navigation__date-controls input { min-width: 0; width: 100%; box-sizing: border-box; }
+.photo-date-navigation__date-controls button { flex: none; white-space: nowrap; }
+.photo-date-navigation__ticks { position: absolute; z-index: 2; inset: 1.3rem 100% 1.3rem auto; width: 3.5rem; pointer-events: none; }
+.photo-date-navigation__ticks button { display: block; position: absolute; right: 0; min-height: 1.4rem; padding: 0.1rem 0.3rem; transform: translateY(-50%); border: 0; background: var(--panel, #fff); color: inherit; font: inherit; line-height: 1.2; cursor: pointer; pointer-events: auto; }
+@media (max-width: 30rem) {
+  .photo-date-navigation__panel { position: fixed; top: auto; right: auto; bottom: 1rem; left: 50%; transform: translateX(-50%); width: min(12rem, calc(100vw - 2rem)); }
+  .photo-date-navigation__panel::after { display: none; }
+}

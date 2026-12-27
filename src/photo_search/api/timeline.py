@@ -15,7 +15,7 @@ import ntpath
 import re
 import sqlite3
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
@@ -388,11 +388,32 @@ def _seek_position(time_basis: str, year: int | None, month: int | None) -> list
     return [0, int(end_ms), 0]
 
 
+def _navigation_date(connection: Any, value: str, time_basis: str) -> tuple[date, int]:
+    try:
+        day = date.fromisoformat(value)
+        if day.isoformat() != value:
+            raise ValueError("date must use YYYY-MM-DD")
+    except (ValueError, TypeError) as error:
+        raise _fail("invalid navigation date", field="seek_date") from error
+    if day == date.max:
+        return day, 315_537_897_600_000 if time_basis != "library" else 253_402_300_800_000
+    tomorrow = day + timedelta(days=1)
+    if time_basis != "library":
+        return day, (tomorrow - date(1, 1, 1)).days * 86_400_000
+    # SQLite implements the same localtime interpretation as the library grouping
+    # and supports pre-1970 dates on Windows, unlike datetime.timestamp().
+    result = connection.execute("SELECT strftime('%s', ?, 'utc')", (tomorrow.isoformat() + " 00:00:00",)).fetchone()[0]
+    if result is None:
+        raise _fail("unsupported local date", field="seek_date")
+    return day, int(result) * 1000
+
+
 def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis: str,
                    bucket: str, rules_match: bool, after: list[int] | None,
                    inclusive: bool, size: int, before: bool = False, photo_collection_id: int | None = None,
                    photo_collection_member_count: int | None = None,
-                   memory_only: bool = False, folder_scope: tuple[int, str, bool] | None = None) -> list[dict[str, Any]]:
+                   memory_only: bool = False, folder_scope: tuple[int, str, bool] | None = None,
+                   dated_only: bool = False) -> list[dict[str, Any]]:
     """Seek each ordered bucket, then merge only the bounded capture-source candidates.
 
     The metadata index starts with time_source. Two equality seeks preserve the global
@@ -402,7 +423,7 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
     if time_basis == "effective":
         return _effective_timeline_rows(
             connection, where, params, after=after, inclusive=inclusive, size=size,
-            before=before, photo_collection_id=photo_collection_id, folder_scope=folder_scope,
+            before=before, photo_collection_id=photo_collection_id, folder_scope=folder_scope, dated_only=dated_only,
         )
     if time_basis == "library":
         ranks = [0]
@@ -529,10 +550,10 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
 def _effective_timeline_rows(
     connection: Any, where: str, params: list[Any], *, after: list[int] | None,
     inclusive: bool, size: int, before: bool, photo_collection_id: int | None,
-    folder_scope: tuple[int, str, bool] | None,
+    folder_scope: tuple[int, str, bool] | None, dated_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Seek known dates and then unknown dates; never sort only the loaded page."""
-    ranks = [1, 0] if before else [0, 1]
+    ranks = [0] if dated_only else [1, 0] if before else [0, 1]
     result: list[dict[str, Any]] = []
     for rank in ranks:
         if after is not None and (rank > after[0] if before else rank < after[0]):
@@ -676,7 +697,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                   data_root: Any = None,
                   time_basis: str = "capture", group_by: str = "day", bucket: str = "all",
                   year: int | None = None, month: int | None = None,
-                  seek_year: int | None = None, seek_month: int | None = None,
+                  seek_year: int | None = None, seek_month: int | None = None, seek_date: str | None = None,
+                  navigation_range: bool = False,
                   cursor: str | None = None, anchor: str | None = None,
                   before_cursor: str | None = None, before_anchor: str | None = None, limit: int | None = None,
                   media_type: str = "all", capture_from: str | None = None,
@@ -720,6 +742,12 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
     if time_basis == "capture" and bucket == "all" and year is not None:
         bucket = "capture"
     page_limit = _limit(limit)
+    if navigation_range and any(value is not None for value in
+            (cursor, before_cursor, anchor, before_anchor, seek_year, seek_month, seek_date, target_asset_id)):
+        raise _fail("navigation_range cannot be combined with a position", field="navigation_range")
+    if seek_date is not None and (bucket in ("unknown", "pending") or any(value is not None for value in
+            (cursor, before_cursor, anchor, before_anchor, seek_year, seek_month, target_asset_id))):
+        raise _fail("seek_date requires a dated scope and cannot be combined with another position", field="seek_date")
     if target_asset_id is not None and (target_asset_id < 1 or memory_type is not None or
             any(value is not None for value in (cursor, before_cursor, anchor, before_anchor, seek_year, seek_month))):
         raise _fail("target_asset_id cannot be combined with cursor or seek", field="target_asset_id")
@@ -802,35 +830,124 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             params.extend(strict_params)
         else:
             where, params = _capture_filter(where, params, capture, rules_match)
+        def memory_navigation_rows(position: list[int] | None, size: int, before: bool,
+                                   inclusive: bool = False) -> list[dict[str, Any]]:
+            result: list[dict[str, Any]] = []
+            batches = 0
+            while len(result) < size:
+                batches += 1
+                if batches > 8:
+                    raise ApiError("MEMORY_NAVIGATION_BUSY", "回忆日期范围过于稀疏，请缩小范围后重试", status=503)
+                cancelled = getattr(catalog, "_catalog_cancel_event", None)
+                if cancelled is not None and cancelled.is_set():
+                    from photo_search.api.memories import MemoriesCancelled
+                    raise MemoriesCancelled()
+                batch, boundary = _memory_timeline_rows(connection, where, params, today=today,
+                    memory_type=memory_type, after=position, inclusive=inclusive,
+                    size=size - len(result), before=before, effective=memory_effective)
+                result.extend(batch)
+                if boundary is None:
+                    break
+                next_position = [0, boundary, 0 if before else 9_223_372_036_854_775_807]
+                if position == next_position:
+                    raise ApiError("MEMORY_NAVIGATION_STALLED", "回忆日期定位暂未推进", status=503)
+                position = next_position
+                inclusive = False
+            return result
+        if navigation_range:
+            if bucket in ("unknown", "pending"):
+                oldest = newest = []
+            else:
+                dated_where = where + (" AND e.effective_time_sort IS NOT NULL" if time_basis == "effective" else "")
+                dated_bucket = "capture" if time_basis == "capture" else bucket
+                range_args = dict(time_basis=time_basis, bucket=dated_bucket, rules_match=rules_match,
+                    inclusive=False, size=1, photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
+                    photo_collection_member_count=(int(scope["photo_collection_member_count"]) if kind == "photo_collection" else None),
+                    memory_only=memory_range, folder_scope=folder_scope, dated_only=True)
+                if memory_type is not None:
+                    newest = memory_navigation_rows(None, 1, False)
+                    oldest = memory_navigation_rows(None, 1, True)
+                else:
+                    upper = [0, time_contract.MAX_SORT_KEY + 1, 0] if time_basis == "effective" else None
+                    newest = _timeline_rows(connection, dated_where, params, after=upper, **range_args)
+                    oldest = _timeline_rows(connection, dated_where, params, after=[0, -9_223_372_036_854_775_808,
+                        0], before=True, **range_args)
+            def range_date(rows: list[dict[str, Any]]) -> str | None:
+                if not rows or int(rows[0]["timeline_rank"]) != 0:
+                    return None
+                key = int(rows[0]["timeline_sort"])
+                if time_basis == "library":
+                    return connection.execute("SELECT date(? / 1000.0, 'unixepoch', 'localtime')", (key,)).fetchone()[0]
+                return _date_parts(key, "day")[0]
+            return {"earliest": range_date(oldest), "latest": range_date(newest),
+                "scope": binding_parameters, "catalog_filter_revision": revision_value,
+                "read_version": fingerprint, "rules_version": rules,
+                **({"place_revisions": scope["place_revisions"]} if kind == "place" else {})}
         reverse = before_cursor is not None or before_anchor is not None
         continuation = None
         target_status = None
         previous_rows: list[dict[str, Any]] = []
         previous_has_more = False
-        if target_asset_id is not None:
+        target_rows: list[dict[str, Any]] = []
+        if seek_date is not None:
+            wanted, end_key = _navigation_date(connection, seek_date, time_basis)
+            dated_where = where + (" AND e.effective_time_sort IS NOT NULL" if time_basis == "effective" else "")
+            dated_bucket = "capture" if time_basis == "capture" else bucket
+            boundary = [0, end_key, 0]
+            candidate_args = dict(time_basis=time_basis, bucket=dated_bucket, rules_match=rules_match,
+                after=boundary, inclusive=False, size=1,
+                photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
+                photo_collection_member_count=(int(scope["photo_collection_member_count"]) if kind == "photo_collection" else None),
+                memory_only=memory_range, folder_scope=folder_scope, dated_only=True)
+            if memory_type is not None:
+                older = memory_navigation_rows(boundary, 1, False)
+                newer = memory_navigation_rows(boundary, 1, True)
+            else:
+                older = _timeline_rows(connection, dated_where, params, **candidate_args)
+                newer = _timeline_rows(connection, dated_where, params, before=True, **candidate_args)
+            candidates = [row for row in older + newer if int(row["timeline_rank"]) == 0]
+            def distance(row: dict[str, Any]) -> tuple[int, int, int]:
+                if time_basis == "library":
+                    day_text = connection.execute("SELECT date(? / 1000, 'unixepoch', 'localtime')", (row["timeline_sort"],)).fetchone()[0]
+                else:
+                    day_text = _date_parts(int(row["timeline_sort"]), "day")[0]
+                candidate_day = date.fromisoformat(day_text)
+                return abs((candidate_day - wanted).days), -int(row["timeline_sort"]), -int(row["asset_id"])
+            if candidates:
+                target_rows = [min(candidates, key=distance)]
+                target_status = "found"
+            else:
+                target_status = "no_dated_assets"
+        elif target_asset_id is not None:
             target_rows = _timeline_rows(connection, where + " AND a.asset_id=? AND EXISTS (SELECT 1 FROM file_locations valid_location WHERE valid_location.asset_id=a.asset_id AND valid_location.availability='PRESENT')", [*params, target_asset_id],
                 time_basis=time_basis, bucket=bucket, rules_match=rules_match, after=None,
                 inclusive=False, size=1, photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
                 photo_collection_member_count=(int(scope["photo_collection_member_count"]) if kind == "photo_collection" else None),
                 memory_only=memory_range)
+        if target_asset_id is not None or seek_date is not None:
             if target_rows:
                 target_status = "found"
                 target = target_rows[0]
                 after = [int(target["timeline_rank"]), int(target["timeline_sort"]), int(target["asset_id"])]
                 previous_size = page_limit // 2
-                previous_rows = _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
-                    rules_match=rules_match, after=after, inclusive=False, size=previous_size + 1, before=True,
-                    photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
-                    photo_collection_member_count=(int(scope["photo_collection_member_count"]) if kind == "photo_collection" else None),
-                    memory_only=memory_range, folder_scope=folder_scope)
+                previous_rows = (memory_navigation_rows(after, previous_size + 1, True) if memory_type is not None else
+                    _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
+                        rules_match=rules_match, after=after, inclusive=False, size=previous_size + 1, before=True,
+                        photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
+                        photo_collection_member_count=(int(scope["photo_collection_member_count"]) if kind == "photo_collection" else None),
+                        memory_only=memory_range, folder_scope=folder_scope))
                 previous_has_more = len(previous_rows) > previous_size
                 previous_rows = list(reversed(previous_rows[:previous_size]))
-            else:
+            elif target_asset_id is not None:
                 valid = connection.execute("SELECT 1 FROM assets a WHERE a.asset_id=? AND a.state='ACTIVE' "
                     "AND EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id AND l.availability='PRESENT')",
                     (target_asset_id,)).fetchone()
                 target_status = "excluded" if valid else "invalid"
-        if memory_type is not None:
+        if seek_date is not None and not target_rows:
+            rows = []
+        elif memory_type is not None and seek_date is not None:
+            rows = memory_navigation_rows(after, page_limit - len(previous_rows) + 1, False, True)
+        elif memory_type is not None:
             rows, continuation = _memory_timeline_rows(connection, where, params, today=today, memory_type=memory_type,
                 after=after, inclusive=anchor is not None or before_anchor is not None,
                 size=page_limit + 1, before=reverse, effective=memory_effective)
@@ -871,8 +988,13 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             is_capture = time_basis == "capture" and rules_match and source in CAPTURE_SOURCES
             state = ("capture" if is_capture else "unknown" if rules_match and source in UNKNOWN_SOURCES else "pending") if time_basis == "capture" else "library"
             if time_basis == "library":
-                day_key = _library_day(int(row["created_at"]))
-                display_time = datetime.fromtimestamp(int(row["created_at"]) / 1000).astimezone().isoformat(timespec="milliseconds")
+                try:
+                    day_key = _library_day(int(row["created_at"]))
+                    display_time = datetime.fromtimestamp(int(row["created_at"]) / 1000).astimezone().isoformat(timespec="milliseconds")
+                except (OSError, OverflowError, ValueError):
+                    display_time = connection.execute("SELECT strftime('%Y-%m-%dT%H:%M:%f', ? / 1000.0, 'unixepoch', 'localtime')",
+                        (int(row["created_at"]),)).fetchone()[0]
+                    day_key = display_time[:10] if display_time else None
                 sort_value = int(row["created_at"])
             elif time_basis == "effective":
                 view = effective_views.get(asset_id)
@@ -937,6 +1059,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             "assets": assets, "limit": page_limit, "next_cursor": next_cursor if before_cursor is None and before_anchor is None else None,
             "previous_cursor": previous_cursor,
             **({"target_asset_id": target_asset_id, "target_status": target_status} if target_asset_id is not None else {}),
+            **({"seek_date": seek_date, "target_status": target_status,
+                "seek_asset_id": int(target_rows[0]["asset_id"]) if target_rows else None} if seek_date is not None else {}),
             "has_more": has_more, "scope": binding_parameters,
             "catalog_filter_revision": revision_value, "rules_version": rules,
             "rules_version_matches": rules_match, "read_version": fingerprint,

@@ -95,7 +95,7 @@
     var restoreBucket = ["all", "capture", "estimated", "unknown", "pending"].indexOf(restore.bucket) >= 0 ? restore.bucket : "all";
     var state = {
       generation: 0, periodsGeneration: 0, disposed: false, suspended: false, periodsPending: false, initialPending: false, busy: false, failed: false,
-      stalePaused: false, staleAnchor: null, lastOpenParams: null, assetsRevision: null, periodsRevision: null,
+      stalePaused: false, staleAnchor: null, lastOpenParams: null, assetsRevision: null, assetsReadVersion: null, periodsRevision: null,
       revisionMismatch: false, timeOrganizing: false,
       issuesMode: false,
       expectedRestoreRevision: restore.catalogFilterRevision === null || restore.catalogFilterRevision === undefined
@@ -174,6 +174,29 @@
     controls.append(grouping, year, month, filter, jump, summaryRetry);
     host.replaceChildren(controls, bucketGroup, summaryStatus, status, previous, groups, sentinel, retry, next);
     if (issuesPanel) host.append(issuesPanel);
+    var navigation = (!options.simple || options.dateNavigation) && root.PhotoDateNavigation ? root.PhotoDateNavigation.mount({host:host, before:groups,
+      seekDate:function (value, signal) {
+        var generation = state.generation, revision = state.assetsRevision;
+        var params = scopeParams(); params.delete("seek_year"); params.delete("seek_month"); params.set("seek_date", value);
+        var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), signal) : apiFetch(API + "/timeline/assets?" + params.toString(), signal);
+        return Promise.resolve(request).then(function (body) {
+          if (state.disposed || state.suspended || signal.aborted || generation !== state.generation ||
+              revision === null || (String(responseRevision(body)) !== String(revision) || !sameReadVersion(body)) || !sameReadVersion(body) ||
+              document.querySelector("dialog.photo-viewer-dialog[open]")) return null;
+          if (body.target_status !== "found" || !body.seek_asset_id || !(body.assets || []).length) throw new Error("此范围没有可定位的日期照片。");
+          return reset(null, params.toString(), false, body);
+        });
+      }, previewDate:function (value, signal) {
+        var generation = state.generation, revision = state.assetsRevision, params = scopeParams();
+        params.delete("seek_year"); params.delete("seek_month"); params.set("seek_date", value); params.set("limit", "6");
+        var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), signal) : apiFetch(API + "/timeline/assets?" + params.toString(), signal);
+        return Promise.resolve(request).then(function (body) {
+          if (state.disposed || state.suspended || signal.aborted || generation !== state.generation ||
+              revision === null || (String(responseRevision(body)) !== String(revision) || !sameReadVersion(body)) || !sameReadVersion(body)) return [];
+          return (body.assets || []).map(function (item) { return {url:API + "/storage/library-retention/assets/" + encodeURIComponent(item.asset_id) + "/cached-thumbnail"}; });
+        });
+      }, onError:function (error) { setMessage("日期定位失败：" + error.message, true); }}) : null;
+    var navigationRangeController = null;
     if (options.simple) { controls.hidden = true; bucketGroup.hidden = true; summaryStatus.hidden = true; controls.style.display = "none"; bucketGroup.style.display = "none"; }
 
     function updateContextControls() {
@@ -324,6 +347,8 @@
     if (issuesButton) {
       issuesButton.addEventListener("click", function () {
         changedRange();
+        if (navigationRangeController) navigationRangeController.abort();
+        if (navigation) navigation.update(null);
         if (state.request && state.request.controller) state.request.controller.abort();
         if (state.periodsController) state.periodsController.abort();
         state.generation += 1; state.periodsGeneration += 1; state.busy = false;
@@ -388,6 +413,9 @@
       var place = body && body.place_revisions;
       return place ? JSON.stringify([body.catalog_filter_revision, place.suggestion_revision, place.package_revision])
         : String(body && body.catalog_filter_revision);
+    }
+    function sameReadVersion(body) {
+      return state.assetsReadVersion === null || String(body && body.read_version) === state.assetsReadVersion;
     }
 
     function updateMonths(months) {
@@ -632,6 +660,8 @@
         lastGroup = groupToken;
         var card = renderAsset(item);
         card.dataset.assetId = String(item.asset_id); card.dataset.anchor = String(item.anchor || "");
+        var navigationTime = item.display_time && typeof item.display_time === "object" ? item.display_time.value : item.display_time;
+        card.dataset.navigationDate = navigationTime ? String(navigationTime).slice(0, 10) : "";
         var presentation = element("div", "photo-timeline__item");
         presentation.dataset.assetId = String(item.asset_id); presentation.append(card);
         if (window.PhotoFavorites) presentation.append(window.PhotoFavorites.button(item.asset_id));
@@ -653,7 +683,9 @@
       state.pageNumber += 1;
       state.pages.push(page); state.active.push(page); state.detailCache.push(page); state.anchorCache.push(descriptor);
       state.cursor = body.next_cursor || null; state.hasMore = Boolean(body.next_cursor);
-      state.assetsRevision = responseRevision(body); updateRevisionStatus();
+      state.assetsRevision = responseRevision(body);
+      if (state.assetsReadVersion === null && body.read_version != null) state.assetsReadVersion = String(body.read_version);
+      updateRevisionStatus();
       state.seekYear = null; state.seekMonth = null; state.lastGroupToken = page.lastGroup;
       state.failed = false; retry.hidden = true; next.hidden = true;
       trimPages(page);
@@ -679,7 +711,7 @@
       var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) : apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
       var paging = Promise.resolve(request).then(function (body) {
         if (!state.disposed && generation === state.generation && pagingRevision !== null &&
-            String(responseRevision(body)) !== String(pagingRevision)) {
+            (String(responseRevision(body)) !== String(pagingRevision) || !sameReadVersion(body))) {
           var stale = new Error("照片范围已变化"); stale.code = "CATALOG_FILTER_REVISION_STALE"; throw stale;
         }
         var page = appendPage(body, generation);
@@ -715,8 +747,11 @@
       return paging;
     }
 
-    function reset(keepAnchor, openingParams, viewerRestore) {
+    function reset(keepAnchor, openingParams, viewerRestore, preparedBody) {
       if (state.disposed || state.suspended) return Promise.resolve(null);
+      if (navigationRangeController) navigationRangeController.abort();
+      navigationRangeController = null;
+      if (navigation) navigation.update(null);
       if (state.localRecovery && state.localRecovery.controller) state.localRecovery.controller.abort();
       state.localRecovery = null; state.returnEpoch += 1; state.returnPosition = null; state.protectedId = null;
       state.viewerRestore = viewerRestore === true;
@@ -728,7 +763,7 @@
       state.cursor = null; state.hasMore = true; state.previousCursor = null; previous.hidden = true;
       state.pageNumber = 0; state.earliestPageNumber = 1; state.pages = []; state.active = []; state.detailCache = []; state.anchorCache = [];
       attempted.clear(); coarseAttempts = 0; cancelCoarseContinuation(); continuationAllowed = true;
-      state.lastGroupToken = null; state.assetsRevision = null;
+      state.lastGroupToken = null; state.assetsRevision = null; state.assetsReadVersion = null;
       groups.replaceChildren(); next.hidden = true; retry.hidden = true;
       retry.textContent = "重试加载";
       setMessage(options.simple ? "正在加载回忆…" : "", false);
@@ -744,7 +779,7 @@
       state.request.controller = controller;
       state.busy = true;
       if (typeof adapter.onRequest === "function") adapter.onRequest(Object.fromEntries(params.entries()));
-      var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) : apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
+      var request = preparedBody ? Promise.resolve(preparedBody) : adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) : apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
       return Promise.resolve(request).then(function (body) {
         if (state.disposed || state.suspended || generation !== state.generation) return null;
         state.initialPending = false;
@@ -766,11 +801,15 @@
         // Later resets belong to the user's current view and must not be
         // mistaken for another attempt to replay the old snapshot.
         state.expectedRestoreRevision = null;
+        if (params.has("seek_date")) state.restoredAssetId = body.seek_asset_id;
         var page = appendPage(body, generation);
-        if (params.has("target_asset_id")) {
+        if (params.has("target_asset_id") || params.has("seek_date")) {
           state.previousCursor = body.previous_cursor || null; previous.hidden = !state.previousCursor;
           if (body.target_status === "excluded") setMessage("当前照片不在所选范围。", false);
           else if (body.target_status === "invalid") setMessage("当前照片已失效。", true);
+        }
+        if (viewerRestore && params.has("anchor") && !state.previousCursor && (body.assets || []).length) {
+          state.previousCursor = body.assets[0].anchor || null; previous.hidden = !state.previousCursor;
         }
         if (state.restoredAssetId && page) {
           var target = page.section.querySelector('[data-asset-id="' + CSS.escape(String(state.restoredAssetId)) + '"]');
@@ -778,7 +817,7 @@
             var focusTarget = viewerFocusTarget(state.restoredAssetId);
             if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
             else if (target && typeof target.scrollIntoView === "function") target.scrollIntoView({block:"nearest"});
-          } else if (params.has("target_asset_id")) {
+          } else if (params.has("target_asset_id") || params.has("seek_date")) {
             if (body.target_status === "found" && target && locateEpoch === state.locateEpoch) {
               target.style.outline = "2px solid var(--accent, #377dff)"; target.style.outlineOffset = "-2px";
               target.scrollIntoView({block:"center"});
@@ -790,6 +829,15 @@
         updateRevisionStatus();
         if (!params.has("target_asset_id") && !status.classList.contains("is-error")) setMessage(options.simple && !(body.assets || []).length ? "没有符合条件的回忆照片。" : state.restoreMessage, false);
         if (page && typeof adapter.onPage === "function") adapter.onPage(body, page, Object.fromEntries(params.entries()));
+        if (navigation && ((body.assets || []).length >= 8 || body.next_cursor) && !state.issuesMode) {
+          var rangeParams = scopeParams(); rangeParams.delete("seek_year"); rangeParams.delete("seek_month"); rangeParams.set("navigation_range", "true");
+          var rangeController = new AbortController(); navigationRangeController = rangeController;
+          var rangeRequest = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(rangeParams.entries()), rangeController.signal) : apiFetch(API + "/timeline/assets?" + rangeParams.toString(), rangeController.signal);
+          Promise.resolve(rangeRequest).then(function (range) {
+            if (!state.disposed && !state.suspended && generation === state.generation && !rangeController.signal.aborted &&
+                String(responseRevision(range)) === String(state.assetsRevision) && sameReadVersion(range)) navigation.update(range);
+          }).catch(function () {}).finally(function () { if (navigationRangeController === rangeController) navigationRangeController = null; });
+        }
         return page;
       }).catch(function (error) {
         if (!state.disposed && generation === state.generation) { state.viewerRestore = false; state.failed = true; retry.hidden = false; setMessage("无法打开时间轴：" + error.message, true); }
@@ -1026,7 +1074,7 @@
       local.promise = Promise.resolve(request).then(function (body) {
         if (state.disposed || local.cancelled || generation !== state.generation || epoch !== state.returnEpoch || state.localRecovery !== local || state.stalePaused) return;
         var rows = body.assets || [];
-        if (String(state.assetsRevision) !== String(revision) || String(responseRevision(body)) !== String(revision) ||
+        if (String(state.assetsRevision) !== String(revision) || (String(responseRevision(body)) !== String(revision) || !sameReadVersion(body)) ||
             rows.length !== Math.min(PAGE_SIZE, part.count) ||
             (!exclusive && rows.length && (backwards ? rows[rows.length - 1].anchor : rows[0].anchor) !== boundary)) {
           state.stalePaused = true; state.hasMore = false; retry.hidden = false; next.hidden = true;
@@ -1104,6 +1152,15 @@
     }
     function onScroll() {
       var current = scrollPosition();
+      if (navigation) {
+        var view = viewport(), firstVisible = null, firstTop = Infinity;
+        Array.prototype.forEach.call(groups.querySelectorAll(".photo-timeline__item"), function (item) {
+          var rect = item.getBoundingClientRect();
+          if (rect.bottom > view.top && rect.top < view.bottom && rect.top < firstTop) { firstVisible = item; firstTop = rect.top; }
+        });
+        var visibleCard = firstVisible && firstVisible.firstElementChild;
+        if (visibleCard) navigation.sync(visibleCard.dataset.navigationDate);
+      }
       if (current !== lastScroll) {
         cancelCoarseContinuation(); cancelAutomaticRecovery(); continuationAllowed = true;
         direction = current > lastScroll ? 1 : -1; attempted.clear(); coarseAttempts = 0;
@@ -1214,7 +1271,7 @@
           var data = adapter.fetchPage ? await adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) :
             await apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
           if (requestLifecycle !== lifecycle || !valid()) return;
-          if (String(responseRevision(data)) !== String(revision)) { var stale = new Error("照片范围已变化"); stale.status = 409; throw stale; }
+          if ((String(responseRevision(data)) !== String(revision) || !sameReadVersion(data))) { var stale = new Error("照片范围已变化"); stale.status = 409; throw stale; }
           var rows = data.assets || [];
           if (step < 0) { entries = rows.concat(entries); index += rows.length; previousMore = Boolean(data.previous_cursor); }
           else { entries = entries.concat(rows); nextMore = Boolean(data.next_cursor); }
@@ -1255,7 +1312,7 @@
         }
         if (!signal.aborted && (invalid || (requestLifecycle === lifecycle && (!valid() || binding() !== originalBinding)))) throw staleThumbnailScope();
         if (signal.aborted || requestLifecycle !== lifecycle) throw new Error("照片范围已变化");
-        if (binding() !== originalBinding || String(responseRevision(data)) !== String(revision)) {
+        if (binding() !== originalBinding || (String(responseRevision(data)) !== String(revision) || !sameReadVersion(data))) {
           invalid = true; handle.setNote("照片范围或日期已变化，请关闭并重新定位时间轴。"); update();
           throw staleThumbnailScope();
         }
@@ -1342,7 +1399,7 @@
       var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) : apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
       Promise.resolve(request).then(function (body) {
         if (state.disposed || generation !== state.generation) return;
-        if (String(responseRevision(body)) !== String(revision)) throw new Error("照片范围已变化，请重新定位。");
+        if ((String(responseRevision(body)) !== String(revision) || !sameReadVersion(body))) throw new Error("照片范围已变化，请重新定位。");
         var rows = body.assets || [], first = state.active.slice().sort(function(a,b){return a.number-b.number;})[0];
         var stable = first && first.section, oldTop = stable && stable.getBoundingClientRect().top;
         var number = state.earliestPageNumber - 1;
@@ -1500,7 +1557,7 @@
           local.promise = Promise.resolve(request).then(function (body) {
             if (state.disposed || generation !== state.generation || restoreEpoch !== state.returnEpoch || state.localRecovery !== local || state.stalePaused) return null;
             var rows = body.assets || [];
-            if (String(state.assetsRevision) !== String(revision) || String(responseRevision(body)) !== String(revision) || rows.length !== descriptor.ids.length ||
+            if (String(state.assetsRevision) !== String(revision) || (String(responseRevision(body)) !== String(revision) || !sameReadVersion(body)) || rows.length !== descriptor.ids.length ||
                 rows.some(function (row, i) { return String(row.asset_id) !== descriptor.ids[i].id || row.anchor !== descriptor.ids[i].anchor; })) {
               state.stalePaused = true; state.hasMore = false; retry.hidden = false; next.hidden = true;
               state.staleAnchor = anchor; retry.textContent = "重新定位时间轴";
@@ -1613,6 +1670,8 @@
         state.suspended = true; state.generation += 1; state.periodsGeneration += 1; state.returnEpoch += 1;
         if (state.returnPosition) state.returnPosition.generation = state.generation;
         if (state.periodsController) state.periodsController.abort();
+        if (navigationRangeController) navigationRangeController.abort();
+        if (navigation) navigation.update(null);
         state.periodsController = null;
         if (state.localRecovery && state.localRecovery.controller) state.localRecovery.controller.abort();
         if (state.request && state.request.controller) state.request.controller.abort();
@@ -1625,6 +1684,16 @@
         lastScroll = scrollPosition(); attachListeners();
         if (!deferLoad && state.initialPending) reset(new URLSearchParams(state.lastOpenParams).get("anchor"), state.lastOpenParams);
         if (!deferLoad && state.periodsPending) loadPeriodsWithYear();
+        if (!deferLoad && !state.initialPending && navigation && state.assetsRevision !== null) {
+          var resumeGeneration = state.generation, resumeParams = scopeParams();
+          resumeParams.delete("seek_year"); resumeParams.delete("seek_month"); resumeParams.set("navigation_range", "true");
+          var resumeController = new AbortController(); navigationRangeController = resumeController;
+          var resumeRequest = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(resumeParams.entries()), resumeController.signal) : apiFetch(API + "/timeline/assets?" + resumeParams.toString(), resumeController.signal);
+          Promise.resolve(resumeRequest).then(function (range) {
+            if (!state.disposed && !state.suspended && resumeGeneration === state.generation && !resumeController.signal.aborted &&
+                String(responseRevision(range)) === String(state.assetsRevision) && sameReadVersion(range)) navigation.update(range);
+          }).catch(function () {}).finally(function () { if (navigationRangeController === resumeController) navigationRangeController = null; });
+        }
         scheduleCheck(); if (!deferLoad) maybeFetchVisibleSentinel();
       },
       dispose: function () {
@@ -1633,6 +1702,8 @@
         if (issuesController) issuesController.abort();
         state.disposed = true; state.periodsGeneration += 1; state.generation += 1;
         if (state.periodsController) state.periodsController.abort();
+        if (navigationRangeController) navigationRangeController.abort();
+        if (navigation) navigation.dispose();
         state.periodsController = null;
         if (state.localRecovery && state.localRecovery.controller) state.localRecovery.controller.abort();
         if (state.request && state.request.controller) state.request.controller.abort();

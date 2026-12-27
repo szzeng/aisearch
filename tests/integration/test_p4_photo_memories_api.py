@@ -111,6 +111,18 @@ def test_memories_timeline_api_returns_full_indexed_photo_set(api_env, monkeypat
             assert second.status_code == 200, second.text
             assert len(second.json()["assets"]) == 1 and second.json()["next_cursor"] is None
             assert len({x["asset_id"] for x in page["assets"] + second.json()["assets"]}) == 3
+            span = await client.get("/api/v1/timeline/assets", params={"memory_type":"day", "navigation_range":"true"})
+            assert span.status_code == 200, span.text
+            assert (span.json()["earliest"], span.json()["latest"]) == ("2010-10-23", "2012-10-23")
+            positioned = await client.get("/api/v1/timeline/assets", params={"memory_type":"day", "seek_date":"2011-10-23", "limit":1})
+            assert positioned.status_code == 200, positioned.text
+            selected = positioned.json()
+            assert selected["assets"][0]["display_time"].startswith("2011-10-23")
+            assert selected["previous_cursor"] and selected["next_cursor"]
+            newer = await client.get("/api/v1/timeline/assets", params={"memory_type":"day", "before_cursor":selected["previous_cursor"], "limit":1})
+            older = await client.get("/api/v1/timeline/assets", params={"memory_type":"day", "cursor":selected["next_cursor"], "limit":1})
+            assert newer.json()["assets"][0]["display_time"].startswith("2012-10-23")
+            assert older.json()["assets"][0]["display_time"].startswith("2010-10-23")
             cards = await client.get("/api/v1/memories/cards", params={"memory_type": "day"})
             assert cards.status_code == 200, cards.text
             preview = await client.get("/api/v1/memories/preview", params={"memory_type": "day", "year": 2012})

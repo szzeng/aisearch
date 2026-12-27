@@ -530,10 +530,13 @@ class EventDiscovery:
 
     def timeline_page(self, catalog: Any, event_id: str, *, ignored_identity: str | None = None,
                       cursor: str | None = None, anchor: str | None = None,
-                      before_cursor: str | None = None, before_anchor: str | None = None) -> dict[str, Any]:
+                      before_cursor: str | None = None, before_anchor: str | None = None,
+                      seek_date: str | None = None, navigation_range: bool = False, limit: int = 50) -> dict[str, Any]:
         supplied = [item for item in (cursor, anchor, before_cursor, before_anchor) if item is not None]
         if len(supplied) > 1:
             raise ApiError('PHOTO_EVENTS_CURSOR_STALE', '事件时间轴位置无效', status=409)
+        if (seek_date is not None or navigation_range) and (supplied or (seek_date is not None and navigation_range)):
+            raise ApiError('VALIDATION_ERROR', '日期导航不能与其他位置同时使用', status=422)
         if ignored_identity is None:
             listing = self.run(catalog, action='read', include_locations=False, include_covers=False, target_event_id=event_id)
             event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
@@ -544,6 +547,9 @@ class EventDiscovery:
                     event_id = _event_id(snapshot_binding(connection, self.database, self.data_root), event)
         if event is None:
             raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+        if seek_date is not None or navigation_range:
+            return self._timeline_navigation(catalog, event_id, event, ignored_identity=ignored_identity,
+                                             seek_date=seek_date, navigation_range=navigation_range, limit=limit)
         position = None
         path_after = None
         include_position = anchor is not None or before_anchor is not None
@@ -630,6 +636,60 @@ class EventDiscovery:
         return {'assets': assets, 'catalog_filter_revision': event_id,
                 'next_cursor': (assets[-1]['anchor'] if assets else None) if backwards else continuation,
                 'previous_cursor': continuation if backwards else None}
+
+    def _timeline_navigation(self, catalog: Any, event_id: str, event: dict[str, Any], *,
+                             ignored_identity: str | None, seek_date: str | None,
+                             navigation_range: bool, limit: int) -> dict[str, Any]:
+        """Reuse event-bound pages, preserving scan budgets and rejecting stale identities."""
+        from photo_search.api.timeline import _navigation_date
+        limit = max(1, min(int(limit), 50))
+        def token(key: int, asset_id: int) -> str:
+            return base64.urlsafe_b64encode(json.dumps([event_id, key, asset_id], separators=(',', ':')).encode()).decode().rstrip('=')
+        def read(position: str | None, backwards: bool, inclusive: bool = False) -> dict[str, Any]:
+            argument = ('before_anchor' if inclusive else 'before_cursor') if backwards else ('anchor' if inclusive else 'cursor')
+            for _ in range(4):
+                cancelled = getattr(catalog, '_catalog_cancel_event', None)
+                if cancelled is not None and cancelled.is_set():
+                    raise ApiError('PHOTO_EVENTS_CANCELLED', '读取已取消', status=499)
+                page = self.timeline_page(catalog, event_id, ignored_identity=ignored_identity,
+                                          **({argument: position} if position else {}))
+                if page['catalog_filter_revision'] != event_id:
+                    raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
+                continuation = page['previous_cursor'] if backwards else page['next_cursor']
+                if page['assets'] or not continuation:
+                    return page
+                position, argument = continuation, 'before_cursor' if backwards else 'cursor'
+            raise ApiError('PHOTO_EVENTS_BUSY', '日期定位暂未完成，请重试', status=503)
+        if navigation_range:
+            newest = read(None, False)
+            oldest = read(token(int(event['start']), 1), True, True)
+            return {'earliest': oldest['assets'][-1]['group_key'] if oldest['assets'] else None,
+                    'latest': newest['assets'][0]['group_key'] if newest['assets'] else None,
+                    'catalog_filter_revision': event_id}
+        wanted, end = _navigation_date(catalog.connection, seek_date, 'capture')
+        start, stop = int(event['start']), int(event['end'])
+        older = read(token(min(end - 1, stop - 1), 2**63 - 1), False, True) if end > start else {'assets': []}
+        if end <= start:
+            newer = read(token(start, 1), True, True)
+        else:
+            newer = read(token(end - 1, 2**63 - 1), True) if end < stop else {'assets': []}
+        candidates = older['assets'][:1] + newer['assets'][-1:]
+        if not candidates:
+            return {'assets': [], 'seek_asset_id': None, 'target_status': 'no_dated_assets', 'catalog_filter_revision': event_id}
+        target = min(candidates, key=lambda row: (abs((dt.date.fromisoformat(row['group_key']) - wanted).days),
+                                                  -contract.parse_bound(row['display_time']['value']), -int(row['asset_id'])))
+        forward = read(target['anchor'], False, True)
+        backward = read(target['anchor'], True)
+        previous_count = min(limit // 2, len(backward['assets']))
+        preceding = backward['assets'][-previous_count:] if previous_count else []
+        remaining = limit - len(preceding)
+        assets = preceding + forward['assets'][:remaining]
+        previous_more = len(backward['assets']) > previous_count or bool(backward['previous_cursor'])
+        next_more = len(forward['assets']) > remaining or bool(forward['next_cursor'])
+        return {'assets': assets, 'seek_asset_id': target['asset_id'], 'target_status': 'found',
+                'catalog_filter_revision': event_id,
+                'previous_cursor': assets[0]['anchor'] if assets and previous_more else None,
+                'next_cursor': assets[-1]['anchor'] if assets and next_more else None}
 
     def ignored_members(self, catalog: Any, ignore_id: str, *, cursor: str | None = None) -> dict[str, Any]:
         return self.members(catalog, '', cursor=cursor, include_locations=False, ignored_identity=ignore_id)

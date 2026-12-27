@@ -28,6 +28,65 @@ def _seed(catalog, source_id: int, asset_id: int, *, path: str, state: str = "AC
         )
 
 
+def test_favorites_date_navigation_is_order_bound_and_bidirectional(api_env):
+    from datetime import date, datetime
+
+    from photo_search.taken_time.contract import parse_bound
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
+    root = api_env.tmp_path / "date-favorites"
+    root.mkdir()
+    source = int(api_env.register_source("date favorites", root)["source_id"])
+    catalog = api_env.service.catalog
+    for asset_id in range(1, 17):
+        _seed(catalog, source, asset_id, path=f"{asset_id}.jpg")
+    with catalog.write() as connection:
+        connection.executemany("INSERT INTO asset_favorites(asset_id,added_at_ms) VALUES (?,?)",
+                               [(i, 1_609_459_200_000 + i * 86_400_000) for i in range(1, 17)])
+        connection.executemany("INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) VALUES (?,?,'EXIF_ORIGINAL','HIGH')",
+                               [(i, parse_bound(f"{2000+i:04d}-01-01T12:00:00")) for i in range(1, 17)])
+        initialize_state(connection, offset_minutes=0)
+        while not backfill_batch(connection, now_ms=1)["complete"]:
+            pass
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        for order, requested in (("recent", "2021-01-08"), ("effective_desc", "2008-06-01")):
+            params = {"order": order, "limit": 5}
+            all_items, cursor = [], None
+            while True:
+                response = await client.get("/api/v1/favorites", params={**params, **({"cursor": cursor} if cursor else {})})
+                assert response.status_code == 200, response.text
+                body = response.json()
+                all_items.extend(body["assets"])
+                cursor = body["next_cursor"]
+                if not cursor:
+                    break
+            def day(item):
+                if order == "recent":
+                    return datetime.fromtimestamp(item["favorited_at_ms"] / 1000).date().isoformat()
+                return item["effective_time"]["value"][:10]
+            span = await client.get("/api/v1/favorites", params={**params, "navigation_range": "true"})
+            assert span.status_code == 200, span.text
+            assert (span.json()["earliest"], span.json()["latest"]) == (min(map(day, all_items)), max(map(day, all_items)))
+            sought = await client.get("/api/v1/favorites", params={**params, "seek_date": requested})
+            assert sought.status_code == 200, sought.text
+            page = sought.json()
+            target = next(item for item in page["assets"] if item["asset_id"] == page["seek_asset_id"])
+            distance = abs((date.fromisoformat(day(target)) - date.fromisoformat(requested)).days)
+            assert distance == min(abs((date.fromisoformat(day(item)) - date.fromisoformat(requested)).days) for item in all_items)
+            first = next(i for i, item in enumerate(all_items) if item["asset_id"] == page["assets"][0]["asset_id"])
+            last = first + len(page["assets"])
+            assert [item["asset_id"] for item in page["assets"]] == [item["asset_id"] for item in all_items[first:last]]
+            if first:
+                before = await client.get("/api/v1/favorites", params={**params, "before_cursor": page["previous_cursor"]})
+                assert [item["asset_id"] for item in before.json()["assets"]] == [item["asset_id"] for item in all_items[max(0, first-5):first]]
+            if last < len(all_items):
+                after = await client.get("/api/v1/favorites", params={**params, "cursor": page["next_cursor"]})
+                assert [item["asset_id"] for item in after.json()["assets"]] == [item["asset_id"] for item in all_items[last:last+5]]
+    api_env.scenario(scenario)
+
+
 def test_favorite_api_is_idempotent_revision_bound_and_index_driven(api_env, monkeypatch) -> None:
     source_path = api_env.tmp_path / "source"
     source_path.mkdir()

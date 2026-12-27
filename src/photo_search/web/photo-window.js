@@ -10,6 +10,48 @@
     var frame = null, lastScroll = 0, direction = 0, attempts = 0;
     var continuationTimer = null, rearmTimer = null, continuationEpoch = 0, burstStartDistance = null, continuationAllowed = true;
     var maxActive = 8, maxDescriptors = 64, pageSize = Math.max(1, Math.min(50, Math.floor(Number(options.pageSize) || 50)));
+    var rangeController = null;
+    var navigation = options.dateNavigation && root.PhotoDateNavigation ? root.PhotoDateNavigation.mount({host:host,
+      seekDate:function (value, signal) {
+        var requestGeneration = generation;
+        return Promise.resolve(options.dateNavigation.seekDate(value, pageSize, signal)).then(function (body) {
+          if (disposed || suspended || signal.aborted || requestGeneration !== generation ||
+              (options.isActive && !options.isActive()) || (options.protectedNode && options.protectedNode())) return false;
+          if (!body || (options.validate && !options.validate(body)) || !body.start_cursor || !body.end_cursor ||
+              !body.seek_asset_id || !(body.assets || []).some(function (item) { return String(item.asset_id) === String(body.seek_asset_id); }))
+            throw new Error("照片范围或日期位置已变化，请重新加载。");
+          generation += 1; if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
+          if (activeRequest && options.onBusy) options.onBusy(false);
+          activeRequest = null; cancelContinuation(); continuationAllowed = true; clearEntries();
+          blocked = false; invalid = false; failedAction = null; attempts = 0;
+          var entry = {count:body.assets.length, start:body.start_cursor, end:body.end_cursor,
+            startExclusive:false, endExclusive:false, height:1, live:true};
+          var node = makePage(body, entry); host.appendChild(node); entries.push(entry);
+          nextCursor = body.next_cursor || null; hasMore = Boolean(body.has_more);
+          beforeMore = Boolean(body.previous_cursor || body.has_previous);
+          if (options.onNavigate) options.onNavigate(body);
+          if (options.onPage) options.onPage(body, node);
+          syncGroups(); if (options.onChanged) options.onChanged(); if (options.onUpdate) options.onUpdate(body);
+          var target = viewerFocusTarget(body.seek_asset_id);
+          if (target && target.scrollIntoView) target.scrollIntoView({block:"center", inline:"nearest"});
+          schedule(); return true;
+        });
+      }, previewDate:options.dateNavigation && options.dateNavigation.previewDate ? function (value, signal) {
+        var requestGeneration = generation;
+        return Promise.resolve(options.dateNavigation.previewDate(value, signal)).then(function (body) {
+          if (disposed || suspended || signal.aborted || requestGeneration !== generation ||
+              (options.isActive && !options.isActive()) || (options.validate && !options.validate(body))) return [];
+          return (body.assets || []).map(function (item) { return {url:"/api/v1/storage/library-retention/assets/" + encodeURIComponent(item.asset_id) + "/cached-thumbnail"}; });
+        });
+      } : null, onError:function (error) { if (options.onError) options.onError(error); }}) : null;
+    function loadDateRange() {
+      if (!navigation || rangeController || disposed || suspended) return;
+      var requestGeneration = generation, controller = new AbortController(); rangeController = controller;
+      Promise.resolve(options.dateNavigation.getRange(controller.signal)).then(function (range) {
+        if (!disposed && !suspended && !controller.signal.aborted && requestGeneration === generation &&
+            (!options.validate || options.validate(range))) navigation.update(range);
+      }).catch(function () {}).finally(function () { if (rangeController === controller) rangeController = null; });
+    }
     function internalScroll() {
       if (!scrollContainer) return false;
       var overflow = root.getComputedStyle(scrollContainer).overflowY;
@@ -38,8 +80,9 @@
       } else node.className += " " + (options.pageClass || "grid");
       var lastGroup = null;
       (body.assets || []).forEach(function (asset) {
+        var group = null;
         if (options.groupFor) {
-          var group = options.groupFor(asset);
+          group = options.groupFor(asset);
           if (group && group.key !== lastGroup) {
             var heading = document.createElement(options.itemTag === "li" ? "li" : "div");
             heading.className = "photo-window-heading"; heading.style.gridColumn = "1 / -1";
@@ -51,7 +94,9 @@
           }
           if (group) entry.lastGroup = group.key;
         }
-        contents.appendChild(options.renderAsset(asset));
+        var tile = options.renderAsset(asset);
+        if (group && /^\d{4}-\d{2}-\d{2}$/.test(group.key)) tile.dataset.navigationDate = group.key;
+        contents.appendChild(tile);
       });
       entry.node = node; entry.contents = contents; entry.live = true; return node;
     }
@@ -169,7 +214,9 @@
         if (options.onPage) options.onPage(body, entry.node);
         nextCursor = body.next_cursor || null; hasMore = Boolean(body.has_more);
         trim(entry); syncGroups(); if (options.onChanged) options.onChanged();
-        if (options.onUpdate) options.onUpdate(body); return true;
+        if (options.onUpdate) options.onUpdate(body);
+        if (entries.length === 1 && rows.length >= 8) loadDateRange();
+        return true;
       });
     }
     function recover(entry, backwards, force) {
@@ -284,6 +331,12 @@
     function check() {
       if (disposed || suspended || blocked || activeRequest || !continuationAllowed || (options.isActive && !options.isActive())) return;
       var view = viewport(), margin = Math.max(900, view.bottom - view.top), edge = direction < 0 ? view.top : view.bottom;
+      if (navigation) {
+        var firstVisible = null, top = Infinity;
+        tiles().forEach(function (tile) { var rect = tile.getBoundingClientRect();
+          if (rect.bottom > view.top && rect.top < view.bottom && rect.top < top) { firstVisible = tile; top = rect.top; } });
+        if (firstVisible) navigation.sync(firstVisible.dataset.navigationDate);
+      }
       var target = entries.filter(function (entry) { return !entry.live; }).map(function (entry) {
         var r = entry.node.getBoundingClientRect(); return { entry: entry, gap: edge < r.top ? r.top - edge : edge > r.bottom ? edge - r.bottom : 0 };
       }).filter(function (candidate) { return candidate.gap <= margin; }).sort(function (a,b) { return a.gap - b.gap; })[0];
@@ -315,6 +368,10 @@
           }
           attempts += 1; recover(target.entry, backwards, false).then(schedule); return;
         }
+      }
+      if (direction < 0 && attempts < 8 && beforeMore && entries.length &&
+          entries[0].node.getBoundingClientRect().top >= view.top - margin) {
+        attempts += 1; loadBefore().then(schedule); return;
       }
       if (attempts < 8 && hasMore && host.getBoundingClientRect().bottom < view.bottom + margin) {
         attempts += 1; loadMore(true).then(schedule);
@@ -476,7 +533,7 @@
           return {entry:entry, distance:rect.bottom < view.top ? view.top - rect.bottom : rect.top > view.bottom ? rect.top - view.bottom : 0};
         }).sort(function (a,b) { return a.distance - b.distance; }).slice(0, limit).map(function (value) { return value.entry; });
       }
-      return {version:1, nextCursor:nextCursor, hasMore:hasMore, entries:entries.map(function (entry) {
+      return {version:1, nextCursor:nextCursor, hasMore:hasMore, beforeMore:beforeMore, entries:entries.map(function (entry) {
         return {count:entry.count, start:entry.start, end:entry.end, startExclusive:entry.startExclusive,
           endExclusive:entry.endExclusive, height:entry.live ? Math.max(1, entry.node.getBoundingClientRect().height || entry.height) : entry.height,
           assets:entry.live && (!keep || keep.indexOf(entry) >= 0) ? pageTiles(entry).map(encodeTile) : null};
@@ -486,6 +543,7 @@
       if (disposed) return false;
       if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.entries) ||
           snapshot.entries.length > maxDescriptors + maxActive || typeof snapshot.hasMore !== "boolean" ||
+          (snapshot.beforeMore !== undefined && typeof snapshot.beforeMore !== "boolean") ||
           (snapshot.nextCursor !== null && typeof snapshot.nextCursor !== "string")) return false;
       var liveCount = 0;
       var valid = snapshot.entries.every(function (entry) {
@@ -503,6 +561,7 @@
       cancelContinuation(); continuationAllowed = true;
       if (activeRequest && options.onBusy) options.onBusy(false);
       activeRequest = null; blocked = false; invalid = false; attempts = 0; nextCursor = snapshot.nextCursor; hasMore = snapshot.hasMore;
+      if (snapshot.beforeMore !== undefined) beforeMore = snapshot.beforeMore;
       clearEntries();
       snapshot.entries.forEach(function (saved) {
         var entry = {count:saved.count, start:saved.start, end:saved.end, startExclusive:saved.startExclusive,
@@ -514,10 +573,13 @@
       });
       syncGroups();
       if (options.onChanged) options.onChanged();
+      if (entries.length) loadDateRange();
       return true;
     }
     function reset() {
       if (disposed) return Promise.resolve(false);
+      if (rangeController) rangeController.abort(); rangeController = null;
+      if (navigation) navigation.update(null);
       generation += 1; if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
       if (frame !== null && root.cancelAnimationFrame) root.cancelAnimationFrame(frame);
       frame = null; direction = 0; lastScroll = position();
@@ -533,10 +595,11 @@
       getThumbnailWindow:thumbnailWindow, extendThumbnailWindow:extendThumbnailWindow, setThumbnailEdges:setThumbnailEdges, isValid:function () { return !invalid && !disposed && !suspended; },
       tiles: tiles, positionOf: positionOf, viewerFocusTarget: viewerFocusTarget, restoreViewerAsset: restoreViewerAsset, setReturnAnchor: restoreViewerAsset, schedule: schedule,
       suspend: function () { if (disposed || suspended) return; suspended = true; generation += 1; cancelContinuation();
+        if (rangeController) rangeController.abort(); rangeController = null; if (navigation) navigation.update(null);
         entries.forEach(function (entry) { if (entry.live) entry.height = Math.max(1, entry.node.getBoundingClientRect().height || entry.height); });
         if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
         activeRequest = null; if (options.onBusy) options.onBusy(false); },
-      resume: function () { if (!disposed && suspended) { suspended = false; continuationAllowed = true; attempts = 0; schedule(); } },
+      resume: function () { if (!disposed && suspended) { suspended = false; continuationAllowed = true; attempts = 0; if (entries.length) loadDateRange(); schedule(); } },
       retry: function () {
         if (invalid || disposed || suspended) return Promise.resolve(false);
         blocked = false; continuationAllowed = true; attempts = 0;
@@ -548,6 +611,7 @@
       snapshot: function () { return { generation: generation, active: entries.filter(function (entry) { return entry.live; }).length,
         entries: entries.length, busy: Boolean(activeRequest), blocked: blocked, hasMore: hasMore }; },
       dispose: function () { if (disposed) return; disposed = true; generation += 1; cancelContinuation(); if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
+        if (rangeController) rangeController.abort(); rangeController = null; if (navigation) navigation.dispose();
         ["wheel", "touchstart", "pointerdown", "keydown", "resize"].forEach(function (name) { root.removeEventListener(name, onUserInput); });
         root.removeEventListener("scroll", onScroll); if (scrollContainer) scrollContainer.removeEventListener("scroll", onScroll); if (frame !== null && root.cancelAnimationFrame) root.cancelAnimationFrame(frame); frame = null;
         activeRequest = null; if (options.onBusy) options.onBusy(false); clearEntries(); }

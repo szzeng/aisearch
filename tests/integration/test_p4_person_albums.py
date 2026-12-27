@@ -88,8 +88,8 @@ def seed(env: ApiEnv) -> dict:
 
 
 def test_person_effective_order_paging_and_old_cursor_isolation(api_env: ApiEnv) -> None:
-    from photo_search.taken_time.effective_catalog import initialize_state, backfill_batch
     from photo_search.taken_time.contract import civil_key
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
 
     data = seed(api_env)
     catalog = api_env.service.catalog
@@ -111,6 +111,16 @@ def test_person_effective_order_paging_and_old_cursor_isolation(api_env: ApiEnv)
         assert (await client.get(url, params={"limit": 1, "cursor": first["next_cursor"]})).status_code in (400, 409, 422)
         reverse = (await client.get(url, params={"limit": 1, "order": "effective_desc", "before_cursor": second["start_cursor"]})).json()
         assert reverse["assets"][0]["asset_id"] == ids[1]
+        span = await client.get(url, params={"order":"effective_desc", "navigation_range":"true"})
+        assert span.status_code == 200, span.text
+        assert (span.json()["earliest"], span.json()["latest"]) == ("2020-01-01", "2021-01-01")
+        sought = await client.get(url, params={"order":"effective_desc", "seek_date":"2020-01-01", "limit":1, "include_locations":"true"})
+        assert sought.status_code == 200, sought.text
+        positioned = sought.json()
+        assert positioned["seek_asset_id"] == positioned["assets"][0]["asset_id"] == ids[0]
+        assert positioned["assets"][0]["person_faces"] and positioned["previous_cursor"]
+        previous = await client.get(url, params={"order":"effective_desc", "before_cursor":positioned["previous_cursor"], "limit":1})
+        assert previous.status_code == 200 and previous.json()["assets"][0]["asset_id"] == ids[1]
 
     api_env.scenario(scenario)
 

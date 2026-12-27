@@ -253,6 +253,95 @@ def test_timeline_last_civil_millisecond_in_december_9999(api_env):
     assert timeline_periods(catalog, year=9999)["months"] == [{"month": 12, "count": 1}]
 
 
+@pytest.mark.parametrize("basis", ["capture", "library"])
+def test_seek_date_nearest_has_position_and_both_directions(api_env, basis):
+    catalog = api_env.service.catalog
+    _seed(catalog)
+    kwargs = {"time_basis": basis, "bucket": "capture" if basis == "capture" else "all"}
+    all_rows = _walk(catalog, **kwargs)
+    for wanted in ("1960-01-01", "2023-12-31", "2024-01-01", "9999-12-31"):
+        page = timeline_page(catalog, seek_date=wanted, limit=7, **kwargs)
+        assert page["target_status"] == "found"
+        target = next(row for row in page["assets"] if row["asset_id"] == page["seek_asset_id"])
+        dates = {row["display_time"][:10] for row in all_rows}
+        from datetime import date
+        nearest = min(abs((date.fromisoformat(day) - date.fromisoformat(wanted)).days) for day in dates)
+        assert abs((date.fromisoformat(target["display_time"][:10]) - date.fromisoformat(wanted)).days) == nearest
+        first = next(i for i, row in enumerate(all_rows) if row["asset_id"] == page["assets"][0]["asset_id"])
+        last = first + len(page["assets"])
+        assert [row["asset_id"] for row in page["assets"]] == [row["asset_id"] for row in all_rows[first:last]]
+        if first:
+            assert page["previous_cursor"]
+            before = timeline_page(catalog, before_cursor=page["previous_cursor"], limit=7, **kwargs)
+            assert [row["asset_id"] for row in before["assets"]] == [row["asset_id"] for row in all_rows[max(0, first-7):first]]
+        if last < len(all_rows):
+            assert page["next_cursor"]
+            after = timeline_page(catalog, cursor=page["next_cursor"], limit=7, **kwargs)
+            assert [row["asset_id"] for row in after["assets"]] == [row["asset_id"] for row in all_rows[last:last+7]]
+
+
+@pytest.mark.parametrize("value", ["2022-02-29", "20220101", "2022-1-01", "0000-01-01"])
+def test_seek_date_invalid(api_env, value):
+    with pytest.raises(ApiError):
+        timeline_page(api_env.service.catalog, seek_date=value)
+
+
+def test_seek_date_unknown_scope_is_rejected(api_env):
+    with pytest.raises(ApiError):
+        timeline_page(api_env.service.catalog, bucket="unknown", seek_date="2023-01-01")
+
+
+def test_seek_library_pre_epoch_date_uses_local_calendar_on_windows(api_env):
+    catalog = api_env.service.catalog
+    _seed(catalog)
+    with catalog.write() as db:
+        db.execute("UPDATE assets SET created_at=? WHERE asset_id=1", (-315_532_800_000,))
+    actual_day = catalog.connection.execute("SELECT date(? / 1000.0, 'unixepoch', 'localtime')", (-315_532_800_000,)).fetchone()[0]
+    page = timeline_page(catalog, time_basis="library", seek_date=actual_day, limit=1)
+    assert page["seek_asset_id"] == 1
+    assert page["assets"][0]["display_time"][:10] == actual_day
+
+
+@pytest.mark.parametrize("basis", ["capture", "library", "effective"])
+def test_navigation_range_matches_scope_and_ignores_unknown(api_env, basis):
+    catalog = api_env.service.catalog
+    _seed(catalog)
+    if basis == "effective":
+        from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+        with catalog.write() as db:
+            initialize_state(db, offset_minutes=0)
+            while not backfill_batch(db, now_ms=1)["complete"]:
+                pass
+    source = catalog.connection.execute("SELECT source_id FROM source_roots WHERE root_path='synthetic://timeline'").fetchone()[0]
+    params = {"time_basis": basis, "kind": "source", "source_id": source}
+    rows = _walk(catalog, **params)
+    dates = [row["display_time"][:10] for row in rows if row["display_time"]]
+    result = timeline_page(catalog, navigation_range=True, **params)
+    assert result["earliest"] == min(dates)
+    assert result["latest"] == max(dates)
+    assert result["scope"]["source_id"] == source
+    assert result["catalog_filter_revision"] == timeline_page(catalog, **params)["catalog_filter_revision"]
+
+
+def test_seek_effective_scope_and_unknown_date(api_env):
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+    catalog = api_env.service.catalog
+    _seed(catalog)
+    with catalog.write() as db:
+        initialize_state(db, offset_minutes=0)
+        while not backfill_batch(db, now_ms=1)["complete"]:
+            pass
+    source = catalog.connection.execute("SELECT source_id FROM source_roots WHERE root_path='synthetic://timeline'").fetchone()[0]
+    kwargs = {"kind": "source", "source_id": source, "time_basis": "effective"}
+    page = timeline_page(catalog, seek_date="1960-01-01", limit=7, **kwargs)
+    assert page["target_status"] == "found"
+    assert any(row["asset_id"] == page["seek_asset_id"] and row["display_time"] for row in page["assets"])
+    scoped = _walk(catalog, **kwargs)
+    assert page["seek_asset_id"] in {row["asset_id"] for row in scoped}
+    with pytest.raises(ApiError):
+        timeline_page(catalog, seek_date="2020-01-01", anchor=page["assets"][0]["anchor"], **kwargs)
+
+
 def test_capture_source_merge_orders_civil_time_without_offset_conversion(api_env):
     catalog = api_env.service.catalog
     _seed(catalog)

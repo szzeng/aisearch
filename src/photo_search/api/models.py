@@ -441,7 +441,11 @@ class FavoriteListResponse(BaseModel):
     end_cursor: str | None = None
     has_more: bool
     favorites_revision: int
+    catalog_filter_revision: int | None = None
     order: Literal["recent", "capture_desc", "effective_desc"] = "recent"
+    earliest: str | None = None
+    latest: str | None = None
+    seek_asset_id: int | None = None
 
 
 class FavoriteStatesResponse(BaseModel):

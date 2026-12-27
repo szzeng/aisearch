@@ -35,8 +35,12 @@ def test_homepage_timeline_assets_and_basic_browse(api_env: ApiEnv) -> None:
 
             script = await client.get("/web/photo-timeline.js")
             stylesheet = await client.get("/web/photo-timeline.css")
+            date_script = await client.get("/web/photo-date-navigation.js")
+            date_styles = await client.get("/web/photo-date-navigation.css")
             assert script.status_code == 200 and "PhotoTimeline" in script.text
             assert stylesheet.status_code == 200 and ".photo-timeline__page" in stylesheet.text
+            assert date_script.status_code == 200 and "PhotoDateNavigation" in date_script.text
+            assert date_styles.status_code == 200 and ".photo-date-navigation" in date_styles.text
 
             first = await client.get(
                 "/api/v1/timeline/assets",

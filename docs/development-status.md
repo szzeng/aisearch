@@ -12,6 +12,10 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-DATE-NAVIGATION-A — REPAIR / USER VERIFICATION PENDING**：用户反馈精彩事件查看器退出后未定位当前照片；已调整焦点与返回复查，定向 27 项通过，待用户浏览器复测。[任务卡](tasks/P4-PHOTO-DATE-NAVIGATION-A.md) · [报告](reports/P4-PHOTO-DATE-NAVIGATION-A.md)。
+
+
+
 - **P4-FACE-RESILIENCE-A — IMPLEMENTED / VALIDATION PENDING**：限时续租、单图阶段及超时检查已实施；任务卡、调度器及产物组合 268 通过、16 项真实权重跳过，守卫和故障增量 45 通过，人脸 Scheduler 产物接管及独立测试进程退出恢复已验证；用户浏览器、实际图库及完整应用重启待验。[任务卡](tasks/P4-FACE-RESILIENCE-A.md) · [报告](reports/P4-FACE-RESILIENCE-A.md)。
 
 - **P4-LIBRARY-CLASSIFICATION-RESUME-A — IMPLEMENTED / VALIDATION PENDING**：语义分类持久断点、事务失效及单库/全局恢复已实施；合成恢复和独立 Sol / low 复核完成；两项回归基线失败、用户浏览器及实际进程重启待验。[任务卡](tasks/P4-LIBRARY-CLASSIFICATION-RESUME-A.md) · [报告](reports/P4-LIBRARY-CLASSIFICATION-RESUME-A.md)。
@@ -113,6 +117,7 @@
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务
+
 
 - 2026-12-19 | P4-VIEWER-MAP-COORDINATE-FIX-A | 查看器和地图相册坐标、缩放及百度地址 | USER CHECKED（浏览器覆盖未逐项说明；SDK 内部坐标契约未独立证实） | [报告](reports/P4-VIEWER-MAP-COORDINATE-FIX-A.md)
 

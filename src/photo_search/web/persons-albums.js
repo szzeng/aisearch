@@ -2598,6 +2598,11 @@
         !state.searching && !state.photoWindowViewerTile && !state.writing,
       protectedNode:() => state.photoWindowViewerTile,
       fetchPage:(values, signal) => api("/persons/" + personId + "/photos" + params({...values, include_locations:true, order:"effective_desc"}), undefined, undefined, signal),
+      dateNavigation:{
+        getRange:signal => api("/persons/" + personId + "/photos" + params({order:"effective_desc",navigation_range:true}), undefined, undefined, signal),
+        seekDate:(value, limit, signal) => api("/persons/" + personId + "/photos" + params({order:"effective_desc",include_locations:true,seek_date:value,limit}), undefined, undefined, signal),
+        previewDate:(value, signal) => api("/persons/" + personId + "/photos" + params({order:"effective_desc",seek_date:value,limit:6}), undefined, undefined, signal)
+      },
       validate:page => {
         if (seq !== state.photoSeq || state.albumViewSeq !== albumSeq || !state.person || state.person.person_id !== personId || !state.coverMode || state.searching) return false;
         if (!page.person || Number(page.person.person_id) !== personId) return false;
@@ -2652,6 +2657,11 @@
       protectedNode:() => state.photoWindowViewerTile,
       fetchPage:(values, signal) => api("/search/sessions/" + encodeURIComponent(session) + (timeMode ? "/time" : "/rank-window") +
         params({...values, include_locations:true, ...(timeMode ? {windowed:true, basis:"effective"} : {})}), undefined, undefined, signal),
+      dateNavigation:timeMode ? {
+        getRange:signal => api("/search/sessions/" + encodeURIComponent(session) + "/time" + params({windowed:true,basis:"effective",navigation_range:true}), undefined, undefined, signal),
+        seekDate:(value, limit, signal) => api("/search/sessions/" + encodeURIComponent(session) + "/time" + params({windowed:true,basis:"effective",include_locations:true,seek_date:value,limit}), undefined, undefined, signal),
+        previewDate:(value, signal) => api("/search/sessions/" + encodeURIComponent(session) + "/time" + params({windowed:true,basis:"effective",seek_date:value,limit:6}), undefined, undefined, signal)
+      } : null,
       validate:body => {
         if (!(seq === state.photoSeq && state.albumViewSeq === albumSeq && state.person &&
           Number(state.person.person_id) === Number(personId) && state.searching && state.searchSession === session &&

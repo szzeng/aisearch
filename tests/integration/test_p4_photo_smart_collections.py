@@ -9,9 +9,19 @@ from photo_search import photo_collections, photo_smart_collections
 from photo_search.api.models import PlaceAwareSearchRequestModel
 
 
-def test_filter_search_creates_dynamic_smart_rule_and_exclusion_is_recoverable(api_env):
+def test_filter_search_creates_dynamic_smart_rule_and_exclusion_is_recoverable(api_env, monkeypatch):
+    from photo_search.taken_time.contract import civil_key
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
     seeded = seed_library(api_env, {"one.jpg": [], "two.jpg": [], "three.jpg": []})
     asset_id = int(next(iter(seeded.values()))["asset_id"])
+    with api_env.service.catalog.write() as connection:
+        initialize_state(connection, offset_minutes=0)
+        while not backfill_batch(connection, now_ms=1)["complete"]:
+            pass
+        for year, item in zip((2020, 2021, 2022), seeded.values(), strict=True):
+            connection.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='CAPTURE' WHERE asset_id=?",
+                               (civil_key(year, 1, 1), item["asset_id"]))
 
     async def scenario(client):
         csrf = await api_env.authenticate(client)
@@ -47,6 +57,11 @@ def test_filter_search_creates_dynamic_smart_rule_and_exclusion_is_recoverable(a
         assert len(page.json()["assets"]) == len(seeded)
         assert all(item["location_count"] == 1 and item["current_location"]["availability"] == "PRESENT"
                    for item in page.json()["assets"])
+        params = {"instance_token":collection["instance_token"], "order":"effective_desc", "navigation_range":"true"}
+        span = await client.get(f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets", params=params)
+        assert span.status_code == 200, span.text
+        assert (span.json()["earliest"], span.json()["latest"]) == ("2020-01-01", "2022-01-01")
+        binding = span.json()["navigation_scope"]
         excluded = await client.put(
             f"/api/v1/photo-smart-collections/{collection['smart_id']}/exclusions/{asset_id}",
             headers=headers, json={"instance_token": collection["instance_token"], "expected_revision": 1},
@@ -66,12 +81,30 @@ def test_filter_search_creates_dynamic_smart_rule_and_exclusion_is_recoverable(a
         )
         assert after_exclusion.status_code == 200, after_exclusion.text
         assert asset_id not in {int(item["asset_id"]) for item in after_exclusion.json()["assets"]}
+        after_span = await client.get(f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets", params=params)
+        assert after_span.status_code == 200, after_span.text
+        assert after_span.json()["earliest"] == "2021-01-01" and after_span.json()["navigation_scope"] != binding
+        sought = await client.get(f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets",
+                                  params={"instance_token":collection["instance_token"], "order":"effective_desc", "seek_date":"2020-01-01", "limit":1})
+        assert sought.status_code == 200, sought.text
+        assert sought.json()["seek_asset_id"] != asset_id
         restored = await client.request("DELETE",
             f"/api/v1/photo-smart-collections/{collection['smart_id']}/exclusions/{asset_id}",
             headers=headers, json={"instance_token": collection["instance_token"], "expected_revision": 2},
         )
         assert restored.status_code == 200, restored.text
         assert restored.json()["changed"] is True
+        from photo_search.api import routes
+        original = routes._photo_smart_summaries
+        def change_after_projection(service, ids):
+            result = original(service, ids)
+            photo_smart_collections.set_exclusion(service.catalog, collection["smart_id"], asset_id,
+                instance_token=collection["instance_token"], expected_revision=3, excluded=True)
+            return result
+        monkeypatch.setattr(routes, "_photo_smart_summaries", change_after_projection)
+        raced = await client.get(f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets",
+                                 params={"instance_token":collection["instance_token"], "order":"effective_desc", "seek_date":"2021-01-01", "limit":1})
+        assert raced.status_code == 409
         assert api_env.service.catalog.read_one(
             "SELECT rule_json FROM photo_smart_collections WHERE smart_id=?", (collection["smart_id"],)
         )[0].find(source["photo_collection_source_token"]) == -1
@@ -847,12 +880,22 @@ def test_ranked_save_static_rejects_concurrent_smart_revision_change(api_env, mo
 
 
 def test_current_ranked_cache_reopen_does_not_run_search_or_encoder(api_env, monkeypatch):
+    from photo_search.taken_time.contract import civil_key
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
     def no_retrieval(*_args, **_kwargs):
         raise AssertionError("opening a current smart cache must not rerun search or encoding")
 
     monkeypatch.setattr("photo_search.api.routes.search_request", no_retrieval)
     seeded = seed_library(api_env, {"cached-one.jpg": [], "cached-two.jpg": []})
     ids = [int(item["asset_id"]) for item in seeded.values()]
+    with api_env.service.catalog.write() as connection:
+        initialize_state(connection, offset_minutes=0)
+        while not backfill_batch(connection, now_ms=1)["complete"]:
+            pass
+        for year, asset_id in zip((2020, 2021), ids, strict=True):
+            connection.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='CAPTURE' WHERE asset_id=?",
+                               (civil_key(year, 1, 1), asset_id))
     payload = PlaceAwareSearchRequestModel.model_validate({
         "request_id": "smart-current-cache", "retrieval_mode": "text",
         "original_query": "cached", "text": "cached", "content_query": "cached",
@@ -890,6 +933,17 @@ def test_current_ranked_cache_reopen_does_not_run_search_or_encoder(api_env, mon
                     "before_anchor": body["end_cursor"]})
         assert reverse.status_code == 200, reverse.text
         assert [item["asset_id"] for item in reverse.json()["assets"]] == ids[-1:]
+        params = {"instance_token":smart["instance_token"], "order":"effective_desc"}
+        span = await client.get(f"/api/v1/photo-smart-collections/{smart['smart_id']}/assets",
+                                params={**params, "navigation_range":"true"})
+        assert span.status_code == 200, span.text
+        assert (span.json()["earliest"], span.json()["latest"]) == ("2020-01-01", "2021-01-01")
+        assert span.json()["collection"]["build_id"]
+        sought = await client.get(f"/api/v1/photo-smart-collections/{smart['smart_id']}/assets",
+                                  params={**params, "seek_date":"2020-01-01", "limit":1})
+        assert sought.status_code == 200, sought.text
+        assert sought.json()["seek_asset_id"] == sought.json()["assets"][0]["asset_id"] == ids[0]
+        assert sought.json()["previous_cursor"]
 
     api_env.scenario(scenario)
 
@@ -958,6 +1012,16 @@ def test_place_filter_window_keeps_membership_and_reverse_boundaries(api_env, mo
     ids = sorted(int(value["asset_id"]) for value in seeded.values())
     from photo_search.api import routes
     from photo_search.places import revision as place_revision
+    from photo_search.taken_time.contract import civil_key
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
+    with api_env.service.catalog.write() as connection:
+        initialize_state(connection, offset_minutes=0)
+        while not backfill_batch(connection, now_ms=1)["complete"]:
+            pass
+        for year, asset_id in zip((2018, 2019, 2020, 2021), ids, strict=True):
+            connection.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='CAPTURE' WHERE asset_id=?",
+                               (civil_key(year, 1, 1), asset_id))
 
     choice = {"kind": "city", "key": "42", "name": "杭州", "parent": "浙江省",
               "origin": None, "source": "synthetic", "aliases": ["杭州"]}
@@ -981,6 +1045,12 @@ def test_place_filter_window_keeps_membership_and_reverse_boundaries(api_env, mo
         second = await client.post("/api/v1/search/filter-window", params={"limit": 1, "cursor": cursor}, headers=headers, json=body)
         assert second.status_code == 200, second.text
         prior = await client.post("/api/v1/search/filter-window", params={"limit": 1, "before_cursor": second.json()["start_cursor"]}, headers=headers, json=body)
+        span = await client.post("/api/v1/search/filter-window", params={"order":"effective_desc", "navigation_range":"true"}, headers=headers, json=body)
+        assert span.status_code == 200, span.text
+        assert (span.json()["earliest"], span.json()["latest"]) == ("2018-01-01", "2020-01-01")
+        sought = await client.post("/api/v1/search/filter-window", params={"order":"effective_desc", "seek_date":"2021-01-01", "limit":1}, headers=headers, json=body)
+        assert sought.status_code == 200, sought.text
+        assert sought.json()["seek_asset_id"] == sought.json()["assets"][0]["asset_id"] == ids[2]
         return first, second, prior
 
     first, second, prior = api_env.scenario(scenario)

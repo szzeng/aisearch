@@ -2053,7 +2053,7 @@
   function mountCandidateTimeWindow(savedWindow) {
     var browse = state.search.timeBrowse, sessionId = state.search.sessionId;
     var generation = state.search.requestGeneration, revision = state.search.lastBody && state.search.lastBody.catalog_filter_revision;
-    var owner = null, rules = savedWindow ? browse.rulesVersion : null;
+    var owner = null, rules = savedWindow ? browse.rulesVersion : null, filterNavigationScope = null;
     var filterOnly = state.search.statusFilterOnly, filterRequest = filterOnly && state.search.lastRequestBody ? Object.assign({}, state.search.lastRequestBody) : null;
     if (filterRequest && state.search.lastBody && state.search.lastBody.intent_plan) filterRequest.intent_plan = state.search.lastBody.intent_plan;
     releaseWindowThumbnails(els.resultGrid); clear(els.resultGrid);
@@ -2069,9 +2069,26 @@
         query.set("include_locations", "true"); query.set("windowed", "true"); query.set("basis", "effective");
         return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal})
           .then(function (result) { return result.body; }); },
+      dateNavigation:{
+        getRange:function (signal) { var query = new URLSearchParams({windowed:"true",basis:"effective",navigation_range:"true"});
+          if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}).then(function (result) { return result.body; }); }
+          return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
+        seekDate:function (value, limit, signal) { var query = new URLSearchParams({windowed:"true",basis:"effective",include_locations:"true",seek_date:value,limit:String(limit)});
+          if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}).then(function (result) { return result.body; }); }
+          return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
+        previewDate:function (value, signal) { var query = new URLSearchParams({windowed:"true",basis:"effective",seek_date:value,limit:"6"});
+          if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}).then(function (result) { return result.body; }); }
+          return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); }
+      },
       validate:function (body) {
         if (!browse.active || browse.window !== owner || state.search.sessionId !== sessionId || state.search.requestGeneration !== generation ||
+            (!filterOnly && body.search_session_id !== sessionId) ||
             (revision !== null && revision !== undefined && String(body.catalog_filter_revision) !== String(revision))) return false;
+        if (filterOnly) {
+          if (!body.navigation_scope) return false;
+          if (filterNavigationScope === null) filterNavigationScope = body.navigation_scope;
+          if (filterNavigationScope !== body.navigation_scope) return false;
+        }
         if (rules === null) rules = body.taken_time_rules_version;
         return rules === body.taken_time_rules_version;
       },
@@ -2091,6 +2108,7 @@
           invalidateSearchForScopeChange("收藏已变化，请点击搜索重新搜索；旧收藏结果和分页已失效。");
       }); },
       onChanged:function () { if (browse.window === owner) state.search.hits = owner.tiles().map(function (tile) { return tile.searchHit; }); },
+      onNavigate:function () { state.search.count = 0; },
       onUpdate:function (body) { if (browse.window !== owner) return;
         browse.cursor = body.next_cursor || null; browse.retryCursor = null; browse.rulesVersion = body.taken_time_rules_version;
         browse.total = body.total_candidates; browse.truncated = Boolean(body.candidates_truncated);

@@ -381,6 +381,13 @@ def test_ranked_capture_order_uses_trusted_time_bucket_and_keyset_ties(catalog):
                                 instance_token=smart["instance_token"], limit=2,
                                 cursor=first["next_cursor"], order="capture_desc")
     assert [asset["asset_id"] for asset in first["assets"] + second["assets"]] == [2, 3, 1]
+    span = ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
+                              order="capture_desc", navigation_range=True)
+    assert span["earliest"] == span["latest"] == "0001-01-01"
+    assert span["collection"]["build_id"]
+    sought = ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
+                                order="capture_desc", seek_date="1960-01-01", limit=1)
+    assert sought["seek_asset_id"] == sought["assets"][0]["asset_id"] == 2
     for order, expected in (("rank", [1, 2, 3]), ("capture_desc", [2, 3, 1])):
         head = ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
                                   limit=2, order=order)
@@ -401,6 +408,9 @@ def test_ranked_capture_order_uses_trusted_time_bucket_and_keyset_ties(catalog):
                                order=order, cursor=head["end_cursor"], anchor=head["start_cursor"])
     set_exclusion(catalog, smart["smart_id"], 2, instance_token=smart["instance_token"],
                   expected_revision=smart["revision"], excluded=True)
+    empty_span = ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
+                                    order="capture_desc", navigation_range=True)
+    assert empty_span["earliest"] is None and empty_span["latest"] is None
     with pytest.raises(ApiError):
         ranked_assets_page(catalog, Cache(), smart["smart_id"], instance_token=smart["instance_token"],
                            order="capture_desc", before_anchor=second["end_cursor"])

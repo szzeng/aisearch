@@ -180,6 +180,19 @@ def test_personal_search_effective_time_types_and_date_range(api_env):
                                    headers=api_env.post_headers(csrf), json=window_body)
         assert second.status_code == 200, second.text
         assert [hit["asset_id"] for body in (first, second) for hit in body.json()["assets"]] == [ids[1], ids[0], ids[3], ids[2]]
+        span = await client.post("/api/v1/search/filter-window?order=effective_desc&navigation_range=true",
+                                 headers=api_env.post_headers(csrf), json=window_body)
+        assert span.status_code == 200, span.text
+        assert (span.json()["earliest"], span.json()["latest"]) == ("2020-01-01", "2021-01-01")
+        sought = await client.post("/api/v1/search/filter-window?order=effective_desc&seek_date=1960-01-01&limit=1",
+                                   headers=api_env.post_headers(csrf), json=window_body)
+        assert sought.status_code == 200, sought.text
+        assert sought.json()["seek_asset_id"] == sought.json()["assets"][0]["asset_id"] == ids[0]
+        assert sought.json()["previous_cursor"]
+        previous = await client.post("/api/v1/search/filter-window", params={"order":"effective_desc", "limit":1,
+                                     "before_cursor":sought.json()["previous_cursor"]},
+                                     headers=api_env.post_headers(csrf), json=window_body)
+        assert previous.status_code == 200 and previous.json()["assets"][0]["asset_id"] == ids[1]
     api_env.scenario(scenario)
 
 

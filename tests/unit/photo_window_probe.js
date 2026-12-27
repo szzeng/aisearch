@@ -246,4 +246,25 @@ const grid=window.PhotoWindow.create({host,protectedNode:()=>protectedTile,rende
  assert(await race.reset());let old=race.loadMore();await Promise.resolve();assert.equal(typeof release,'function');
  race.suspend();let lateRelease=release;race.resume();lateRelease();assert.equal(await old,false);assert.deepEqual(host2.querySelectorAll('[data-asset-id]').map(n=>n.dataset.assetId),['1']);
  old=race.loadMore();await Promise.resolve();await race.reset();release();assert.equal(await old,false);assert.deepEqual(host2.querySelectorAll('[data-asset-id]').map(n=>n.dataset.assetId),['1']);race.dispose();
+ let dateControl, dateRange, pendingSeek, isActive=true;
+ window.PhotoDateNavigation={mount:options=>{dateControl=options;return {update:value=>{dateRange=value},dispose(){},sync(){}};}};
+ const dateHost=new Element();let dateScroll=null;
+ const dateWindow=window.PhotoWindow.create({host:dateHost,isActive:()=>isActive,
+  renderAsset:item=>{let tile=new Element();tile.dataset.assetId=String(item.asset_id);tile.scrollIntoView=()=>{dateScroll=item.asset_id};return tile;},
+  fetchPage:async()=>({assets:Array.from({length:10},(_,i)=>({asset_id:i+1})),start_cursor:'a1',end_cursor:'a10',next_cursor:'a10',has_more:true,revision:1}),
+  validate:body=>body.revision===1,
+  dateNavigation:{getRange:async()=>({earliest:'2020-01-01',latest:'2024-01-01',revision:1}),
+   seekDate:()=>new Promise(resolve=>{pendingSeek=resolve})}});
+ assert(await dateWindow.reset());await Promise.resolve();assert.equal(dateRange.latest,'2024-01-01');
+ const seek=dateControl.seekDate('2021-01-01',new AbortController().signal);await Promise.resolve();
+ pendingSeek({assets:[{asset_id:50},{asset_id:51}],seek_asset_id:50,start_cursor:'a50',end_cursor:'a51',previous_cursor:'a50',next_cursor:'a51',has_more:true,revision:1});
+ assert(await seek);assert.equal(dateScroll,50);assert.deepEqual(Array.from(dateWindow.tiles(),n=>n.dataset.assetId),['50','51']);
+ const lastViewed=await dateWindow.neighbor(dateWindow.viewerFocusTarget(50),1);assert.equal(lastViewed.dataset.assetId,'51');
+ assert(await dateWindow.restoreViewerAsset(51));assert.equal(dateScroll,51,'return after date seek follows the last viewed photo');
+ const beforeFailed=Array.from(dateWindow.tiles(),n=>n.dataset.assetId);const invalidSeek=dateControl.seekDate('2020-01-01',new AbortController().signal);await Promise.resolve();
+ pendingSeek({assets:[{asset_id:80}],seek_asset_id:80,start_cursor:'a80',end_cursor:'a80',revision:2});await assert.rejects(invalidSeek);
+ assert.deepEqual(Array.from(dateWindow.tiles(),n=>n.dataset.assetId),beforeFailed,'failed seek preserves original window');
+ const staleSeek=dateControl.seekDate('2020-01-01',new AbortController().signal);await Promise.resolve();isActive=false;
+ pendingSeek({assets:[{asset_id:80}],seek_asset_id:80,start_cursor:'a80',end_cursor:'a80',revision:1});assert.equal(await staleSeek,false);
+ assert.deepEqual(Array.from(dateWindow.tiles(),n=>n.dataset.assetId),beforeFailed,'viewer or scope changes discard pending seek');dateWindow.dispose();
 })().catch(error=>{console.error(error);process.exitCode=1;});
