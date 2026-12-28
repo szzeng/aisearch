@@ -1490,6 +1490,23 @@ async def list_photo_events(request: Request, verify: bool = Query(default=False
                                              include_locations=not verify, include_covers=not verify)
 
 
+@router.get("/memories/events/home-base", summary="Read the travel home base")
+async def get_photo_event_home_base(request: Request) -> dict[str, Any]:
+    from photo_search.api.photo_events_home_base import get_setting
+    return await _memory_disconnectable_read(request, get_setting)
+
+
+@router.put("/memories/events/home-base", summary="Set the travel home base")
+async def put_photo_event_home_base(request: Request, asset_id: int | None = Query(default=None, ge=1),
+                                    radius_km: int | None = Query(default=None, ge=5, le=50)) -> dict[str, Any]:
+    return await context_of(request).run_foreground_write('photo_event_home', asset_id=asset_id, radius_km=radius_km)
+
+
+@router.delete("/memories/events/home-base", summary="Clear the travel home base")
+async def delete_photo_event_home_base(request: Request) -> dict[str, Any]:
+    return await context_of(request).run_foreground_write('photo_event_home', clear=True)
+
+
 @router.get("/memories/events/ignored", summary="List permanently ignored events")
 async def list_ignored_photo_events(request: Request, cursor: str | None = Query(default=None, max_length=64)) -> dict[str, Any]:
     return await _memory_disconnectable_read(request, context_of(request).photo_events().ignored_page, cursor=cursor)

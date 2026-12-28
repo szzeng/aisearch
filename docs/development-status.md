@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-EVENTS-HOME-BASE-A — IMPLEMENTED / VALIDATION PENDING**：常住地设置与旅行首尾裁剪已接入，原分组判断旅行；合成摘要重放、成员、人工决定和旧基线测试及独立 Sol / low 复核完成。用户浏览器、真实图库、部分恢复场景和重放 75ms/400 条预算待验。[任务卡](tasks/P4-PHOTO-EVENTS-HOME-BASE-A.md) · [报告](reports/P4-PHOTO-EVENTS-HOME-BASE-A.md)。
+
 - **P4-VIDEO-BEIJING-TIME-C — IMPLEMENTED / VALIDATION PENDING**：迁移期视频时间的共享发布、排序及完成通知已实施；独立复核问题已修并复看；完整回归 5505 通过、30 失败、51 跳过，30 项均复现于基线，其中 1 项夹具已修并重跑通过；剩余 29 项未关闭。迁移期间合成查询变慢，真实图库和用户浏览器待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-C.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-C.md)。
 
 - **P4-PHOTO-EVENTS-STABLE-WINDOW-A — IMPLEMENTED / VALIDATION PENDING**：90 天统计锚点持久化，兼容旧快照、未完成重放及确认重整；最终事件受影响组合 277 项通过，独立 Sol / low 复核及修复后复看完成；整理中禁用重整按钮，页面脚本 31 项通过；用户浏览器、真实图库及部分场景待验。[任务卡](tasks/P4-PHOTO-EVENTS-STABLE-WINDOW-A.md) · [报告](reports/P4-PHOTO-EVENTS-STABLE-WINDOW-A.md)。

@@ -56,6 +56,7 @@ _CATALOG_OPERATIONS = {
     "photo_event_hide": (None, "photo_event_hide"),
     "photo_event_restore": (None, "photo_event_restore"),
     "photo_event_keep": (None, "photo_event_keep"),
+    "photo_event_home": ("api.photo_events_home_base", "update_setting"),
     "photo_collection_rename": ("photo_collections", "rename_collection"),
     "photo_collection_delete": ("photo_collections", "delete_collection"),
     "photo_collection_members": ("photo_collections", "edit_members"),

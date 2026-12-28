@@ -34,6 +34,10 @@ def initialize(cache: sqlite3.Connection, *, binding: dict[str, Any]) -> None:
                   '(singleton INTEGER PRIMARY KEY CHECK(singleton=1), phase TEXT NOT NULL, anchor INTEGER NOT NULL)')
     cache.execute('CREATE TABLE IF NOT EXISTS simple_pause '
                   '(singleton INTEGER PRIMARY KEY CHECK(singleton=1))')
+    cache.execute('CREATE TABLE IF NOT EXISTS simple_home_applied '
+                  '(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL)')
+    cache.execute('CREATE TABLE IF NOT EXISTS simple_home_replay '
+                  '(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL, setting TEXT NOT NULL)')
     row = cache.execute('SELECT format_version,binding FROM event_cache_meta WHERE singleton=1').fetchone()
     if row is None:
         if (cache.execute('SELECT 1 FROM event_day_build LIMIT 1').fetchone()

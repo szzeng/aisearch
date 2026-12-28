@@ -310,8 +310,8 @@
       state.restoreSuppressedId = null;
     }
     if (focusTarget && focusTarget.focus) focusTarget.focus({preventScroll:true});
-    id("continue").hidden = state.result.complete && !state.scanning;
-    id("older").hidden = !state.result.complete || !state.result.can_scan_older;
+    id("continue").hidden = Boolean(state.result.requires_rebuild) || (state.result.complete && !state.scanning);
+    id("older").hidden = Boolean(state.result.requires_rebuild) || !state.result.complete || !state.result.can_scan_older;
     id("status").textContent = state.result.complete
       ? (state.result.full_history ? (events.length ? "已整理全部历史。" : "全部历史没有发现候选事件。") : (events.length ? "已整理当前范围。" : "当前范围没有发现候选事件。"))
       : "正在整理日常拍摄模式，当前事件为临时候选。";
@@ -319,6 +319,8 @@
     if (state.result.updating) id("status").textContent = state.result.requires_rebuild
       ? "旧日期的照片发生变化，请确认重新整理全部。上次结果仅供参考。"
       : "事件正在更新，显示的是上次结果；更新完成后可打开。";
+    if (state.result.home_base_requires_rebuild) id("status").textContent = "常住地设置已保存，需要重新整理全部后生效。";
+    else if (state.result.home_base_pending) id("status").textContent = "正在根据常住地重新整理精彩事件。";
     if (state.scanPaused && !state.scanning) id("status").textContent = scanMessage("整理已停止，已保存的进度会保留。");
     if (state.restoreNotice) id("status").textContent += " " + state.restoreNotice;
   }
@@ -353,6 +355,7 @@
     call("/memories/events/scan" + (older ? "?older=true" : ""), {method:"POST"}, version).then(function (body) {
       if (!body || !alive(version) || !state.scanning || epoch !== state.scanEpoch || state.ignoredOpen) return;
       state.result = body; if (older) state.olderPending = false; renderCards();
+      if (body.requires_rebuild) return;
       var progress = JSON.stringify([body.progress || null, body.fallback || false]);
       var unchanged = body.paused_reason && progress === lastProgress ? stalled + 1 : 0;
       if (body.paused_reason && (!continuous || unchanged >= 3)) {
@@ -390,7 +393,7 @@
     } })
       .finally(function () { if (alive(version) && epoch === state.scanEpoch && !scheduled) {
         state.scanning = false; syncRebuildButton(); id("continue").textContent = "继续整理";
-        id("continue").hidden = Boolean(state.result && state.result.complete);
+        id("continue").hidden = Boolean(state.result && (state.result.complete || state.result.requires_rebuild));
         id("continue").disabled = id("older").disabled = false;
       } });
   }
@@ -1001,6 +1004,36 @@
     }
   });
   document.addEventListener("DOMContentLoaded", function () {
+    function showHomeSetting(setting) {
+      id("home-current").textContent = setting.enabled ? "当前坐标：" + setting.latitude + ", " + setting.longitude : "尚未设置常住地";
+      id("home-radius").value = setting.radius_km;
+      id("home-save").disabled = !setting.enabled;
+      id("home-clear").disabled = !setting.enabled;
+    }
+    id("home-settings").addEventListener("click", function () {
+      id("home-message").textContent = "";
+      id("home-dialog").showModal();
+      api("/memories/events/home-base", {}).then(function (response) { showHomeSetting(response.body); })
+        .catch(function (error) { id("home-message").textContent = error.message || "读取失败"; });
+    });
+    id("home-close").addEventListener("click", function () { id("home-dialog").close(); });
+    function changeHome(path, method) {
+      id("home-save").disabled = id("home-clear").disabled = true;
+      api(path, {method:method}).then(function (response) {
+        showHomeSetting(response.body); id("home-message").textContent = "设置已保存。";
+        id("home-dialog").close();
+        if (state.active && !state.event) enter(api, isCurrent, null, makeNavigation);
+      }).catch(function (error) {
+        id("home-message").textContent = error.message || "保存失败";
+        id("home-save").disabled = id("home-clear").disabled = false;
+      });
+    }
+    id("home-save").addEventListener("click", function () {
+      var radius = Number(id("home-radius").value);
+      if (!Number.isInteger(radius) || radius < 5 || radius > 50) { id("home-message").textContent = "请输入 5 到 50 的整数。"; return; }
+      changeHome("/memories/events/home-base?radius_km=" + radius, "PUT");
+    });
+    id("home-clear").addEventListener("click", function () { changeHome("/memories/events/home-base", "DELETE"); });
     if (typeof IntersectionObserver === "function") {
       state.observer = new IntersectionObserver(function (entries) {
         if (entries.some(function (entry) { return entry.isIntersecting; }) && state.active && state.event &&

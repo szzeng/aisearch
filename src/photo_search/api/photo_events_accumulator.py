@@ -112,18 +112,39 @@ def _finish_group(state: dict[str, Any], remove_event: Callable[[int, int], None
               and group['gps_displacement_km'] >= TRAVEL_DISPLACEMENT_KM)
     if group['days'] >= TRAVEL_MIN_DAYS and (travel or group['all_dense']):
         start, end = group['earliest_key'], group['latest_key'] + 1
+        count, preview, samples = group['count'], group['preview'], group['sample_records']
+        if travel and 'home_days' in group:
+            from photo_search.api.photo_events_home_base import retained_days
+            kept = retained_days(group['home_days'])
+            if not kept:
+                state['group'] = None
+                return
+            if len(kept) != len(group['home_days']):
+                start = min(day['first'] for day in kept)
+                end = max(day['last'] for day in kept) + 1
+                count = sum(day['count'] for day in kept)
+                samples = _allocate_samples([item for day in kept for item in day['samples']])
+                preview = [item[1] for item in samples]
         if remove_event is not None:
             remove_event(start, end)
+            if (start, end) != (group['earliest_key'], group['latest_key'] + 1):
+                remove_event(group['earliest_key'], group['latest_key'] + 1)
         state['events'] = [event for event in state['events'] if not (
-            event['kind'] == 'multiday' and event['start'] == start and event['end'] == end)]
-        state['events'].append({'kind': 'travel' if travel else 'multiday',
-                                'start': start, 'end': end,
-                                'count': group['count'], 'preview': group['preview'],
-                                'location_preview': _location_samples(group['sample_records'])})
+            event['kind'] == 'multiday' and (event['start'], event['end']) in {
+                (start, end), (group['earliest_key'], group['latest_key'] + 1)})]
+        cropped = travel and (start != group['earliest_key'] or end != group['latest_key'] + 1)
+        location_samples = _location_samples([item for item in samples if item[2]]) if cropped else _location_samples(samples)
+        event = {'kind': 'travel' if travel else 'multiday',
+                 'start': start, 'end': end, 'count': count, 'preview': preview,
+                 'location_preview': location_samples}
+        if cropped:
+            event['origin_start'], event['origin_end'] = group['earliest_key'], group['latest_key'] + 1
+        state['events'].append(event)
     state['group'] = None
 
 
-def _finish_day(state: dict[str, Any], remove_event: Callable[[int, int], None] | None = None) -> None:
+def _finish_day(state: dict[str, Any], remove_event: Callable[[int, int], None] | None = None,
+                home: dict[str, Any] | None = None) -> None:
     day = state['day']
     if day is None:
         return
@@ -154,6 +175,8 @@ def _finish_day(state: dict[str, Any], remove_event: Callable[[int, int], None] 
                  'count': 0, 'gps_count': 0, 'gps_days': 0, 'gps_centers': [],
                  'gps_displacement_km': 0.0, 'all_dense': True, 'preview': [], 'sample_records': [],
                  'earliest_key': day['first'], 'latest_key': day['last']}
+        if home is not None:
+            group['home_days'] = []
         state['group'] = group
     group['low_day'] = day['day']
     group['earliest_key'] = day['first']
@@ -162,7 +185,15 @@ def _finish_day(state: dict[str, Any], remove_event: Callable[[int, int], None] 
     group['all_dense'] = group['all_dense'] and is_dense_activity(day)
     group['gps_count'] += day['gps_count']
     center = gps_center(day)
-    group['sample_records'] = _allocate_samples(group['sample_records'] + _day_samples(day, center))
+    day_samples = _day_samples(day, center)
+    if home is not None:
+        from photo_search.api.photo_events_home_base import day_location
+        if 'home_days' not in group:
+            raise ValueError('home configuration changed during group replay')
+        group['home_days'].append({'location': day_location(day, [home['latitude'], home['longitude']], home['radius_km']),
+                                   'first': day['first'], 'last': day['last'], 'count': day['count'],
+                                   'samples': _allocate_samples(day_samples)})
+    group['sample_records'] = _allocate_samples(group['sample_records'] + day_samples)
     group['preview'] = [item[1] for item in group['sample_records']]
     if center is not None:
         group['gps_days'] += 1
@@ -188,7 +219,8 @@ def add_rows(state: dict[str, Any], rows: tuple[tuple[int, int, float | None, fl
 
 
 def add_day_snapshot(state: dict[str, Any], day: dict[str, Any], last_key: list[int], *,
-                     remove_event: Callable[[int, int], None] | None = None) -> None:
+                     remove_event: Callable[[int, int], None] | None = None,
+                     home: dict[str, Any] | None = None) -> None:
     """Replay one complete day through the same rules as a raw-row scan.
 
     The producer must retain the uncompressed ``new_day`` aggregate and its actual
@@ -210,7 +242,7 @@ def add_day_snapshot(state: dict[str, Any], day: dict[str, Any], last_key: list[
         raise ValueError('event days must be strictly descending')
     state['day'] = copy.deepcopy(day)
     state['last_key'] = list(last_key)
-    _finish_day(state, remove_event)
+    _finish_day(state, remove_event, home)
 
 
 def finish(state: dict[str, Any], *, remove_event: Callable[[int, int], None] | None = None) -> None:

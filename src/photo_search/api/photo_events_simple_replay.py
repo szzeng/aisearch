@@ -8,6 +8,7 @@ import sqlite3
 from photo_search.api import photo_events_accumulator, photo_events_replay
 from photo_search.api.photo_events_day_scan import day_revision
 from photo_search.api.photo_events_day_store import DayStoreError, _require_binding, read_days
+from photo_search.api.photo_events_home_base import read_setting
 from photo_search.api.photo_events_revisions import revision_head
 from photo_search.api.photo_events_rules import DAY_MS, routine_window
 from photo_search.api.photo_events_simple_update import finish
@@ -30,6 +31,10 @@ def initialize(cache: sqlite3.Connection) -> None:
     cache.execute('CREATE TABLE IF NOT EXISTS simple_replay '
                   '(singleton INTEGER PRIMARY KEY CHECK(singleton=1),phase TEXT NOT NULL,before_day INTEGER NOT NULL, '
                   'anchor INTEGER NOT NULL,checked INTEGER NOT NULL,eligible INTEGER NOT NULL)')
+    cache.execute('CREATE TABLE IF NOT EXISTS simple_home_replay '
+                  '(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL, setting TEXT NOT NULL)')
+    cache.execute('CREATE TABLE IF NOT EXISTS simple_home_applied '
+                  '(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL)')
 
 
 def start(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.date) -> None:
@@ -50,6 +55,9 @@ def start(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.d
         raise DayStoreError('event changes must be scanned before replay')
     anchor = today.toordinal()
     cache.execute("INSERT INTO simple_replay VALUES(1,'clear',?,?,0,0)", (anchor, anchor))
+    setting = read_setting(catalog)
+    cache.execute('INSERT OR REPLACE INTO simple_home_replay VALUES(1,?,?)',
+                  (setting['revision'], json.dumps(setting, separators=(',', ':'))))
 
 
 def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.date) -> dict:
@@ -69,6 +77,15 @@ def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.da
         cache.execute('DELETE FROM simple_replay WHERE singleton=1')
         cache.execute('DELETE FROM simple_update WHERE singleton=1')
         return {'phase': 'restart'}
+    home_job = cache.execute('SELECT revision,setting FROM simple_home_replay WHERE singleton=1').fetchone()
+    current_home = read_setting(catalog)
+    if home_job is None or home_job[0] != current_home['revision']:
+        cache.execute('DELETE FROM simple_replay WHERE singleton=1')
+        cache.execute('DELETE FROM simple_home_replay WHERE singleton=1')
+        return {'phase': 'restart'}
+    setting = json.loads(home_job[1])
+    if setting != current_home:
+        raise DayStoreError('home base replay configuration mismatch')
     if work[0] == 'clear':
         remaining = 400
         for table in ('event_raw_candidate', 'event_routine_day', 'event_replay_checkpoint', 'event_replay_state', 'simple_window'):
@@ -91,7 +108,10 @@ def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.da
             cache.execute('DELETE FROM simple_replay WHERE singleton=1')
             cache.execute('DELETE FROM simple_update WHERE singleton=1')
             return {'phase': 'restart'}
-        photo_events_replay.replay_day(cache, day=day, revision=revision)
+        baseline = cache.execute('SELECT 1 FROM simple_baseline WHERE singleton=1').fetchone()
+        full = cache.execute('SELECT 1 FROM simple_full WHERE singleton=1').fetchone()
+        photo_events_replay.replay_day(cache, day=day, revision=revision,
+                                       home=setting if setting['enabled'] and (not baseline or full) else None)
         count = record['day']['count'] if record['day'] is not None else 0
         cache.execute('UPDATE simple_replay SET before_day=?,checked=checked+?,eligible=eligible+? WHERE singleton=1',
                       (day, record['scanned'], count))
@@ -164,6 +184,12 @@ def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.da
             if (published_anchor - anchor) % 90:
                 raise DayStoreError('event window anchor incompatible with snapshot')
         finish(cache, catalog, state=state)
+        baseline = cache.execute('SELECT 1 FROM simple_baseline WHERE singleton=1').fetchone()
+        full = cache.execute('SELECT 1 FROM simple_full WHERE singleton=1').fetchone()
+        if not baseline or full:
+            cache.execute('INSERT INTO simple_home_applied VALUES(1,?) ON CONFLICT(singleton) '
+                          'DO UPDATE SET revision=excluded.revision', (setting['revision'],))
+        cache.execute('DELETE FROM simple_home_replay WHERE singleton=1')
         cache.execute('DELETE FROM simple_replay WHERE singleton=1')
         return {'phase': 'publish', 'complete': True}
     raise DayStoreError('invalid event replay phase')

@@ -1,0 +1,125 @@
+import sqlite3
+
+import pytest
+
+from photo_search.api.photo_events_accumulator import add_day_snapshot, finish, initial_state
+from photo_search.api.photo_events_home_base import day_location, retained_days
+from photo_search.api.photo_events_rules import DAY_MS, add_photo, distance_km, new_day
+
+
+def day(*buckets, count=None):
+    total = sum(bucket[0] for bucket in buckets)
+    return {'count': total if count is None else count, 'gps_count': total,
+            'gps_buckets': {str(i): bucket for i, bucket in enumerate(buckets)}}
+
+
+def bucket(point, far=None, count=2):
+    return [count, point, point if far is None else far]
+
+
+def test_home_away_mixed_and_uncertain():
+    home, away = [0.0, 0.0], [0.0, 1.0]
+    assert day_location(day(bucket(home), bucket(home)), home, 20) == 'HOME'
+    assert day_location(day(bucket(away), bucket(away)), home, 20) == 'AWAY'
+    assert day_location(day(bucket(home), bucket(away)), home, 20) == 'MIXED'
+    assert day_location(day(bucket(home, away), bucket(home)), home, 20) == 'UNKNOWN'
+    assert day_location(day(bucket(home, count=4)), home, 20) == 'UNKNOWN'
+    assert day_location(day(bucket(home, count=1), bucket(home, count=2)), home, 20) == 'UNKNOWN'
+    assert day_location(day(bucket(home), bucket(home), count=100), home, 20) == 'UNKNOWN'
+
+
+def test_radius_boundary_and_invalid_coordinates():
+    home, point = [0.0, 0.0], [0.0, 0.1]
+    radius = distance_km(home, point)
+    assert day_location(day(bucket(point), bucket(point)), home, radius) == 'HOME'
+    assert day_location(day(bucket(point), bucket(point)), home, 5) == 'AWAY'
+    assert day_location(day(bucket([float('nan'), 0]), bucket(point)), home, 20) == 'UNKNOWN'
+    with pytest.raises(ValueError):
+        day_location(day(bucket(point), bucket(point)), [91, 0], 20)
+
+
+def test_evidence_validation_and_coverage_threshold():
+    home, away = [0.0, 0.0], [0.0, 1.0]
+    assert day_location(day(bucket(home, count=3), bucket(home, count=3), count=10), home, 20) == 'HOME'
+    assert day_location(day(bucket(home, count=3), bucket(home, count=3), count=11), home, 20) == 'UNKNOWN'
+    assert day_location(day(bucket(home), bucket(away), bucket(home, away)), home, 20) == 'UNKNOWN'
+    corrupt = day(bucket(home), bucket(home))
+    corrupt['gps_count'] += 1
+    assert day_location(corrupt, home, 20) == 'UNKNOWN'
+    corrupt = day(bucket(home), bucket(home))
+    corrupt['gps_buckets']['144'] = corrupt['gps_buckets'].pop('0')
+    assert day_location(corrupt, home, 20) == 'UNKNOWN'
+    assert day_location({}, home, 20) == 'UNKNOWN'
+
+
+@pytest.mark.parametrize(('locations', 'expected'), [
+    (['HOME', 'HOME', 'AWAY', 'AWAY', 'AWAY', 'HOME', 'HOME'], ['AWAY'] * 3),
+    (['HOME', 'AWAY', 'HOME'], ['AWAY']),
+    (['AWAY', 'HOME', 'AWAY', 'HOME'], ['AWAY', 'HOME', 'AWAY']),
+    (['MIXED', 'AWAY', 'UNKNOWN'], ['MIXED', 'AWAY', 'UNKNOWN']),
+    (['HOME', 'HOME'], []),
+])
+def test_only_trim_consecutive_home_days(locations, expected):
+    days = [{'location': location} for location in locations]
+    assert [item['location'] for item in retained_days(days)] == expected
+
+
+def test_replay_travel_classifies_before_trimming_home_days():
+    state = initial_state()
+    home = {'latitude': 0.0, 'longitude': 0.0, 'radius_km': 20}
+    for day_number, longitude in [(102, 0.0), (101, 1.0), (100, 0.0)]:
+        aggregate = new_day(day_number)
+        rows = [(day_number * 10 + i, day_number * DAY_MS + 12 * 3600000 + i * 600000, 0.0, longitude)
+                for i in range(4)]
+        for asset_id, key, lat, lon in reversed(rows):
+            add_photo(aggregate, asset_id, key, lat, lon)
+        add_day_snapshot(state, aggregate, [rows[0][1], rows[0][0]], home=home)
+    finish(state)
+    trip = next(event for event in state['events'] if event['kind'] == 'travel')
+    assert trip['start'] == 101 * DAY_MS + 12 * 3600000
+    assert trip['end'] == 101 * DAY_MS + 12 * 3600000 + 3 * 600000 + 1
+    assert trip['count'] == 4
+    assert set(trip['preview']) <= set(range(1010, 1014))
+    assert set(trip['location_preview']) <= set(range(1010, 1014))
+
+
+def test_trimmed_manual_identity_survives_changed_boundary():
+    from photo_search.api import photo_events_ignored as ignored
+    from photo_search.api.photo_events_enrichment import cover_key
+
+    trip = {'kind': 'travel', 'start': 200, 'end': 300, 'count': 1, 'preview': [5],
+            'origin_start': 100, 'origin_end': 400}
+    original = {'kind': 'travel', 'start': 100, 'end': 400, 'count': 3, 'preview': [5]}
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.execute('CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT)')
+    identity = ignored.ignore_id(trip)
+    conn.execute('INSERT INTO metadata VALUES (?,?)', (ignored.key_for_id(identity), ignored.snapshot(trip)))
+    assert identity == ignored.ignore_id(original) == '100:400'
+    assert ignored.is_ignored(conn, trip) and ignored.is_ignored(conn, original)
+    restored = ignored.get(conn, identity)
+    assert restored['start'] == 200 and restored['end'] == 300 and restored['ignore_id'] == identity
+    assert cover_key(trip) == cover_key(original)
+    conn.execute('DELETE FROM metadata')
+    conn.execute('INSERT INTO metadata VALUES (?,?)', (ignored.key_for_id('200:300'), ignored.snapshot(
+        {'kind': 'activity', 'start': 200, 'end': 300, 'count': 1, 'preview': [5]})))
+    assert not ignored.is_ignored(conn, trip)
+
+
+def test_trimmed_unknown_day_without_gps_has_no_location_fallback():
+    from photo_search.places.event_locations import summaries
+
+    state = initial_state()
+    home = {'latitude': 0.0, 'longitude': 0.0, 'radius_km': 50}
+    for number, longitude in [(102, 0.2), (101, None), (100, -0.2)]:
+        aggregate = new_day(number)
+        rows = [(number * 10 + i, number * DAY_MS + 12 * 3600000 + i * 600000,
+                 None if longitude is None else 0.0, longitude) for i in range(4)]
+        for row in reversed(rows):
+            add_photo(aggregate, *row)
+        add_day_snapshot(state, aggregate, [rows[0][1], rows[0][0]], home=home)
+    finish(state)
+    trip = next(event for event in state['events'] if event['kind'] == 'travel')
+    assert trip['count'] == 4 and trip['location_preview'] == []
+    summaries(None, None, [trip])
+    assert trip['location_summary'] is None

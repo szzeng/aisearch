@@ -380,6 +380,16 @@
     var localText = (asset.admin_names || []).join(" · ");
     var localAddress = node("p", localText, "hint"); block.append(localAddress);
     block.append(node("p", "坐标：" + asset.latitude + ", " + asset.longitude, "hint"));
+    var homeButton = node("button", "设为常住地"); homeButton.type = "button";
+    var homeStatus = node("span", "", "hint"); homeStatus.setAttribute("role", "status");
+    homeButton.onclick = function () {
+      homeButton.disabled = true;
+      writeRequest("/memories/events/home-base?asset_id=" + encodeURIComponent(assetId), "PUT", {})
+        .then(function () { homeStatus.textContent = "常住地已保存，精彩事件将在整理后更新。"; })
+        .catch(function (error) { homeStatus.textContent = error.message || "保存失败，请重试。"; })
+        .finally(function () { homeButton.disabled = false; });
+    };
+    block.append(homeButton, homeStatus);
     var canvas = node("div", undefined, "photo-info-map-canvas");
     canvas.setAttribute("aria-label", "照片 GPS 位置地图"); block.append(canvas); host.append(block);
     var reset = node("button", "回到拍摄位置"); reset.type = "button"; reset.disabled = true; block.append(reset);

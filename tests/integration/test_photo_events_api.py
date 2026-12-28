@@ -4,6 +4,7 @@ import base64
 import datetime as dt
 import json
 
+import pytest
 from httpx import AsyncClient
 from p3_persons_page_fixtures import seed_library
 
@@ -13,6 +14,89 @@ from photo_search.taken_time import contract
 def _seed_event_gps(db, asset_id):
     digest = db.execute('SELECT sha256 FROM assets WHERE asset_id=?', (asset_id,)).fetchone()[0]
     db.execute("INSERT INTO asset_geo_facts(asset_id,geo_fact_id,input_revision,fact_revision,status,source,processor_id,raw_fields_checksum_sha256,raw_gps_json,latitude,longitude,datum_status,created_at,updated_at) VALUES(?,?,?,1,'VALID','EXIF_GPS','test',?,'{}',30,120,'WGS84',1,1)", (asset_id, f'event-fixture-{asset_id}', digest, digest))
+
+
+def test_home_base_replays_summaries_without_rescanning(api_env, monkeypatch):
+    from photo_search.api import photo_events_day_scan
+
+    seeded = seed_library(api_env, {f'home-{day}-{i}.jpg': [] for day in range(3) for i in range(4)})
+    catalog = api_env.service.catalog
+    with catalog.write() as db:
+        db.execute("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (contract.RULES_VERSION_KEY, str(contract.RULES_VERSION)))
+        db.execute('INSERT INTO effective_time_backfill VALUES(1,1,0,0,1) ON CONFLICT(singleton) DO UPDATE SET rules_version=1,complete=1')
+        for name, item in seeded.items():
+            _, day_index, suffix = name.split('-')
+            day_index, index = int(day_index), int(suffix.split('.')[0])
+            day = dt.date.today() - dt.timedelta(days=4-day_index)
+            db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE') ON CONFLICT(asset_id) DO UPDATE SET effective_time_sort=excluded.effective_time_sort,effective_time_source='CAPTURE'",
+                       (item['asset_id'], contract.civil_key(day.year, day.month, day.day, 12, index * 10)))
+            _seed_event_gps(db, item['asset_id'])
+            if day_index == 1:
+                db.execute('UPDATE asset_geo_facts SET longitude=121 WHERE asset_id=?', (item['asset_id'],))
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        headers = api_env.post_headers(csrf)
+        first = await client.post('/api/v1/memories/events/scan', headers=headers)
+        assert first.status_code == 200, first.text
+        assert next(event for event in first.json()['events'] if event['kind'] == 'travel')['count'] == 12
+        monkeypatch.setattr(photo_events_day_scan, 'read_scan_batch', lambda *args, **kwargs: pytest.fail('unexpected raw photo scan'))
+        asset = seeded['home-0-0.jpg']['asset_id']
+        setting = await client.put(f'/api/v1/memories/events/home-base?asset_id={asset}', headers=headers)
+        assert setting.status_code == 200, setting.text
+        assert setting.json()['revision'] == 1
+        assert (await client.get('/api/v1/memories/events/home-base')).json()['enabled']
+        for _ in range(20):
+            response = await client.post('/api/v1/memories/events/scan', headers=headers)
+            assert response.status_code == 200, response.text
+            if response.json()['complete'] and not response.json()['updating']:
+                break
+        else:
+            pytest.fail('home base replay did not finish')
+        event = next(event for event in response.json()['events'] if event['kind'] == 'travel')
+        assert event['count'] == 4
+        members = await client.get(f"/api/v1/memories/events/{event['event_id']}/assets")
+        assert members.status_code == 200, members.text
+        assert {a['asset_id'] for a in members.json()['assets']} == {v['asset_id'] for k, v in seeded.items() if k.startswith('home-1-')}
+        saved = await client.post(f"/api/v1/memories/events/{event['event_id']}/save", headers=headers,
+                                  json={'name': '旅行', 'create_request_id': 'home-base-test-save'})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()['collection']['member_count'] == 4
+        cover_id = seeded['home-1-0.jpg']['asset_id']
+        cover = await client.put(f"/api/v1/memories/events/{event['event_id']}/cover?asset_id={cover_id}", headers=headers)
+        assert cover.status_code == 200, cover.text
+        hidden = await client.delete(f"/api/v1/memories/events/{event['event_id']}", headers=headers)
+        assert hidden.status_code == 200, hidden.text
+        radius = await client.put('/api/v1/memories/events/home-base?radius_km=30', headers=headers)
+        assert radius.status_code == 200 and radius.json()['revision'] == 2
+        discovery = api_env.context.photo_events()
+        with catalog.read_snapshot() as source, discovery.simple._cache() as cache:
+            assert discovery.simple._step(cache, source, today=dt.date.today())['phase'] == 'start_replay'
+        with catalog.read_snapshot() as source, discovery.simple._cache() as cache:
+            assert discovery.simple._step(cache, source, today=dt.date.today())['phase'] == 'clear'
+        cleared = await client.delete('/api/v1/memories/events/home-base', headers=headers)
+        assert cleared.status_code == 200 and cleared.json()['revision'] == 3
+        with catalog.read_snapshot() as source, discovery.simple._cache() as cache:
+            assert discovery.simple._step(cache, source, today=dt.date.today())['phase'] == 'restart'
+            assert cache.execute('SELECT revision FROM simple_home_applied').fetchone()[0] == 1
+        for _ in range(20):
+            response = await client.post('/api/v1/memories/events/scan', headers=headers)
+            assert response.status_code == 200, response.text
+            if response.json()['complete'] and not response.json()['updating']:
+                break
+        else:
+            pytest.fail('clear replay did not finish')
+        assert not any(event['kind'] == 'travel' for event in response.json()['events'])
+        ignored = await client.get('/api/v1/memories/events/ignored')
+        assert ignored.status_code == 200, ignored.text
+        identity = ignored.json()['events'][0]['ignore_id']
+        restored = await client.delete(f'/api/v1/memories/events/ignored/{identity}', headers=headers)
+        assert restored.status_code == 200, restored.text
+        listing = await client.get('/api/v1/memories/events')
+        assert listing.status_code == 200, listing.text
+        full_trip = next(event for event in listing.json()['events'] if event['kind'] == 'travel')
+        assert full_trip['count'] == 12
+        assert full_trip['cover_asset_id'] == cover_id
+    api_env.scenario(scenario)
 
 
 def test_event_discover_members_and_save_idempotently(api_env, monkeypatch):

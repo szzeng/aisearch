@@ -650,6 +650,11 @@ def run_smoke(
             event_pause = client.post('/api/v1/memories/events/pause', headers=headers)
             event_full = client.post('/api/v1/memories/events/full', headers=headers)
             checks["photo_event_controls_contract"] = event_pause.status_code == 422 and event_full.status_code == 409
+            event_home = client.get('/api/v1/memories/events/home-base')
+            invalid_radius = client.put('/api/v1/memories/events/home-base?radius_km=1', headers=headers)
+            checks["photo_event_home_contract"] = (event_home.status_code == 200 and
+                {'enabled', 'latitude', 'longitude', 'radius_km', 'revision'} <= set(event_home.json()) and
+                invalid_radius.status_code == 422 and 'photo-events-home-settings' in shell.text)
             timeline_script = client.get("/web/photo-timeline.js")
             issue_response = client.get("/api/v1/media/display-issues")
             checks["display_issues_contract"] = (
@@ -1427,6 +1432,8 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("photo event suppressed preview API contract")
     if not checks.get("photo_event_controls_contract"):
         problems.append("photo event pause and rebuild API contract")
+    if not checks.get("photo_event_home_contract"):
+        problems.append("photo event home base API contract")
     if not checks.get("display_issues_contract"):
         problems.append("display issues API and browser entry")
     if not checks.get("photo_export_contract"):

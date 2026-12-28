@@ -14,7 +14,11 @@ _ID = re.compile(r'^(0|[1-9][0-9]{0,14}):(0|[1-9][0-9]{0,14})$')
 
 
 def ignore_id(event: dict[str, Any]) -> str:
-    return f"{event['start']}:{event['end']}"
+    return f"{event.get('origin_start', event['start'])}:{event.get('origin_end', event['end'])}"
+
+
+def identities(event: dict[str, Any]) -> set[str]:
+    return {ignore_id(event)}
 
 
 def key_for_id(value: str) -> str:
@@ -56,13 +60,17 @@ def ignored_keys(connection: Any, events: list[dict[str, Any]]) -> set[str]:
 
 
 def is_ignored(connection: Any, event: dict[str, Any]) -> bool:
-    return connection.execute('SELECT 1 FROM metadata WHERE key=?',
-                              (PREFIX + ignore_id(event),)).fetchone() is not None
+    return any(connection.execute('SELECT 1 FROM metadata WHERE key=?',
+                                  (PREFIX + identity,)).fetchone() is not None
+               for identity in identities(event))
 
 
 def snapshot(event: dict[str, Any]) -> str:
     fields = ('kind', 'start', 'end', 'count', 'preview')
-    return json.dumps({field: event[field] for field in fields}, ensure_ascii=False, separators=(',', ':'))
+    result = {field: event[field] for field in fields}
+    if 'origin_start' in event and 'origin_end' in event:
+        result.update(origin_start=event['origin_start'], origin_end=event['origin_end'])
+    return json.dumps(result, ensure_ascii=False, separators=(',', ':'))
 
 
 def page(connection: Any, cursor: str | None) -> dict[str, Any]:
@@ -78,9 +86,13 @@ def _decode(row: Any) -> dict[str, Any]:
         identity = str(row['key'])[len(PREFIX):]
         key_for_id(identity)
         value = json.loads(row['value'])
-        if (not isinstance(value, dict) or set(value) != {'kind', 'start', 'end', 'count', 'preview'}
+        if (not isinstance(value, dict) or set(value) not in ({'kind', 'start', 'end', 'count', 'preview'},
+                {'kind', 'start', 'end', 'count', 'preview', 'origin_start', 'origin_end'})
                 or value['kind'] not in {'activity', 'multiday', 'travel'}
                 or type(value['start']) is not int or type(value['end']) is not int
+                or ('origin_start' in value and (value['kind'] != 'travel'
+                    or type(value['origin_start']) is not int or type(value['origin_end']) is not int
+                    or not value['origin_start'] <= value['start'] < value['end'] <= value['origin_end']))
                 or ignore_id(value) != identity or type(value['count']) is not int or value['count'] <= 0
                 or not isinstance(value['preview'], list) or not 1 <= len(value['preview']) <= 24
                 or any(type(item) is not int or not 0 < item <= 2**63 - 1 for item in value['preview'])):

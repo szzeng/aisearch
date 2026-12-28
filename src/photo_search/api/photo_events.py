@@ -194,6 +194,10 @@ def _valid_state(state: Any, today: dt.date) -> bool:
             if (not isinstance(event, dict) or event.get('kind') not in {'activity', 'travel', 'multiday'}
                     or type(event.get('start')) is not int or type(event.get('end')) is not int
                     or not low <= event['start'] < event['end'] <= high
+                    or (('origin_start' in event or 'origin_end' in event)
+                        and (event['kind'] != 'travel' or type(event.get('origin_start')) is not int
+                             or type(event.get('origin_end')) is not int
+                             or not low <= event['origin_start'] <= event['start'] < event['end'] <= event['origin_end'] <= high))
                     or ('gps_clustered' in event and type(event['gps_clustered']) is not bool)
                     or event.get('quality_reason') not in (None, 'gps_insufficient', 'gps_dispersed')
                     or type(event.get('count')) is not int or event['count'] <= 0
@@ -397,7 +401,7 @@ def _display(state: dict[str, Any], binding: dict[str, Any], kept: frozenset[str
                                     reasons=window_reasons.get(key))
         identity = ignored.ignore_id(item)
         # Never hide a candidate unless it is kept in the bounded recovery list.
-        if reason and identity not in kept and counts.get(key, 0) < 200:
+        if reason and not ignored.identities(item).intersection(kept) and counts.get(key, 0) < 200:
             counts[key] = counts.get(key, 0) + 1
             suppressed.append({**item, 'suppression_reason': reason})
         else:
@@ -406,7 +410,7 @@ def _display(state: dict[str, Any], binding: dict[str, Any], kept: frozenset[str
     present = {(item['kind'], item['start'], item['end']) for item in ordered}
     for item in selected:
         identity = (item['kind'], item['start'], item['end'])
-        if ignored.ignore_id(item) in kept and identity not in present:
+        if ignored.identities(item).intersection(kept) and identity not in present:
             ordered.append(item)
             present.add(identity)
     ordered.sort(key=lambda item: (item['start'], item['end'], item['kind']), reverse=True)

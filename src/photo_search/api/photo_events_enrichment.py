@@ -27,13 +27,16 @@ def covers(connection: Any, events: list[dict[str, Any]]) -> None:
 
 def cover_key(event: dict[str, Any]) -> str:
     """Human cover choice follows the exact civil interval, independent of scan revision."""
-    return f"photo_event_cover_v1:{event['start']}:{event['end']}"
+    return f"photo_event_cover_v1:{event.get('origin_start', event['start'])}:{event.get('origin_end', event['end'])}"
 
 
 def manual_covers(connection: Any, events: list[dict[str, Any]]) -> None:
     if not events:
         return
-    keys = list(dict.fromkeys(cover_key(event) for event in events))
+    def keys_for(event: dict[str, Any]) -> list[str]:
+        return [cover_key(event)]
+
+    keys = list(dict.fromkeys(key for event in events for key in keys_for(event)))
     saved: dict[str, tuple[int, str]] = {}
     for offset in range(0, len(keys), 900):
         chunk = keys[offset:offset + 900]
@@ -62,7 +65,7 @@ def manual_covers(connection: Any, events: list[dict[str, Any]]) -> None:
         for row in connection.execute(sql, chunk):
             eligible[int(row['asset_id'])] = (str(row['sha256']), int(row['effective_time_sort']))
     for event in events:
-        record = saved.get(cover_key(event))
+        record = next((saved[key] for key in keys_for(event) if key in saved), None)
         if record is None:
             continue
         current = eligible.get(record[0])

@@ -24,6 +24,7 @@ from photo_search.api.photo_events_cache import (
     snapshot_binding,
 )
 from photo_search.api.photo_events_day_store import DayStoreError, set_window_anchor
+from photo_search.api.photo_events_home_base import read_setting
 from photo_search.api.photo_events_revisions import decision_revision, revision_head
 from photo_search.api.photo_events_rules import DAY_MS
 from photo_search.api.photo_events_scan import EventScanInterrupted, next_scan_candidate
@@ -198,6 +199,12 @@ class SimpleEventService:
             return photo_events_simple_update.step(cache, catalog, cancelled=cancelled, limit=limit)
         if photo_events_simple_update.start(cache, catalog):
             return {'phase': 'start_update'}
+        setting = read_setting(catalog)
+        applied = cache.execute('SELECT revision FROM simple_home_applied WHERE singleton=1').fetchone()
+        baseline = cache.execute('SELECT 1 FROM simple_baseline WHERE singleton=1').fetchone()
+        if (applied[0] if applied else 0) != setting['revision'] and not baseline:
+            photo_events_simple_replay.start(cache, catalog, today=today)
+            return {'phase': 'start_replay'}
         if cache.execute('SELECT 1 FROM simple_calendar WHERE singleton=1 AND needs_replay=1').fetchone():
             photo_events_simple_replay.start(cache, catalog, today=today)
             return {'phase': 'start_replay'}
@@ -239,17 +246,27 @@ class SimpleEventService:
         full = cache.execute('SELECT 1 FROM simple_full WHERE singleton=1').fetchone()
         time_refresh = current is not None and self._time_refresh(cache, current, today)
         calendar = cache.execute('SELECT needs_replay FROM simple_calendar WHERE singleton=1').fetchone()
+        setting = read_setting(catalog)
+        applied = cache.execute('SELECT revision FROM simple_home_applied WHERE singleton=1').fetchone()
+        home_pending = (applied[0] if applied else 0) != setting['revision']
+        home_rebuild = bool(baseline is not None and setting['enabled'] and not
+                            (full or history or job or replay or time_refresh or (calendar and calendar[0])
+                             or baseline_status == 'pending' or current_status == 'pending'))
         pending = bool(full or history or job or replay or time_refresh or (calendar and calendar[0])
-                       or baseline_status == 'pending' or current_status == 'pending')
+                       or baseline_status == 'pending' or current_status == 'pending'
+                       or (home_pending and baseline is None))
         if baseline is None and current is None:
             result = _display(_new_state(today), binding, frozenset(kept))
         else:
             result = photo_events_simple_display.render(baseline, current, binding=binding,
                                                         kept=frozenset(kept), pending=pending)
         for field in ('events', 'suppressed_events'):
-            result[field] = [event for event in result[field] if photo_events_ignored.ignore_id(event) not in hidden]
+            result[field] = [event for event in result[field] if not photo_events_ignored.identities(event).intersection(hidden)]
         result['updating'] = pending
         result['simple_mode'] = True
+        result['home_base_revision'] = setting['revision']
+        result['home_base_pending'] = bool(home_pending and (baseline is None or setting['enabled']))
+        result['home_base_requires_rebuild'] = home_rebuild
         result['has_saved_result'] = baseline is not None or current is not None
         if pending:
             incomplete = cache.execute('SELECT day,payload FROM event_day_build WHERE complete=0 '
@@ -271,7 +288,7 @@ class SimpleEventService:
             else:
                 result['update_progress'] = {'phase': 'prepare', 'checked': 0}
         result['paused'] = bool(cache.execute('SELECT 1 FROM simple_pause WHERE singleton=1').fetchone())
-        result['requires_rebuild'] = bool(job and job[0] == 'historical')
+        result['requires_rebuild'] = bool((job and job[0] == 'historical') or home_rebuild)
         if pending:
             result['complete'] = bool(result['requires_rebuild'])
             result['can_scan_older'] = False
@@ -324,6 +341,14 @@ class SimpleEventService:
                     if not _valid_state(state, today):
                         raise DayStoreError('simple event cache is corrupt')
                     verified[table] = state
+            if not verified:
+                legacy = EventCacheFile(self.data_root)
+                if legacy.path.exists():
+                    previous = legacy.load(snapshot_binding(source, self.database, self.data_root))
+                    if _valid_state(previous, today):
+                        head = revision_head(source)
+                        photo_events_simple_store.publish(cache, source, head=head, state=previous)
+                        verified['simple_snapshot'] = previous
             # A confirmed rebuild may recover the anchor from a verified
             # published snapshot. Ordinary reads never alter a damaged anchor.
             anchor = cache.execute('SELECT anchor FROM event_cache_meta WHERE singleton=1').fetchone()[0]
@@ -363,7 +388,7 @@ class SimpleEventService:
             self._prepare(cache, source, today=today)
             self._discover_calendar(cache, source, today=today)
             binding = snapshot_binding(source, self.database, self.data_root)
-            memo_key = (binding, revision_head(source), decision_revision(source), today, before)
+            memo_key = (binding, revision_head(source), decision_revision(source), today, before, read_setting(source)['revision'])
             blocked = False
             if scan and not cache.execute('SELECT 1 FROM simple_pause WHERE singleton=1').fetchone():
                 self._memo = None
@@ -395,7 +420,8 @@ class SimpleEventService:
         # the source transaction was released.
         with catalog.read_snapshot() as source:
             if (snapshot_binding(source, self.database, self.data_root) != source_binding
-                    or revision_head(source) != memo_key[1] or decision_revision(source) != memo_key[2]):
+                    or revision_head(source) != memo_key[1] or decision_revision(source) != memo_key[2]
+                    or read_setting(source)['revision'] != memo_key[5]):
                 result['updating'] = True
                 result['complete'] = False
                 self._memo = None
@@ -408,7 +434,7 @@ class SimpleEventService:
         elif after is not None and not result.get('updating') and not memo_hit:
             encoded = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
             if len(encoded) <= 4 * 1_048_576:
-                self._memo = ((memo_key[0], memo_key[1], memo_key[2], memo_key[3], after), copy.deepcopy(result))
+                self._memo = ((memo_key[0], memo_key[1], memo_key[2], memo_key[3], after, memo_key[5]), copy.deepcopy(result))
             else:
                 self._memo = None
         return result
@@ -425,7 +451,7 @@ class SimpleEventService:
             clock_changed = clock is None or clock[0] < today.toordinal()
             self._discover_calendar(cache, catalog, today=today)
             key = (snapshot_binding(catalog, self.database, self.data_root), revision_head(catalog),
-                   decision_revision(catalog), today, before)
+                   decision_revision(catalog), today, before, read_setting(catalog)['revision'])
             memo_hit = (not clock_changed and before is not None and self._memo is not None and self._memo[0] == key
                         and not self._pending_work(cache))
             if memo_hit:
@@ -451,11 +477,13 @@ class SimpleEventService:
         with catalog.read_snapshot() as source:
             result = self.current_display(source, today=today)
             return {'display': result, 'head': revision_head(source), 'decisions': decision_revision(source),
-                    'binding': snapshot_binding(source, self.database, self.data_root)}
+                    'binding': snapshot_binding(source, self.database, self.data_root),
+                    'home_revision': read_setting(source)['revision']}
 
     def validate_write(self, connection: sqlite3.Connection, proof: dict[str, Any]) -> None:
         """Reject intervening input or human-decision writes in the transaction."""
         if (not connection.in_transaction or revision_head(connection) != proof['head']
                 or decision_revision(connection) != proof['decisions']
+                or read_setting(connection)['revision'] != proof['home_revision']
                 or snapshot_binding(connection, self.database, self.data_root) != proof['binding']):
             raise DayStoreError('event results changed before the write')

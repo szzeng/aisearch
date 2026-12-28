@@ -66,7 +66,8 @@ def _remove(cache: sqlite3.Connection, start: int, end: int) -> None:
     cache.execute("DELETE FROM event_raw_candidate WHERE kind='multiday' AND start=? AND end=?", (start, end))
 
 
-def replay_day(cache: sqlite3.Connection, *, day: int, revision: int) -> None:
+def replay_day(cache: sqlite3.Connection, *, day: int, revision: int,
+               home: dict[str, Any] | None = None) -> None:
     """Replay one complete day, atomically storing its outputs and checkpoint."""
     if not cache.in_transaction:
         raise DayStoreError('replay requires an explicit cache transaction')
@@ -87,7 +88,7 @@ def replay_day(cache: sqlite3.Connection, *, day: int, revision: int) -> None:
     try:
         if aggregate is not None:
             accumulator.add_day_snapshot(state, aggregate, record.get('last_key'),
-                                         remove_event=lambda start, end: _remove(cache, start, end))
+                                         remove_event=lambda start, end: _remove(cache, start, end), home=home)
         _drain(cache, state, day)
         checkpoint = _encode(state)
         cache.execute('INSERT INTO event_replay_checkpoint(day,payload) VALUES(?,?) '

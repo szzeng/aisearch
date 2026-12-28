@@ -46,6 +46,86 @@ def test_scan_persists_and_invalidates_on_gps_revision(catalog):
     assert reset['progress']['earlier_unknown'] is False
 
 
+def test_confirmed_full_rebuild_preserves_unfinished_legacy_snapshot(catalog):
+    from photo_search.api import photo_events_simple_store
+    from photo_search.api.photo_events import _new_state
+    from photo_search.api.photo_events_cache import snapshot_binding
+    from photo_search.api.photo_events_simple_service import SimpleEventService
+
+    today = dt.date(2024, 5, 2)
+    legacy = EventDiscovery(catalog.db_path, catalog.data_root)
+    with catalog.read_snapshot() as source:
+        assert legacy.cache.save(snapshot_binding(source, catalog.db_path, catalog.data_root), _new_state(today))
+    service = SimpleEventService(catalog.db_path, catalog.data_root)
+    service.start_full(catalog, today=today, confirmed=True)
+    with catalog.read_snapshot() as source, service._cache() as cache:
+        status, state = photo_events_simple_store.read(cache, source)
+        assert status == 'current' and state is not None and not state['complete']
+        assert cache.execute('SELECT 1 FROM simple_full').fetchone()
+        assert legacy.cache.load(snapshot_binding(source, catalog.db_path, catalog.data_root)) is not None
+
+
+def test_home_setting_legacy_baseline_waits_for_confirmed_full_rebuild(catalog):
+    from photo_search.api.photo_events import _new_state
+    from photo_search.api.photo_events_cache import snapshot_binding
+    from photo_search.api.photo_events_home_base import update_setting
+    from photo_search.api.photo_events_simple_service import SimpleEventService
+
+    old_today, today = dt.date(2024, 4, 29), dt.date(2024, 5, 2)
+    legacy = EventDiscovery(catalog.db_path, catalog.data_root)
+    old = _new_state(old_today)
+    old.update(complete=True, history_exhausted=True)
+    with catalog.read_snapshot() as source:
+        assert legacy.cache.save(snapshot_binding(source, catalog.db_path, catalog.data_root), old)
+    service = SimpleEventService(catalog.db_path, catalog.data_root)
+    service.run(catalog, today=today)
+    update_setting(catalog, asset_id=17)
+    for _ in range(40):
+        view = service.run(catalog, today=today, scan=True)
+        if view['requires_rebuild'] and not view['updating']:
+            break
+    else:
+        pytest.fail('legacy update did not finish')
+    assert view['home_base_requires_rebuild']
+    with service._cache() as cache:
+        assert cache.execute('SELECT 1 FROM simple_baseline').fetchone()
+        assert not cache.execute('SELECT 1 FROM simple_home_applied').fetchone()
+    service.start_full(catalog, today=today, confirmed=True)
+    service.set_paused(catalog, today=today, paused=True)
+    paused = service.run(catalog, today=today, scan=True)
+    assert paused['paused'] and not paused['home_base_requires_rebuild']
+    service.set_paused(catalog, today=today, paused=False)
+    for _ in range(40):
+        view = service.run(catalog, today=today, scan=True)
+        if view['complete'] and not view['updating']:
+            break
+    else:
+        pytest.fail('confirmed full rebuild did not finish')
+    assert not view['home_base_requires_rebuild'] and not view['home_base_pending']
+
+
+def test_home_setting_is_independent_of_tracking_and_other_library(catalog, tmp_path):
+    from photo_search.api.photo_events_home_base import get_setting, update_setting
+    from photo_search.api.photo_events_revisions import revision_head
+
+    other = Catalog.open(data_root=tmp_path / 'other-data')
+    try:
+        with catalog.read_snapshot() as source:
+            before = revision_head(source)
+        setting = update_setting(catalog, asset_id=17)
+        assert setting['enabled'] and setting['revision'] == 1
+        assert not get_setting(other)['enabled'] and get_setting(other)['revision'] == 0
+        with catalog.read_snapshot() as source:
+            assert revision_head(source) == before
+        assert update_setting(catalog, radius_km=30)['revision'] == 2
+        assert update_setting(catalog, clear=True)['revision'] == 3
+        with pytest.raises(ApiError):
+            update_setting(catalog, asset_id=1)
+        assert get_setting(catalog)['revision'] == 3
+    finally:
+        other.close()
+
+
 def test_partial_scan_timeout_keeps_cursor_and_recovers(catalog, monkeypatch):
     from photo_search.api import photo_events
 

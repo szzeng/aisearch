@@ -64,15 +64,21 @@ class SimpleEventDiscovery(EventDiscovery):
         # that created it. Import only when it has complete historical coverage.
         if not self.simple.path.exists() and self.cache.path.exists():
             with catalog.read_snapshot() as source:
+                from photo_search.api.photo_events_home_base import read_setting
                 binding = snapshot_binding(source, self.database, self.data_root)
                 state = self.cache.load(binding)
                 legacy_pending = (_valid_state(state, today or dt.date.today())
                                   and (not state['complete'] or state.get('history_exhausted') is not True))
+                home_rebuild = read_setting(source)['enabled']
             if legacy_pending:
-                result = super().run(catalog, action=action, today=today, include_locations=include_locations,
+                result = super().run(catalog, action='read' if home_rebuild else action, today=today, include_locations=include_locations,
                                      location_event_id=location_event_id, include_covers=include_covers,
                                      target_event_id=target_event_id)
                 result['legacy_pending'] = True
+                if home_rebuild:
+                    result['home_base_pending'] = True
+                    result['home_base_requires_rebuild'] = True
+                    result['requires_rebuild'] = True
                 return result
         if not self.lock.acquire(blocking=False):
             raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
@@ -103,7 +109,9 @@ class SimpleEventDiscovery(EventDiscovery):
                         covers(connection, result['events'])
                         manual_covers(connection, result['events'])
                 with catalog.read_snapshot() as connection:
-                    if snapshot_binding(connection, self.database, self.data_root) != binding:
+                    from photo_search.api.photo_events_home_base import read_setting
+                    if (snapshot_binding(connection, self.database, self.data_root) != binding
+                            or read_setting(connection)['revision'] != result['home_base_revision']):
                         raise ApiError('PHOTO_EVENTS_STALE', '图库已变化，请重新整理', status=409)
             return result
         except DayStoreError as error:
