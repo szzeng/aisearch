@@ -143,6 +143,7 @@ def test_source_coverage_is_persisted_after_requested_refresh(api_env):
 
 def test_personal_search_effective_time_types_and_date_range(api_env):
     from photo_search.taken_time.contract import civil_key
+    from photo_search.taken_time.effective_catalog import video_migration_batch
 
     for number in range(4):
         api_env.add_photo(f"search-{number}.jpg", color=(number * 40, 70, 90))
@@ -154,6 +155,8 @@ def test_personal_search_effective_time_types_and_date_range(api_env):
         initialize_state(connection, offset_minutes=0)
         backfill_batch(connection, now_ms=1)
         backfill_batch(connection, now_ms=2)
+        while not video_migration_batch(connection, now_ms=3)['complete']:
+            pass
         connection.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='CAPTURE' WHERE asset_id=?", (civil_key(2020,1,1), ids[0]))
         connection.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='FILE_MTIME' WHERE asset_id=?", (civil_key(2021,1,1), ids[1]))
         connection.execute("UPDATE asset_effective_times SET effective_time_sort=NULL,effective_time_source='UNKNOWN' WHERE asset_id IN (?,?)", ids[2:])
@@ -181,10 +184,32 @@ def test_personal_search_effective_time_types_and_date_range(api_env):
                                    headers=api_env.post_headers(csrf), json=window_body)
         assert second.status_code == 200, second.text
         assert [hit["asset_id"] for body in (first, second) for hit in body.json()["assets"]] == [ids[1], ids[0], ids[3], ids[2]]
+        metadata_first = await client.post('/api/v1/search/filter-window', params={'order':'effective_desc','limit':1,'position_metadata':'true'}, headers=api_env.post_headers(csrf), json=window_body)
+        assert metadata_first.status_code == 200, metadata_first.text
+        assert metadata_first.json()['assets'][0]['asset_id'] == ids[1]
+        assert metadata_first.json()['position_start'] == 0 and metadata_first.json()['position_total'] == 2
+        metadata_second = await client.post('/api/v1/search/filter-window', params={'order':'effective_desc','limit':1,'cursor':metadata_first.json()['next_cursor'],'position_metadata':'true'}, headers=api_env.post_headers(csrf), json=window_body)
+        assert metadata_second.status_code == 200, metadata_second.text
+        assert metadata_second.json()['assets'][0]['asset_id'] == ids[0] and metadata_second.json()['position_start'] == 1
+        incompatible = await client.post('/api/v1/search/filter-window', params={'order':'capture_desc','position_metadata':'true'}, headers=api_env.post_headers(csrf), json=window_body)
+        assert incompatible.status_code == 422
         span = await client.post("/api/v1/search/filter-window?order=effective_desc&navigation_range=true",
                                  headers=api_env.post_headers(csrf), json=window_body)
         assert span.status_code == 200, span.text
         assert (span.json()["earliest"], span.json()["latest"]) == ("2020-01-01", "2021-01-01")
+        position_summary = await client.post('/api/v1/search/filter-window', params={'order':'effective_desc','navigation_range':'true','position_summary':'true'}, headers=api_env.post_headers(csrf), json=window_body)
+        assert position_summary.status_code == 200, position_summary.text
+        position_info = position_summary.json()
+        assert position_info['position_total'] == 2
+        for index, asset_id in enumerate((ids[1], ids[0])):
+            located = await client.post('/api/v1/search/filter-window', params={'order':'effective_desc','seek_position':index,'limit':1,'position_revision':position_info['position_revision']}, headers=api_env.post_headers(csrf), json=window_body)
+            assert located.status_code == 200, located.text
+            assert located.json()['seek_asset_id'] == asset_id
+            assert located.json()['position_start'] == index
+        invalid = await client.post('/api/v1/search/filter-window', params={'order':'effective_desc','seek_position':0,'position_revision':'invalid'}, headers=api_env.post_headers(csrf), json=window_body)
+        assert invalid.status_code == 409
+        changed_scope = await client.post('/api/v1/search/filter-window', params={'order':'effective_desc','seek_position':0,'position_revision':position_info['position_revision']}, headers=api_env.post_headers(csrf), json={**window_body,'manual_time_override':True,'manual_time_basis':'effective','effective_from':'2021-01-01'})
+        assert changed_scope.status_code == 409
         sought = await client.post("/api/v1/search/filter-window?order=effective_desc&seek_date=1960-01-01&limit=1",
                                    headers=api_env.post_headers(csrf), json=window_body)
         assert sought.status_code == 200, sought.text

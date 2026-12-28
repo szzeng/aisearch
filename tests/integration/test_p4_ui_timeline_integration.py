@@ -18,6 +18,17 @@ def test_homepage_timeline_assets_and_basic_browse(api_env: ApiEnv) -> None:
         )
     source = api_env.register_source()
     api_env.scan(int(source["source_id"]))
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        initialize_state,
+        video_migration_batch,
+    )
+    with api_env.service.catalog.write() as db:
+        initialize_state(db, offset_minutes=0)
+        while not backfill_batch(db, now_ms=1)["complete"]:
+            pass
+        while not video_migration_batch(db, now_ms=1)["complete"]:
+            pass
 
     async def scenario() -> None:
         async with api_env.client() as client:
@@ -105,6 +116,18 @@ def test_homepage_timeline_assets_and_basic_browse(api_env: ApiEnv) -> None:
             )
             assert periods.status_code == 200, periods.text
             assert periods.json()["counts"]["effective_total"] == 3
+            position_scope = {"kind": "source", "source_id": source["source_id"], "time_basis": "effective"}
+            summary = await client.get("/api/v1/timeline/assets", params={**position_scope, "navigation_range": "true", "position_summary": "true"})
+            assert summary.status_code == 200, summary.text
+            info = summary.json()
+            assert info["position_total"] == 3
+            located = await client.get("/api/v1/timeline/assets", params={**position_scope, "seek_position": 1,
+                "position_revision": info["position_revision"], "position_read_version": info["read_version"]})
+            assert located.status_code == 200, located.text
+            assert located.json()["seek_asset_id"] == located.json()["assets"][1]["asset_id"]
+            stale = await client.get("/api/v1/timeline/assets", params={**position_scope, "seek_position": 1,
+                "position_revision": "999999", "position_read_version": info["read_version"]})
+            assert stale.status_code == 409
 
     asyncio.run(scenario())
 

@@ -90,6 +90,7 @@
   function create(options) {
     var host = options.host;
     var adapter = options.adapter || {};
+    var positionEnabled = !adapter.fetchPage || adapter.positionNavigation === true;
     var preferences = readPreferences();
     var restore = options.restoreView || {};
     var restoreBucket = ["all", "capture", "estimated", "unknown", "pending"].indexOf(restore.bucket) >= 0 ? restore.bucket : "all";
@@ -101,7 +102,7 @@
       expectedRestoreRevision: restore.catalogFilterRevision === null || restore.catalogFilterRevision === undefined
         ? null : String(restore.catalogFilterRevision),
       restoreMessage: "",
-      cursor: null, hasMore: true, previousCursor: null, locateEpoch: 0, pageNumber: 0, earliestPageNumber: 1, pages: [],
+      cursor: null, hasMore: true, previousCursor: null, locateEpoch: 0, pageNumber: 0, earliestPageNumber: 1, pages: [], positionFirst:null, positionNext:null,
       active: [], detailCache: [], anchorCache: [],
       basis: options.timeBasis || restore.timeBasis || preferences.timeBasis,
       group: options.groupBy || restore.groupBy || preferences.groupBy,
@@ -174,10 +175,37 @@
     controls.append(grouping, year, month, filter, jump, summaryRetry);
     host.replaceChildren(controls, bucketGroup, summaryStatus, status, previous, groups, sentinel, retry, next);
     if (issuesPanel) host.append(issuesPanel);
+    var positionRange = null;
+    function positionRequest(value, limit, signal) {
+      if (!positionRange || !positionEnabled) return Promise.reject(new Error("此范围不支持按位置定位。"));
+      var generation = state.generation, revision = state.assetsRevision, params = scopeParams();
+      params.delete("seek_year"); params.delete("seek_month"); params.set("seek_position", String(value));
+      params.set("position_revision", String(positionRange.position_revision));
+      params.set("position_read_version", String(positionRange.read_version)); params.set("limit", String(limit));
+      var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), signal) : apiFetch(API + "/timeline/assets?" + params.toString(), signal);
+      return Promise.resolve(request).then(function (body) {
+        if (state.disposed || state.suspended || signal.aborted || generation !== state.generation ||
+            revision === null || String(responseRevision(body)) !== String(revision) || !sameReadVersion(body) ||
+            document.querySelector("dialog.photo-viewer-dialog[open]")) throw new Error("照片范围已变化，请重新定位。");
+        var index = (body.assets || []).findIndex(function (item) { return String(item.asset_id) === String(body.seek_asset_id); });
+        if (body.target_status !== "found" || !body.seek_asset_id || index < 0 ||
+            !Number.isInteger(body.position_start) || body.position_start + index !== value ||
+            body.position_total !== positionRange.position_total || String(body.position_revision) !== String(positionRange.position_revision))
+          throw new Error("无法定位此照片位置，原照片列表未改变。");
+        return {body:body, params:params};
+      });
+    }
     var navigation = (!options.simple || options.dateNavigation) && root.PhotoDateNavigation ? root.PhotoDateNavigation.mount({host:host, before:groups,
+      seekPosition:function (value, signal) { return positionRequest(value, PAGE_SIZE, signal).then(function (result) { return reset(null, result.params.toString(), false, result.body); }); },
+      previewPosition:function (value, signal) { return positionRequest(value, 6, signal).then(function (result) {
+        var target = result.body.assets.find(function (item) { return String(item.asset_id) === String(result.body.seek_asset_id); });
+        var date = target && target.display_time && String(target.display_time.value || target.display_time).slice(0, 10);
+        return {date:date, items:result.body.assets.map(function (item) { return {url:API + "/storage/library-retention/assets/" + encodeURIComponent(item.asset_id) + "/cached-thumbnail"}; })};
+      }); },
       seekDate:function (value, signal) {
         var generation = state.generation, revision = state.assetsRevision;
         var params = scopeParams(); params.delete("seek_year"); params.delete("seek_month"); params.set("seek_date", value);
+        if (positionEnabled) params.set("position_metadata", "true");
         var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), signal) : apiFetch(API + "/timeline/assets?" + params.toString(), signal);
         return Promise.resolve(request).then(function (body) {
           if (state.disposed || state.suspended || signal.aborted || generation !== state.generation ||
@@ -599,6 +627,8 @@
           if (index < 0) break;
           var first = compact[index], second = compact[index + 1];
           first.height += second.height; first.count += second.count;
+          if (Number.isInteger(first.position_count) && Number.isInteger(second.position_count)) first.position_count += second.position_count;
+          else { first.position_start = null; first.position_count = null; }
           first.end = second.end; first.endExclusive = second.endExclusive; first.lastNumber = second.lastNumber;
           compact.splice(index + 1, 1);
         }
@@ -662,6 +692,7 @@
         card.dataset.assetId = String(item.asset_id); card.dataset.anchor = String(item.anchor || "");
         var navigationTime = item.display_time && typeof item.display_time === "object" ? item.display_time.value : item.display_time;
         card.dataset.navigationDate = navigationTime ? String(navigationTime).slice(0, 10) : "";
+        if (Number.isInteger(descriptor.position_start) && index < descriptor.position_count) card.dataset.navigationPosition = String(descriptor.position_start + index);
         var presentation = element("div", "photo-timeline__item");
         presentation.dataset.assetId = String(item.asset_id); presentation.append(card);
         if (window.PhotoFavorites) presentation.append(window.PhotoFavorites.button(item.asset_id));
@@ -675,9 +706,14 @@
     function appendPage(body, generation) {
       if (state.disposed || generation !== state.generation) return;
       var rows = body.assets || [];
+      var datedCount = rows.filter(function (item) { return Boolean(item.display_time); }).length;
+      var positionStart = Number.isInteger(body.position_start) ? body.position_start : state.positionNext;
+      if (!Number.isInteger(positionStart)) positionStart = null;
       var descriptor = { number: state.pageNumber + 1, firstAnchor: rows[0] && rows[0].anchor,
         lastAnchor: rows.length && rows[rows.length - 1].anchor, previousGroup: state.lastGroupToken,
-        ids: rows.map(function (item) { return { id: String(item.asset_id), anchor: item.anchor }; }), height: 1 };
+        ids: rows.map(function (item) { return { id: String(item.asset_id), anchor: item.anchor }; }), height: 1,
+        position_start:positionStart, position_count:datedCount };
+      if (positionStart !== null) { if (state.positionFirst === null) state.positionFirst = positionStart; state.positionNext = positionStart + datedCount; }
       var page = renderPage(body, descriptor.number, descriptor.previousGroup, descriptor);
       groups.append(page.section);
       state.pageNumber += 1;
@@ -690,6 +726,7 @@
       state.failed = false; retry.hidden = true; next.hidden = true;
       trimPages(page);
       if (window.PhotoFavorites) window.PhotoFavorites.mount(host);
+      syncNavigation();
       return page;
     }
 
@@ -749,9 +786,14 @@
 
     function reset(keepAnchor, openingParams, viewerRestore, preparedBody) {
       if (state.disposed || state.suspended) return Promise.resolve(null);
+      var keepPositionRange = Boolean(preparedBody && positionRange &&
+        String(preparedBody.position_revision) === String(positionRange.position_revision) &&
+        String(preparedBody.read_version) === String(positionRange.read_version));
       if (navigationRangeController) navigationRangeController.abort();
       navigationRangeController = null;
-      if (navigation) navigation.update(null);
+      if (!keepPositionRange) positionRange = null;
+      state.positionFirst = null; state.positionNext = null;
+      if (navigation && !keepPositionRange) navigation.update(null);
       if (state.localRecovery && state.localRecovery.controller) state.localRecovery.controller.abort();
       state.localRecovery = null; state.returnEpoch += 1; state.returnPosition = null; state.protectedId = null;
       state.viewerRestore = viewerRestore === true;
@@ -772,6 +814,9 @@
       if (params.has("target_asset_id")) state.restoredAssetId = params.get("target_asset_id");
       if (oldAnchor) params.set("anchor", oldAnchor);
       else params.delete("anchor");
+      var openingFirst = positionEnabled && !preparedBody && !["anchor", "target_asset_id", "seek_date", "seek_position", "seek_year", "seek_month"].some(function (key) { return params.has(key); });
+      if (positionEnabled && !preparedBody && !openingFirst) params.set("position_metadata", "true");
+      if (openingFirst) params.delete("position_metadata");
       state.lastOpenParams = params.toString();
       state.initialPending = true;
       var generation = state.generation, locateEpoch = state.locateEpoch;
@@ -801,9 +846,10 @@
         // Later resets belong to the user's current view and must not be
         // mistaken for another attempt to replay the old snapshot.
         state.expectedRestoreRevision = null;
-        if (params.has("seek_date")) state.restoredAssetId = body.seek_asset_id;
+        if (openingFirst) body.position_start = 0;
+        if (params.has("seek_date") || params.has("seek_position")) state.restoredAssetId = body.seek_asset_id;
         var page = appendPage(body, generation);
-        if (params.has("target_asset_id") || params.has("seek_date")) {
+        if (params.has("target_asset_id") || params.has("seek_date") || params.has("seek_position")) {
           state.previousCursor = body.previous_cursor || null; previous.hidden = !state.previousCursor;
           if (body.target_status === "excluded") setMessage("当前照片不在所选范围。", false);
           else if (body.target_status === "invalid") setMessage("当前照片已失效。", true);
@@ -817,7 +863,7 @@
             var focusTarget = viewerFocusTarget(state.restoredAssetId);
             if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
             else if (target && typeof target.scrollIntoView === "function") target.scrollIntoView({block:"nearest"});
-          } else if (params.has("target_asset_id") || params.has("seek_date")) {
+          } else if (params.has("target_asset_id") || params.has("seek_date") || params.has("seek_position")) {
             if (body.target_status === "found" && target && locateEpoch === state.locateEpoch) {
               target.style.outline = "2px solid var(--accent, #377dff)"; target.style.outlineOffset = "-2px";
               target.scrollIntoView({block:"center"});
@@ -829,13 +875,14 @@
         updateRevisionStatus();
         if (!params.has("target_asset_id") && !status.classList.contains("is-error")) setMessage(options.simple && !(body.assets || []).length ? "没有符合条件的回忆照片。" : state.restoreMessage, false);
         if (page && typeof adapter.onPage === "function") adapter.onPage(body, page, Object.fromEntries(params.entries()));
-        if (navigation && ((body.assets || []).length >= 8 || body.next_cursor) && !state.issuesMode) {
+        if (navigation && !keepPositionRange && ((body.assets || []).length >= (positionEnabled ? 1 : 8) || body.next_cursor || body.previous_cursor) && !state.issuesMode) {
           var rangeParams = scopeParams(); rangeParams.delete("seek_year"); rangeParams.delete("seek_month"); rangeParams.set("navigation_range", "true");
+          if (positionEnabled) rangeParams.set("position_summary", "true");
           var rangeController = new AbortController(); navigationRangeController = rangeController;
           var rangeRequest = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(rangeParams.entries()), rangeController.signal) : apiFetch(API + "/timeline/assets?" + rangeParams.toString(), rangeController.signal);
           Promise.resolve(rangeRequest).then(function (range) {
             if (!state.disposed && !state.suspended && generation === state.generation && !rangeController.signal.aborted &&
-                String(responseRevision(range)) === String(state.assetsRevision) && sameReadVersion(range)) navigation.update(range);
+                String(responseRevision(range)) === String(state.assetsRevision) && sameReadVersion(range)) { positionRange = range.position_months ? range : null; navigation.update(range); onScroll(); }
           }).catch(function () {}).finally(function () { if (navigationRangeController === rangeController) navigationRangeController = null; });
         }
         return page;
@@ -921,8 +968,11 @@
       if (state.stalePaused) {
         var recovery = state.scope.directory_path != null && visibleAnchor();
         var reopen = new URLSearchParams(state.lastOpenParams || scopeParams());
+        if (reopen.has("seek_position")) {
+          ["seek_position", "position_revision", "position_read_version", "seek_date", "seek_year", "seek_month"].forEach(function (key) { reopen.delete(key); });
+        }
         if (recovery && recovery.assetId) reopen.set("target_asset_id", recovery.assetId);
-        var page = reset(state.staleAnchor, reopen.toString());
+        var page = reset(recovery && recovery.assetId ? null : state.staleAnchor, reopen.toString());
         var periods = state.scope.directory_path != null ? Promise.resolve() : loadPeriodsWithYear();
         return Promise.all([periods, page]).then(function (results) { return results[1]; });
       }
@@ -1098,7 +1148,10 @@
         var descriptor = { number: backwards ? part.lastNumber : part.firstNumber,
           firstAnchor: rows[0].anchor, lastAnchor: rows[rows.length - 1].anchor, previousGroup: null,
           ids: rows.map(function (item) { return { id: String(item.asset_id), anchor: item.anchor }; }),
-          height: restoredHeight };
+          height: restoredHeight, position_count:rows.filter(function (item) { return Boolean(item.display_time); }).length };
+        descriptor.position_start = Number.isInteger(part.position_start) && Number.isInteger(part.position_count) ?
+          part.position_start + (backwards ? part.position_count - descriptor.position_count : 0) : null;
+        if (Number.isInteger(part.position_count)) { part.position_count -= descriptor.position_count; if (!backwards && Number.isInteger(part.position_start)) part.position_start += descriptor.position_count; }
         part.count -= rows.length; part.height = Math.max(1, oldHeight - restoredHeight);
         if (backwards) { part.end = rows[0].anchor; part.endExclusive = true; part.lastNumber -= 1; }
         else { part.start = rows[rows.length - 1].anchor; part.startExclusive = true; part.firstNumber += 1; }
@@ -1150,17 +1203,25 @@
         if (!local.failed) scheduleCheck();
       });
     }
-    function onScroll() {
-      var current = scrollPosition();
+    function syncNavigation() {
       if (navigation) {
-        var view = viewport(), firstVisible = null, firstTop = Infinity;
+        var view = viewport(), firstVisible = null, firstTop = Infinity, lastVisible = null;
+        var scroller = scrollRoot === window ? (document.scrollingElement || document.documentElement) : scrollRoot;
+        var atEnd = positionRange && !state.hasMore && !state.stalePaused && root.PhotoDateNavigation.atScrollEnd && root.PhotoDateNavigation.atScrollEnd(scroller);
         Array.prototype.forEach.call(groups.querySelectorAll(".photo-timeline__item"), function (item) {
           var rect = item.getBoundingClientRect();
           if (rect.bottom > view.top && rect.top < view.bottom && rect.top < firstTop) { firstVisible = item; firstTop = rect.top; }
+          var card = item.firstElementChild;
+          if (atEnd && card && rect.bottom > view.top && rect.top < view.bottom &&
+              Number(card.dataset.navigationPosition) === positionRange.position_total - 1 && card.dataset.navigationPosition !== undefined) lastVisible = item;
         });
-        var visibleCard = firstVisible && firstVisible.firstElementChild;
-        if (visibleCard) navigation.sync(visibleCard.dataset.navigationDate);
+        var visibleCard = (lastVisible || firstVisible) && (lastVisible || firstVisible).firstElementChild;
+        if (visibleCard) navigation.sync(visibleCard.dataset.navigationDate, visibleCard.dataset.navigationPosition === undefined ? null : Number(visibleCard.dataset.navigationPosition));
       }
+    }
+    function onScroll() {
+      var current = scrollPosition();
+      syncNavigation();
       if (current !== lastScroll) {
         cancelCoarseContinuation(); cancelAutomaticRecovery(); continuationAllowed = true;
         direction = current > lastScroll ? 1 : -1; attempted.clear(); coarseAttempts = 0;
@@ -1412,7 +1473,11 @@
         var stable = first && first.section, oldTop = stable && stable.getBoundingClientRect().top;
         var number = state.earliestPageNumber - 1;
         var descriptor = {number:number, firstAnchor:rows[0] && rows[0].anchor, lastAnchor:rows.length && rows[rows.length-1].anchor,
-          previousGroup:null, ids:rows.map(function(item){return {id:String(item.asset_id),anchor:item.anchor};}), height:1};
+          previousGroup:null, ids:rows.map(function(item){return {id:String(item.asset_id),anchor:item.anchor};}), height:1,
+          position_count:rows.filter(function(item){return Boolean(item.display_time);}).length};
+        descriptor.position_start = Number.isInteger(state.positionFirst) ? state.positionFirst - descriptor.position_count :
+          positionRange && descriptor.position_count > 0 ? positionRange.position_total - descriptor.position_count : null;
+        if (descriptor.position_start !== null) state.positionFirst = descriptor.position_start;
         var page = renderPage(body, number, null, descriptor);
         groups.insertBefore(page.section, groups.firstChild);
         state.earliestPageNumber = number;
@@ -1697,11 +1762,12 @@
         if (!deferLoad && !state.initialPending && navigation && state.assetsRevision !== null) {
           var resumeGeneration = state.generation, resumeParams = scopeParams();
           resumeParams.delete("seek_year"); resumeParams.delete("seek_month"); resumeParams.set("navigation_range", "true");
+          if (positionEnabled) resumeParams.set("position_summary", "true");
           var resumeController = new AbortController(); navigationRangeController = resumeController;
           var resumeRequest = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(resumeParams.entries()), resumeController.signal) : apiFetch(API + "/timeline/assets?" + resumeParams.toString(), resumeController.signal);
           Promise.resolve(resumeRequest).then(function (range) {
             if (!state.disposed && !state.suspended && resumeGeneration === state.generation && !resumeController.signal.aborted &&
-                String(responseRevision(range)) === String(state.assetsRevision) && sameReadVersion(range)) navigation.update(range);
+                String(responseRevision(range)) === String(state.assetsRevision) && sameReadVersion(range)) { positionRange = range.position_months ? range : null; navigation.update(range); onScroll(); }
           }).catch(function () {}).finally(function () { if (navigationRangeController === resumeController) navigationRangeController = null; });
         }
         scheduleCheck(); if (!deferLoad) maybeFetchVisibleSentinel();

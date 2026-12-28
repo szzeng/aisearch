@@ -252,7 +252,11 @@ def test_semantic_time_browse_sorts_only_frozen_candidates_and_rejects_stale_rev
 
 def test_effective_order_is_bounded_to_the_frozen_semantic_session(api_env):
     from photo_search.taken_time.contract import parse_bound
-    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        initialize_state,
+        video_migration_batch,
+    )
 
     for i in range(4):
         api_env.add_photo(f"effective-session-{i}.jpg", color=(i * 45, 30, 40))
@@ -264,6 +268,8 @@ def test_effective_order_is_bounded_to_the_frozen_semantic_session(api_env):
         initialize_state(connection, offset_minutes=0)
         backfill_batch(connection, now_ms=1)
         backfill_batch(connection, now_ms=2)
+        while not video_migration_batch(connection, now_ms=3)['complete']:
+            pass
         connection.executemany("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='FILE_MTIME' WHERE asset_id=?",
                                [(parse_bound(f"{2010 + asset_id * 2}-01-01T12:00:00"), asset_id) for asset_id in ids])
         revision = int(connection.execute("SELECT revision FROM catalog_filter_revision").fetchone()[0])
@@ -287,6 +293,18 @@ def test_effective_order_is_bounded_to_the_frozen_semantic_session(api_env):
         span = await client.get(url, params={"basis":"effective", "windowed":"true", "navigation_range":"true"})
         assert span.status_code == 200, span.text
         assert (span.json()["earliest"], span.json()["latest"]) == ("2012-01-01", "2016-01-01")
+        positions = await client.get(url, params={"basis":"effective", "windowed":"true", "navigation_range":"true", "position_summary":"true"})
+        assert positions.status_code == 200, positions.text
+        info = positions.json()
+        assert info["position_total"] == 3
+        for index, asset_id in enumerate((ids[2], ids[1], ids[0])):
+            located = await client.get(url, params={"basis":"effective", "windowed":"true", "seek_position":index,
+                "position_revision":info["position_revision"], "limit":2})
+            assert located.status_code == 200, located.text
+            page = located.json()
+            assert page["seek_asset_id"] == asset_id
+            assert page["position_start"] + next(i for i, asset in enumerate(page["assets"]) if asset["asset_id"] == asset_id) == index
+        assert (await client.get(url, params={"basis":"effective", "windowed":"true", "seek_position":0, "position_revision":"wrong"})).status_code == 409
         cached = session.extra["_date_navigation_order"]
         sought = await client.get(url, params={"basis":"effective", "windowed":"true", "seek_date":"2013-01-01", "limit":2})
         assert sought.status_code == 200, sought.text
@@ -307,4 +325,7 @@ def test_effective_order_is_bounded_to_the_frozen_semantic_session(api_env):
             connection.execute("UPDATE catalog_filter_revision SET revision=revision+1 WHERE revision_id=1")
         stale = await client.get(url, params={"basis":"effective", "windowed":"true", "navigation_range":"true"})
         assert stale.status_code == 409 and stale.json()["code"] == "CATALOG_FILTER_REVISION_STALE"
+        stale_position = await client.get(url, params={"basis":"effective", "windowed":"true", "seek_position":0,
+                                                       "position_revision":info["position_revision"]})
+        assert stale_position.status_code == 409
     api_env.scenario(scenario)

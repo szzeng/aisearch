@@ -267,7 +267,9 @@ def _effective_favorite_rows(connection: sqlite3.Connection, *, page_limit: int,
 def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, cursor: str | None = None,
                    order: str = "recent", before_cursor: str | None = None,
                    anchor: str | None = None, before_anchor: str | None = None,
-                   seek_date: str | None = None, navigation_range: bool = False) -> dict[str, Any]:
+                   seek_date: str | None = None, navigation_range: bool = False,
+                   position_summary: bool = False, position_metadata: bool = False,
+                   seek_position: int | None = None, position_revision: str | None = None) -> dict[str, Any]:
     if order not in ("recent", "capture_desc", "effective_desc"):
         raise ApiError("VALIDATION_ERROR", "unsupported favorites order", status=422)
     page_limit = max(1, min(int(limit), MAX_LIMIT))
@@ -276,6 +278,8 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
         raise ApiError("INVALID_CURSOR", "the favorites cursor is not valid", status=422)
     if (seek_date is not None or navigation_range) and (supplied or (seek_date is not None and navigation_range)):
         raise ApiError("VALIDATION_ERROR", "日期导航不能与分页位置同时使用", status=422)
+    if seek_position is not None and (seek_position < 0 or supplied or seek_date is not None or navigation_range or not position_revision):
+        raise ApiError("VALIDATION_ERROR", "照片位置参数无效", status=422)
     backwards = before_cursor is not None or before_anchor is not None
     inclusive = anchor is not None or before_anchor is not None
     position = _decode_cursor(supplied[0] if supplied else None)
@@ -289,6 +293,23 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
             raise ApiError(FAVORITES_REVISION_STALE, "收藏或排序依据已变化，请刷新后从第一页重新读取。", status=409)
         photo_sql, photo_params = media_asset_sql(asset_alias="a")
         effective_ready = order == "effective_desc" and effective_catalog.is_ready(connection)
+        position_supported = order == "recent" or (effective_ready and effective_catalog.video_migration_complete(connection))
+        position_key = f"{order}:{revision}:{catalog_revision}"
+        position_basis = "library" if order == "recent" else "effective"
+        if seek_position is not None and (not position_supported or position_revision != position_key):
+            raise ApiError(FAVORITES_REVISION_STALE, "收藏或排序依据已变化，请刷新后重新定位。", status=409)
+        relation = None
+        values: list[Any] = []
+        if position_supported and (position_summary or position_metadata or seek_position is not None):
+            if order == "recent":
+                relation = (" FROM (SELECT asset_id,added_at_ms AS effective_time_sort FROM asset_favorites) e "
+                            f"JOIN assets a ON a.asset_id=e.asset_id WHERE a.state='ACTIVE' AND ({photo_sql})")
+                values = list(photo_params)
+            else:
+                from photo_search.api.timeline import _position_relation
+                relation, values = _position_relation(connection,
+                    f"a.state='ACTIVE' AND ({photo_sql}) AND EXISTS (SELECT 1 FROM asset_favorites pf WHERE pf.asset_id=a.asset_id)",
+                    list(photo_params), None, "effective")
         def read_rows(key: tuple[int, ...] | None, reverse: bool, include: bool, count: int) -> list[sqlite3.Row]:
             if order == "recent":
                 conditions = ["a.state='ACTIVE'", photo_sql]
@@ -331,13 +352,35 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
             newest = read_rows(None, False, False, 1)
             lowest = (-9_223_372_036_854_775_808, 0) if order == "recent" else (1, -1, 0)
             oldest = read_rows(lowest, True, False, 1)
-            return {"assets": [], "has_more": False, "favorites_revision": revision, "catalog_filter_revision": catalog_revision,
+            extra = {}
+            if position_summary and relation is not None:
+                from photo_search.api.timeline import _position_months
+                months = _position_months(connection, relation, values, catalog, ("favorites", position_key), position_basis)
+                extra = {"position_months": months, "position_total": sum(x["count"] for x in months), "position_revision": position_key}
+            return {"assets": [], "has_more": False, "favorites_revision": revision, "catalog_filter_revision": catalog_revision, **extra,
                     "order": order, "earliest": row_day(oldest[0]) if oldest else None,
                     "latest": row_day(newest[0]) if newest else None}
         seek_id = None
         previous_page: list[sqlite3.Row] = []
         seek_has_previous = False
-        if seek_date is not None:
+        if seek_position is not None and relation is not None:
+            from photo_search.api.timeline import _position_months, _position_target
+            months = _position_months(connection, relation, values, catalog, ("favorites", position_key), position_basis)
+            target_key = _position_target(connection, relation, values, seek_position, months, catalog,
+                                          ("favorites-day", position_key), position_basis)
+            if target_key is None:
+                raise ApiError("POSITION_OUT_OF_RANGE", "收藏位置超出当前范围", status=409)
+            target_position = target_key if order == "recent" else (1, *target_key)
+            candidates = read_rows(target_position, False, True, 1)
+            if not candidates or row_key(candidates[0]) != target_position:
+                raise ApiError(FAVORITES_REVISION_STALE, "收藏范围已变化，请重新定位", status=409)
+            seek_id = int(candidates[0]["asset_id"])
+            position = (order, row_key(candidates[0]), revision, catalog_revision)
+            before = read_rows(position[1], True, False, page_limit // 2)
+            seek_has_previous = len(before) > page_limit // 2
+            previous_page = list(reversed(before[:page_limit // 2]))
+            inclusive = True
+        elif seek_date is not None:
             from photo_search.api.timeline import _navigation_date
             wanted, end = _navigation_date(connection, seek_date, "library" if order == "recent" else "effective")
             key = (end, 0) if order == "recent" else (1, end, 0)
@@ -397,13 +440,23 @@ def list_favorites(catalog: Any, cache: Any, *, limit: int = DEFAULT_LIMIT, curs
             if row is None:
                 return None
             return _encode_cursor(order, row_key(row), revision, catalog_revision)
+        extra = {}
+        if relation is not None and (position_metadata or seek_position is not None):
+            total = sum(x["count"] for x in months) if seek_position is not None else int(connection.execute(f"SELECT count(*) {relation}", values).fetchone()[0])
+            dated = list(page) if order == "recent" else [row for row in page if row["capture_sort"] is not None]
+            start = None
+            if dated:
+                start = (seek_position - len(previous_page) if seek_position is not None else
+                         int(connection.execute(f"SELECT count(*) {relation} AND (e.effective_time_sort,e.asset_id) > (?,?)",
+                             [*values, int(dated[0]["added_at_ms"] if order == "recent" else dated[0]["capture_sort"]), int(dated[0]["asset_id"])]).fetchone()[0]))
+            extra = {"position_start": start, "position_count": len(dated), "position_total": total, "position_revision": position_key}
         return {
             "assets": assets, "next_cursor": row_cursor(last) if (has_more if not backwards else bool(last)) else None,
             "has_more": has_more if not backwards else bool(last),
-            "previous_cursor": row_cursor(first) if (has_more if backwards else seek_has_previous if seek_date is not None else position is not None) else None,
+            "previous_cursor": row_cursor(first) if (has_more if backwards else seek_has_previous if seek_date is not None or seek_position is not None else position is not None) else None,
             "start_cursor": row_cursor(first), "end_cursor": row_cursor(last),
             "favorites_revision": revision, "catalog_filter_revision": catalog_revision, "order": order,
-            **({"seek_asset_id": seek_id} if seek_date is not None else {}),
+            **({"seek_asset_id": seek_id} if seek_date is not None or seek_position is not None else {}), **extra,
         }
 
 

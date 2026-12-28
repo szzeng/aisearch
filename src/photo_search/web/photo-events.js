@@ -612,10 +612,11 @@
                            : "/memories/events/" + encodeURIComponent(event.event_id) + "/timeline";
     var deferred = null;
     var owner = window.PhotoTimeline.mount({host:host, simple:true, dateNavigation:true, deferInitialLoad:true, timeBasis:"capture", groupBy:"day", scope:{kind:"all"}, adapter:{
+      positionNavigation:true,
       fetchPage:function (params, signal) {
         var requestVersion = state.version;
         var query = new URLSearchParams();
-        ["cursor", "anchor", "before_cursor", "before_anchor", "seek_date", "navigation_range", "limit"].forEach(function (name) { if (params[name]) query.set(name, params[name]); });
+        ["cursor", "anchor", "before_cursor", "before_anchor", "seek_date", "navigation_range", "limit", "position_summary", "position_metadata", "seek_position", "position_read_version", "position_revision"].forEach(function (name) { if (params[name] !== undefined && params[name] !== null && params[name] !== "") query.set(name, params[name]); });
         var requestKey = query.toString();
         if (deferred && deferred.key === requestKey) query = new URLSearchParams(deferred.query);
         else deferred = null;

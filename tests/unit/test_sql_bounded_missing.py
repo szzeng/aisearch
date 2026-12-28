@@ -8,7 +8,8 @@ from photo_search.catalog.store import reconcile_missing_detail
 def make_db():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
-    db.executescript("CREATE TABLE scan_runs(scan_id INTEGER, source_id INTEGER);"
+    db.executescript("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);"
+                     "CREATE TABLE scan_runs(scan_id INTEGER, source_id INTEGER);"
                      "CREATE TABLE file_locations(asset_id INTEGER, source_id INTEGER, "
                      "availability TEXT, last_seen_scan_id INTEGER);"
                      "INSERT INTO scan_runs VALUES(7,1);")
@@ -41,7 +42,8 @@ def test_standalone_autocommit_and_concurrent_writer_are_safe(tmp_path):
     path = tmp_path / "test.db"
     db = sqlite3.connect(path, isolation_level=None)
     db.row_factory = sqlite3.Row
-    db.executescript("CREATE TABLE scan_runs(scan_id INTEGER,source_id INTEGER);"
+    db.executescript("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);"
+                     "CREATE TABLE scan_runs(scan_id INTEGER,source_id INTEGER);"
                      "CREATE TABLE file_locations(asset_id INTEGER,source_id INTEGER,"
                      "availability TEXT,last_seen_scan_id INTEGER);"
                      "INSERT INTO scan_runs VALUES(7,1);"
@@ -86,7 +88,8 @@ def test_deferred_snapshot_conflict_fails_without_partial_reconciliation(tmp_pat
     path = tmp_path / "snapshot.db"
     db = sqlite3.connect(path, isolation_level=None, timeout=0)
     db.row_factory = sqlite3.Row
-    db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE scan_runs(scan_id INTEGER,source_id INTEGER);"
+    db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);"
+                     "CREATE TABLE scan_runs(scan_id INTEGER,source_id INTEGER);"
                      "CREATE TABLE file_locations(asset_id INTEGER,source_id INTEGER,"
                      "availability TEXT,last_seen_scan_id INTEGER);"
                      "INSERT INTO scan_runs VALUES(7,1);"
@@ -150,7 +153,8 @@ def test_savepoint_creation_failure_releases_standalone_transaction():
 def test_python_autocommit_mode_commits_and_cleans_up():
     db = sqlite3.connect(":memory:", autocommit=True)
     db.row_factory = sqlite3.Row
-    db.executescript("CREATE TABLE scan_runs(scan_id INTEGER,source_id INTEGER);"
+    db.executescript("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);"
+                     "CREATE TABLE scan_runs(scan_id INTEGER,source_id INTEGER);"
                      "CREATE TABLE file_locations(asset_id INTEGER,source_id INTEGER,"
                      "availability TEXT,last_seen_scan_id INTEGER);"
                      "INSERT INTO scan_runs VALUES(7,1);"

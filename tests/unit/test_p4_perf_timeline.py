@@ -323,6 +323,140 @@ def test_navigation_range_matches_scope_and_ignores_unknown(api_env, basis):
     assert result["catalog_filter_revision"] == timeline_page(catalog, **params)["catalog_filter_revision"]
 
 
+def test_effective_position_navigation_matches_complete_keyset_walk(api_env):
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        initialize_state,
+        video_migration_batch,
+    )
+    catalog = api_env.service.catalog
+    _seed(catalog)
+    with catalog.write() as db:
+        initialize_state(db, offset_minutes=0)
+        while not backfill_batch(db, now_ms=1)["complete"]:
+            pass
+        while not video_migration_batch(db, now_ms=1)["complete"]:
+            pass
+    params = {"time_basis": "effective"}
+    expected = [row for row in _walk(catalog, **params) if row["display_time"]]
+    summary = timeline_page(catalog, navigation_range=True, position_summary=True, **params)
+    assert summary["position_total"] == len(expected)
+    assert sum(month["count"] for month in summary["position_months"]) == len(expected)
+    for position in range(len(expected)):
+        page = timeline_page(catalog, seek_position=position, position_revision=summary["position_revision"],
+                             position_read_version=summary["read_version"], limit=7, **params)
+        assert page["seek_asset_id"] == expected[position]["asset_id"]
+        assert page["position_total"] == len(expected)
+        first = next(i for i, row in enumerate(expected) if row["asset_id"] == page["assets"][0]["asset_id"])
+        assert page["position_start"] == first
+    with pytest.raises(ApiError):
+        timeline_page(catalog, seek_position=0, position_revision=str(int(summary["position_revision"]) + 1),
+                      position_read_version=summary["read_version"], **params)
+    with pytest.raises(ApiError):
+        timeline_page(catalog, seek_position=len(expected), position_revision=summary["position_revision"],
+                      position_read_version=summary["read_version"], **params)
+    # Cached month/day counts cannot survive a committed membership/time revision.
+    from photo_search.taken_time.contract import civil_key
+    with catalog.write() as db:
+        db.execute("UPDATE asset_effective_times SET effective_time_sort=? WHERE asset_id=?",
+                   (civil_key(1980, 1, 1), expected[0]["asset_id"]))
+        revision.bump_filter_revision(db, cause="test-position", now_ms=2, all_assets=True)
+    with pytest.raises(ApiError):
+        timeline_page(catalog, seek_position=0, position_revision=summary["position_revision"],
+                      position_read_version=summary["read_version"], **params)
+    updated = timeline_page(catalog, navigation_range=True, position_summary=True, **params)
+    actual = [row for row in _walk(catalog, **params) if row["display_time"]]
+    last = timeline_page(catalog, seek_position=len(actual) - 1, position_revision=updated["position_revision"],
+                         position_read_version=updated["read_version"], **params)
+    assert last["seek_asset_id"] == actual[-1]["asset_id"]
+
+
+def test_position_navigation_falls_back_during_video_migration(api_env):
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+    catalog = api_env.service.catalog
+    _seed(catalog)
+    with catalog.write() as db:
+        initialize_state(db, offset_minutes=0)
+        while not backfill_batch(db, now_ms=1)["complete"]:
+            pass
+    summary = timeline_page(catalog, time_basis="effective", navigation_range=True, position_summary=True)
+    assert "position_total" not in summary
+    with pytest.raises(ApiError) as caught:
+        timeline_page(catalog, time_basis="effective", seek_position=0,
+                      position_revision=str(summary["catalog_filter_revision"]),
+                      position_read_version=summary["read_version"])
+    assert caught.value.code == "POSITION_UNSUPPORTED"
+
+
+def test_library_position_navigation_matches_paging_including_pre_epoch(api_env):
+    catalog = api_env.service.catalog
+    _seed(catalog)
+    with catalog.write() as db:
+        db.execute("UPDATE assets SET created_at=? WHERE asset_id=1", (-315_532_800_000,))
+    params = {"time_basis": "library"}
+    expected = _walk(catalog, **params)
+    summary = timeline_page(catalog, navigation_range=True, position_summary=True, **params)
+    assert summary["position_total"] == len(expected)
+    for index in (0, 1, 70, len(expected) - 2, len(expected) - 1):
+        page = timeline_page(catalog, seek_position=index, position_revision=summary["position_revision"],
+                             position_read_version=summary["read_version"], limit=7, **params)
+        assert page["seek_asset_id"] == expected[index]["asset_id"]
+        start = next(i for i, row in enumerate(expected) if row["asset_id"] == page["assets"][0]["asset_id"])
+        assert page["position_start"] == start
+        if page["previous_cursor"]:
+            previous = timeline_page(catalog, before_cursor=page["previous_cursor"], limit=7, **params)
+            assert [r["asset_id"] for r in previous["assets"]] == [r["asset_id"] for r in expected[max(0, start - 7):start]]
+
+
+def test_library_position_sparse_and_uneven_times(api_env):
+    catalog = api_env.service.catalog
+    _seed(catalog)
+    with catalog.write() as db:
+        db.executemany("UPDATE assets SET created_at=? WHERE asset_id=?",
+                       ((1_000_000_000_000 + ((i * i * 37) % 4000) * 3600_000 + (i % 3), i)
+                        for i in range(1, 146)))
+    params = {"time_basis": "library"}
+    expected = _walk(catalog, **params)
+    summary = timeline_page(catalog, navigation_range=True, position_summary=True, **params)
+    for index in range(0, len(expected), 5):
+        page = timeline_page(catalog, seek_position=index, position_revision=summary["position_revision"],
+                             position_read_version=summary["read_version"], limit=7, **params)
+        assert page["seek_asset_id"] == expected[index]["asset_id"]
+
+
+@pytest.mark.parametrize("bucket", ["all", "capture"])
+def test_capture_position_navigation_matches_keyset_order(api_env, bucket):
+    from photo_search.taken_time.contract import civil_key
+    catalog = api_env.service.catalog
+    _seed(catalog)
+    with catalog.write() as db:
+        db.execute("INSERT INTO asset_video_metadata(asset_id,input_revision,probe_status,capture_time_raw,capture_time_sort,time_source,time_confidence,timezone_offset,geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,processor_id,updated_at) VALUES(144,?,'READY','2024-01-01T12:00:00+08:00',?,'VIDEO_CONTAINER','HIGH',480,'ABSENT','ABSENT',?,'fact',1,'test',1)",
+                   (f"{144:064x}", civil_key(2024, 1, 1, 12), "b" * 64))
+    source = catalog.connection.execute("SELECT source_id FROM source_roots WHERE root_path='synthetic://timeline'").fetchone()[0]
+    params = {"time_basis": "capture", "bucket": bucket, "kind": "source", "source_id": source}
+    expected = [row for row in _walk(catalog, **params) if row["date_state"] == "capture"]
+    summary = timeline_page(catalog, navigation_range=True, position_summary=True, **params)
+    assert summary["position_total"] == len(expected)
+    assert 144 in [row["asset_id"] for row in expected]
+    for index in (0, len(expected) // 2, len(expected) - 1):
+        page = timeline_page(catalog, seek_position=index, position_revision=summary["position_revision"],
+                             position_read_version=summary["read_version"], limit=7, **params)
+        assert page["seek_asset_id"] == expected[index]["asset_id"]
+        start = next(i for i, row in enumerate(expected) if row["asset_id"] == page["assets"][0]["asset_id"])
+        assert page["position_start"] == start
+    filtered = {**params, "capture_from": "2024-01-01", "capture_to_exclusive": "2024-01-02"}
+    filtered_expected = [row for row in _walk(catalog, **filtered) if row["date_state"] == "capture"]
+    filtered_summary = timeline_page(catalog, navigation_range=True, position_summary=True, **filtered)
+    assert filtered_summary["position_total"] == len(filtered_expected)
+    filtered_page = timeline_page(catalog, seek_position=len(filtered_expected) - 1,
+                                  position_revision=filtered_summary["position_revision"],
+                                  position_read_version=filtered_summary["read_version"], **filtered)
+    assert filtered_page["seek_asset_id"] == filtered_expected[-1]["asset_id"]
+    with pytest.raises(ApiError):
+        timeline_page(catalog, seek_position=0, position_revision=summary["position_revision"],
+                      position_read_version=summary["read_version"], **filtered)
+
+
 def test_seek_effective_scope_and_unknown_date(api_env):
     from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
     catalog = api_env.service.catalog

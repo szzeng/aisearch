@@ -3791,6 +3791,7 @@
     if (!window.PhotoWindow) { setStatus(els.browseStatus, "照片浏览组件未加载，请刷新页面。", "error"); return Promise.resolve(false); }
     owner = window.PhotoWindow.create({host:els.assetGrid, itemTag:"li",
       groupFor:order === "recent" ? window.PhotoWindow.favoriteDateGroup : window.PhotoWindow.captureDateGroup,
+      positionUsesGroup:order === "recent",
       isActive:function () { return state.currentView === "browse" && state.browse.scope === "favorites" &&
         !state.detailRouteActive && !state.browse.favoritesViewerTile; },
       protectedNode:function () { return state.browse.favoritesViewerTile; },
@@ -3799,8 +3800,9 @@
         return request("/favorites?" + query.toString(), {signal:signal}).then(function (result) { return result.body; });
       },
       dateNavigation:{
-        getRange:function (signal) { return request("/favorites?" + new URLSearchParams({order:order,navigation_range:"true"}), {signal:signal}).then(function (result) { return result.body; }); },
-        seekDate:function (value, limit, signal) { return request("/favorites?" + new URLSearchParams({order:order,seek_date:value,limit:String(limit)}), {signal:signal}).then(function (result) { return result.body; }); },
+        getRange:function (signal) { return request("/favorites?" + new URLSearchParams({order:order,navigation_range:"true",position_summary:"true"}), {signal:signal}).then(function (result) { return result.body; }); },
+        seekDate:function (value, limit, signal) { return request("/favorites?" + new URLSearchParams({order:order,seek_date:value,limit:String(limit),position_metadata:"true"}), {signal:signal}).then(function (result) { return result.body; }); },
+        seekPosition:function (value, limit, range, signal) { return request("/favorites?" + new URLSearchParams({order:order,seek_position:String(value),limit:String(limit),position_revision:range.position_revision}), {signal:signal}).then(function (result) { return result.body; }); },
         previewDate:function (value, signal) { return request("/favorites?" + new URLSearchParams({order:order,seek_date:value,limit:"6"}), {signal:signal}).then(function (result) { return result.body; }); }
       },
       validate:function (body) {
@@ -6303,8 +6305,12 @@
             return request(path + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
           dateNavigation:view === "results" && order === "effective_desc" && (collection.execution_kind === "FILTER" || collection.freshness === "CURRENT") ? {
             getRange:function (signal) { var query = new URLSearchParams({instance_token:collection.instance_token,order:order,navigation_range:"true"});
+              query.set("position_summary", "true");
               return request("/photo-smart-collections/" + smartId + "/assets?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
             seekDate:function (value, limit, signal) { var query = new URLSearchParams({instance_token:collection.instance_token,order:order,seek_date:value,limit:String(limit)});
+              query.set("position_metadata", "true");
+              return request("/photo-smart-collections/" + smartId + "/assets?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
+            seekPosition:function (value, limit, range, signal) { var query = new URLSearchParams({instance_token:collection.instance_token,order:order,seek_position:String(value),limit:String(limit),position_revision:range.position_revision});
               return request("/photo-smart-collections/" + smartId + "/assets?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
             previewDate:function (value, signal) { var query = new URLSearchParams({instance_token:collection.instance_token,order:order,seek_date:value,limit:"6"});
               return request("/photo-smart-collections/" + smartId + "/assets?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); }

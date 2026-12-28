@@ -314,6 +314,130 @@ def test_changed_file_detachment_bumps_revision_in_observation_transaction(api_e
     assert stale.value.code == "CATALOG_FILTER_REVISION_STALE"
 
 
+def test_mp4_detach_invalidates_source_position_snapshot(api_env: ApiEnv) -> None:
+    source_id, _ = seed_timeline(api_env)
+    catalog = api_env.service.catalog
+    scan = catalog.read_one("SELECT scan_id FROM scan_runs WHERE source_id=? ORDER BY scan_id DESC LIMIT 1", (source_id,))
+    with catalog.write() as db:
+        asset_id = db.execute("SELECT COALESCE(MAX(asset_id),0)+1 FROM assets").fetchone()[0]
+        db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1700000000000,'ACTIVE')", (asset_id, f"{asset_id + 100000:064x}"))
+        db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(?, 'position-test.mp4','position-test.mp4',?,1,1,'PRESENT')", (source_id, asset_id))
+        db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(?, 'missing-copy.mp4','missing-copy.mp4',?,1,1,'MISSING')", (source_id, asset_id))
+    params = {"kind": "source", "source_id": source_id, "time_basis": "library", "media_type": "video"}
+    old = timeline_page(catalog, navigation_range=True, position_summary=True, **params)
+    assert old["position_total"] == 1
+    with catalog.write() as db:
+        catalog_store.observe_location_detailed(db, source_id=source_id, scan_id=int(scan["scan_id"]),
+            relative_path="position-test.mp4", path_key="position-test.mp4", size=2, mtime_ns=2, now_ms=catalog.now_ms())
+    with pytest.raises(ApiError) as stale:
+        timeline_page(catalog, seek_position=0, position_revision=old["position_revision"],
+                      position_read_version=old["read_version"], **params)
+    assert stale.value.code == "CATALOG_FILTER_REVISION_STALE"
+    # The source still contains a MISSING registered copy; present-only search does not.
+    assert timeline_page(catalog, navigation_range=True, position_summary=True, **params)["position_total"] == 1
+    from photo_search.search.retrieval import SearchScope, scope_condition
+    where, values = scope_condition(catalog.connection, SearchScope.build(source_id=source_id, availability="present", media_type="video"))
+    assert catalog.connection.execute(f"SELECT count(*) FROM assets a WHERE {where}", values).fetchone()[0] == 0
+
+
+def test_detaching_last_present_image_with_missing_duplicate_bumps_filter_revision(api_env: ApiEnv) -> None:
+    source_id, ids = seed_timeline(api_env)
+    catalog = api_env.service.catalog
+    asset_id = ids["同日A.jpg"]
+    location = catalog.read_one("SELECT relative_path,path_key,size,mtime_ns FROM file_locations WHERE source_id=? AND asset_id=?", (source_id, asset_id))
+    scan = catalog.read_one("SELECT scan_id FROM scan_runs WHERE source_id=? ORDER BY scan_id DESC LIMIT 1", (source_id,))
+    with catalog.write() as db:
+        db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(?,'missing-image.jpg','missing-image.jpg',?,1,1,'MISSING')", (source_id, asset_id))
+    before = revision.read_filter_revision(catalog.connection)
+    with catalog.write() as db:
+        catalog_store.observe_location_detailed(db, source_id=source_id, scan_id=int(scan['scan_id']),
+            relative_path=str(location['relative_path']), path_key=str(location['path_key']),
+            size=int(location['size'])+1, mtime_ns=int(location['mtime_ns'])+1, now_ms=catalog.now_ms())
+    assert revision.read_filter_revision(catalog.connection) == before + 1
+
+
+def test_restoring_last_present_location_invalidates_filter_positions(api_env: ApiEnv) -> None:
+    source_id, ids = seed_timeline(api_env)
+    catalog = api_env.service.catalog
+    asset_id = ids["同日A.jpg"]
+    location = catalog.read_one("SELECT relative_path,path_key,size,mtime_ns FROM file_locations WHERE source_id=? AND asset_id=?", (source_id, asset_id))
+    scan = catalog.read_one("SELECT scan_id FROM scan_runs WHERE source_id=? ORDER BY scan_id DESC LIMIT 1", (source_id,))
+    with catalog.write() as db:
+        db.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=?", (asset_id,))
+    before = revision.read_filter_revision(catalog.connection)
+    with catalog.write() as db:
+        catalog_store.observe_location_detailed(db, source_id=source_id, scan_id=int(scan['scan_id']),
+            relative_path=str(location['relative_path']), path_key=str(location['path_key']),
+            size=int(location['size']), mtime_ns=int(location['mtime_ns']), now_ms=catalog.now_ms())
+    assert revision.read_filter_revision(catalog.connection) == before + 1
+    assert catalog.read_one("SELECT count(*) FROM file_locations WHERE asset_id=? AND availability='PRESENT'", (asset_id,))[0] == 1
+
+
+def test_binding_present_duplicate_to_missing_asset_invalidates_filter_positions(api_env: ApiEnv) -> None:
+    source_id, ids = seed_timeline(api_env)
+    catalog = api_env.service.catalog
+    asset_id = ids["同日A.jpg"]
+    asset = catalog.read_one("SELECT sha256,byte_size FROM assets WHERE asset_id=?", (asset_id,))
+    scan = catalog.read_one("SELECT scan_id FROM scan_runs WHERE source_id=? ORDER BY scan_id DESC LIMIT 1", (source_id,))
+    with catalog.write() as db:
+        db.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=?", (asset_id,))
+        observed = catalog_store.observe_location_detailed(db, source_id=source_id, scan_id=int(scan['scan_id']),
+            relative_path='return-copy.jpg', path_key='return-copy.jpg', size=int(asset['byte_size']), mtime_ns=1, now_ms=catalog.now_ms())
+    before = revision.read_filter_revision(catalog.connection)
+    with catalog.write() as db:
+        assert catalog_store.bind_location_content(db, location_id=observed.location_id,
+            observed_size=int(asset['byte_size']), observed_mtime_ns=1, sha256=str(asset['sha256']),
+            byte_size=int(asset['byte_size']), now_ms=catalog.now_ms())
+    assert revision.read_filter_revision(catalog.connection) == before + 1
+
+
+def test_completed_scan_losing_last_present_location_invalidates_filter_revision(api_env: ApiEnv) -> None:
+    source_id, ids = seed_timeline(api_env)
+    catalog = api_env.service.catalog
+    asset_id = ids['同日A.jpg']
+    before = revision.read_filter_revision(catalog.connection)
+    (api_env.library / '同日A.jpg').unlink()
+    api_env.scan(source_id)
+    after = revision.read_filter_revision(catalog.connection)
+    assert after > before
+    assert catalog.read_one("SELECT availability FROM file_locations WHERE asset_id=?", (asset_id,))[0] == 'MISSING'
+    event = catalog.read_one("SELECT cause FROM catalog_filter_revision_events WHERE revision=?", (after,))
+    assert event['cause'] == 'ASSET_AVAILABILITY_CHANGED'
+
+
+def test_deleting_mp4_only_source_invalidates_video_position_snapshot(api_env: ApiEnv) -> None:
+    catalog = api_env.service.catalog
+    with catalog.write() as db:
+        source_id = db.execute("INSERT INTO source_roots(display_name,root_path,status) VALUES('video','synthetic://position-video','ONLINE')").lastrowid
+        db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(100001,?,1,1700000000000,'ACTIVE')", ("a" * 64,))
+        db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(?,'only.mp4','only.mp4',100001,1,1,'PRESENT')", (source_id,))
+    params = {"time_basis": "library", "media_type": "video"}
+    old = timeline_page(catalog, navigation_range=True, position_summary=True, **params)
+    assert old["position_total"] == 1
+    api_env.service.delete_source(source_id)
+    with pytest.raises(ApiError) as stale:
+        timeline_page(catalog, seek_position=0, position_revision=old["position_revision"],
+                      position_read_version=old["read_version"], **params)
+    assert stale.value.code == "CATALOG_FILTER_REVISION_STALE"
+    assert timeline_page(catalog, navigation_range=True, position_summary=True, **params)["position_total"] == 0
+
+
+def test_deleting_legacy_nonmedia_source_invalidates_position_snapshot(api_env: ApiEnv) -> None:
+    catalog = api_env.service.catalog
+    with catalog.write() as db:
+        source_id = db.execute("INSERT INTO source_roots(display_name,root_path,status) VALUES('legacy','synthetic://legacy-position','ONLINE')").lastrowid
+        db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(100002,?,1,1700000000000,'ACTIVE')", ("b" * 64,))
+        db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(?,'legacy.bin','legacy.bin',100002,1,1,'PRESENT')", (source_id,))
+    old = timeline_page(catalog, navigation_range=True, position_summary=True, time_basis="library")
+    assert old["position_total"] == 0
+    api_env.service.delete_source(source_id)
+    with pytest.raises(ApiError) as stale:
+        timeline_page(catalog, seek_position=0, position_revision=old["position_revision"],
+                      position_read_version=old["read_version"], time_basis="library")
+    assert stale.value.code == "CATALOG_FILTER_REVISION_STALE"
+    assert timeline_page(catalog, navigation_range=True, position_summary=True, time_basis="library")["position_total"] == 1
+
+
 def test_detaching_one_of_multiple_same_source_locations_does_not_bump(api_env: ApiEnv) -> None:
     source_id, ids = seed_timeline(api_env)
     catalog = api_env.service.catalog
@@ -504,6 +628,16 @@ def test_person_and_collection_scopes_use_effective_unique_photo_members(api_env
     all_collection_assets = [item["asset_id"] for item in first["assets"] + collected["assets"]]
     assert set(all_collection_assets) == person_ids
     assert len(all_collection_assets) == len(set(all_collection_assets))
+    for scope in ({"kind":"person", "person_id":first_person},
+                  {"kind":"collection", "collection_id":collection["collection_id"]}):
+        summary = timeline_page(catalog, time_basis="library", navigation_range=True, position_summary=True, **scope)
+        expected = timeline_page(catalog, time_basis="library", limit=10, **scope)["assets"]
+        assert summary["position_total"] == len(expected)
+        for index, item in enumerate(expected):
+            found = timeline_page(catalog, time_basis="library", seek_position=index,
+                                  position_revision=summary["position_revision"],
+                                  position_read_version=summary["read_version"], **scope)
+            assert found["seek_asset_id"] == item["asset_id"]
 
     edit_members(catalog, collection["collection_id"], action="remove", person_ids=[second_person],
                  instance_token=collection["instance_token"])

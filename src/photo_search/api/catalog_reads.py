@@ -23,7 +23,7 @@ MAP_COUNT_CACHE_SIZE = 64
 
 
 class MapCountCache:
-    """Only exact integer totals, bounded and owned by one live Catalog object.
+    """Exact counts and bounded date summaries owned by one live Catalog object.
 
     Keys include the map revision read inside the query's SQLite snapshot, not a
     wall-clock lifetime. Concurrent old snapshots may retain their own totals;
@@ -32,6 +32,8 @@ class MapCountCache:
 
     def __init__(self) -> None:
         self._values: OrderedDict[tuple[Any, ...], int] = OrderedDict()
+        self._position_summaries: OrderedDict[tuple[Any, ...], tuple[tuple[str, int], ...]] = OrderedDict()
+        self._position_days: OrderedDict[tuple[Any, ...], tuple[int, ...]] = OrderedDict()
         self._lock = threading.Lock()
 
     def get(self, key: tuple[Any, ...]) -> int | None:
@@ -47,6 +49,36 @@ class MapCountCache:
             self._values.move_to_end(key)
             while len(self._values) > MAP_COUNT_CACHE_SIZE:
                 self._values.popitem(last=False)
+
+    def position_summary(self, key: tuple[Any, ...]) -> tuple[tuple[str, int], ...] | None:
+        with self._lock:
+            value = self._position_summaries.get(key)
+            if value is not None:
+                self._position_summaries.move_to_end(key)
+            return value
+
+    def put_position_summary(self, key: tuple[Any, ...], value: tuple[tuple[str, int], ...]) -> None:
+        if len(value) > 1200:
+            return
+        with self._lock:
+            self._position_summaries[key] = value
+            self._position_summaries.move_to_end(key)
+            while len(self._position_summaries) > 8:
+                self._position_summaries.popitem(last=False)
+
+    def position_days(self, key: tuple[Any, ...]) -> tuple[int, ...] | None:
+        with self._lock:
+            value = self._position_days.get(key)
+            if value is not None:
+                self._position_days.move_to_end(key)
+            return value
+
+    def put_position_days(self, key: tuple[Any, ...], value: tuple[int, ...]) -> None:
+        with self._lock:
+            self._position_days[key] = value
+            self._position_days.move_to_end(key)
+            while len(self._position_days) > 8:
+                self._position_days.popitem(last=False)
 
 
 def map_count_cache(catalog: Catalog) -> MapCountCache:

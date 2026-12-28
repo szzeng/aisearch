@@ -2433,6 +2433,7 @@
       state.timeline = window.PhotoTimeline.mount({ host: $("timeline"), scope, restoreView: contextView,
         timeBasis: preferences && preferences.timeBasis, groupBy: preferences && preferences.groupBy,
         adapter: {
+        positionNavigation: true,
         fetchPage(values, signal) {
           const albumSeq = state.albumViewSeq;
           const requestCollection = values.kind === "collection" && state.collection ? {
@@ -2594,13 +2595,15 @@
     $("timeline").hidden = true; $("photos").hidden = false; $("photos").classList.remove("pa-photo-grid");
     $("photos-more").hidden = true; $("photo-note").textContent = "正在加载照片……";
     owner = window.PhotoWindow.create({host:$("photos"), pageClass:"pa-photo-grid",
+      navigationDateFor:window.PhotoWindow.captureDateGroup,
       isActive:() => state.photoWindow === owner && state.albumViewSeq === albumSeq && state.coverMode &&
         !state.searching && !state.photoWindowViewerTile && !state.writing,
       protectedNode:() => state.photoWindowViewerTile,
       fetchPage:(values, signal) => api("/persons/" + personId + "/photos" + params({...values, include_locations:true, order:"effective_desc"}), undefined, undefined, signal),
       dateNavigation:{
-        getRange:signal => api("/persons/" + personId + "/photos" + params({order:"effective_desc",navigation_range:true}), undefined, undefined, signal),
-        seekDate:(value, limit, signal) => api("/persons/" + personId + "/photos" + params({order:"effective_desc",include_locations:true,seek_date:value,limit}), undefined, undefined, signal),
+        getRange:signal => api("/persons/" + personId + "/photos" + params({order:"effective_desc",navigation_range:true,position_summary:true}), undefined, undefined, signal),
+        seekDate:(value, limit, signal) => api("/persons/" + personId + "/photos" + params({order:"effective_desc",include_locations:true,seek_date:value,limit,position_metadata:true}), undefined, undefined, signal),
+        seekPosition:(value, limit, range, signal) => api("/persons/" + personId + "/photos" + params({order:"effective_desc",include_locations:true,seek_position:value,limit,position_revision:range.position_revision,position_read_version:range.read_version}), undefined, undefined, signal),
         previewDate:(value, signal) => api("/persons/" + personId + "/photos" + params({order:"effective_desc",seek_date:value,limit:6}), undefined, undefined, signal)
       },
       validate:page => {
@@ -2658,8 +2661,9 @@
       fetchPage:(values, signal) => api("/search/sessions/" + encodeURIComponent(session) + (timeMode ? "/time" : "/rank-window") +
         params({...values, include_locations:true, ...(timeMode ? {windowed:true, basis:"effective"} : {})}), undefined, undefined, signal),
       dateNavigation:timeMode ? {
-        getRange:signal => api("/search/sessions/" + encodeURIComponent(session) + "/time" + params({windowed:true,basis:"effective",navigation_range:true}), undefined, undefined, signal),
-        seekDate:(value, limit, signal) => api("/search/sessions/" + encodeURIComponent(session) + "/time" + params({windowed:true,basis:"effective",include_locations:true,seek_date:value,limit}), undefined, undefined, signal),
+        getRange:signal => api("/search/sessions/" + encodeURIComponent(session) + "/time" + params({windowed:true,basis:"effective",navigation_range:true,position_summary:true}), undefined, undefined, signal),
+        seekDate:(value, limit, signal) => api("/search/sessions/" + encodeURIComponent(session) + "/time" + params({windowed:true,basis:"effective",include_locations:true,seek_date:value,limit,position_metadata:true}), undefined, undefined, signal),
+        seekPosition:(value, limit, range, signal) => api("/search/sessions/" + encodeURIComponent(session) + "/time" + params({windowed:true,basis:"effective",include_locations:true,seek_position:value,limit,position_revision:range.position_revision}), undefined, undefined, signal),
         previewDate:(value, signal) => api("/search/sessions/" + encodeURIComponent(session) + "/time" + params({windowed:true,basis:"effective",seek_date:value,limit:6}), undefined, undefined, signal)
       } : null,
       validate:body => {

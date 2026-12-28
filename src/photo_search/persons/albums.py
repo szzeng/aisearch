@@ -562,14 +562,20 @@ def photo_page(
     include_locations: bool = False, before_cursor: str | None = None,
     anchor: str | None = None, before_anchor: str | None = None, order: str = "capture_desc",
     seek_date: str | None = None, navigation_range: bool = False,
+    position_summary: bool = False, position_metadata: bool = False,
+    seek_position: int | None = None, position_revision: str | None = None,
+    position_read_version: str | None = None,
 ) -> dict[str, Any]:
     """Resolve the person, page and its display facts in one read snapshot."""
-    if seek_date is not None or navigation_range:
-        if order != "effective_desc" or any(value is not None for value in (cursor, before_cursor, anchor, before_anchor)) or (seek_date is not None and navigation_range):
+    if seek_date is not None or navigation_range or seek_position is not None:
+        if order != "effective_desc" or any(value is not None for value in (cursor, before_cursor, anchor, before_anchor)) or (seek_date is not None and navigation_range) or (seek_position is not None and (seek_date is not None or navigation_range)):
             raise ApiError(VALIDATION_ERROR, "人物日期导航需要有效时间排序且不能与游标同时使用", status=422)
         from photo_search.api.timeline import timeline_page
         navigation = timeline_page(catalog, kind="person", person_id=person_id, time_basis="effective",
-                                   seek_date=seek_date, navigation_range=navigation_range, limit=limit)
+                                   seek_date=seek_date, navigation_range=navigation_range, limit=limit,
+                                   position_summary=position_summary, position_metadata=position_metadata,
+                                   seek_position=seek_position, position_revision=position_revision,
+                                   position_read_version=position_read_version)
         with catalog.read_snapshot() as connection:
             canonical = resolve_canonical_person_id(connection, person_id)
             revision = read_filter_revision(connection)
@@ -593,11 +599,43 @@ def photo_page(
             has_previous = bool(navigation.get("previous_cursor")) or bool(navigation["assets"] and
                 int(navigation["assets"][0]["asset_id"]) != int(target_id))
             page.update(seek_asset_id=int(target_id), previous_cursor=page["start_cursor"] if has_previous else None)
+            if navigation.get("position_revision") is not None:
+                start = seek_position if seek_position is not None else navigation["position_start"] + next(
+                    i for i, item in enumerate(navigation["assets"]) if int(item["asset_id"]) == int(target_id))
+                page.update(position_start=start, position_total=navigation["position_total"],
+                            position_revision=navigation["position_revision"], read_version=navigation["read_version"],
+                            position_count=sum(bool(item.get("effective_time") and item["effective_time"].get("value")) for item in page["assets"]))
             return page
-    with catalog.read_snapshot():
-        return _photo_page(catalog, cache, person_id=person_id, limit=limit, cursor=cursor,
+    if position_metadata and order != "effective_desc":
+        raise ApiError(VALIDATION_ERROR, "人物位置元数据需要有效时间排序", status=422)
+    navigation = None
+    if position_metadata:
+        from photo_search.api.timeline import _position_relation, _scope, timeline_page
+
+        navigation = timeline_page(catalog, kind="person", person_id=person_id, time_basis="effective",
+                                   navigation_range=True, position_summary=True)
+    with catalog.read_snapshot() as connection:
+        page = _photo_page(catalog, cache, person_id=person_id, limit=limit, cursor=cursor,
                            include_locations=include_locations, before_cursor=before_cursor,
                            anchor=anchor, before_anchor=before_anchor, order=order)
+        if navigation is not None:
+            if navigation["catalog_filter_revision"] != read_filter_revision(connection):
+                raise ApiError("CATALOG_FILTER_REVISION_STALE", "人物照片范围已变化，请重新打开", status=409)
+            dated = [item for item in page["assets"] if item.get("effective_time") and item["effective_time"].get("value")]
+            start = None
+            if dated and navigation.get("position_revision") is not None:
+                where, values, _ = _scope(catalog, "person", None, person_id, None)
+                relation, values = _position_relation(connection, where, values, None, "effective")
+                first_id = int(dated[0]["asset_id"])
+                first = connection.execute(f"SELECT e.effective_time_sort {relation} AND a.asset_id=?", [*values, first_id]).fetchone()
+                if first is None:
+                    raise ApiError("CATALOG_FILTER_REVISION_STALE", "人物照片范围已变化，请重新打开", status=409)
+                start = int(connection.execute(f"SELECT count(*) {relation} AND (e.effective_time_sort,e.asset_id) > (?,?)",
+                                               [*values, int(first[0]), first_id]).fetchone()[0])
+            page.update(position_start=start, position_total=navigation.get("position_total"),
+                        position_revision=navigation.get("position_revision"), read_version=navigation.get("read_version"),
+                        position_count=len(dated))
+    return page
 
 
 def _photo_page(

@@ -13,6 +13,85 @@ def test_bounded_window_and_viewer_neighbor_recovery() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_window_position_seek_preserves_pages_and_restores_metadata() -> None:
+    node = shutil.which("node")
+    assert node
+    script = r'''
+const fs=require('fs');
+let prefix=fs.readFileSync('tests/unit/photo_window_probe.js','utf8').split('const host=new Element(), calls=[];')[0];
+prefix += `
+let nav;window.PhotoDateNavigation={mount:o=>{nav=o;return {update(){},sync(){},dispose(){}}}};
+const host=new Element();let stale=false;
+const rows=(start,n)=>Array.from({length:n},(_,i)=>({asset_id:start+i,day:'2024-01-01'}));
+const grid=window.PhotoWindow.create({host,pageSize:10,groupFor:x=>({key:x.day,label:x.day}),
+ renderAsset:x=>{let e=new Element();e.dataset.assetId=String(x.asset_id);e.scrollIntoView=()=>{};return e;},
+ fetchPage:async p=>({assets:rows(1,2),start_cursor:'a1',end_cursor:'a2',next_cursor:null,has_more:false,revision:1}),
+ validate:b=>b.revision===1,dateNavigation:{getRange:async()=>({earliest:'2024-01-01',latest:'2024-01-01',position_total:20,position_revision:'v1',position_months:[{month:'2024-01',count:20}],revision:1}),
+ seekDate:()=>{},seekPosition:async(p,n)=>({assets:rows(6,10),start_cursor:'a6',end_cursor:'a15',previous_cursor:'a6',next_cursor:'a15',has_more:true,
+ position_start:5,position_count:10,position_total:20,position_revision:stale?'old':'v1',seek_asset_id:p+1,revision:1})}});
+(async()=>{assert(await grid.reset());await Promise.resolve();await Promise.resolve();
+ assert(await nav.seekPosition(8,new AbortController().signal));assert.equal(grid.tiles()[3].dataset.navigationPosition,'8');
+ let saved=grid.serialize(x=>({asset_id:Number(x.dataset.assetId),day:'2024-01-01'}));assert.equal(saved.entries[0].positionStart,5);
+ stale=true;await assert.rejects(nav.seekPosition(9,new AbortController().signal));assert.equal(grid.tiles()[3].dataset.assetId,'9');
+ assert(grid.restore(saved));assert.equal(grid.tiles()[3].dataset.navigationPosition,'8');grid.dispose();
+})().catch(e=>{console.error(e);process.exitCode=1});`;
+new Function('require','process','console','AbortController','setTimeout','clearTimeout',prefix)(require,process,console,AbortController,setTimeout,clearTimeout);
+'''
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_window_loads_range_when_opening_at_last_asset() -> None:
+    node = shutil.which("node")
+    assert node
+    script = r'''
+const fs=require('fs');
+let prefix=fs.readFileSync('tests/unit/photo_window_probe.js','utf8').split('const host=new Element(), calls=[];')[0];
+prefix += `
+let updates=[];window.PhotoDateNavigation={mount:()=>({update:r=>updates.push(r),sync(){},dispose(){}})};
+let rangeCalls=0;const host=new Element();
+const grid=window.PhotoWindow.create({host,pageSize:10,groupFor:x=>({key:x.day,label:x.day}),
+ renderAsset:x=>{let e=new Element();e.dataset.assetId=String(x.asset_id);return e;},
+ fetchPage:async()=>({assets:[{asset_id:20,day:'2024-01-01'}],start_cursor:'a20',end_cursor:'a20',previous_cursor:'a20',next_cursor:null,has_more:false}),
+ dateNavigation:{getRange:async()=>{rangeCalls++;return {earliest:'2024-01-01',latest:'2024-01-01',position_total:20,position_revision:'v',position_months:[{month:'2024-01',count:20}]}},seekDate:()=>{},seekPosition:()=>{}}});
+(async()=>{assert(await grid.reset());for(let i=0;i<10;i++)await Promise.resolve();
+ assert.equal(rangeCalls,1);assert.equal(updates.at(-1).position_total,20);grid.dispose();
+})().catch(e=>{console.error(e);process.exitCode=1});`;
+new Function('require','process','console','AbortController','setTimeout','clearTimeout',prefix)(require,process,console,AbortController,setTimeout,clearTimeout);
+'''
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_window_scroll_end_synchronizes_last_visible_asset() -> None:
+    node = shutil.which("node")
+    assert node
+    script = r'''
+const fs=require('fs');
+let prefix=fs.readFileSync('tests/unit/photo_window_probe.js','utf8').split('const host=new Element(), calls=[];')[0];
+prefix += `
+let synced=[];window.PhotoDateNavigation={atScrollEnd:s=>s.scrollHeight-s.clientHeight-s.scrollTop<=1,
+ mount:()=>({update(){},sync:(date,pos)=>synced.push(pos),dispose(){}})};
+document.scrollingElement={scrollHeight:1000,clientHeight:500,scrollTop:100};
+const host=new Element(),rows=Array.from({length:3},(_,i)=>({asset_id:i+1,day:'2024-01-01'}));
+const grid=window.PhotoWindow.create({host,groupFor:x=>({key:x.day,label:x.day}),
+ renderAsset:x=>{let e=new Element();e.dataset.assetId=String(x.asset_id);return e;},
+ fetchPage:async()=>({assets:rows,start_cursor:'a1',end_cursor:'a3',next_cursor:null,has_more:false}),
+ dateNavigation:{getRange:async()=>({earliest:'2024-01-01',latest:'2024-01-01',position_total:3,position_revision:'v',position_months:[{month:'2024-01',count:3}]}),seekDate:()=>{},seekPosition:()=>{}}});
+async function flush(){for(let i=0;i<10;i++){await Promise.resolve();let tasks=callbacks.splice(0);tasks.forEach(fn=>fn())}}
+(async()=>{assert(await grid.reset());await flush();assert.equal(synced.at(-1),0);
+ document.scrollingElement.scrollTop=500;scrollY=1;listeners.scroll();await flush();assert.equal(synced.at(-1),2);
+ document.scrollingElement.scrollTop=400;scrollY=0;listeners.scroll();await flush();assert.equal(synced.at(-1),0);grid.dispose();
+})().catch(e=>{console.error(e);process.exitCode=1});`;
+new Function('require','process','console','AbortController','setTimeout','clearTimeout',prefix)(require,process,console,AbortController,setTimeout,clearTimeout);
+'''
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
 def test_search_time_return_validates_filter_and_image_snapshots() -> None:
     node = shutil.which("node")
     assert node is not None

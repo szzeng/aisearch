@@ -10,7 +10,8 @@
 - 最近交接证据：时间轴定向组合 105/105，后续增量 5/5 和 6/6；更宽组合仍有 6 项未修改搜索测试桩失败，详见[时间轴报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 - 主要验收边界：未验证真实图库、30 万容量、真实 GPU/最低配置或干净 Windows 主机；按任务范围验收，不视为发布资格。
 
-## 2. 当前任务
+
+- **P4-PHOTO-DATE-NAVIGATION-POSITION-A — IMPLEMENTED / VALIDATION PENDING**：时间轴、精彩事件、收藏、人物窗口、时间搜索和稳定智能合集已接入；受影响组合及增量验证、合成性能和独立复核已完成；导航条首尾消失经用户复验已改善；末页滑块问题修复后用户反馈简单测试可以，其他浏览器场景及真实图库性能待验。[任务卡](tasks/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md) · [报告](reports/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md)。
 
 - **P4-PHOTO-EVENTS-HOME-BASE-A — IMPLEMENTED / VALIDATION PENDING**：常住地设置与旅行首尾裁剪已接入，原分组判断旅行；合成摘要重放、成员、人工决定和旧基线测试及独立 Sol / low 复核完成。用户浏览器、真实图库、部分恢复场景和重放 75ms/400 条预算待验。[任务卡](tasks/P4-PHOTO-EVENTS-HOME-BASE-A.md) · [报告](reports/P4-PHOTO-EVENTS-HOME-BASE-A.md)。
 

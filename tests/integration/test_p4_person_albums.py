@@ -89,7 +89,11 @@ def seed(env: ApiEnv) -> dict:
 
 def test_person_effective_order_paging_and_old_cursor_isolation(api_env: ApiEnv) -> None:
     from photo_search.taken_time.contract import civil_key
-    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        initialize_state,
+        video_migration_batch,
+    )
 
     data = seed(api_env)
     catalog = api_env.service.catalog
@@ -98,6 +102,8 @@ def test_person_effective_order_paging_and_old_cursor_isolation(api_env: ApiEnv)
         initialize_state(connection, offset_minutes=0)
         backfill_batch(connection, now_ms=1)
         backfill_batch(connection, now_ms=2)
+        while not video_migration_batch(connection, now_ms=3)["complete"]:
+            pass
         connection.execute("UPDATE asset_effective_times SET effective_time_sort=?, effective_time_source='FILE_MTIME' WHERE asset_id=?", (civil_key(2020, 1, 1), ids[0]))
         connection.execute("UPDATE asset_effective_times SET effective_time_sort=?, effective_time_source='FILE_CREATION' WHERE asset_id=?", (civil_key(2021, 1, 1), ids[1]))
 
@@ -114,6 +120,21 @@ def test_person_effective_order_paging_and_old_cursor_isolation(api_env: ApiEnv)
         span = await client.get(url, params={"order":"effective_desc", "navigation_range":"true"})
         assert span.status_code == 200, span.text
         assert (span.json()["earliest"], span.json()["latest"]) == ("2020-01-01", "2021-01-01")
+        position_span = await client.get(url, params={"order":"effective_desc", "navigation_range":"true", "position_summary":"true"})
+        assert position_span.status_code == 200, position_span.text
+        info = position_span.json()
+        assert info['position_total'] == 2
+        for expected_start, cursor in ((0, None), (1, first['next_cursor'])):
+            metadata = await client.get(url, params={"order":"effective_desc", "limit":1,
+                "position_metadata":"true", **({"cursor":cursor} if cursor else {})})
+            assert metadata.status_code == 200, metadata.text
+            assert (metadata.json()['position_start'], metadata.json()['position_count'], metadata.json()['position_total']) == (expected_start, 1, 2)
+        for index, asset_id in enumerate(reversed(ids)):
+            located = await client.get(url, params={"order":"effective_desc", "seek_position":index, "limit":1,
+                "position_revision":info['position_revision'], "position_read_version":info['read_version']})
+            assert located.status_code == 200, located.text
+            assert located.json()['seek_asset_id'] == asset_id
+            assert located.json()['position_start'] == index
         sought = await client.get(url, params={"order":"effective_desc", "seek_date":"2020-01-01", "limit":1, "include_locations":"true"})
         assert sought.status_code == 200, sought.text
         positioned = sought.json()
@@ -121,6 +142,12 @@ def test_person_effective_order_paging_and_old_cursor_isolation(api_env: ApiEnv)
         assert positioned["assets"][0]["person_faces"] and positioned["previous_cursor"]
         previous = await client.get(url, params={"order":"effective_desc", "before_cursor":positioned["previous_cursor"], "limit":1})
         assert previous.status_code == 200 and previous.json()["assets"][0]["asset_id"] == ids[1]
+        with catalog.write() as connection:
+            connection.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=?", (ids[1],))
+        missing = await client.get(url, params={"order":"effective_desc", "limit":1, "position_metadata":"true"})
+        assert missing.status_code == 200, missing.text
+        assert missing.json()['assets'][0]['asset_id'] == ids[1]
+        assert (missing.json()['position_start'], missing.json()['position_count']) == (0, 1)
 
     api_env.scenario(scenario)
 

@@ -690,7 +690,9 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
                          eligible_asset_ids: list[int] | None, limit_ceiling: int,
                          before_cursor: str | None = None, anchor: str | None = None,
                          before_anchor: str | None = None, seek_date: str | None = None,
-                         navigation_range: bool = False) -> dict[str, Any]:
+                         navigation_range: bool = False, position_summary: bool = False,
+                         position_metadata: bool = False, seek_position: int | None = None,
+                         position_revision: str | None = None) -> dict[str, Any]:
     from photo_search.api.queries import (
         locations_by_asset,
         summarize_asset,
@@ -736,6 +738,8 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             raise _fail("不能同时使用多个游标", status=409, code=INVALID_CURSOR)
         if (seek_date is not None or navigation_range) and (order == "rank" or supplied or (seek_date is not None and navigation_range)):
             raise _fail("日期导航需要时间排序且不能与游标同时使用")
+        if seek_position is not None and (order != "effective_desc" or supplied or seek_date is not None or navigation_range or not position_revision):
+            raise _fail("位置导航需要稳定时间排序和范围版本")
         reverse = before_cursor is not None or before_anchor is not None
         inclusive = anchor is not None or before_anchor is not None
         after = _cursor_decode(supplied[0] if supplied else None, "psr1", binding)
@@ -757,13 +761,25 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
         from photo_search.taken_time import effective_catalog
 
         effective_ready = order == "effective_desc" and effective_catalog.is_ready(catalog.connection)
+        position_supported = effective_ready and effective_catalog.video_migration_complete(catalog.connection) and freshness == "CURRENT" and eligible is None
+        position_token = hashlib.sha256(json.dumps(binding, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+        if seek_position is not None and (not position_supported or position_revision != position_token):
+            raise _fail("智能合集范围已变化，请重新加载", status=409, code=INVALID_CURSOR)
+        position_relation = None
+        position_values: list[Any] = []
+        if position_supported and (position_summary or position_metadata or seek_position is not None):
+            from photo_search.api.timeline import _position_relation
+            position_relation, position_values = _position_relation(catalog.connection,
+                f"a.state='ACTIVE' AND ({photo_sql}) AND EXISTS (SELECT 1 FROM photo_smart_cache_entries ce WHERE ce.smart_id=? AND ce.build_id=? AND ce.asset_id=a.asset_id AND NOT EXISTS (SELECT 1 FROM photo_smart_exclusions x WHERE x.smart_id=ce.smart_id AND x.asset_id=ce.asset_id))",
+                [*photo_params, int(smart_id), build_id], None, "effective")
         time_source = ("et.effective_time_source" if effective_ready else
                        "CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END")
         time_sort = ("et.effective_time_sort" if effective_ready else
                      "CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END")
         seek_asset_id = None
         seek_has_previous = False
-        if seek_date is not None or navigation_range:
+        position_extra: dict[str, Any] = {}
+        if seek_date is not None or navigation_range or seek_position is not None:
             if order == "effective_desc" and not effective_ready:
                 raise _fail("照片时间正在整理，请稍后再定位", status=409, code="EFFECTIVE_TIME_PENDING")
             from photo_search.api.timeline import _navigation_date
@@ -777,24 +793,44 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
                 "AND v.probe_status IN ('READY','UNSUPPORTED') WHERE " + " AND ".join(where) + f" AND ({trusted})")
             bounds = catalog.read_one(f"SELECT MIN({time_sort}) AS earliest,MAX({time_sort}) AS latest" + nav_source, tuple(params))
             if navigation_range:
+                if position_summary and position_relation is not None:
+                    from photo_search.api.timeline import _position_months
+                    months = _position_months(catalog.connection, position_relation, position_values, catalog, ("smart-position", position_token), "effective")
+                    position_extra = {"position_months": months, "position_total": sum(item["count"] for item in months), "position_revision": position_token}
                 return {"collection": _summary(collection, state, signature), "assets": [], "has_more": False,
                         "freshness": freshness, "coverage": "TRUNCATED" if state["truncated"] else "BOUNDED",
                         "earliest": normalize_bound(int(bounds["earliest"]))[:10] if bounds["earliest"] is not None else None,
-                        "latest": normalize_bound(int(bounds["latest"]))[:10] if bounds["latest"] is not None else None}
-            wanted, boundary = _navigation_date(catalog.connection, seek_date, "effective")
-            candidates = []
-            for operator, direction in (("<", "DESC"), (">=", "ASC")):
-                candidate = catalog.read_one(f"SELECT a.asset_id,e.rank,({time_sort}) AS nav_sort" + nav_source +
-                    f" AND ({time_sort}) {operator} ? ORDER BY ({time_sort}) {direction},a.asset_id {direction} LIMIT 1",
-                    (*params, boundary))
-                if candidate is not None:
-                    candidates.append(candidate)
-            if not candidates:
-                return {"collection": _summary(collection, state, signature), "assets": [], "has_more": False,
-                        "freshness": freshness, "coverage": "BOUNDED", "seek_asset_id": None}
-            from datetime import date
-            target = min(candidates, key=lambda row: (abs((date.fromisoformat(normalize_bound(int(row["nav_sort"]))[:10]) - wanted).days),
-                                                      -int(row["nav_sort"]), -int(row["asset_id"])))
+                        "latest": normalize_bound(int(bounds["latest"]))[:10] if bounds["latest"] is not None else None, **position_extra}
+            if seek_position is not None and position_relation is not None:
+                from photo_search.api.timeline import _position_months, _position_target
+                months = _position_months(catalog.connection, position_relation, position_values, catalog, ("smart-position", position_token), "effective")
+                target_key = _position_target(catalog.connection, position_relation, position_values, seek_position, months, catalog,
+                                              ("smart-position-day", position_token), "effective")
+                if target_key is None:
+                    raise _fail("智能合集位置超出范围", status=409, code=INVALID_CURSOR)
+                target = catalog.read_one(f"SELECT a.asset_id,e.rank,({time_sort}) AS nav_sort" + nav_source +
+                    f" AND ({time_sort})=? AND a.asset_id=?", (*params, *target_key))
+                if target is None:
+                    raise _fail("智能合集范围已变化，请重新加载", status=409, code=INVALID_CURSOR)
+                position_extra = {"position_start": seek_position, "position_total": sum(item["count"] for item in months), "position_revision": position_token}
+            else:
+                wanted, boundary = _navigation_date(catalog.connection, seek_date, "effective")
+                candidates = []
+                for operator, direction in (("<", "DESC"), (">=", "ASC")):
+                    candidate = catalog.read_one(f"SELECT a.asset_id,e.rank,({time_sort}) AS nav_sort" + nav_source +
+                        f" AND ({time_sort}) {operator} ? ORDER BY ({time_sort}) {direction},a.asset_id {direction} LIMIT 1",
+                        (*params, boundary))
+                    if candidate is not None:
+                        candidates.append(candidate)
+                if not candidates:
+                    return {"collection": _summary(collection, state, signature), "assets": [], "has_more": False,
+                            "freshness": freshness, "coverage": "BOUNDED", "seek_asset_id": None}
+                from datetime import date
+                target = min(candidates, key=lambda row: (abs((date.fromisoformat(normalize_bound(int(row["nav_sort"]))[:10]) - wanted).days),
+                                                          -int(row["nav_sort"]), -int(row["asset_id"])))
+                if position_metadata and position_relation is not None:
+                    position_extra = {"position_start": int(catalog.connection.execute(f"SELECT count(*) {position_relation} AND (e.effective_time_sort,e.asset_id) > (?,?)", [*position_values, int(target["nav_sort"]), int(target["asset_id"])]).fetchone()[0]),
+                        "position_total": int(catalog.connection.execute(f"SELECT count(*) {position_relation}", position_values).fetchone()[0]), "position_revision": position_token}
             seek_asset_id = int(target["asset_id"])
             after = [1, int(target["nav_sort"]), seek_asset_id, int(target["rank"])]
             inclusive = True
@@ -844,6 +880,20 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
         rows = rows[:limit]
         if reverse:
             rows.reverse()
+        if position_metadata and position_relation is not None and not position_extra:
+            dated = next((row for row in rows if row["taken_at_sort"] is not None), None)
+            position_extra = {
+                "position_start": (int(catalog.connection.execute(
+                    f"SELECT count(*) {position_relation} AND (e.effective_time_sort,e.asset_id) > (?,?)",
+                    [*position_values, int(dated["taken_at_sort"]), int(dated["asset_id"])],
+                ).fetchone()[0]) if dated is not None else None),
+                "position_total": int(catalog.connection.execute(
+                    f"SELECT count(*) {position_relation}", position_values,
+                ).fetchone()[0]),
+                "position_revision": position_token,
+            }
+        if position_extra:
+            position_extra["position_count"] = sum(row["taken_at_sort"] is not None for row in rows)
         ids = [int(row["asset_id"]) for row in rows]
         locations = locations_by_asset(catalog, ids)
         assets = [summarize_asset(cache, asset_id=int(row["asset_id"]), sha256=str(row["sha256"]),
@@ -876,7 +926,8 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
                 "next_cursor": row_cursor(last) if last and (reverse or more) else None,
                 "start_cursor": row_cursor(first), "end_cursor": row_cursor(last),
                 **({"seek_asset_id": seek_asset_id,
-                    "previous_cursor": row_cursor(first) if seek_has_previous else None} if seek_date is not None else {}),
+                    "previous_cursor": row_cursor(first) if seek_has_previous else None} if seek_date is not None or seek_position is not None else {}),
+                **position_extra,
                 "freshness": freshness,
                 "coverage": "INDEXING" if indexing else ("TRUNCATED" if state["truncated"] else "BOUNDED")}
 
@@ -887,12 +938,14 @@ def ranked_assets_page(catalog: Any, cache: Any, smart_id: int, *, instance_toke
                        order: str = "rank", eligible_asset_ids: list[int] | None = None,
                        before_cursor: str | None = None, anchor: str | None = None,
                        before_anchor: str | None = None, seek_date: str | None = None,
-                       navigation_range: bool = False) -> dict[str, Any]:
+                       navigation_range: bool = False, position_summary: bool = False, position_metadata: bool = False,
+                       seek_position: int | None = None, position_revision: str | None = None) -> dict[str, Any]:
     """Read one UI page; the public browsing contract is capped at 50 assets."""
     return _ranked_assets_query(catalog, cache, smart_id, instance_token=instance_token,
         limit=limit, cursor=cursor, order=order, eligible_asset_ids=eligible_asset_ids,
         limit_ceiling=MAX_PAGE, before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
-        seek_date=seek_date, navigation_range=navigation_range)
+        seek_date=seek_date, navigation_range=navigation_range, position_summary=position_summary,
+        position_metadata=position_metadata, seek_position=seek_position, position_revision=position_revision)
 
 
 def ranked_assets_for_static_save(catalog: Any, cache: Any, smart_id: int, *, instance_token: str,

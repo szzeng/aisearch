@@ -20,7 +20,6 @@ from photo_search.catalog.errors import (
     SOURCE_OVERLAP,
     CatalogError,
 )
-from photo_search.catalog.image_policy import image_location_sql
 from photo_search.catalog.migrate import catalog_info
 from photo_search.catalog.paths import is_same_or_ancestor, normalize_root
 from photo_search.config import resolve_data_root
@@ -313,12 +312,11 @@ class CatalogService:
         """
         with self.catalog.write() as connection:
             source_id = int(source_id)
-            image_sql = image_location_sql("l")
             affected = [
                 int(row["asset_id"])
                 for row in connection.execute(
                     "SELECT DISTINCT l.asset_id FROM file_locations AS l "
-                    f"WHERE l.source_id = ? AND l.asset_id IS NOT NULL AND {image_sql} "
+                    "WHERE l.source_id = ? AND l.asset_id IS NOT NULL "
                     "ORDER BY l.asset_id",
                     (source_id,),
                 ).fetchall()

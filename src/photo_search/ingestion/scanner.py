@@ -629,12 +629,29 @@ def execute_scan(
             )
             missing = int(reconciled["count"])
             run.note_missing(reconciled["asset_ids"], truncated=bool(reconciled["truncated"]))
+            availability_changed = bool(reconciled["truncated"])
+            if not availability_changed:
+                from photo_search.catalog.video import media_location_sql
+                media_filter = media_location_sql("media_location")
+                missing_ids = list(set(reconciled["asset_ids"]))
+                for offset in range(0, len(missing_ids), 400):
+                    batch = missing_ids[offset:offset + 400]
+                    marks = ",".join("?" for _ in batch)
+                    if connection.execute(
+                        f"SELECT 1 FROM assets a WHERE a.asset_id IN ({marks}) AND NOT EXISTS "
+                        "(SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id AND l.availability='PRESENT') "
+                        "AND EXISTS (SELECT 1 FROM file_locations media_location WHERE media_location.asset_id=a.asset_id "
+                        f"AND {media_filter}) LIMIT 1", batch,
+                    ).fetchone():
+                        availability_changed = True
+                        break
+            any_changed = False
             if state is not None:
                 # Only a completed scan may conclude that positions are gone. Recompute
                 # their assets in bounded query batches within that same transaction.
                 from photo_search.taken_time.effective_catalog import calculate_batch, store_batch
                 if connection.execute("SELECT 1 FROM effective_time_scan_affected LIMIT 1").fetchone():
-                    last_id, any_changed = 0, False
+                    last_id = 0
                     while True:
                         ids = [int(row[0]) for row in connection.execute(
                             "SELECT asset_id FROM effective_time_scan_affected WHERE asset_id>? "
@@ -652,11 +669,13 @@ def execute_scan(
                         any_changed |= bool(store_batch(connection, calculate_batch(connection, ids, offset_minutes=int(state[0]))))
                         last_id = ids[-1]
                     if any_changed and state[1]:
-                        from photo_search.places.revision import bump_filter_revision
                         from photo_search.source_statistics import invalidate_for_business_operation
-                        bump_filter_revision(connection, cause="EFFECTIVE_TIME_CHANGED", now_ms=now_ms, all_assets=True)
                         invalidate_for_business_operation(connection)
                 connection.execute("DELETE FROM effective_time_scan_affected")
+            if availability_changed or (any_changed and state is not None and state[1]):
+                from photo_search.places.revision import bump_filter_revision
+                bump_filter_revision(connection, cause="ASSET_AVAILABILITY_CHANGED" if availability_changed else "EFFECTIVE_TIME_CHANGED",
+                                     now_ms=now_ms, all_assets=True)
             store.set_scan_state(connection, scan_id=scan_id, state="SUCCEEDED", now_ms=now_ms)
             store.set_last_successful_scan(
                 connection, source_id=source_id, scan_id=scan_id, status="ONLINE"

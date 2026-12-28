@@ -32,7 +32,11 @@ def test_favorites_date_navigation_is_order_bound_and_bidirectional(api_env):
     from datetime import date, datetime
 
     from photo_search.taken_time.contract import parse_bound
-    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        initialize_state,
+        video_migration_batch,
+    )
 
     root = api_env.tmp_path / "date-favorites"
     root.mkdir()
@@ -47,6 +51,8 @@ def test_favorites_date_navigation_is_order_bound_and_bidirectional(api_env):
                                [(i, parse_bound(f"{2000+i:04d}-01-01T12:00:00")) for i in range(1, 17)])
         initialize_state(connection, offset_minutes=0)
         while not backfill_batch(connection, now_ms=1)["complete"]:
+            pass
+        while not video_migration_batch(connection, now_ms=1)["complete"]:
             pass
 
     async def scenario(client):
@@ -69,6 +75,32 @@ def test_favorites_date_navigation_is_order_bound_and_bidirectional(api_env):
             span = await client.get("/api/v1/favorites", params={**params, "navigation_range": "true"})
             assert span.status_code == 200, span.text
             assert (span.json()["earliest"], span.json()["latest"]) == (min(map(day, all_items)), max(map(day, all_items)))
+            if order in ("recent", "effective_desc"):
+                summary = await client.get("/api/v1/favorites", params={**params, "navigation_range":"true", "position_summary":"true"})
+                assert summary.status_code == 200, summary.text
+                info = summary.json()
+                assert info["position_total"] == len(all_items)
+                for index in (0, 7, 15):
+                    located = await client.get("/api/v1/favorites", params={**params, "seek_position":index, "position_revision":info["position_revision"]})
+                    assert located.status_code == 200, located.text
+                    result = located.json()
+                    assert result["seek_asset_id"] == all_items[index]["asset_id"]
+                    assert result["position_start"] + next(i for i, item in enumerate(result["assets"]) if item["asset_id"] == result["seek_asset_id"]) == index
+                    start = result["position_start"]
+                    if start:
+                        assert result["previous_cursor"]
+                        preceding = await client.get("/api/v1/favorites", params={**params, "before_cursor":result["previous_cursor"]})
+                        assert preceding.status_code == 200, preceding.text
+                        assert [item["asset_id"] for item in preceding.json()["assets"]] == [item["asset_id"] for item in all_items[max(0, start-5):start]]
+                    if start + len(result["assets"]) < len(all_items):
+                        following = await client.get("/api/v1/favorites", params={**params, "cursor":result["next_cursor"]})
+                        assert following.status_code == 200, following.text
+                        assert [item["asset_id"] for item in following.json()["assets"]] == [item["asset_id"] for item in all_items[start+len(result["assets"]):start+len(result["assets"])+5]]
+                stale = await client.get("/api/v1/favorites", params={**params, "seek_position":0, "position_revision":"stale"})
+                assert stale.status_code == 409
+                wrong_order = "recent" if order == "effective_desc" else "effective_desc"
+                wrong = await client.get("/api/v1/favorites", params={**params, "order":wrong_order, "seek_position":0, "position_revision":info["position_revision"]})
+                assert wrong.status_code == 409
             sought = await client.get("/api/v1/favorites", params={**params, "seek_date": requested})
             assert sought.status_code == 200, sought.text
             page = sought.json()

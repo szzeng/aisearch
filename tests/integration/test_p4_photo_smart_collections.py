@@ -11,13 +11,19 @@ from photo_search.api.models import PlaceAwareSearchRequestModel
 
 def test_filter_search_creates_dynamic_smart_rule_and_exclusion_is_recoverable(api_env, monkeypatch):
     from photo_search.taken_time.contract import civil_key
-    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        initialize_state,
+        video_migration_batch,
+    )
 
     seeded = seed_library(api_env, {"one.jpg": [], "two.jpg": [], "three.jpg": []})
     asset_id = int(next(iter(seeded.values()))["asset_id"])
     with api_env.service.catalog.write() as connection:
         initialize_state(connection, offset_minutes=0)
         while not backfill_batch(connection, now_ms=1)["complete"]:
+            pass
+        while not video_migration_batch(connection, now_ms=1)["complete"]:
             pass
         for year, item in zip((2020, 2021, 2022), seeded.values(), strict=True):
             connection.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='CAPTURE' WHERE asset_id=?",
@@ -62,11 +68,25 @@ def test_filter_search_creates_dynamic_smart_rule_and_exclusion_is_recoverable(a
         assert span.status_code == 200, span.text
         assert (span.json()["earliest"], span.json()["latest"]) == ("2020-01-01", "2022-01-01")
         binding = span.json()["navigation_scope"]
+        position_span = await client.get(f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets", params={**params, "position_summary":"true"})
+        assert position_span.status_code == 200, position_span.text
+        position_info = position_span.json()
+        assert position_info['position_total'] == 3
+        metadata_page = await client.get(f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets", params={"instance_token":collection['instance_token'], "order":"effective_desc", "position_metadata":"true", "limit":1})
+        assert metadata_page.status_code == 200, metadata_page.text
+        assert metadata_page.json()['assets'] and metadata_page.json()['position_start'] == 0
+        incompatible = await client.get(f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets", params={"instance_token":collection['instance_token'], "order":"capture_desc", "position_metadata":"true"})
+        assert incompatible.status_code == 422
+        position_target = await client.get(f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets", params={"instance_token":collection['instance_token'], "order":"effective_desc", "seek_position":2, "position_revision":position_info['position_revision'], "limit":1})
+        assert position_target.status_code == 200, position_target.text
+        assert position_target.json()['seek_asset_id'] == asset_id
         excluded = await client.put(
             f"/api/v1/photo-smart-collections/{collection['smart_id']}/exclusions/{asset_id}",
             headers=headers, json={"instance_token": collection["instance_token"], "expected_revision": 1},
         )
         assert excluded.status_code == 200, excluded.text
+        stale_position = await client.get(f"/api/v1/photo-smart-collections/{collection['smart_id']}/assets", params={"instance_token":collection['instance_token'], "order":"effective_desc", "seek_position":0, "position_revision":position_info['position_revision']})
+        assert stale_position.status_code == 409
         rows = await client.get(
             f"/api/v1/photo-smart-collections/{collection['smart_id']}/exclusions"
             f"?instance_token={collection['instance_token']}"
@@ -881,7 +901,11 @@ def test_ranked_save_static_rejects_concurrent_smart_revision_change(api_env, mo
 
 def test_current_ranked_cache_reopen_does_not_run_search_or_encoder(api_env, monkeypatch):
     from photo_search.taken_time.contract import civil_key
-    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        initialize_state,
+        video_migration_batch,
+    )
 
     def no_retrieval(*_args, **_kwargs):
         raise AssertionError("opening a current smart cache must not rerun search or encoding")
@@ -892,6 +916,8 @@ def test_current_ranked_cache_reopen_does_not_run_search_or_encoder(api_env, mon
     with api_env.service.catalog.write() as connection:
         initialize_state(connection, offset_minutes=0)
         while not backfill_batch(connection, now_ms=1)["complete"]:
+            pass
+        while not video_migration_batch(connection, now_ms=1)["complete"]:
             pass
         for year, asset_id in zip((2020, 2021), ids, strict=True):
             connection.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='CAPTURE' WHERE asset_id=?",
@@ -939,11 +965,33 @@ def test_current_ranked_cache_reopen_does_not_run_search_or_encoder(api_env, mon
         assert span.status_code == 200, span.text
         assert (span.json()["earliest"], span.json()["latest"]) == ("2020-01-01", "2021-01-01")
         assert span.json()["collection"]["build_id"]
+        position_span = await client.get(f"/api/v1/photo-smart-collections/{smart['smart_id']}/assets",
+                                         params={**params,"navigation_range":"true", "position_summary":"true"})
+        assert position_span.status_code == 200, position_span.text
+        assert position_span.json()['position_total'] == 2
+        metadata = await client.get(f"/api/v1/photo-smart-collections/{smart['smart_id']}/assets",
+            params={**params, "limit":1, "position_metadata":"true"})
+        assert metadata.status_code == 200, metadata.text
+        assert (metadata.json()['position_start'], metadata.json()['position_count'], metadata.json()['position_total']) == (0, 1, 2)
+        metadata_next = await client.get(f"/api/v1/photo-smart-collections/{smart['smart_id']}/assets",
+            params={**params, "limit":1, "position_metadata":"true", "cursor":metadata.json()['next_cursor']})
+        assert metadata_next.status_code == 200, metadata_next.text
+        assert (metadata_next.json()['position_start'], metadata_next.json()['position_count'], metadata_next.json()['position_total']) == (1, 1, 2)
+        for index, asset_id in enumerate(reversed(ids)):
+            positioned = await client.get(f"/api/v1/photo-smart-collections/{smart['smart_id']}/assets",
+                params={**params, "seek_position":index, "position_revision":position_span.json()['position_revision'], "limit":1})
+            assert positioned.status_code == 200, positioned.text
+            assert positioned.json()['seek_asset_id'] == asset_id
         sought = await client.get(f"/api/v1/photo-smart-collections/{smart['smart_id']}/assets",
                                   params={**params, "seek_date":"2020-01-01", "limit":1})
         assert sought.status_code == 200, sought.text
         assert sought.json()["seek_asset_id"] == sought.json()["assets"][0]["asset_id"] == ids[0]
         assert sought.json()["previous_cursor"]
+        photo_smart_collections.set_exclusion(api_env.service.catalog, smart["smart_id"], ids[0],
+            instance_token=smart["instance_token"], expected_revision=smart["revision"], excluded=True)
+        stale = await client.get(f"/api/v1/photo-smart-collections/{smart['smart_id']}/assets",
+            params={**params, "seek_position":0, "position_revision":position_span.json()['position_revision']})
+        assert stale.status_code == 409
 
     api_env.scenario(scenario)
 
@@ -1013,11 +1061,17 @@ def test_place_filter_window_keeps_membership_and_reverse_boundaries(api_env, mo
     from photo_search.api import routes
     from photo_search.places import revision as place_revision
     from photo_search.taken_time.contract import civil_key
-    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        initialize_state,
+        video_migration_batch,
+    )
 
     with api_env.service.catalog.write() as connection:
         initialize_state(connection, offset_minutes=0)
         while not backfill_batch(connection, now_ms=1)["complete"]:
+            pass
+        while not video_migration_batch(connection, now_ms=1)["complete"]:
             pass
         for year, asset_id in zip((2018, 2019, 2020, 2021), ids, strict=True):
             connection.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='CAPTURE' WHERE asset_id=?",
@@ -1048,6 +1102,16 @@ def test_place_filter_window_keeps_membership_and_reverse_boundaries(api_env, mo
         span = await client.post("/api/v1/search/filter-window", params={"order":"effective_desc", "navigation_range":"true"}, headers=headers, json=body)
         assert span.status_code == 200, span.text
         assert (span.json()["earliest"], span.json()["latest"]) == ("2018-01-01", "2020-01-01")
+        positions = await client.post("/api/v1/search/filter-window", params={"order":"effective_desc", "navigation_range":"true", "position_summary":"true"}, headers=headers, json=body)
+        assert positions.status_code == 200, positions.text
+        assert positions.json()["position_total"] == 3
+        metadata_page = await client.post("/api/v1/search/filter-window", params={"order":"effective_desc", "limit":1, "position_metadata":"true"}, headers=headers, json=body)
+        assert metadata_page.status_code == 200, metadata_page.text
+        assert metadata_page.json()['assets'][0]['asset_id'] == ids[2] and metadata_page.json()['position_start'] == 0
+        for index, asset_id in enumerate(reversed(ids[:3])):
+            located = await client.post("/api/v1/search/filter-window", params={"order":"effective_desc", "seek_position":index, "position_revision":positions.json()["position_revision"]}, headers=headers, json=body)
+            assert located.status_code == 200, located.text
+            assert located.json()["seek_asset_id"] == asset_id
         sought = await client.post("/api/v1/search/filter-window", params={"order":"effective_desc", "seek_date":"2021-01-01", "limit":1}, headers=headers, json=body)
         assert sought.status_code == 200, sought.text
         assert sought.json()["seek_asset_id"] == sought.json()["assets"][0]["asset_id"] == ids[2]

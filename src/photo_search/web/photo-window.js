@@ -10,33 +10,55 @@
     var frame = null, lastScroll = 0, direction = 0, attempts = 0;
     var continuationTimer = null, rearmTimer = null, continuationEpoch = 0, burstStartDistance = null, continuationAllowed = true;
     var maxActive = 8, maxDescriptors = 64, pageSize = Math.max(1, Math.min(50, Math.floor(Number(options.pageSize) || 50)));
-    var rangeController = null;
+    var rangeController = null, positionRange = null;
+    function applyNavigation(body, requestGeneration, signal) {
+      if (disposed || suspended || signal.aborted || requestGeneration !== generation ||
+          (options.isActive && !options.isActive()) || (options.protectedNode && options.protectedNode())) return false;
+      if (!body || (options.validate && !options.validate(body)) || !body.start_cursor || !body.end_cursor ||
+          !body.seek_asset_id || !(body.assets || []).some(function (item) { return String(item.asset_id) === String(body.seek_asset_id); }))
+        throw new Error("照片范围或日期位置已变化，请重新加载。");
+      generation += 1; if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
+      if (activeRequest && options.onBusy) options.onBusy(false);
+      activeRequest = null; cancelContinuation(); continuationAllowed = true; clearEntries();
+      blocked = false; invalid = false; failedAction = null; attempts = 0;
+      var entry = {count:body.assets.length, start:body.start_cursor, end:body.end_cursor,
+        positionStart:Number.isInteger(body.position_start) ? body.position_start : null,
+        positionCount:Number.isInteger(body.position_count) ? body.position_count : null,
+        startExclusive:false, endExclusive:false, height:1, live:true};
+      var node = makePage(body, entry); host.appendChild(node); entries.push(entry);
+      nextCursor = body.next_cursor || null; hasMore = Boolean(body.has_more);
+      beforeMore = Boolean(body.previous_cursor || body.has_previous);
+      if (options.onNavigate) options.onNavigate(body);
+      if (options.onPage) options.onPage(body, node);
+      syncGroups(); if (options.onChanged) options.onChanged(); if (options.onUpdate) options.onUpdate(body);
+      var target = viewerFocusTarget(body.seek_asset_id);
+      if (target && target.scrollIntoView) target.scrollIntoView({block:"center", inline:"nearest"});
+      schedule(); return true;
+    }
     var navigation = options.dateNavigation && root.PhotoDateNavigation ? root.PhotoDateNavigation.mount({host:host,
       seekDate:function (value, signal) {
         var requestGeneration = generation;
         return Promise.resolve(options.dateNavigation.seekDate(value, pageSize, signal)).then(function (body) {
-          if (disposed || suspended || signal.aborted || requestGeneration !== generation ||
-              (options.isActive && !options.isActive()) || (options.protectedNode && options.protectedNode())) return false;
-          if (!body || (options.validate && !options.validate(body)) || !body.start_cursor || !body.end_cursor ||
-              !body.seek_asset_id || !(body.assets || []).some(function (item) { return String(item.asset_id) === String(body.seek_asset_id); }))
-            throw new Error("照片范围或日期位置已变化，请重新加载。");
-          generation += 1; if (activeRequest && activeRequest.controller) activeRequest.controller.abort();
-          if (activeRequest && options.onBusy) options.onBusy(false);
-          activeRequest = null; cancelContinuation(); continuationAllowed = true; clearEntries();
-          blocked = false; invalid = false; failedAction = null; attempts = 0;
-          var entry = {count:body.assets.length, start:body.start_cursor, end:body.end_cursor,
-            startExclusive:false, endExclusive:false, height:1, live:true};
-          var node = makePage(body, entry); host.appendChild(node); entries.push(entry);
-          nextCursor = body.next_cursor || null; hasMore = Boolean(body.has_more);
-          beforeMore = Boolean(body.previous_cursor || body.has_previous);
-          if (options.onNavigate) options.onNavigate(body);
-          if (options.onPage) options.onPage(body, node);
-          syncGroups(); if (options.onChanged) options.onChanged(); if (options.onUpdate) options.onUpdate(body);
-          var target = viewerFocusTarget(body.seek_asset_id);
-          if (target && target.scrollIntoView) target.scrollIntoView({block:"center", inline:"nearest"});
-          schedule(); return true;
+          return applyNavigation(body, requestGeneration, signal);
         });
-      }, previewDate:options.dateNavigation && options.dateNavigation.previewDate ? function (value, signal) {
+      }, seekPosition:options.dateNavigation && options.dateNavigation.seekPosition ? function (value, signal) {
+        var requestGeneration = generation, range = positionRange;
+        if (!range) return Promise.reject(new Error("照片范围已变化"));
+        return Promise.resolve(options.dateNavigation.seekPosition(value, pageSize, range, signal)).then(function (body) {
+          var index = (body.assets || []).findIndex(function (asset) { return String(asset.asset_id) === String(body.seek_asset_id); });
+          if (index < 0 || body.position_start + index !== value || body.position_total !== range.position_total || body.position_revision !== range.position_revision)
+            throw new Error("照片范围已变化，请重新定位。");
+          return applyNavigation(body, requestGeneration, signal);
+        });
+      } : null, previewPosition:options.dateNavigation && options.dateNavigation.seekPosition ? function (value, signal) {
+        var requestGeneration = generation, range = positionRange;
+        return Promise.resolve(options.dateNavigation.seekPosition(value, 6, range, signal)).then(function (body) {
+          if (disposed || suspended || signal.aborted || requestGeneration !== generation || !range ||
+              (options.validate && !options.validate(body)) || body.position_revision !== range.position_revision) return {items:[]};
+          var target = (body.assets || []).find(function (item) { return String(item.asset_id) === String(body.seek_asset_id); });
+          return {date:target && navigationDay(target), items:(body.assets || []).map(function (item) { return {url:"/api/v1/storage/library-retention/assets/" + encodeURIComponent(item.asset_id) + "/cached-thumbnail"}; })};
+        });
+      } : null, previewDate:options.dateNavigation && options.dateNavigation.previewDate ? function (value, signal) {
         var requestGeneration = generation;
         return Promise.resolve(options.dateNavigation.previewDate(value, signal)).then(function (body) {
           if (disposed || suspended || signal.aborted || requestGeneration !== generation ||
@@ -49,7 +71,7 @@
       var requestGeneration = generation, controller = new AbortController(); rangeController = controller;
       Promise.resolve(options.dateNavigation.getRange(controller.signal)).then(function (range) {
         if (!disposed && !suspended && !controller.signal.aborted && requestGeneration === generation &&
-            (!options.validate || options.validate(range))) navigation.update(range);
+            (!options.validate || options.validate(range))) { positionRange = range.position_months ? range : null; navigation.update(range); schedule(); }
       }).catch(function () {}).finally(function () { if (rangeController === controller) rangeController = null; });
     }
     function internalScroll() {
@@ -71,6 +93,13 @@
       node.style.height = Math.max(1, entry.height) + "px"; node.setAttribute("aria-hidden", "true");
       return node;
     }
+    function navigationDay(asset) {
+      var value = !options.positionUsesGroup && options.dateNavigation && options.dateNavigation.seekPosition && asset.effective_time && asset.effective_time.value;
+      var group = options.groupFor ? options.groupFor(asset) : options.navigationDateFor && options.navigationDateFor(asset);
+      var day = value ? String(value).slice(0, 10) : group && group.key;
+      return /^\d{4}-\d{2}-\d{2}$/.test(day || "") ? day : "";
+    }
+    function datedCount(rows) { return rows.filter(function (asset) { return Boolean(navigationDay(asset)); }).length; }
     function makePage(body, entry) {
       var node = document.createElement(options.itemTag || "div"), contents = node;
       node.className = "photo-window-page";
@@ -79,7 +108,7 @@
         node.appendChild(contents);
       } else node.className += " " + (options.pageClass || "grid");
       var lastGroup = null;
-      (body.assets || []).forEach(function (asset) {
+      (body.assets || []).forEach(function (asset, index) {
         var group = null;
         if (options.groupFor) {
           group = options.groupFor(asset);
@@ -95,7 +124,8 @@
           if (group) entry.lastGroup = group.key;
         }
         var tile = options.renderAsset(asset);
-        if (group && /^\d{4}-\d{2}-\d{2}$/.test(group.key)) tile.dataset.navigationDate = group.key;
+        var day = navigationDay(asset); if (day) tile.dataset.navigationDate = day;
+        if (Number.isInteger(entry.positionStart) && index < entry.positionCount) tile.dataset.navigationPosition = String(entry.positionStart + index);
         contents.appendChild(tile);
       });
       entry.node = node; entry.contents = contents; entry.live = true; return node;
@@ -147,6 +177,8 @@
         if (index < 0) break;
         var first = entries[index], second = entries[index + 1];
         first.count += second.count; first.height += second.height; first.end = second.end;
+        if (Number.isInteger(first.positionCount) && Number.isInteger(second.positionCount)) first.positionCount += second.positionCount;
+        else { first.positionStart = null; first.positionCount = null; }
         first.endExclusive = second.endExclusive; first.node.style.height = first.height + "px";
         second.node.remove(); entries.splice(index + 1, 1);
       }
@@ -209,13 +241,14 @@
           invalid = true; blocked = true; if (options.onError) options.onError(new Error("照片分页出现重复，请重新加载。")); return false;
         }
         var entry = { count: rows.length, start: body.start_cursor, end: body.end_cursor,
-          startExclusive: false, endExclusive: false, height: 1, live: true };
+          positionStart:Number.isInteger(body.position_start) ? body.position_start : entries.length && Number.isInteger(entries[entries.length-1].positionStart) ? entries[entries.length-1].positionStart + entries[entries.length-1].positionCount : !entries.length && !params.cursor ? 0 : null,
+          positionCount:datedCount(rows), startExclusive: false, endExclusive: false, height: 1, live: true };
         host.appendChild(makePage(body, entry)); entries.push(entry);
         if (options.onPage) options.onPage(body, entry.node);
         nextCursor = body.next_cursor || null; hasMore = Boolean(body.has_more);
         trim(entry); syncGroups(); if (options.onChanged) options.onChanged();
         if (options.onUpdate) options.onUpdate(body);
-        if (entries.length === 1 && rows.length >= 8) loadDateRange();
+        if (entries.length === 1 && (rows.length >= (options.dateNavigation && options.dateNavigation.seekPosition ? 1 : 8) || body.next_cursor || body.previous_cursor)) loadDateRange();
         return true;
       });
     }
@@ -240,7 +273,9 @@
         var oldRect = entry.node.getBoundingClientRect(), oldHeight = entry.height;
         var restoredHeight = oldHeight * rows.length / entry.count;
         var page = { count: rows.length, start: body.start_cursor, end: body.end_cursor,
-          startExclusive: false, endExclusive: false, height: restoredHeight, live: true };
+          positionCount:datedCount(rows), startExclusive: false, endExclusive: false, height: restoredHeight, live: true };
+        page.positionStart = Number.isInteger(entry.positionStart) && Number.isInteger(entry.positionCount) ? entry.positionStart + (backwards ? entry.positionCount - page.positionCount : 0) : null;
+        if (Number.isInteger(entry.positionCount)) { entry.positionCount -= page.positionCount; if (!backwards && Number.isInteger(entry.positionStart)) entry.positionStart += page.positionCount; }
         var index = entries.indexOf(entry), node = makePage(body, page);
         entry.count -= rows.length; entry.height = Math.max(1, oldHeight - restoredHeight);
         if (entry.count) {
@@ -274,7 +309,8 @@
         }
         var reference = first.node, oldTop = reference.getBoundingClientRect().top, oldPosition = position();
         var entry = {count:rows.length, start:body.start_cursor, end:body.end_cursor,
-          startExclusive:false, endExclusive:false, height:1, live:true};
+          positionCount:datedCount(rows), startExclusive:false, endExclusive:false, height:1, live:true};
+        entry.positionStart = Number.isInteger(first.positionStart) ? first.positionStart - entry.positionCount : positionRange && entry.positionCount ? positionRange.position_total - entry.positionCount : null;
         var page = makePage(body, entry); host.insertBefore(page, first.node); entries.unshift(entry);
         beforeMore = body.has_previous !== undefined ? Boolean(body.has_previous) :
           body.previous_cursor !== undefined ? Boolean(body.previous_cursor) : Boolean(body.has_more);
@@ -332,10 +368,15 @@
       if (disposed || suspended || blocked || activeRequest || !continuationAllowed || (options.isActive && !options.isActive())) return;
       var view = viewport(), margin = Math.max(900, view.bottom - view.top), edge = direction < 0 ? view.top : view.bottom;
       if (navigation) {
-        var firstVisible = null, top = Infinity;
+        var firstVisible = null, top = Infinity, lastVisible = null;
+        var scroller = internalScroll() ? scrollContainer : (document.scrollingElement || document.documentElement);
+        var atEnd = positionRange && !hasMore && root.PhotoDateNavigation.atScrollEnd && root.PhotoDateNavigation.atScrollEnd(scroller);
         tiles().forEach(function (tile) { var rect = tile.getBoundingClientRect();
-          if (rect.bottom > view.top && rect.top < view.bottom && rect.top < top) { firstVisible = tile; top = rect.top; } });
-        if (firstVisible) navigation.sync(firstVisible.dataset.navigationDate);
+          if (rect.bottom > view.top && rect.top < view.bottom && rect.top < top) { firstVisible = tile; top = rect.top; }
+          if (atEnd && rect.bottom > view.top && rect.top < view.bottom && tile.dataset.navigationPosition !== undefined &&
+              Number(tile.dataset.navigationPosition) === positionRange.position_total - 1) lastVisible = tile; });
+        var visible = lastVisible || firstVisible;
+        if (visible) navigation.sync(visible.dataset.navigationDate, visible.dataset.navigationPosition === undefined ? null : Number(visible.dataset.navigationPosition));
       }
       var target = entries.filter(function (entry) { return !entry.live; }).map(function (entry) {
         var r = entry.node.getBoundingClientRect(); return { entry: entry, gap: edge < r.top ? r.top - edge : edge > r.bottom ? edge - r.bottom : 0 };
@@ -535,6 +576,7 @@
       }
       return {version:1, nextCursor:nextCursor, hasMore:hasMore, beforeMore:beforeMore, entries:entries.map(function (entry) {
         return {count:entry.count, start:entry.start, end:entry.end, startExclusive:entry.startExclusive,
+          positionStart:entry.positionStart, positionCount:entry.positionCount,
           endExclusive:entry.endExclusive, height:entry.live ? Math.max(1, entry.node.getBoundingClientRect().height || entry.height) : entry.height,
           assets:entry.live && (!keep || keep.indexOf(entry) >= 0) ? pageTiles(entry).map(encodeTile) : null};
       })};
@@ -565,7 +607,8 @@
       clearEntries();
       snapshot.entries.forEach(function (saved) {
         var entry = {count:saved.count, start:saved.start, end:saved.end, startExclusive:saved.startExclusive,
-          endExclusive:saved.endExclusive, height:saved.height, live:saved.assets !== null};
+          endExclusive:saved.endExclusive, positionStart:saved.positionStart, positionCount:saved.positionCount,
+          height:saved.height, live:saved.assets !== null};
         var node = entry.live ? makePage({assets:saved.assets}, entry) : placeholder(entry);
         if (!entry.live) entry.node = node;
         host.appendChild(node); entries.push(entry);

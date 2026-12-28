@@ -380,23 +380,37 @@ def observe_location_detailed(
         if kept_asset_id is not None:
             # The changed stat clears this source location's asset binding in the
             # transaction that commits the changed observation. Only the last
-            # qualifying image location in this source changes its Timeline EXISTS
+            # qualifying media location in this source changes its Timeline EXISTS
             # result; duplicate locations keep the asset visible and are a no-op.
             from photo_search.catalog.image_policy import image_location_sql, is_image_path
+            from photo_search.catalog.video import is_supported_video_path
 
-            removes_source_visibility = is_image_path(str(row["relative_path"]))
+            image = is_image_path(str(row["relative_path"]))
+            removes_source_visibility = image or is_supported_video_path(str(row["relative_path"]))
             if removes_source_visibility:
-                remaining_image = connection.execute(
+                # The last image or MP4 can change a media-type filter even if
+                # another kind of media remains bound to the same asset.
+                same_kind = (image_location_sql('remaining_location') if image else
+                             "LOWER(SUBSTR(remaining_location.relative_path,-4))='.mp4'")
+                remaining_media = connection.execute(
                     "SELECT 1 FROM file_locations AS remaining_location "
                     "WHERE remaining_location.asset_id = ? AND remaining_location.source_id = ? "
                     "AND remaining_location.location_id != ? "
-                    f"AND {image_location_sql('remaining_location')} LIMIT 1",
+                    f"AND {same_kind} LIMIT 1",
                     (kept_asset_id, int(source_id), int(row["location_id"])),
                 ).fetchone()
-                removes_source_visibility = remaining_image is None
-            if removes_source_visibility:
+                removes_source_visibility = remaining_media is None
+            removes_present_visibility = False
+            if str(row["availability"]) == "PRESENT":
+                removes_present_visibility = connection.execute(
+                    "SELECT 1 FROM file_locations WHERE asset_id=? AND availability='PRESENT' LIMIT 1",
+                    (kept_asset_id,),
+                ).fetchone() is None
+            if removes_source_visibility or removes_present_visibility:
                 # Source-scoped Timeline results can change before the later
-                # hash-confirmation transaction runs, so publish atomically here.
+                # hash-confirmation transaction runs. The last PRESENT location
+                # also changes availability-filtered searches even when a
+                # MISSING duplicate remains bound.
                 from photo_search.places import revision
 
                 revision.bump_filter_revision(
@@ -414,11 +428,26 @@ def observe_location_detailed(
             asset_id=None,
             previous_asset_id=kept_asset_id,
         )
+    restores_presence = (restored and kept_asset_id is not None and connection.execute(
+        "SELECT 1 FROM file_locations WHERE asset_id=? AND availability='PRESENT' LIMIT 1",
+        (kept_asset_id,),
+    ).fetchone() is None)
+    if restores_presence:
+        from photo_search.catalog.video import media_location_sql
+        restores_presence = connection.execute(
+            "SELECT 1 FROM file_locations AS media_location WHERE media_location.asset_id=? AND "
+            f"{media_location_sql('media_location')} LIMIT 1", (kept_asset_id,),
+        ).fetchone() is not None
     connection.execute(
         "UPDATE file_locations SET relative_path = ?, last_seen_scan_id = ?, availability = 'PRESENT' "
         "WHERE location_id = ?",
         (relative_path, scan_id, location_id),
     )
+    if restores_presence:
+        from photo_search.places import revision
+
+        revision.bump_filter_revision(connection, cause="ASSET_AVAILABILITY_CHANGED",
+            now_ms=int(now_ms if now_ms is not None else time.time_ns() // 1_000_000), asset_ids=[kept_asset_id])
     return LocationObservation(
         location_id=location_id,
         created=False,
@@ -550,7 +579,7 @@ def bind_location_content(
 ) -> bool:
     """Bind a confirmed full hash to a location; a stale observation binds nothing."""
     row = connection.execute(
-        "SELECT source_id, size, mtime_ns, asset_id FROM file_locations WHERE location_id = ?",
+        "SELECT source_id, size, mtime_ns, asset_id, availability FROM file_locations WHERE location_id = ?",
         (location_id,),
     ).fetchone()
     if row is None:
@@ -590,6 +619,11 @@ def bind_location_content(
             (asset_id_before, int(row["source_id"])),
         ).fetchone() is not None
         adds_visibility = not globally_visible or not source_has_image
+        if not adds_visibility and row["availability"] == "PRESENT":
+            adds_visibility = connection.execute(
+                "SELECT 1 FROM file_locations WHERE asset_id=? AND availability='PRESENT' LIMIT 1",
+                (asset_id_before,),
+            ).fetchone() is None
     asset_id = upsert_asset(connection, sha256=sha256, byte_size=byte_size, now_ms=now_ms)
     connection.execute(
         "UPDATE file_locations SET asset_id = ? WHERE location_id = ?", (asset_id, location_id)

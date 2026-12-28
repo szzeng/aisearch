@@ -247,6 +247,22 @@ def test_event_cover_and_persistent_ignore_api(api_env):
         assert response.status_code == 200, response.text
         event = response.json()['events'][0]
         event_id = event['event_id']
+        event_path = f'/api/v1/memories/events/{event_id}/timeline'
+        event_rows = await client.get(event_path)
+        span = await client.get(event_path, params={'navigation_range':'true', 'position_summary':'true'})
+        assert span.status_code == 200, span.text
+        info = span.json()
+        assert info['position_total'] == len(event_rows.json()['assets']) == 25
+        metadata_page = await client.get(event_path, params={'position_metadata':'true', 'limit':6})
+        assert metadata_page.status_code == 200, metadata_page.text
+        assert (metadata_page.json()['position_start'], metadata_page.json()['position_count'], metadata_page.json()['position_total']) == (0, 6, 25)
+        for index in (0, 12, 24):
+            positioned = await client.get(event_path, params={'seek_position':index, 'limit':6,
+                'position_revision':info['position_revision'], 'position_read_version':info['read_version']})
+            assert positioned.status_code == 200, positioned.text
+            assert positioned.json()['seek_asset_id'] == event_rows.json()['assets'][index]['asset_id']
+        stale_position = await client.get(event_path, params={'seek_position':0, 'position_revision':'bad', 'position_read_version':info['read_version']})
+        assert stale_position.status_code == 409
         chosen = next(item['asset_id'] for name, item in seeded.items() if name != 'outside.jpg' and item['asset_id'] not in event['preview'])
         denied = await client.put(f'/api/v1/memories/events/{event_id}/cover', params={'asset_id':chosen})
         assert denied.status_code == 403
@@ -277,6 +293,14 @@ def test_event_cover_and_persistent_ignore_api(api_env):
         timeline = await client.get(f'/api/v1/memories/events/ignored/{identity}/timeline')
         assert timeline.status_code == 200, timeline.text
         assert len(timeline.json()['assets']) == 25
+        ignored_path = f'/api/v1/memories/events/ignored/{identity}/timeline'
+        ignored_summary = await client.get(ignored_path, params={'navigation_range':'true', 'position_summary':'true'})
+        assert ignored_summary.status_code == 200, ignored_summary.text
+        ignored_info = ignored_summary.json()
+        ignored_target = await client.get(ignored_path, params={'seek_position':12, 'limit':6,
+            'position_revision':ignored_info['position_revision'], 'position_read_version':ignored_info['read_version']})
+        assert ignored_target.status_code == 200, ignored_target.text
+        assert ignored_target.json()['seek_asset_id'] == timeline.json()['assets'][12]['asset_id']
         middle = timeline.json()['assets'][10]['anchor']
         later = await client.get(f'/api/v1/memories/events/ignored/{identity}/timeline', params={'cursor':middle})
         earlier = await client.get(f'/api/v1/memories/events/ignored/{identity}/timeline', params={'before_cursor':middle})

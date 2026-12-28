@@ -2071,9 +2071,14 @@
           .then(function (result) { return result.body; }); },
       dateNavigation:{
         getRange:function (signal) { var query = new URLSearchParams({windowed:"true",basis:"effective",navigation_range:"true"});
+          query.set("position_summary", "true");
           if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}).then(function (result) { return result.body; }); }
           return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
         seekDate:function (value, limit, signal) { var query = new URLSearchParams({windowed:"true",basis:"effective",include_locations:"true",seek_date:value,limit:String(limit)});
+          query.set("position_metadata", "true");
+          if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}).then(function (result) { return result.body; }); }
+          return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
+        seekPosition:function (value, limit, range, signal) { var query = new URLSearchParams({windowed:"true",basis:"effective",include_locations:"true",seek_position:String(value),limit:String(limit),position_revision:range.position_revision});
           if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}).then(function (result) { return result.body; }); }
           return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
         previewDate:function (value, signal) { var query = new URLSearchParams({windowed:"true",basis:"effective",seek_date:value,limit:"6"});

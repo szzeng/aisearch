@@ -446,6 +446,11 @@ class FavoriteListResponse(BaseModel):
     earliest: str | None = None
     latest: str | None = None
     seek_asset_id: int | None = None
+    position_start: int | None = None
+    position_count: int | None = None
+    position_total: int | None = None
+    position_revision: str | None = None
+    position_months: list[dict[str, Any]] | None = None
 
 
 class FavoriteStatesResponse(BaseModel):

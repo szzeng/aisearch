@@ -12,4 +12,7 @@ function request(path,opts){if (path === '/memories/events/' + encodeURIComponen
  return Promise.resolve({body:{events:[event],complete:true}})}
 vm.runInNewContext(fs.readFileSync('src/photo_search/web/photo-events.js','utf8'),{window,document,AbortController,URL,URLSearchParams,setTimeout,clearTimeout,console});listeners.DOMContentLoaded();window.PhotoEventsUI.enter(request,()=>true,'e');
 setTimeout(()=>{assert.strictEqual(mounts.length,1);assert.strictEqual(mounts[0].host,els['photo-events-assets']);assert.strictEqual(mounts[0].deferInitialLoad,true);assert(!paths.some(p=>p.includes('/assets')));assert.strictEqual(paths.filter(p=>p.includes('/timeline')).length,1);assert.strictEqual(paths.filter(p=>p.includes('/people')).length,1);els['photo-events-cover'].listeners.click();mounts[0].adapter.onOpen({asset_id:999,media_type:'photo'});
- setTimeout(()=>{assert(covered&&covered.includes('asset_id=999'));mounts[0].adapter.fetchPage({anchor:'abc'},new AbortController().signal).then(()=>assert(paths.some(p=>p.includes('/e/timeline?anchor=abc'))))},20)},30);
+ setTimeout(()=>{assert(covered&&covered.includes('asset_id=999'));assert.strictEqual(mounts[0].adapter.positionNavigation,true);
+ mounts[0].adapter.fetchPage({seek_position:'0',position_revision:'rev',position_read_version:'rev'},new AbortController().signal).then(()=>{
+ assert(paths.some(p=>p.includes('seek_position=0')&&p.includes('position_revision=rev')&&p.includes('position_read_version=rev')));
+ return mounts[0].adapter.fetchPage({anchor:'abc'},new AbortController().signal)}).then(()=>assert(paths.some(p=>p.includes('/e/timeline?anchor=abc'))))},20)},30);

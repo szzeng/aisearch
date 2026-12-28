@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import calendar
 import hashlib
 import json
 import ntpath
@@ -18,6 +19,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from photo_search.api.catalog_reads import map_count_cache
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.api.folders import location_predicate, normalize_directory, scan_fence
 from photo_search.api.queries import location_summaries_by_asset
@@ -232,7 +234,8 @@ def _encode_cursor(binding: str, revision_value: int, position: list[int]) -> st
 
 
 def _decode_cursor(value: str | None, binding: str, revision_value: int,
-                   *, allow_stale: bool = False, allow_zero_id: bool = False) -> list[int] | None:
+                   *, allow_stale: bool = False, allow_zero_id: bool = False,
+                   allow_negative_sort: bool = False) -> list[int] | None:
     if not value:
         return None
     try:
@@ -253,7 +256,7 @@ def _decode_cursor(value: str | None, binding: str, revision_value: int,
             raise ValueError
         rank, sort_value, asset_id = position
         if (not isinstance(rank, int) or rank not in (0, 1, 2)
-                or not isinstance(sort_value, int) or sort_value < 0
+                or not isinstance(sort_value, int) or (sort_value < 0 and not allow_negative_sort)
                 or not isinstance(asset_id, int) or asset_id < (0 if allow_zero_id else 1)):
             raise ValueError
         return [rank, sort_value, asset_id]
@@ -595,6 +598,141 @@ def _effective_timeline_rows(
     return _project_timeline_rows(connection, result, folder_scope=folder_scope)
 
 
+def _position_relation(connection: Any, where: str, params: list[Any],
+                       photo_collection_id: int | None, time_basis: str) -> tuple[str, list[Any]]:
+    """Use the same published relation and eligibility predicate as effective paging."""
+    condition = (re.sub(r"(?<![A-Za-z0-9_])m\.", "e.", where) if time_basis == "capture" else where)
+    condition += " AND e.effective_time_sort IS NOT NULL"
+    values = list(params)
+    if photo_collection_id is not None:
+        condition += " AND EXISTS (SELECT 1 FROM photo_collection_members pcm WHERE pcm.asset_id=a.asset_id AND pcm.collection_id=?)"
+        values.append(photo_collection_id)
+    if time_basis == "capture":
+        time_read.install_video_time_validator(connection)
+        source = ("(SELECT asset_id,taken_at_sort AS effective_time_sort,taken_at_sort,time_source,"
+                  "NULL AS input_revision FROM asset_metadata WHERE time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
+                  "AND taken_at_sort IS NOT NULL UNION ALL "
+                  "SELECT asset_id,capture_time_sort,capture_time_sort,time_source,input_revision FROM asset_video_metadata "
+                  "WHERE probe_status IN ('READY','UNSUPPORTED') AND time_source='VIDEO_CONTAINER' "
+                  "AND timeline_video_time_valid(capture_time_raw,capture_time_sort,timezone_offset)) e")
+        condition += (" AND ((e.time_source='VIDEO_CONTAINER' AND e.input_revision=a.sha256) OR "
+                      "(e.time_source<>'VIDEO_CONTAINER' AND NOT " + effective_catalog.video_asset_sql("a") + "))")
+    elif time_basis == "library":
+        source = "(SELECT asset_id,created_at AS effective_time_sort FROM assets) e"
+    else:
+        source = effective_catalog.published_relation(connection)
+    return (f" FROM {source} JOIN assets a ON a.asset_id=e.asset_id WHERE {condition}", values)
+
+
+def _position_months(connection: Any, relation: str, values: list[Any], catalog: Any,
+                     cache_key: tuple[Any, ...], time_basis: str) -> list[dict[str, Any]]:
+    cache = map_count_cache(catalog)
+    cached = cache.position_summary(cache_key)
+    if cached is not None:
+        return [{"month": month, "count": count} for month, count in cached]
+    day = ("date(e.effective_time_sort / 1000.0, 'unixepoch', 'localtime')" if time_basis == "library" else
+           "date('0001-01-01', '+' || CAST(e.effective_time_sort / 86400000 AS INTEGER) || ' days')")
+    rows = connection.execute(f"SELECT strftime('%Y-%m', {day}) AS period, count(*) AS n {relation} GROUP BY period ORDER BY period DESC", values)
+    months = tuple((str(row[0]), int(row[1])) for row in rows if row[0] is not None)
+    cache.put_position_summary(cache_key, months)
+    return [{"month": month, "count": count} for month, count in months]
+
+
+def _position_target(connection: Any, relation: str, values: list[Any], position: int,
+                     months: list[dict[str, Any]], catalog: Any, cache_key: tuple[Any, ...],
+                     time_basis: str) -> tuple[int, int] | None:
+    remaining = position
+    selected = None
+    for month in months:
+        if remaining < month["count"]:
+            selected = month["month"]
+            break
+        remaining -= month["count"]
+    if selected is None:
+        return None
+    year, month_number = (int(part) for part in selected.split('-'))
+    def day_start(day: date) -> int:
+        if time_basis != "library":
+            return time_contract.civil_key(day.year, day.month, day.day)
+        value = connection.execute("SELECT strftime('%s', ?, 'utc')", (day.isoformat() + " 00:00:00",)).fetchone()[0]
+        if value is None:
+            raise _fail("unsupported local date", field="seek_position")
+        return int(value) * 1000
+    first_date = date(year, month_number, 1)
+    next_month = date(year + 1, 1, 1) if month_number == 12 and year < 9999 else (
+        date(year, month_number + 1, 1) if month_number < 12 else None)
+    lower = day_start(first_date)
+    upper = day_start(next_month) if next_month else (253_402_300_800_000 if time_basis == "library" else time_contract.MAX_SORT_KEY + 1)
+    day_expression = ("date(e.effective_time_sort / 1000.0, 'unixepoch', 'localtime')" if time_basis == "library" else
+                      "date('0001-01-01', '+' || CAST(e.effective_time_sort / 86400000 AS INTEGER) || ' days')")
+    cache = map_count_cache(catalog)
+    last_day = calendar.monthrange(year, month_number)[1]
+    days_in_month = [(first_date + timedelta(days=i)).isoformat() for i in range(last_day)]
+    days_cache_key = (*cache_key, selected)
+    counts = cache.position_days(days_cache_key)
+    if counts is None:
+        rows = connection.execute(f"SELECT {day_expression}, count(*) {relation} AND e.effective_time_sort>=? AND e.effective_time_sort<? GROUP BY 1", [*values, lower, upper])
+        observed = {str(row[0]): int(row[1]) for row in rows}
+        counts = tuple(observed.get(day, 0) for day in days_in_month)
+        cache.put_position_days(days_cache_key, counts)
+    days = reversed(list(zip(days_in_month, counts, strict=True)))
+    selected_day = None
+    for current_day, day_count in days:
+        if remaining < int(day_count):
+            selected_day = date.fromisoformat(current_day)
+            break
+        remaining -= int(day_count)
+    if selected_day is None:
+        return None
+    start_key = day_start(selected_day)
+    end_key = day_start(selected_day + timedelta(days=1)) if selected_day < date.max else upper
+    def count(extra: str, arguments: list[int]) -> int:
+        row = connection.execute(f"SELECT count(*) {relation} AND e.effective_time_sort>=? AND e.effective_time_sort<? AND {extra}", [*values, start_key, end_key, *arguments]).fetchone()
+        return int(row[0])
+    # Binary searches use indexed range counts, not an OFFSET through the library.
+    extremes = connection.execute(f"SELECT min(e.effective_time_sort), max(e.effective_time_sort) {relation} AND e.effective_time_sort>=? AND e.effective_time_sort<?", [*values, start_key, end_key]).fetchone()
+    low, high = int(extremes[0]), int(extremes[1])
+    sort_value = None
+    if low < high and int(day_count) > 1:
+        estimate = high - ((high - low) * remaining // (int(day_count) - 1))
+        candidate = connection.execute(f"SELECT min(e.effective_time_sort) {relation} AND e.effective_time_sort>=? AND e.effective_time_sort<?",
+                                       [*values, estimate, end_key]).fetchone()[0]
+        if candidate is not None:
+            newer = count("e.effective_time_sort>?", [int(candidate)])
+            same_or_newer = count("e.effective_time_sort>=?", [int(candidate)])
+            if newer <= remaining < same_or_newer:
+                sort_value = int(candidate)
+                remaining -= newer
+    if sort_value is None:
+        while low < high:
+            middle = (low + high + 1) // 2
+            if count("e.effective_time_sort>=?", [middle]) > remaining:
+                low = middle
+            else:
+                high = middle - 1
+        sort_value = low
+        remaining -= count("e.effective_time_sort>?", [sort_value])
+    extremes = connection.execute(f"SELECT min(e.asset_id), max(e.asset_id) {relation} AND e.effective_time_sort=?", [*values, sort_value]).fetchone()
+    low, high = int(extremes[0]), int(extremes[1])
+    equal_count = count("e.effective_time_sort=?", [sort_value])
+    if equal_count > 1:
+        # Dense IDs are common for batches taken at exactly the same instant.
+        # Verify the estimate against the authoritative filtered count; unusual
+        # distributions continue through the exact bounded binary search below.
+        estimate = high - ((high - low) * remaining // (equal_count - 1))
+        candidate = connection.execute(f"SELECT min(e.asset_id) {relation} AND e.effective_time_sort=? AND e.asset_id>=?",
+                                       [*values, sort_value, estimate]).fetchone()[0]
+        if candidate is not None and count("e.effective_time_sort=? AND e.asset_id>=?", [sort_value, int(candidate)]) == remaining + 1:
+            return sort_value, int(candidate)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if count("e.effective_time_sort=? AND e.asset_id>=?", [sort_value, middle]) > remaining:
+            low = middle
+        else:
+            high = middle - 1
+    return sort_value, low
+
+
 def _project_timeline_rows(connection: Any, result: list[dict[str, Any]], *,
                            folder_scope: tuple[int, str, bool] | None) -> list[dict[str, Any]]:
     if result:
@@ -708,6 +846,9 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                   year: int | None = None, month: int | None = None,
                   seek_year: int | None = None, seek_month: int | None = None, seek_date: str | None = None,
                   navigation_range: bool = False,
+                  position_summary: bool = False, position_metadata: bool = False,
+                  seek_position: int | None = None, position_read_version: str | None = None,
+                  position_revision: str | int | None = None,
                   cursor: str | None = None, anchor: str | None = None,
                   before_cursor: str | None = None, before_anchor: str | None = None, limit: int | None = None,
                   media_type: str = "all", capture_from: str | None = None,
@@ -751,6 +892,9 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
     if time_basis == "capture" and bucket == "all" and year is not None:
         bucket = "capture"
     page_limit = _limit(limit)
+    if seek_position is not None and (seek_position < 0 or position_revision is None or not position_read_version or
+            any(value is not None for value in (cursor, before_cursor, anchor, before_anchor, seek_year, seek_month, seek_date, target_asset_id)) or navigation_range):
+        raise _fail("position requires a range version and no other position", field="seek_position")
     if navigation_range and any(value is not None for value in
             (cursor, before_cursor, anchor, before_anchor, seek_year, seek_month, seek_date, target_asset_id)):
         raise _fail("navigation_range cannot be combined with a position", field="navigation_range")
@@ -815,6 +959,16 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                                       video_publication_rules=effective_catalog.VIDEO_RULES_VERSION,
                                       video_migration_complete=effective_catalog.video_migration_complete(connection))
         fingerprint = _fingerprint(binding_parameters)
+        position_supported = ((position_summary or position_metadata or seek_position is not None)
+                              and (time_basis == "library" or (time_basis == "capture" and requested_basis == "capture" and rules_match)
+                              or (time_basis == "effective" and requested_basis == "effective" and effective_ready
+                              and effective_catalog.video_migration_complete(connection)))
+                              and memory_type is None and not memory_range and bucket not in ("unknown", "pending"))
+        if seek_position is not None:
+            if not position_supported:
+                raise ApiError("POSITION_UNSUPPORTED", "此照片范围暂不支持按位置定位", status=409)
+            if position_read_version != fingerprint or str(position_revision) != str(cursor_revision):
+                raise ApiError(CATALOG_FILTER_REVISION_STALE, "照片范围已变化，请重新定位", status=409)
         if before_cursor == "" or before_anchor == "":
             raise ApiError(INVALID_CURSOR, "时间轴游标无效或与当前筛选不匹配", status=409)
         if sum(value is not None for value in (cursor, before_cursor, anchor, before_anchor)) > 1:
@@ -822,7 +976,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         if (cursor is not None or before_cursor is not None or anchor is not None or before_anchor is not None) and (seek_year is not None or seek_month is not None):
             raise _fail("seek parameters only apply when opening a timeline", field="seek_year")
         after = _decode_cursor(cursor or before_cursor or anchor or before_anchor, fingerprint, cursor_revision,
-                               allow_stale=anchor is not None and memory_type is None, allow_zero_id=memory_type is not None)
+                               allow_stale=anchor is not None and memory_type is None, allow_zero_id=memory_type is not None,
+                               allow_negative_sort=time_basis == "library")
         if after is None:
             after = _seek_position(time_basis, seek_year, seek_month)
         where, params = _where_for_bucket(where, params, bucket=bucket, time_basis=time_basis,
@@ -842,6 +997,12 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             params.extend(strict_params)
         else:
             where, params = _capture_filter(where, params, capture, rules_match)
+        position_relation = None
+        position_values: list[Any] = []
+        position_cache_key = ("timeline-position", fingerprint, cursor_revision)
+        if position_supported and (position_summary or position_metadata or seek_position is not None):
+            position_relation, position_values = _position_relation(connection, where, params,
+                int(photo_collection_id) if kind == "photo_collection" else None, time_basis)
         def memory_navigation_rows(position: list[int] | None, size: int, before: bool,
                                    inclusive: bool = False) -> list[dict[str, Any]]:
             result: list[dict[str, Any]] = []
@@ -891,7 +1052,12 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 if time_basis == "library":
                     return connection.execute("SELECT date(? / 1000.0, 'unixepoch', 'localtime')", (key,)).fetchone()[0]
                 return _date_parts(key, "day")[0]
-            return {"earliest": range_date(oldest), "latest": range_date(newest),
+            position_extra: dict[str, Any] = {}
+            if position_summary and position_relation is not None:
+                months = _position_months(connection, position_relation, position_values, catalog, position_cache_key, time_basis)
+                position_extra = {"position_months": months, "position_total": sum(x["count"] for x in months),
+                                  "position_revision": str(cursor_revision)}
+            return {"earliest": range_date(oldest), "latest": range_date(newest), **position_extra,
                 "scope": binding_parameters, "catalog_filter_revision": revision_value,
                 "read_version": fingerprint, "rules_version": rules,
                 **({"place_revisions": scope["place_revisions"]} if kind == "place" else {})}
@@ -901,7 +1067,19 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         previous_rows: list[dict[str, Any]] = []
         previous_has_more = False
         target_rows: list[dict[str, Any]] = []
-        if seek_date is not None:
+        if seek_position is not None and position_relation is not None:
+            months = _position_months(connection, position_relation, position_values, catalog, position_cache_key, time_basis)
+            target_key = _position_target(connection, position_relation, position_values, seek_position, months,
+                                          catalog, ("timeline-position-day", fingerprint, cursor_revision), time_basis)
+            if target_key is None:
+                raise ApiError("POSITION_OUT_OF_RANGE", "照片位置超出当前范围", status=409)
+            target_rows = _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
+                rules_match=rules_match, after=[0, *target_key], inclusive=True, size=1,
+                photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
+                folder_scope=folder_scope, dated_only=True)
+            if not target_rows or (int(target_rows[0]["timeline_sort"]), int(target_rows[0]["asset_id"])) != target_key:
+                raise ApiError(CATALOG_FILTER_REVISION_STALE, "照片范围已变化，请重新定位", status=409)
+        elif seek_date is not None:
             wanted, end_key = _navigation_date(connection, seek_date, time_basis)
             dated_where = where + (" AND e.effective_time_sort IS NOT NULL" if time_basis == "effective" else "")
             dated_bucket = "capture" if time_basis == "capture" else bucket
@@ -936,7 +1114,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 inclusive=False, size=1, photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
                 photo_collection_member_count=(int(scope["photo_collection_member_count"]) if kind == "photo_collection" else None),
                 memory_only=memory_range)
-        if target_asset_id is not None or seek_date is not None:
+        if target_asset_id is not None or seek_date is not None or seek_position is not None:
             if target_rows:
                 target_status = "found"
                 target = target_rows[0]
@@ -1084,12 +1262,30 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         previous_cursor = (next_cursor if before_cursor is not None or before_anchor is not None else
             _encode_cursor(fingerprint, cursor_revision, [int(page[0]["timeline_rank"]), int(page[0]["timeline_sort"]), int(page[0]["asset_id"])])
             if previous_has_more and page else None)
+        position_extra = {}
+        if position_relation is not None and (position_metadata or seek_position is not None):
+            total = (sum(month["count"] for month in months) if seek_position is not None else
+                     int(connection.execute(f"SELECT count(*) {position_relation}", position_values).fetchone()[0]))
+            dated = [row for row in page if int(row["timeline_rank"]) == 0]
+            start = None
+            if dated:
+                first = dated[0]
+                opening_first = (seek_position is None and target_asset_id is None and seek_date is None and
+                                 after is None and not reverse)
+                start = (0 if opening_first else seek_position - len(previous_rows) if seek_position is not None else
+                    int(connection.execute(f"SELECT count(*) {position_relation} AND (e.effective_time_sort,e.asset_id) > (?,?)",
+                        [*position_values, int(first["timeline_sort"]), int(first["asset_id"])]).fetchone()[0]))
+            position_extra = {"position_start": start, "position_count": len(dated), "position_total": total,
+                              "position_revision": str(cursor_revision)}
         return {
             "assets": assets, "limit": page_limit, "next_cursor": next_cursor if before_cursor is None and before_anchor is None else None,
             "previous_cursor": previous_cursor,
             **({"target_asset_id": target_asset_id, "target_status": target_status} if target_asset_id is not None else {}),
             **({"seek_date": seek_date, "target_status": target_status,
                 "seek_asset_id": int(target_rows[0]["asset_id"]) if target_rows else None} if seek_date is not None else {}),
+            **({"seek_position": seek_position, "target_status": target_status,
+                "seek_asset_id": int(target_rows[0]["asset_id"]) if target_rows else None} if seek_position is not None else {}),
+            **position_extra,
             "has_more": has_more, "scope": binding_parameters,
             "catalog_filter_revision": revision_value, "rules_version": rules,
             "rules_version_matches": rules_match, "read_version": fingerprint,

@@ -833,6 +833,14 @@ def test_event_timeline_forward_reverse_anchor_and_ignore_resume(catalog):
     assert reverse_ids == expected_all[:31]
     span = service.timeline_page(catalog, event['event_id'], navigation_range=True)
     assert span['earliest'] == span['latest'] == day.isoformat()
+    position_span = service.timeline_page(catalog, event['event_id'], navigation_range=True, position_summary=True)
+    assert position_span['position_total'] == len(expected_all)
+    for index in (0, 1, 49, 50, len(expected_all) - 1):
+        position_page = service.timeline_page(catalog, event['event_id'], seek_position=index, limit=10,
+            position_revision=position_span['position_revision'], position_read_version=position_span['read_version'])
+        assert position_page['seek_asset_id'] == expected_all[index]
+        assert position_page['position_start'] + next(i for i, item in enumerate(position_page['assets']) if item['asset_id'] == expected_all[index]) == index
+        assert [item['asset_id'] for item in position_page['assets']] == expected_all[position_page['position_start']:position_page['position_start'] + len(position_page['assets'])]
     for wanted in ('1960-01-01', day.isoformat(), '9999-12-31'):
         sought = service.timeline_page(catalog, event['event_id'], seek_date=wanted, limit=6)
         assert len(sought['assets']) <= 6
@@ -845,12 +853,84 @@ def test_event_timeline_forward_reverse_anchor_and_ignore_resume(catalog):
     assert [a['asset_id'] for a in ignored_page['assets']] == [a['asset_id'] for a in first['assets']]
     ignored_span = service.timeline_page(catalog, '', ignored_identity=ignore_id(event), navigation_range=True)
     assert ignored_span['earliest'] == ignored_span['latest'] == day.isoformat()
+    ignored_positions = service.timeline_page(catalog, '', ignored_identity=ignore_id(event), navigation_range=True, position_summary=True)
+    ignored_target = service.timeline_page(catalog, '', ignored_identity=ignore_id(event), seek_position=50, limit=10,
+        position_revision=ignored_positions['position_revision'], position_read_version=ignored_positions['read_version'])
+    assert ignored_target['seek_asset_id'] == expected_all[50]
     ignored_seek = service.timeline_page(catalog, '', ignored_identity=ignore_id(event), seek_date=day.isoformat(), limit=6)
     assert ignored_seek['seek_asset_id'] in {item['asset_id'] for item in ignored_seek['assets']}
     service.restore_ignored(catalog, ignore_id(event))
     with pytest.raises(ApiError) as error:
         service.timeline_page(catalog, '', ignored_identity=ignore_id(event))
     assert error.value.code == 'PHOTO_EVENTS_STALE'
+
+
+def test_ignored_event_position_uses_current_membership(catalog):
+    from photo_search.api.photo_events_ignored import ignore_id
+    from photo_search.places import revision as filter_revision
+    today = dt.date.today()
+    day = today - dt.timedelta(days=1)
+    with catalog.write() as db:
+        for asset_id in range(1, 26):
+            db.execute('UPDATE asset_effective_times SET effective_time_sort=? WHERE asset_id=?',
+                       (contract.civil_key(day.year, day.month, day.day, 12, (asset_id % 3) * 10), asset_id))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    event = service.run(catalog, action='scan', today=today, include_locations=False)['events'][0]
+    service.hide(catalog, event['event_id'])
+    old = service.timeline_page(catalog, '', ignored_identity=ignore_id(event), navigation_range=True, position_summary=True)
+    assert old['position_total'] == 25
+    with catalog.write() as db:
+        db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(100,?,1,1,'ACTIVE')", ('a' * 64,))
+        db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,'new.jpg','new.jpg',100,1,1,'PRESENT')")
+        db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (100, event['start']))
+        filter_revision.bump_filter_revision(db, cause='test-event-position', now_ms=1, asset_ids=[100])
+    current = service.timeline_page(catalog, '', ignored_identity=ignore_id(event), navigation_range=True, position_summary=True)
+    assert current['position_total'] == 26
+    rows = service.timeline_page(catalog, '', ignored_identity=ignore_id(event))['assets']
+    index = next(i for i, item in enumerate(rows) if item['asset_id'] == 100)
+    page = service.timeline_page(catalog, '', ignored_identity=ignore_id(event), seek_position=index, limit=5,
+        position_revision=current['position_revision'], position_read_version=current['read_version'])
+    assert page['seek_asset_id'] == 100
+    with pytest.raises(ApiError) as stale:
+        service.timeline_page(catalog, '', ignored_identity=ignore_id(event), seek_position=0,
+            position_revision=old['position_revision'], position_read_version=old['read_version'])
+    assert stale.value.code == 'PHOTO_EVENTS_STALE'
+
+
+def test_event_position_seek_survives_large_ineligible_gap(catalog):
+    today = dt.date.today()
+    day = today - dt.timedelta(days=1)
+    with catalog.write() as db:
+        for asset_id in range(1, 26):
+            db.execute('UPDATE asset_effective_times SET effective_time_sort=? WHERE asset_id=?',
+                       (contract.civil_key(day.year, day.month, day.day, 12, (asset_id % 3) * 10), asset_id))
+        bad_time = contract.civil_key(day.year, day.month, day.day, 12, 5)
+        db.executemany("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')",
+                       ((i, f'{i:064x}',) for i in range(1000, 1250)))
+        db.executemany("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,?,?,?,1,1,'PRESENT')",
+                       ((f'gap-{i}.jpg', f'gap-{i}.jpg', i) for i in range(1000, 1250)))
+        db.executemany("INSERT INTO asset_effective_times VALUES(?,?,'FILE_MTIME')", ((i, bad_time) for i in range(1000, 1250)))
+    service = EventDiscovery(catalog.db_path, catalog.data_root)
+    event = service.run(catalog, action='scan', today=today, include_locations=False)['events'][0]
+    span = service.timeline_page(catalog, event['event_id'], navigation_range=True, position_summary=True)
+    assert span['position_total'] == 25
+    page = service.timeline_page(catalog, event['event_id'], seek_position=17, limit=6,
+        position_revision=span['position_revision'], position_read_version=span['read_version'])
+    assert page['position_start'] == 17 and page['seek_asset_id'] == page['assets'][0]['asset_id']
+    assert page['previous_cursor']
+    cursor, found, empty_seen = page['previous_cursor'], [], False
+    for _ in range(8):
+        previous = service.timeline_page(catalog, event['event_id'], before_cursor=cursor, limit=6, position_metadata=True)
+        if not previous['assets']:
+            empty_seen = True
+            assert previous['position_start'] is None and previous['position_count'] == 0
+            assert previous['position_total'] == 25
+        found.extend(previous['assets'])
+        cursor = previous['previous_cursor']
+        if found or not cursor:
+            break
+    assert found, 'bounded continuation must reach photos beyond the ineligible gap'
+    assert empty_seen
 
 
 def test_event_timeline_small_pages_keep_sparse_scanned_members(catalog):
@@ -881,6 +961,13 @@ def test_event_timeline_small_pages_keep_sparse_scanned_members(catalog):
     expected = collect(50)
     assert collect(7) == expected
     assert len(expected) == len(set(expected))
+    span = service.timeline_page(catalog, event['event_id'], navigation_range=True, position_summary=True)
+    assert span['position_total'] == len(expected)
+    for index in (0, len(expected) // 2, len(expected) - 1):
+        page = service.timeline_page(catalog, event['event_id'], seek_position=index, limit=7,
+            position_revision=span['position_revision'], position_read_version=span['read_version'])
+        assert page['seek_asset_id'] == expected[index]
+        assert [item['asset_id'] for item in page['assets']] == expected[page['position_start']:page['position_start'] + len(page['assets'])]
     first = service.timeline_page(catalog, event['event_id'], limit=1)
     assert [a['asset_id'] for a in first['assets']] == expected[:1]
     inclusive = service.timeline_page(catalog, event['event_id'], anchor=first['assets'][0]['anchor'], limit=1)

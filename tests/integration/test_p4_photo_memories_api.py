@@ -179,6 +179,48 @@ def test_memory_route_disconnect_cancels_catalog_read(monkeypatch):
     assert result.status_code == 499 and cancelled.is_set()
 
 
+def test_position_route_disconnect_cancels_catalog_read(monkeypatch):
+    from types import SimpleNamespace
+
+    from photo_search.api import routes
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    async def blocked(*_args, **_kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+    class Request:
+        async def is_disconnected(self):
+            await started.wait()
+            return True
+    monkeypatch.setattr(routes, "run_catalog_read", blocked)
+    monkeypatch.setattr(routes, "service_of", lambda _r: SimpleNamespace(catalog=object()))
+    result = asyncio.run(routes._memory_disconnectable_read(Request(), lambda _: None, map_memory_busy=False))
+    assert result.status_code == 499 and cancelled.is_set()
+
+
+def test_position_filter_disconnect_cancels_search_worker(monkeypatch):
+    from types import SimpleNamespace
+
+    from photo_search.api import routes
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    async def blocked(*_args, **_kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+    class Request:
+        async def is_disconnected(self):
+            await started.wait()
+            return True
+    monkeypatch.setattr(routes, "run_catalog_search", blocked)
+    monkeypatch.setattr(routes, "service_of", lambda _r: SimpleNamespace(catalog=object()))
+    result = asyncio.run(routes._disconnectable_search(Request(), lambda _: None))
+    assert result.status_code == 499 and cancelled.is_set()
+
+
 def test_application_close_cancels_inflight_memories_and_releases_workers(api_env, monkeypatch):
     import datetime as dt
     import threading
@@ -227,6 +269,7 @@ def test_memory_timeline_routes_use_disconnectable_catalog_reads(api_env, monkey
         assert (await client.get("/api/v1/timeline/periods", params=bounds)).status_code == 200
         assert (await client.get("/api/v1/timeline/assets")).status_code == 200
         assert (await client.get("/api/v1/timeline/periods")).status_code == 200
+        assert (await client.get("/api/v1/timeline/assets", params={"navigation_range":"true", "position_summary":"true"})).status_code == 200
     api_env.scenario(scenario)
     assert calls == [("timeline_page", "day", False), ("timeline_page", None, True),
-                     ("timeline_periods", None, True)]
+                     ("timeline_periods", None, True), ("timeline_page", None, False)]

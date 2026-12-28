@@ -719,13 +719,19 @@ class EventDiscovery:
     def timeline_page(self, catalog: Any, event_id: str, *, ignored_identity: str | None = None,
                       cursor: str | None = None, anchor: str | None = None,
                       before_cursor: str | None = None, before_anchor: str | None = None,
-                      seek_date: str | None = None, navigation_range: bool = False, limit: int = 50) -> dict[str, Any]:
+                      seek_date: str | None = None, navigation_range: bool = False, limit: int = 50,
+                      position_summary: bool = False, position_metadata: bool = False,
+                      seek_position: int | None = None, position_read_version: str | None = None,
+                      position_revision: str | None = None) -> dict[str, Any]:
         limit = max(1, min(int(limit), 50))
         supplied = [item for item in (cursor, anchor, before_cursor, before_anchor) if item is not None]
         if len(supplied) > 1:
             raise ApiError('PHOTO_EVENTS_CURSOR_STALE', '事件时间轴位置无效', status=409)
         if (seek_date is not None or navigation_range) and (supplied or (seek_date is not None and navigation_range)):
             raise ApiError('VALIDATION_ERROR', '日期导航不能与其他位置同时使用', status=422)
+        if seek_position is not None and (seek_position < 0 or supplied or seek_date is not None or navigation_range or
+                                          not position_read_version or not position_revision):
+            raise ApiError('VALIDATION_ERROR', '事件位置参数无效', status=422)
         if ignored_identity is None:
             listing = self.run(catalog, action='read', include_locations=False, include_covers=False, target_event_id=event_id)
             event = next((item for item in listing['events'] if item['event_id'] == event_id), None)
@@ -736,9 +742,13 @@ class EventDiscovery:
                     event_id = _event_id(snapshot_binding(connection, self.database, self.data_root), event)
         if event is None:
             raise ApiError('PHOTO_EVENTS_STALE', '事件已变化，请重新整理', status=409)
-        if seek_date is not None or navigation_range:
+        if seek_position is not None and (position_read_version != event_id or position_revision != event_id):
+            raise ApiError('PHOTO_EVENTS_STALE', '事件范围已变化，请重新整理', status=409)
+        if seek_date is not None or navigation_range or seek_position is not None:
             return self._timeline_navigation(catalog, event_id, event, ignored_identity=ignored_identity,
-                                             seek_date=seek_date, navigation_range=navigation_range, limit=limit)
+                                             seek_date=seek_date, navigation_range=navigation_range, limit=limit,
+                                             position_summary=position_summary, position_metadata=position_metadata,
+                                             seek_position=seek_position)
         position = None
         path_after = None
         include_position = anchor is not None or before_anchor is not None
@@ -827,13 +837,66 @@ class EventDiscovery:
         continuation = fallback_cursor or (encode(batch.cursor) if batch.cursor and not batch.exhausted else None)
         if truncated:
             continuation = assets[0 if backwards else -1]['anchor']
-        return {'assets': assets, 'catalog_filter_revision': event_id,
+        result = {'assets': assets, 'catalog_filter_revision': event_id, 'read_version': event_id,
                 'next_cursor': (assets[-1]['anchor'] if assets else None) if backwards else continuation,
                 'previous_cursor': continuation if backwards else None}
+        if position_metadata:
+            result.update(self._position_data(catalog, event_id, event, ignored_identity,
+                                               first=assets[0] if assets else None, include_months=False))
+            result.setdefault('position_start', None)
+            result['position_count'] = len(assets)
+        return result
+
+    def _position_data(self, catalog: Any, event_id: str, event: dict[str, Any], ignored_identity: str | None,
+                       *, first: dict[str, Any] | None = None, include_months: bool = False,
+                       seek_position: int | None = None) -> dict[str, Any]:
+        from photo_search.api.timeline import _position_months, _position_target
+        from photo_search.catalog.video import media_location_sql
+        relation = (" FROM asset_effective_times e JOIN assets a ON a.asset_id=e.asset_id WHERE "
+                    "e.effective_time_sort>=? AND e.effective_time_sort<? AND e.effective_time_source='CAPTURE' "
+                    "AND a.state='ACTIVE' AND EXISTS (SELECT 1 FROM file_locations p INDEXED BY idx_file_locations_present_asset "
+                    "WHERE p.asset_id=a.asset_id AND p.availability='PRESENT' AND " + media_location_sql('p') + ")")
+        values = [int(event['start']), int(event['end'])]
+        with _member_read_budget(catalog.connection), catalog.read_snapshot() as connection:
+            if (_event_id(snapshot_binding(connection, self.database, self.data_root), event) != event_id or
+                    ignored.is_ignored(connection, event) != (ignored_identity is not None)):
+                raise ApiError('PHOTO_EVENTS_STALE', '事件范围已变化，请重新整理', status=409)
+            months = _position_months(connection, relation, values, catalog, ('event-position', event_id), 'effective')
+            total = sum(item['count'] for item in months)
+            if ignored_identity is None and total != int(event['count']):
+                raise ApiError('PHOTO_EVENTS_STALE', '事件照片已变化，请重新整理', status=409)
+            result: dict[str, Any] = {'position_total': total, 'position_revision': event_id}
+            if include_months:
+                result['position_months'] = months
+                bounds = connection.execute(f"SELECT MIN(e.effective_time_sort), MAX(e.effective_time_sort) {relation}", values).fetchone()
+                result['earliest'] = contract.normalize_bound(int(bounds[0]))[:10] if bounds[0] is not None else None
+                result['latest'] = contract.normalize_bound(int(bounds[1]))[:10] if bounds[1] is not None else None
+            if seek_position is not None:
+                key = _position_target(connection, relation, values, seek_position, months, catalog,
+                                       ('event-position-day', event_id), 'effective')
+                if key is None:
+                    raise ApiError('POSITION_OUT_OF_RANGE', '事件照片位置超出范围', status=409)
+                result['_target_key'] = key
+            if first is not None:
+                key = contract.parse_bound(first['display_time']['value'])
+                result['position_start'] = int(connection.execute(
+                    f"SELECT count(*) {relation} AND (e.effective_time_sort,e.asset_id) > (?,?)",
+                    [*values, key, int(first['asset_id'])]).fetchone()[0])
+        if not self.lock.acquire(blocking=False):
+            raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
+        try:
+            with catalog.read_snapshot() as connection:
+                if _event_id(snapshot_binding(connection, self.database, self.data_root), event) != event_id:
+                    raise ApiError('PHOTO_EVENTS_STALE', '事件范围已变化，请重新整理', status=409)
+                self._assert_event_current(connection, event_id, event, ignored_identity)
+        finally:
+            self.lock.release()
+        return result
 
     def _timeline_navigation(self, catalog: Any, event_id: str, event: dict[str, Any], *,
                              ignored_identity: str | None, seek_date: str | None,
-                             navigation_range: bool, limit: int) -> dict[str, Any]:
+                             navigation_range: bool, limit: int, position_summary: bool = False,
+                             position_metadata: bool = False, seek_position: int | None = None) -> dict[str, Any]:
         """Reuse event-bound pages, preserving scan budgets and rejecting stale identities."""
         from photo_search.api.timeline import _navigation_date
         limit = max(1, min(int(limit), 50))
@@ -855,11 +918,26 @@ class EventDiscovery:
                 position, argument = continuation, 'before_cursor' if backwards else 'cursor'
             raise ApiError('PHOTO_EVENTS_BUSY', '日期定位暂未完成，请重试', status=503)
         if navigation_range:
+            if position_summary:
+                extra = self._position_data(catalog, event_id, event, ignored_identity, include_months=True)
+                return {'catalog_filter_revision': event_id, 'read_version': event_id, **extra}
             newest = read(None, False)
             oldest = read(token(int(event['start']), 1), True, True)
             return {'earliest': oldest['assets'][-1]['group_key'] if oldest['assets'] else None,
                     'latest': newest['assets'][0]['group_key'] if newest['assets'] else None,
-                    'catalog_filter_revision': event_id}
+                    'catalog_filter_revision': event_id, 'read_version': event_id}
+        if seek_position is not None:
+            position_data = self._position_data(catalog, event_id, event, ignored_identity, seek_position=seek_position)
+            key, asset_id = position_data.pop('_target_key')
+            forward = read(token(key, asset_id), False, True)
+            if not forward['assets'] or int(forward['assets'][0]['asset_id']) != asset_id or contract.parse_bound(forward['assets'][0]['display_time']['value']) != key:
+                raise ApiError('PHOTO_EVENTS_STALE', '事件照片已变化，请重新整理', status=409)
+            assets = forward['assets'][:limit]
+            position_data.update(position_start=seek_position, position_count=len(assets))
+            return {'assets': assets, 'seek_asset_id': asset_id, 'target_status': 'found',
+                    'catalog_filter_revision': event_id, 'read_version': event_id, **position_data,
+                    'previous_cursor': assets[0]['anchor'] if assets and seek_position > 0 else None,
+                    'next_cursor': assets[-1]['anchor'] if assets and (len(forward['assets']) > limit or forward['next_cursor']) else None}
         wanted, end = _navigation_date(catalog.connection, seek_date, 'capture')
         start, stop = int(event['start']), int(event['end'])
         older = read(token(min(end - 1, stop - 1), 2**63 - 1), False, True) if end > start else {'assets': []}
@@ -880,8 +958,11 @@ class EventDiscovery:
         assets = preceding + forward['assets'][:remaining]
         previous_more = len(backward['assets']) > previous_count or bool(backward['previous_cursor'])
         next_more = len(forward['assets']) > remaining or bool(forward['next_cursor'])
+        extra = self._position_data(catalog, event_id, event, ignored_identity, first=assets[0]) if position_metadata and assets else {}
+        if extra:
+            extra['position_count'] = len(assets)
         return {'assets': assets, 'seek_asset_id': target['asset_id'], 'target_status': 'found',
-                'catalog_filter_revision': event_id,
+                'catalog_filter_revision': event_id, 'read_version': event_id, **extra,
                 'previous_cursor': assets[0]['anchor'] if assets and previous_more else None,
                 'next_cursor': assets[-1]['anchor'] if assets and next_more else None}
 
