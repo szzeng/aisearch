@@ -1050,6 +1050,9 @@ def test_unpublished_video_time_never_uses_local_creation_across_surfaces(api_en
         initialize_state(db,offset_minutes=0)
         backfill_batch(db,now_ms=1)
         backfill_batch(db,now_ms=1)
+        from photo_search.taken_time.effective_catalog import video_migration_batch
+        while not video_migration_batch(db,now_ms=1)["complete"]:
+            pass
     cards = queries.search_card_metadata(catalog,[photo,pending,captured,mixed,mtime_only])
     assert cards[pending]["display_time"] == {"source":"creation","value":"2023-11-15T06:13:20.000"}
     assert cards[captured]["display_time"] == {"source":"capture","value":"2025-01-01T07:00:00.000"}
@@ -1124,3 +1127,150 @@ def test_untrusted_video_capture_is_pending_before_historical_repair(api_env):
         assert detail.status_code == 200
         assert detail.json()["taken_time"] is None and detail.json()["effective_time"] is None
     api_env.scenario(scenario)
+
+
+def test_video_migration_publication_keeps_timeline_and_map_consistent(api_env):
+    import pytest
+    from fastapi import HTTPException
+
+    from photo_search.api import map_api, queries
+    from photo_search.api.timeline import timeline_page, timeline_periods
+    from photo_search.media.video import parse_probe
+    from photo_search.media.video_store import publish_video_facts
+    from photo_search.taken_time.contract import civil_key
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        initialize_state,
+        published_views,
+        video_migration_batch,
+    )
+
+    _seed_map(api_env, count=15)
+    catalog = api_env.service.catalog
+    rows = catalog.read_all("SELECT l.*,a.sha256 FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id JOIN asset_geo_facts g ON g.asset_id=a.asset_id WHERE g.status='VALID' AND g.input_revision=a.sha256 ORDER BY a.asset_id LIMIT 3")
+    photo, waiting, capture = [int(row['asset_id']) for row in rows]
+    with catalog.write() as db:
+        for row in rows[1:]:
+            db.execute("UPDATE file_locations SET relative_path=?,path_key=? WHERE location_id=?", (f"c-{row['asset_id']}.mp4",f"c-{row['asset_id']}.mp4",row['location_id']))
+        facts = parse_probe({"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"tags":{"creation_time":"2024-12-31T23:00:00Z","location":"+30.0+120.0/"}}})
+        assert publish_video_facts(db,asset_id=capture,location_id=int(rows[2]['location_id']),input_revision=str(rows[2]['sha256']),observed_size=int(rows[2]['size']),observed_mtime_ns=int(rows[2]['mtime_ns']),facts=facts,poster_time_ms=1000,now_ms=1)
+        db.execute("UPDATE asset_video_metadata SET capture_time_sort=? WHERE asset_id=?", (civil_key(2024,12,31,23),capture))
+        initialize_state(db,offset_minutes=0)
+        backfill_batch(db,now_ms=1)
+        backfill_batch(db,now_ms=2)
+        db.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='FILE_MTIME' WHERE asset_id=?",(civil_key(1999,1,1),waiting))
+        db.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='FILE_MTIME' WHERE asset_id=?",(civil_key(2001,1,1),photo))
+        db.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='FILE_MTIME' WHERE asset_id=?",(civil_key(2002,1,1),capture))
+        db.executemany("INSERT INTO asset_favorites(asset_id,added_at_ms) VALUES(?,1)",[(photo,),(waiting,),(capture,)])
+    views=published_views(catalog.connection,[photo,waiting,capture])
+    assert (views[waiting]['value'],views[waiting]['state'],views[waiting]['source']) == (None,'PENDING','UNKNOWN')
+    assert views[photo]['sort_key'] == civil_key(2001,1,1)
+    assert views[capture]['sort_key'] == civil_key(2024,12,31,23) and views[capture]['source'] == 'CAPTURE'
+    from photo_search.favorites import list_favorites
+    from photo_search.media.cache import MediaCache
+    favorite=list_favorites(catalog,MediaCache.open(catalog.data_root),order='effective_desc',limit=10)
+    assert [item['asset_id'] for item in favorite['assets']]==[capture,photo,waiting]
+    random={item['asset_id']:item for item in queries.random_asset_summaries(catalog,MediaCache.open(catalog.data_root),[waiting,capture],source_id=None)}
+    assert random[waiting]['display_time']=={'source':'pending','value':None}
+    points={item['properties']['asset_id']:item['properties'] for item in map_api._map_points(catalog,include_display_time=True)['features']}
+    assert points[waiting]['display_time_source']=='pending' and points[waiting]['display_time'] is None
+    assert points[capture]['display_time']=='2024-12-31T23:00:00.000'
+    async def check_detail(client):
+        await api_env.authenticate(client)
+        detail=await client.get(f'/api/v1/assets/{waiting}')
+        assert detail.status_code==200 and detail.json()['effective_time']['state']=='PENDING'
+    api_env.scenario(check_detail)
+    assert catalog.read_one('SELECT effective_time_sort FROM asset_effective_times WHERE asset_id=?',(waiting,))[0] == civil_key(1999,1,1)
+    pending = timeline_page(catalog,time_basis='effective',bucket='pending',limit=60)
+    assert waiting in [item['asset_id'] for item in pending['assets']]
+    estimated = timeline_page(catalog,time_basis='effective',bucket='estimated',limit=60)
+    assert waiting not in [item['asset_id'] for item in estimated['assets']]
+    dated = timeline_page(catalog,time_basis='effective',year=1999,limit=60)
+    assert waiting not in [item['asset_id'] for item in dated['assets']]
+    years=timeline_periods(catalog,time_basis='effective')['years']
+    assert 1999 not in [row['year'] for row in years]
+    filtered=timeline_page(catalog,time_basis='effective',effective_from='1999-01-01',effective_to_exclusive='2000-01-01',limit=60)
+    assert waiting not in [item['asset_id'] for item in filtered['assets']]
+    navigation=timeline_page(catalog,time_basis='effective',navigation_range=True)
+    assert navigation['earliest'] != '1999-01-01'
+    seek=timeline_page(catalog,time_basis='effective',seek_date='1999-01-01',limit=2)
+    assert seek.get('seek_asset_id') != waiting
+    forward=[]
+    cursor=None
+    while True:
+        page=timeline_page(catalog,time_basis='effective',limit=2,cursor=cursor)
+        forward.extend(item['asset_id'] for item in page['assets'])
+        cursor=page['next_cursor']
+        if not cursor:
+            break
+    assert len(forward)==len(set(forward)) and forward.index(waiting)>forward.index(capture)
+    back=timeline_page(catalog,time_basis='effective',limit=2,before_cursor=page['assets'][0]['anchor'])
+    assert [item['asset_id'] for item in back['assets']] == forward[-len(page['assets'])-len(back['assets']):-len(page['assets'])]
+    for order in ('effective_time_asc','effective_time_desc'):
+        full=map_api._map_assets(catalog,order=order,limit=100)
+        ids=[item['asset_id'] for item in full['assets']]
+        assert ids.index(waiting) > ids.index(photo) and ids.index(waiting) > ids.index(capture)
+        assert map_api._map_assets(catalog,order=order,focus_asset_id=waiting,limit=2)['assets'][0]['asset_id']==waiting
+        first=map_api._map_assets(catalog,order=order,limit=2)
+        cursor=first['next_cursor']
+        collected=[item['asset_id'] for item in first['assets']]
+        while cursor:
+            page=map_api._map_assets(catalog,order=order,limit=2,cursor=cursor)
+            collected.extend(item['asset_id'] for item in page['assets'])
+            cursor=page['next_cursor']
+        assert collected==ids
+        reverse_page=map_api._map_assets(catalog,order=order,limit=2,before_cursor=page['start_cursor'])
+        assert [item['asset_id'] for item in reverse_page['assets']] == ids[-len(page['assets'])-len(reverse_page['assets']):-len(page['assets'])]
+        cell_args={'west':-180,'south':-90,'east':180,'north':90,'cell_id':'w:0:0','grid_zoom':0,'order':order,'limit':2}
+        cell_ids=[]
+        cell_cursor=None
+        while True:
+            cell_page=map_api._map_assets(catalog,**cell_args,cursor=cell_cursor)
+            cell_ids.extend(item['asset_id'] for item in cell_page['assets'])
+            cell_cursor=cell_page['next_cursor']
+            if not cell_cursor:
+                break
+        assert cell_ids==ids
+    old_cursor=map_api._map_assets(catalog,order='effective_time_desc',limit=2)['next_cursor']
+    with catalog.write() as db:
+        while not video_migration_batch(db,now_ms=3)['complete']:
+            pass
+    assert published_views(catalog.connection,[waiting])[waiting]['source'] in ('FILE_MTIME','FILE_CREATION')
+    with pytest.raises(HTTPException):
+        map_api._map_assets(catalog,order='effective_time_desc',limit=2,cursor=old_cursor)
+    assert queries.search_card_metadata(catalog,[waiting])[waiting]['display_time']['value'] is not None
+
+
+def test_effective_time_actual_query_plans_during_and_after_video_migration(api_env, record_property):
+    from photo_search.api import map_api
+    from photo_search.api.timeline import timeline_page
+    from photo_search.taken_time.effective_catalog import (
+        VIDEO_VERSION_KEY,
+        backfill_batch,
+        initialize_state,
+    )
+
+    _seed_map(api_env,count=15)
+    catalog=api_env.service.catalog
+    with catalog.write() as db:
+        initialize_state(db,offset_minutes=0)
+        backfill_batch(db,now_ms=1)
+        backfill_batch(db,now_ms=2)
+    plans={}
+    for phase in ('pending','complete'):
+        if phase=='complete':
+            with catalog.write() as db:
+                db.execute("INSERT INTO metadata(key,value) VALUES(?,?)",(VIDEO_VERSION_KEY,'1'))
+        statements=[]
+        catalog.connection.set_trace_callback(statements.append)
+        try:
+            timeline_page(catalog,time_basis='effective',limit=5)
+            map_api._map_assets(catalog,order='effective_time_desc',limit=5)
+        finally:
+            catalog.connection.set_trace_callback(None)
+        timeline_sql=next(sql for sql in statements if sql.lstrip().upper().startswith('SELECT') and 'AS timeline_sort' in sql)
+        map_sql=next(sql for sql in statements if sql.lstrip().upper().startswith('SELECT') and 'AS time_rank' in sql)
+        for name,sql in (('timeline',timeline_sql),('map',map_sql)):
+            plans[phase+'_'+name]=[str(row[3]) for row in catalog.connection.execute('EXPLAIN QUERY PLAN '+sql)]
+    assert all(plans.values())
+    record_property('actual_query_plans',str(plans))

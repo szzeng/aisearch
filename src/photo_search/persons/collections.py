@@ -12,7 +12,6 @@ from typing import Any
 
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.api.queries import _encode_position, read_asset_page_in_snapshot
-from photo_search.taken_time import effective_catalog
 from photo_search.catalog.errors import CATALOG_FILTER_REVISION_STALE
 from photo_search.catalog.video import media_asset_sql
 from photo_search.persons import albums
@@ -22,6 +21,7 @@ from photo_search.persons.identity import resolve_canonical_person_id
 from photo_search.persons.members import MEMBER_PREDICATE
 from photo_search.places import revision as filter_revision
 from photo_search.places.revision import read_filter_revision
+from photo_search.taken_time import effective_catalog
 
 _MISSING = "PERSON_COLLECTION_NOT_FOUND"
 _CURSOR_PREFIX = "pc1"
@@ -738,10 +738,12 @@ def _photo_page(
     boundary_ids = [int(item["asset_id"]) for item in (page["assets"][:1] + page["assets"][-1:])]
     facts = {}
     if boundary_ids:
-        table, field = ("asset_effective_times", "effective_time_sort") if order == "effective_desc" and effective_catalog.is_ready(connection) else ("asset_media_time_facts", "taken_at_sort")
-        facts = {int(row["asset_id"]): row["taken_at_sort"] for row in catalog.read_all(
-            f"SELECT asset_id,{field} AS taken_at_sort FROM {table} WHERE asset_id IN (" +
-            ",".join("?" for _ in boundary_ids) + ")", tuple(boundary_ids))}
+        if order == "effective_desc" and effective_catalog.is_ready(connection):
+            facts = {asset_id: item["sort_key"] for asset_id, item in effective_catalog.published_views(connection, boundary_ids).items()}
+        else:
+            facts = {int(row["asset_id"]): row["taken_at_sort"] for row in catalog.read_all(
+                "SELECT asset_id,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN (" +
+                ",".join("?" for _ in boundary_ids) + ")", tuple(boundary_ids))}
     def cursor_for(item: dict[str, Any] | None) -> str | None:
         if item is None:
             return None

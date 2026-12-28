@@ -111,13 +111,13 @@ def test_video_detail_time_fields_use_one_snapshot_during_repair(tmp_path, monke
         with Catalog.open(data_root=root) as writer:
             original=effective_catalog.published_views
             writes=[]
-            def interleaved(connection, ids):
+            def interleaved(connection, ids, **kwargs):
                 if not writes:
                     with writer.write() as db:
                         result=effective_catalog.video_migration_batch(db,limit=1,now_ms=2)
                     assert result["changed"] == 1
                     writes.append(True)
-                return original(connection,ids)
+                return original(connection,ids,**kwargs)
             monkeypatch.setattr(effective_catalog,"published_views",interleaved)
             detail=asset_detail(catalog,MediaCache.open(root),1)
             assert detail["taken_time"]["taken_at"] == "2024-12-31T23:00:00.000"
@@ -141,3 +141,118 @@ def test_video_display_classification_queries_grow_by_chunks_not_assets(tmp_path
         finally:
             catalog.connection.set_trace_callback(None)
         assert len([sql for sql in statements if "v.capture_time_raw" in sql]) == 2
+
+
+def test_video_completion_notification_is_atomic_and_runs_once(tmp_path, monkeypatch):
+    import pytest
+
+    from photo_search import source_statistics
+    from photo_search.taken_time.effective_catalog import (
+        VIDEO_CURSOR_KEY,
+        VIDEO_VERSION_KEY,
+        video_migration_batch,
+    )
+
+    with Catalog.open(data_root=tmp_path / "video-completion") as catalog:
+        with catalog.write() as db:
+            initialize_state(db,offset_minutes=0)
+            db.execute("UPDATE effective_time_backfill SET complete=1")
+            db.execute("INSERT INTO metadata(key,value) VALUES(?,?)",(VIDEO_CURSOR_KEY,'locations:0'))
+        before = catalog.read_one("SELECT revision FROM catalog_filter_revision")[0]
+        original = source_statistics.invalidate_for_business_operation
+        monkeypatch.setattr(source_statistics,'invalidate_for_business_operation',lambda connection: False)
+        with pytest.raises(RuntimeError,match='invalidate'):
+            with catalog.write() as db:
+                video_migration_batch(db,now_ms=7)
+        assert catalog.read_one("SELECT value FROM metadata WHERE key=?",(VIDEO_VERSION_KEY,)) is None
+        assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == before
+        monkeypatch.setattr(source_statistics,'invalidate_for_business_operation',original)
+        with catalog.write() as db:
+            assert video_migration_batch(db,now_ms=8)['complete']
+        assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == before+1
+        assert catalog.read_one("SELECT value FROM metadata WHERE key=?",(VIDEO_VERSION_KEY,))[0] == '1'
+        with catalog.write() as db:
+            assert video_migration_batch(db,now_ms=9)['complete']
+        assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == before+1
+
+
+def test_video_publication_is_batched_and_does_not_rewrite_old_values(tmp_path):
+    from photo_search.taken_time.effective_catalog import published_views_batched
+
+    with Catalog.open(data_root=tmp_path / "video-batch") as catalog:
+        with catalog.write() as db:
+            db.execute("INSERT INTO source_roots(source_id,display_name,root_path,status) VALUES(1,'s','synthetic://s','ONLINE')")
+            db.executemany("INSERT INTO assets(asset_id,sha256,byte_size,created_at) VALUES(?,?,1,1)", ((i,f"{i:064x}") for i in range(1,402)))
+            db.executemany("INSERT INTO file_locations(asset_id,source_id,relative_path,path_key,size,mtime_ns,availability) VALUES(?,1,?,?,1,2,'PRESENT')",((i,f'{i}.mp4',f'{i}.mp4') for i in range(1,402)))
+            initialize_state(db,offset_minutes=0)
+            db.execute("UPDATE effective_time_backfill SET complete=1")
+            db.execute("INSERT INTO asset_effective_times SELECT asset_id,100,'FILE_MTIME' FROM assets")
+        statements=[]
+        catalog.connection.set_trace_callback(statements.append)
+        try:
+            views=published_views_batched(catalog.connection,list(range(1,402)))
+        finally:
+            catalog.connection.set_trace_callback(None)
+        assert len(views)==401 and all(value['state']=='PENDING' and value['value'] is None for value in views.values())
+        assert len([sql for sql in statements if 'v.capture_time_raw,v.capture_time_sort,v.timezone_offset' in sql]) == 2
+        assert catalog.read_one("SELECT count(*) FROM asset_effective_times WHERE effective_time_sort=100")[0]==401
+
+
+def test_completed_video_publication_uses_effective_time_index(tmp_path):
+    from photo_search.taken_time.effective_catalog import VIDEO_VERSION_KEY, published_relation
+
+    with Catalog.open(data_root=tmp_path / "video-query-plan") as catalog:
+        with catalog.write() as db:
+            db.execute("INSERT INTO metadata(key,value) VALUES(?,?)",(VIDEO_VERSION_KEY,'1'))
+        relation=published_relation(catalog.connection)
+        assert relation == 'asset_effective_times e'
+        for sql in (
+            f"SELECT e.asset_id FROM {relation} JOIN assets a ON a.asset_id=e.asset_id WHERE e.effective_time_sort IS NOT NULL ORDER BY e.effective_time_sort DESC,e.asset_id DESC LIMIT 60",
+            f"SELECT a.asset_id FROM {relation} JOIN assets a ON a.asset_id=e.asset_id WHERE e.effective_time_sort>=0 ORDER BY e.effective_time_sort,e.asset_id LIMIT 60",
+        ):
+            plan=' '.join(str(row[3]) for row in catalog.connection.execute('EXPLAIN QUERY PLAN '+sql))
+            assert 'idx_effective_time_sort' in plan
+
+
+def test_saved_search_time_predicate_registers_on_new_connection(tmp_path):
+    from photo_search.api.routes import _search_time_condition
+    from photo_search.search.retrieval import SearchScope, scope_condition
+
+    root=tmp_path / "search-connection"
+    with Catalog.open(data_root=root) as first:
+        with first.write() as db:
+            db.execute("INSERT INTO source_roots(source_id,display_name,root_path,status) VALUES(1,'s','synthetic://s','ONLINE')")
+            db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at) VALUES(1,?,1,1)",('a'*64,))
+            db.execute("INSERT INTO file_locations(asset_id,source_id,relative_path,path_key,size,mtime_ns,availability) VALUES(1,1,'x.jpg','x.jpg',1,1,'PRESENT')")
+            db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at) VALUES(2,?,1,1)",('b'*64,))
+            db.execute("INSERT INTO file_locations(asset_id,source_id,relative_path,path_key,size,mtime_ns,availability) VALUES(2,1,'v.mp4','v.mp4',1,1,'PRESENT')")
+            initialize_state(db,offset_minutes=0)
+            db.execute("UPDATE effective_time_backfill SET complete=1")
+            db.executemany("INSERT INTO asset_effective_times VALUES(?,100,'FILE_MTIME')",[(1,),(2,)])
+        sql,params,_ = _search_time_condition(first,{'time_basis':'effective','capture_status':'estimated'})
+        assert sql is not None and 'timeline_video_time_valid' in sql
+        with Catalog.open(data_root=root) as second:
+            scope=SearchScope(additional_condition_sql=sql,additional_condition_parameters=params)
+            where, values=scope_condition(second.connection,scope)
+            assert second.connection.execute('SELECT count(*) FROM assets a WHERE '+where,values).fetchone()[0] == 1
+            with first.write() as db:
+                db.execute("INSERT INTO metadata(key,value) VALUES('video_beijing_time_rules_version','1')")
+            where, values=scope_condition(second.connection,scope)
+            assert second.connection.execute('SELECT count(*) FROM assets a WHERE '+where,values).fetchone()[0] == 2
+
+
+def test_initial_effective_search_status_keeps_untrusted_video_pending(tmp_path):
+    from photo_search.api.routes import _search_time_condition
+    from photo_search.search.retrieval import SearchScope, scope_condition
+
+    with Catalog.open(data_root=tmp_path / "search-fallback") as catalog:
+        with catalog.write() as db:
+            db.execute("INSERT INTO source_roots(source_id,display_name,root_path,status) VALUES(1,'s','synthetic://s','ONLINE')")
+            db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at) VALUES(1,?,1,1)",('a'*64,))
+            db.execute("INSERT INTO file_locations(asset_id,source_id,relative_path,path_key,size,mtime_ns,availability) VALUES(1,1,'v.mp4','v.mp4',1,1,'PRESENT')")
+            db.execute("INSERT INTO asset_video_metadata(asset_id,input_revision,probe_status,capture_time_raw,capture_time_sort,time_source,time_confidence,timezone_offset,geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,processor_id,updated_at) VALUES(1,?,'READY','invalid',100,'VIDEO_CONTAINER','HIGH',0,'ABSENT','ABSENT',?,'g',1,'test',1)",('a'*64,'b'*64))
+            initialize_state(db,offset_minutes=0)
+        for status,expected in (('capture',0),('pending',1)):
+            sql,params,_=_search_time_condition(catalog,{'time_basis':'effective','capture_status':status})
+            where,values=scope_condition(catalog.connection,SearchScope(additional_condition_sql=sql,additional_condition_parameters=params))
+            assert catalog.read_one('SELECT count(*) FROM assets a WHERE '+where,values)[0]==expected

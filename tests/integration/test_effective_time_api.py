@@ -128,6 +128,7 @@ def test_source_coverage_is_persisted_after_requested_refresh(api_env):
         initialize_state(connection, offset_minutes=0)
         backfill_batch(connection, now_ms=1)
         backfill_batch(connection, now_ms=2)
+        connection.execute("INSERT INTO metadata(key,value) VALUES('video_beijing_time_rules_version','1')")
     coverage = effective_time_coverage(catalog.connection, source["source_id"])
     assert coverage == {"complete": True, "capture": 0, "estimated": 1, "unknown": 0, "pending": 0}
 

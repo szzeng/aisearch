@@ -31,6 +31,34 @@ def is_ready(connection: sqlite3.Connection) -> bool:
             and row[2] is not None and str(row[2]).strip() == str(contract.RULES_VERSION))
 
 
+def video_migration_complete(connection: sqlite3.Connection) -> bool:
+    row = connection.execute("SELECT value FROM metadata WHERE key=?", (VIDEO_VERSION_KEY,)).fetchone()
+    return row is not None and str(row[0]).strip() == VIDEO_RULES_VERSION
+
+
+def published_relation(connection: sqlite3.Connection, alias: str = "e") -> str:
+    """SQL relation with the same migration-time rules as published_views.
+
+    The completed case retains the original indexed table. The transition case
+    applies the common video classification and validator before ordering/limits.
+    """
+    if video_migration_complete(connection):
+        return f"asset_effective_times {alias}"
+    from photo_search.taken_time.read import install_video_time_validator
+    install_video_time_validator(connection)
+    video = video_asset_sql("va")
+    trusted = ("vv.asset_id IS NOT NULL AND vv.probe_status IN ('READY','UNSUPPORTED') "
+               "AND vv.time_source='VIDEO_CONTAINER' AND "
+               "timeline_video_time_valid(vv.capture_time_raw,vv.capture_time_sort,vv.timezone_offset)")
+    complete = f"(SELECT value FROM metadata WHERE key='{VIDEO_VERSION_KEY}')='{VIDEO_RULES_VERSION}'"
+    key = f"CASE WHEN {complete} THEN et.effective_time_sort WHEN {video} THEN CASE WHEN {trusted} THEN vv.capture_time_sort END ELSE et.effective_time_sort END"
+    source = f"CASE WHEN {complete} THEN et.effective_time_source WHEN {video} THEN CASE WHEN {trusted} THEN 'CAPTURE' ELSE 'UNKNOWN' END ELSE et.effective_time_source END"
+    return (f"(SELECT et.asset_id,({key}) AS effective_time_sort,({source}) AS effective_time_source, "
+            f"CASE WHEN NOT COALESCE(({complete}),0) AND {video} AND NOT COALESCE(({trusted}),0) THEN 1 ELSE 0 END AS video_pending "
+            "FROM asset_effective_times et JOIN assets va ON va.asset_id=et.asset_id "
+            "LEFT JOIN asset_video_metadata vv ON vv.asset_id=va.asset_id AND vv.input_revision=va.sha256) " + alias)
+
+
 def calculate_batch(
     connection: sqlite3.Connection, asset_ids: Sequence[int], *, offset_minutes: int
 ) -> dict[int, EffectiveTime]:
@@ -345,9 +373,15 @@ def video_migration_batch(connection: sqlite3.Connection, *, limit: int = 300, n
             "WHERE l.location_id>? ORDER BY l.location_id LIMIT ?", (cursor, min(limit, 200)),
         ).fetchall()
         if not rows:
+            from photo_search.places.revision import bump_filter_revision
+            from photo_search.source_statistics import invalidate_for_business_operation
+
             connection.execute("INSERT INTO metadata(key,value) VALUES(?,?) "
                                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                                (VIDEO_VERSION_KEY, VIDEO_RULES_VERSION))
+            bump_filter_revision(connection, cause="VIDEO_TIME_READY", now_ms=now_ms, all_assets=True)
+            if not invalidate_for_business_operation(connection):
+                raise RuntimeError("video time completion could not invalidate source statistics")
             return {"processed": 0, "complete": True, "changed": 0}
         from photo_search.catalog.video import is_supported_video_path
         ids = sorted({int(asset_id) for _, path, bound, pending in rows
@@ -418,7 +452,8 @@ def initialize_catalog(catalog) -> None:
         initialize_state(writer, offset_minutes=seconds // 60)
 
 
-def published_views(connection: sqlite3.Connection, asset_ids: Sequence[int]) -> dict[int, dict]:
+def published_views(connection: sqlite3.Connection, asset_ids: Sequence[int], *,
+                    video_context: dict[int, int | None] | None = None) -> dict[int, dict]:
     """Project a bounded page only after historical backfill is fully published."""
     ids = sorted({int(value) for value in asset_ids})
     if not ids:
@@ -435,7 +470,14 @@ def published_views(connection: sqlite3.Connection, asset_ids: Sequence[int]) ->
         f"WHERE e.asset_id IN ({marks})", ids,
     )
     result = {}
+    migrating = not video_migration_complete(connection)
+    if migrating and video_context is None:
+        video_context = video_display_context(connection, ids)
     for asset_id, sort_key, source, processed in rows:
+        if migrating and int(asset_id) in video_context:
+            sort_key = video_context[int(asset_id)]
+            source = "CAPTURE" if sort_key is not None else "UNKNOWN"
+            processed = sort_key is not None
         # A missing/untrusted original metadata fact is pending only when there
         # is no usable derived time; a file estimate remains an estimate.
         pending = source == "UNKNOWN" and not bool(processed)

@@ -5228,7 +5228,9 @@ def _search_session_time_worker(
                 if (token.get("v") != 1 or token.get("s") != session.session_id or token.get("q") != session.query_hash
                         or int(token.get("r")) != revision or token.get("tr") != time_rules_version
                         or token.get("b", "capture") != time_basis
-                        or (time_basis == "effective" and token.get("er") != effective_ready)):
+                        or (time_basis == "effective" and (token.get("er") != effective_ready or
+                            token.get("vr") != effective_catalog.VIDEO_RULES_VERSION or
+                            token.get("vm") != effective_catalog.video_migration_complete(conn)))):
                     raise ValueError("cursor binding mismatch")
                 if isinstance(token.get("o"), bool) or not isinstance(token.get("o"), int):
                     raise ValueError("invalid cursor offset")
@@ -5246,7 +5248,8 @@ def _search_session_time_worker(
         where, scope_parameters = scope_condition(conn, search_scope)
         placeholders = ",".join("?" for _ in ids)
         navigation = seek_date is not None or navigation_range
-        navigation_binding = (revision, time_rules_version, time_basis, effective_ready)
+        navigation_binding = (revision, time_rules_version, time_basis, effective_ready,
+                              effective_catalog.VIDEO_RULES_VERSION, effective_catalog.video_migration_complete(conn))
         cached = session.extra.get("_date_navigation_order") if navigation else None
         if not isinstance(cached, tuple) or cached[0] != navigation_binding:
             cached = None
@@ -5369,6 +5372,7 @@ def _search_session_time_worker(
                 json.dumps(
                     {"v": 1, "s": session.session_id, "q": session.query_hash,
                      "r": revision, "tr": time_rules_version, "b": time_basis, "er": effective_ready,
+                     "vr": effective_catalog.VIDEO_RULES_VERSION, "vm": effective_catalog.video_migration_complete(conn),
                      "o": token_offset + len(page)},
                     separators=(",", ":"),
                 ).encode("utf-8")
@@ -5376,7 +5380,7 @@ def _search_session_time_worker(
         def boundary_token(index: int) -> str:
             return base64.urlsafe_b64encode(json.dumps(
                 {"v":1, "s":session.session_id, "q":session.query_hash, "r":revision,
-                 "tr":time_rules_version, "b":time_basis, "er":effective_ready, "o":index, "boundary":True},
+                 "tr":time_rules_version, "b":time_basis, "er":effective_ready, "vr":effective_catalog.VIDEO_RULES_VERSION, "vm":effective_catalog.video_migration_complete(conn), "o":index, "boundary":True},
                 separators=(",", ":"),
             ).encode()).decode("ascii").rstrip("=")
         return {
@@ -6446,22 +6450,30 @@ def _search_time_condition(catalog: Any, plan: dict[str, Any] | None) -> tuple[s
         ready = effective_catalog.is_ready(catalog.connection)
         identity = (basis, status, None if date_range is None else date_range.from_key,
                     None if date_range is None else date_range.to_key, int(ready),
-                    effective_catalog.EFFECTIVE_RULES_VERSION)
+                    effective_catalog.EFFECTIVE_RULES_VERSION, effective_catalog.VIDEO_RULES_VERSION)
         if not ready:
             if status in {"estimated", "unknown"}:
                 raise ApiError("EFFECTIVE_TIME_PENDING", "正在整理照片时间，请稍后再筛选", status=409)
             if status == "pending":
-                return _search_time_condition(catalog, {"time_basis": "capture", "capture_status": "pending"})
+                if not time_read.rules_version_matches(catalog.connection):
+                    return "1", (), identity
+                capture_sql, values = time_read.capture_predicate(
+                    catalog.connection, time_contract.CaptureRange(from_key=0), alias="a")
+                video = effective_catalog.video_asset_sql("a")
+                return (f"(({video} AND NOT ({capture_sql})) OR "
+                        f"(NOT {video} AND NOT EXISTS "
+                        "(SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id)))",
+                        tuple(values), identity)
             if date_range is not None:
                 sql, parameters = time_read.capture_predicate(catalog.connection, date_range, alias="a")
                 return sql, tuple(parameters), identity
             if status == "capture":
-                if not time_read.rules_version_matches(catalog.connection):
-                    return "0", (), identity
-                return ("EXISTS (SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id "
-                        "AND tm.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') "
-                        "AND tm.taken_at_sort IS NOT NULL)"), (), identity
+                sql, parameters = time_read.capture_predicate(
+                    catalog.connection, time_contract.CaptureRange(from_key=0), alias="a")
+                return sql, tuple(parameters), identity
             return None, (), identity
+        relation = effective_catalog.published_relation(catalog.connection)
+        migrating = "video_pending" in relation
         terms = ["e.asset_id=a.asset_id"]
         params: list[Any] = []
         if status == "capture":
@@ -6471,6 +6483,8 @@ def _search_time_condition(catalog: Any, plan: dict[str, Any] | None) -> tuple[s
         elif status in {"unknown", "pending"}:
             terms.append("e.effective_time_source='UNKNOWN'")
             processed = "EXISTS (SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id)"
+            if migrating:
+                processed = "(e.video_pending=0 AND " + processed + ")"
             terms.append(processed if status == "unknown" else "NOT " + processed)
         elif status is not None:
             raise ApiError("VALIDATION_ERROR", "无效的时间类型", status=422)
@@ -6483,7 +6497,7 @@ def _search_time_condition(catalog: Any, plan: dict[str, Any] | None) -> tuple[s
                 params.append(date_range.to_key)
         if status is None and date_range is None:
             return None, (), identity
-        return "EXISTS (SELECT 1 FROM asset_effective_times e WHERE " + " AND ".join(terms) + ")", tuple(params), identity
+        return "EXISTS (SELECT 1 FROM " + relation + " WHERE " + " AND ".join(terms) + ")", tuple(params), identity
     if basis == "library" and (plan.get("library_from") or plan.get("library_to_exclusive")):
         from datetime import date, datetime, time
 
@@ -6616,7 +6630,7 @@ def _filter_effective_desc_rows(catalog: Any, where: str, parameters: tuple[Any,
         direction = "ASC" if reverse else "DESC"
         sort = f"e.effective_time_sort {direction},e.asset_id {direction}" if known else f"e.asset_id {direction}"
         result.extend(catalog.read_all(
-            "SELECT a.asset_id,e.effective_time_sort AS capture_sort FROM asset_effective_times e "
+            "SELECT a.asset_id,e.effective_time_sort AS capture_sort FROM " + effective_catalog.published_relation(catalog.connection) + " "
             "JOIN assets a ON a.asset_id=e.asset_id WHERE " + " AND ".join(conditions) + f" ORDER BY {sort} LIMIT ?",
             (*values, int(limit) + 1 - len(result)),
         ))

@@ -329,6 +329,8 @@ def scope_condition(
         conditions.append(f"({scope.album_membership_sql})")
         parameters.extend(scope.album_membership_parameters)
     if scope.additional_condition_sql is not None:
+        if "timeline_video_time_valid" in scope.additional_condition_sql:
+            time_read.install_video_time_validator(connection)
         conditions.append(f"({scope.additional_condition_sql})")
         parameters.extend(scope.additional_condition_parameters)
     if scope.collection_id is not None:

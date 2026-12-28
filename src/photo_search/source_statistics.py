@@ -16,9 +16,9 @@ STATE_KEY = PREFIX + "state"
 
 def effective_time_coverage(connection: Any, source_id: int) -> dict[str, Any]:
     """Compute coverage only as part of an explicitly requested statistics refresh."""
-    from photo_search.taken_time.effective_catalog import is_ready
+    from photo_search.taken_time.effective_catalog import is_ready, video_migration_complete
 
-    if not is_ready(connection):
+    if not is_ready(connection) or not video_migration_complete(connection):
         return {"complete": False}
     rows = connection.execute(
         "SELECT e.effective_time_source, CASE WHEN e.effective_time_source='UNKNOWN' "
@@ -132,9 +132,9 @@ def active_profile(connection: Any) -> str | None:
 def load(catalog: Any, *, model_key: str | None) -> dict[str, Any]:
     """Return only identity-matching snapshots; malformed records are ignored."""
     with catalog.read_snapshot() as connection:
-        from photo_search.taken_time.effective_catalog import is_ready
+        from photo_search.taken_time.effective_catalog import is_ready, video_migration_complete
 
-        effective_ready = is_ready(connection)
+        effective_ready = is_ready(connection) and video_migration_complete(connection)
         state = _state(connection)
         watermarks = _watermarks(connection)
         profile = active_profile(connection)

@@ -316,3 +316,40 @@ def test_face_lifecycle_invalidates_and_rejects_intermediate_statistic(api_env, 
     finally:
         release_face.set()
         release_read.set()
+
+
+def test_video_migration_masks_then_invalidates_effective_coverage(api_env):
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        initialize_state,
+        video_migration_batch,
+    )
+
+    api_env.add_photo('coverage-photo.jpg')
+    source=api_env.register_source()
+    api_env.scan(source['source_id'])
+    catalog=api_env.service.catalog
+    with catalog.write() as db:
+        initialize_state(db,offset_minutes=0)
+        backfill_batch(db,now_ms=1)
+        backfill_batch(db,now_ms=2)
+    item=_item(source)
+    item['detail']['last_successful_scan']=catalog.read_one("SELECT last_successful_scan FROM source_roots WHERE source_id=?",(source['source_id'],))[0]
+    item['detail']['counts']['effective_time']={'complete':True,'capture':0,'estimated':1,'unknown':0,'pending':0}
+    token=cache.reserve(catalog,source_id=source['source_id'])
+    assert cache.save(catalog,token=token,items=[item])['saved']
+    assert cache.load(catalog,model_key=None)['snapshots'][0]['detail']['counts']['effective_time']=={'complete':False}
+    assert cache.effective_time_coverage(catalog.connection,source['source_id'])=={'complete':False}
+    late=cache.reserve(catalog,source_id=source['source_id'])
+    with catalog.write() as db:
+        while not video_migration_batch(db,now_ms=3)['complete']:
+            pass
+    assert not cache.save(catalog,token=late,items=[item])['saved']
+    assert cache.load(catalog,model_key=None)['snapshots'][0]['stale']
+    actual=cache.effective_time_coverage(catalog.connection,source['source_id'])
+    assert actual == {'complete':True,'capture':0,'estimated':1,'unknown':0,'pending':0}
+    item['detail']['counts']['effective_time']=actual
+    token=cache.reserve(catalog,source_id=source['source_id'])
+    assert cache.save(catalog,token=token,items=[item])['saved']
+    restored=cache.load(catalog,model_key=None)['snapshots'][0]
+    assert not restored['stale'] and restored['detail']['counts']['effective_time']==actual

@@ -68,7 +68,7 @@ def test_existing_priority_worker_resumes_and_honors_pause(tmp_path):
         assert not runner.is_alive()
         assert service.catalog.read_one("SELECT complete FROM effective_time_backfill")[0] == 1
         assert service.catalog.read_one("SELECT count(*) FROM asset_effective_times")[0] == 601
-        assert service.catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == 1
+        assert service.catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == 2
     finally:
         context._refresher = None
         context.close()

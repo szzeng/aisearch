@@ -78,6 +78,12 @@ def test_batch_time_projection_uses_one_fact_query():
     connection.row_factory = sqlite3.Row
     connection.execute("CREATE TABLE metadata (key TEXT, value TEXT)")
     connection.execute("INSERT INTO metadata VALUES (?, ?)", (RULES_VERSION_KEY, str(RULES_VERSION)))
+    # The shared video trust projection needs the current catalog's identity and location tables.
+    connection.execute("CREATE TABLE assets (asset_id INTEGER, sha256 TEXT)")
+    connection.execute("CREATE TABLE asset_video_metadata (asset_id INTEGER, input_revision TEXT, probe_status TEXT, time_source TEXT, capture_time_raw TEXT, capture_time_sort INTEGER, timezone_offset INTEGER)")
+    connection.execute("CREATE TABLE file_locations (location_id INTEGER, asset_id INTEGER, relative_path TEXT)")
+    connection.execute("CREATE TABLE effective_time_pending_locations (location_id INTEGER, asset_id INTEGER)")
+    connection.executemany("INSERT INTO assets VALUES (?,?)", [(i, f"{i:064x}") for i in range(1, 51)])
     connection.execute("CREATE TABLE asset_media_time_facts (asset_id INTEGER, taken_at_raw TEXT, "
                        "taken_at_sort INTEGER, time_source TEXT, time_confidence TEXT, "
                        "timezone_offset INTEGER, camera TEXT)")

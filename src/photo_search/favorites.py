@@ -40,7 +40,8 @@ def _revision(connection: sqlite3.Connection) -> int:
 
 
 def _encode_cursor(order: str, position: tuple[int, ...], revision: int, catalog_revision: int) -> str:
-    raw = ":".join((CURSOR_PREFIX, order, *(str(value) for value in position), str(revision), str(catalog_revision))).encode("ascii")
+    prefix = "fav2" if order == "effective_desc" else CURSOR_PREFIX
+    raw = ":".join((prefix, order, *(str(value) for value in position), str(revision), str(catalog_revision))).encode("ascii")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
@@ -50,7 +51,8 @@ def _decode_cursor(cursor: str | None) -> tuple[str, tuple[int, ...], int, int] 
     try:
         raw = base64.urlsafe_b64decode(str(cursor) + "=" * (-len(str(cursor)) % 4)).decode("ascii")
         parts = raw.split(":")
-        if len(parts) < 2 or parts[0] != CURSOR_PREFIX or parts[1] not in ("recent", "capture_desc", "effective_desc"):
+        if (len(parts) < 2 or parts[1] not in ("recent", "capture_desc", "effective_desc")
+                or parts[0] != ("fav2" if parts[1] == "effective_desc" else CURSOR_PREFIX)):
             raise ValueError("invalid cursor mode")
         order = parts[1]
         width = 2 if order == "recent" else 3
@@ -252,7 +254,7 @@ def _effective_favorite_rows(connection: sqlite3.Connection, *, page_limit: int,
         sort = f"e.effective_time_sort {direction},e.asset_id {direction}" if known else f"e.asset_id {direction}"
         result.extend(connection.execute(
             "SELECT f.asset_id,f.added_at_ms,a.sha256,a.byte_size,a.created_at,"
-            "e.effective_time_sort AS capture_sort FROM asset_effective_times e "
+            "e.effective_time_sort AS capture_sort FROM " + effective_catalog.published_relation(connection) + " "
             "JOIN asset_favorites f ON f.asset_id=e.asset_id JOIN assets a ON a.asset_id=e.asset_id WHERE "
             + " AND ".join(f"({term})" for term in terms) + f" ORDER BY {sort} LIMIT ?",
             (*params, page_limit + 1 - len(result)),

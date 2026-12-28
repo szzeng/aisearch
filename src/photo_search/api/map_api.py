@@ -803,7 +803,9 @@ def _map_assets(
         fingerprint = json.dumps(
             ([bbox, asset_id, cell_id, grid_zoom, size, version] if order == "asset_id_desc"
              else [bbox, asset_id, cell_id, grid_zoom, size, version, order, "effective-time-v3",
-                   catalog_revision, time_rules_version, effective_ready])
+                   catalog_revision, time_rules_version, effective_ready,
+                   effective_catalog.VIDEO_RULES_VERSION,
+                   effective_catalog.video_migration_complete(conn) if effective_order else None])
             + ([coordinate_mode, derived_revision] if coordinate_mode == "baidu" else [])
             + (["cells", cells_digest] if cells_digest is not None else []),
             separators=(",", ":"),
@@ -853,7 +855,7 @@ def _map_assets(
             after = int(found[0])
             inclusive = True
         if effective_order and effective_ready:
-            source_with_time = source + " JOIN asset_effective_times et ON et.asset_id=a.asset_id"
+            source_with_time = source + " JOIN " + effective_catalog.published_relation(conn, "et") + " ON et.asset_id=a.asset_id"
             rank_sql = "CASE WHEN et.effective_time_sort IS NULL THEN 1 ELSE 0 END"
             time_sort = "COALESCE(et.effective_time_sort,0)"
             if focus_asset_id is not None:
@@ -962,10 +964,10 @@ def _map_assets(
                 f" WHERE a.asset_id IN ({marks}) GROUP BY a.asset_id,v.asset_id,v.duration_ms"
                 + (",m.taken_at_sort,m.time_source,m.time_confidence,m.timezone_offset,m.camera" if trusted_time else ""), page_ids,
             )
-            effective_views = effective_catalog.published_views(conn, page_ids)
             video_context = effective_catalog.video_display_context(
                 conn, page_ids
             )
+            effective_views = effective_catalog.published_views(conn, page_ids, video_context=video_context)
             needs_creation_time: list[int] = []
             for row in media_rows:
                 asset_id_value = int(row[0])
@@ -983,8 +985,7 @@ def _map_assets(
                     display_time = time_contract.normalize_bound(key) if key is not None else None
                     if display_time is None:
                         display_time_sources[asset_id_value] = "pending"
-                        if capture_times.get(asset_id_value, {}).get("label") == "capture":
-                            capture_times.pop(asset_id_value, None)
+                        capture_times.pop(asset_id_value, None)
                 else:
                     display_time = _display_time_value(row[3], row[4], None)
                 if display_time:
@@ -1129,7 +1130,7 @@ def _map_points(
                 point_effective: dict[int, dict] = {}
                 for start in range(0, len(point_ids), effective_catalog.MAX_BATCH_SIZE):
                     point_effective.update(effective_catalog.published_views(
-                        conn, point_ids[start:start + effective_catalog.MAX_BATCH_SIZE],
+                        conn, point_ids[start:start + effective_catalog.MAX_BATCH_SIZE], video_context=point_video,
                     ))
                 sort_index = 7 if baidu_candidates else 5
                 needs_creation_time = [

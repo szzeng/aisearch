@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-VIDEO-BEIJING-TIME-C — IMPLEMENTED / VALIDATION PENDING**：迁移期视频时间的共享发布、排序及完成通知已实施；独立复核问题已修并复看；完整回归 5505 通过、30 失败、51 跳过，30 项均复现于基线，其中 1 项夹具已修并重跑通过；剩余 29 项未关闭。迁移期间合成查询变慢，真实图库和用户浏览器待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-C.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-C.md)。
+
 - **P4-PHOTO-EVENTS-STABLE-WINDOW-A — IMPLEMENTED / VALIDATION PENDING**：90 天统计锚点持久化，兼容旧快照、未完成重放及确认重整；最终事件受影响组合 277 项通过，独立 Sol / low 复核及修复后复看完成；用户浏览器、真实图库及部分场景待验。[任务卡](tasks/P4-PHOTO-EVENTS-STABLE-WINDOW-A.md) · [报告](reports/P4-PHOTO-EVENTS-STABLE-WINDOW-A.md)。
 
 - **P4-VIDEO-BEIJING-TIME-B — IMPLEMENTED / VALIDATION PENDING**：启动后台自动修正旧视频、Schema 54 地图缓存和时间过渡处理已实施；完整回归先有 73 项失败，修正地点兼容后剩余 29 项均在基线复现。最终增量 547 通过、1 项基线失败；独立复核发现问题已修，末次复看因额度限制未完成，性能和用户浏览器待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-B.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-B.md)。
@@ -25,7 +27,6 @@
 - **P4-PHOTO-EVENTS-ROUTINE-FILTER-A — IMPLEMENTED / VALIDATION PENDING**：按 90 天窗口整理全部历史、日常过滤和人工恢复已接入；188 项受影响测试及独立复核完成，用户浏览器和真实图库待验；16 MiB 缓存容量边界见报告，用户取消 30 万测试。[任务卡](tasks/P4-PHOTO-EVENTS-ROUTINE-FILTER-A.md) · [报告](reports/P4-PHOTO-EVENTS-ROUTINE-FILTER-A.md)。
 
 - **P4-PHOTO-DATE-NAVIGATION-A — REPAIR / USER VERIFICATION PENDING**：用户反馈精彩事件查看器退出后未定位当前照片；已调整焦点与返回复查，定向 27 项通过，待用户浏览器复测。[任务卡](tasks/P4-PHOTO-DATE-NAVIGATION-A.md) · [报告](reports/P4-PHOTO-DATE-NAVIGATION-A.md)。
-
 
 - **P4-LIBRARY-CLASSIFICATION-PROGRESS-A — IMPLEMENTED / VALIDATION PENDING**：建库分类累计、本轮、已保存与登记状态已接入；指定组合 223 项、前端及分类增量 132 项通过，独立 Sol / low 复核完成；用户浏览器、真实图库及实际进程重启待验。[任务卡](tasks/P4-LIBRARY-CLASSIFICATION-PROGRESS-A.md) · [报告](reports/P4-LIBRARY-CLASSIFICATION-PROGRESS-A.md)。
 
@@ -97,13 +98,11 @@
 
 - **P4-MAP-REVERSE-GEOCODE-LITE-A — IMPLEMENTED / VALIDATION PENDING**：百度详细位置成功后替换行政区并移除前缀，地图位置文字允许换行；相关 25 项通过，用户反馈浏览器测试没问题（覆盖未逐项说明）。[任务卡](tasks/P4-MAP-REVERSE-GEOCODE-LITE-A.md) · [报告](reports/P4-MAP-REVERSE-GEOCODE-LITE-A.md)。
 
-
 - **P4-SEARCH-SESSION-RESUME-A — IMPLEMENTED / VALIDATION PENDING**：前进后退中快照保存失败时恢复无关结果的问题已修复，定向 59 项通过；用户反馈浏览器测试没问题（逐项覆盖未说明）；发布准备期间独立只读复核未发现阻断问题，实际使用当前模型。[任务卡](tasks/P4-SEARCH-SESSION-RESUME-A.md) · [报告](reports/P4-SEARCH-SESSION-RESUME-A.md)。
 
 - **P4-VIEWER-MAP-INTERACTION-A — IMPLEMENTED / VALIDATION PENDING**：查看器地图交互和相册定位联动已实施，定向 101 项及后续增量 36 项通过；独立 Sol low 发现问题已修；后续坐标任务补充异步回归和复看，发布准备期间独立只读复核未发现阻断问题；真实 SDK 及浏览器覆盖仍有限。[任务卡](tasks/P4-VIEWER-MAP-INTERACTION-A.md) · [报告](reports/P4-VIEWER-MAP-INTERACTION-A.md)。
 
 - **P4-SOURCE-STATISTICS-PERSISTENCE-A — IMPLEMENTED / VALIDATION PENDING**：后端快照、失效及有限重试已实施，独立 Sol / low 复核问题已修并复看；修复后定向 150 项、71 项通过，其他组合证据及中间失败见报告。浏览器和真实退出验收待完成。[任务卡](tasks/P4-SOURCE-STATISTICS-PERSISTENCE-A.md) · [报告](reports/P4-SOURCE-STATISTICS-PERSISTENCE-A.md)。
-
 
 - **P4-RELEASE-085 — CONTRACT REVIEW PENDING / RELEASE BLOCKED**：用户确认保留 5000 上限，历史 1000 companion 已保留并验证唯一差异；搜索及冻结契约 282/282、个人纯筛选 keyset 27/27。首轮 102 项失败均有针对性通过证据（含 2 项更名及 2 项契约修订），基线加增量证据需独立审查；已有契约完整受影响面及独立聚焦只读复核，未发现阻断问题；使用当前模型，指定模型审查仍待完成。最新主分支完整回归按用户要求中止，最终验证由用户执行；此前核心验收 149/149。用户反馈脚本可生成 Windows 发布包，具体产物版本及验证范围待确认。[任务卡](tasks/P4-RELEASE-085.md) · [报告](reports/P4-RELEASE-085.md)。
 
@@ -130,7 +129,6 @@
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务
-
 
 - 2026-12-19 | P4-VIEWER-MAP-COORDINATE-FIX-A | 查看器和地图相册坐标、缩放及百度地址 | USER CHECKED（浏览器覆盖未逐项说明；SDK 内部坐标契约未独立证实） | [报告](reports/P4-VIEWER-MAP-COORDINATE-FIX-A.md)
 

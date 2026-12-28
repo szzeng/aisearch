@@ -275,7 +275,8 @@ def _library_day(created_at: int) -> str:
 
 def _where_for_bucket(where: str, params: list[Any], *, bucket: str,
                       time_basis: str, rules_match: bool, year: int | None,
-                      month: int | None, capture_source_scoped: bool = False) -> tuple[str, list[Any]]:
+                      month: int | None, capture_source_scoped: bool = False,
+                      video_migrating: bool = False) -> tuple[str, list[Any]]:
     clauses = [where]
     values = list(params)
     if time_basis == "capture":
@@ -312,6 +313,8 @@ def _where_for_bucket(where: str, params: list[Any], *, bucket: str,
             clauses.append("0")
     elif time_basis == "effective":
         processed = "EXISTS (SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id)"
+        if video_migrating:
+            processed = "(e.video_pending=0 AND " + processed + ")"
         if bucket == "capture":
             clauses.append("e.effective_time_source='CAPTURE'")
         elif bucket == "estimated":
@@ -583,7 +586,7 @@ def _effective_timeline_rows(
         sql = ("SELECT a.asset_id,a.sha256,a.created_at,e.effective_time_sort AS sort_value,"
                "e.effective_time_source AS time_source,NULL AS time_confidence,NULL AS timezone_offset,"
                f"{rank} AS timeline_rank,COALESCE(e.effective_time_sort,0) AS timeline_sort "
-               "FROM asset_effective_times e JOIN assets a ON a.asset_id=e.asset_id "
+               f"FROM {effective_catalog.published_relation(connection)} JOIN assets a ON a.asset_id=e.asset_id "
                f"WHERE {' AND '.join(f'({condition})' for condition in conditions)} "
                f"ORDER BY {order} LIMIT ?")
         result.extend(dict(row) for row in connection.execute(sql, (*values, size - len(result))))
@@ -808,7 +811,9 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                                       rules_version=rules)
         if requested_basis == "effective":
             binding_parameters.update(requested_time_basis="effective", effective_rules_version=1,
-                                      effective_ready=effective_ready)
+                                      effective_ready=effective_ready,
+                                      video_publication_rules=effective_catalog.VIDEO_RULES_VERSION,
+                                      video_migration_complete=effective_catalog.video_migration_complete(connection))
         fingerprint = _fingerprint(binding_parameters)
         if before_cursor == "" or before_anchor == "":
             raise ApiError(INVALID_CURSOR, "时间轴游标无效或与当前筛选不匹配", status=409)
@@ -822,7 +827,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             after = _seek_position(time_basis, seek_year, seek_month)
         where, params = _where_for_bucket(where, params, bucket=bucket, time_basis=time_basis,
                                          rules_match=rules_match, year=year, month=month,
-                                         capture_source_scoped=kind == "photo_collection")
+                                         capture_source_scoped=kind == "photo_collection",
+                                         video_migrating=(time_basis == "effective" and not effective_catalog.video_migration_complete(connection)))
         if time_basis == "effective" and effective_range is not None:
             if effective_range.from_key is not None:
                 where += " AND e.effective_time_sort>=?"
@@ -1287,12 +1293,15 @@ def _effective_timeline_periods(connection: Any, base: str, params: list[Any], *
         high = time_contract.civil_key(int(year) + 1, 1, 1) if year < 9999 else time_contract.MAX_SORT_KEY + 1
         period = f"CASE WHEN e.effective_time_sort>=? AND e.effective_time_sort<? THEN strftime('%m', {day}) END"
         period_params = [low, high]
+    relation = effective_catalog.published_relation(connection)
+    processed = "EXISTS(SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id)"
+    if not effective_catalog.video_migration_complete(connection):
+        processed = "(e.video_pending=0 AND " + processed + ")"
     rows = connection.execute(
         "SELECT e.effective_time_source AS source,"
-        "CASE WHEN e.effective_time_source='UNKNOWN' THEN "
-        "EXISTS(SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id) ELSE 1 END AS processed,"
+        f"CASE WHEN e.effective_time_source='UNKNOWN' THEN {processed} ELSE 1 END AS processed,"
         f"{period} AS period, COUNT(*) AS count "
-        "FROM assets a JOIN asset_effective_times e ON e.asset_id=a.asset_id "
+        f"FROM assets a JOIN {relation} ON e.asset_id=a.asset_id "
         f"WHERE {base} GROUP BY source,processed,period", (*period_params, *params),
     ).fetchall()
     counts = {"trusted": 0, "estimated": 0, "unknown": 0, "pending": 0}

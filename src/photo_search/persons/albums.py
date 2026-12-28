@@ -581,10 +581,10 @@ def photo_page(
             if target_id is None:
                 return {"person": {"person_id": canonical}, "assets": [], "has_more": False,
                         "seek_asset_id": None, "catalog_filter_revision": revision}
-            row = connection.execute("SELECT effective_time_sort FROM asset_effective_times WHERE asset_id=?", (target_id,)).fetchone()
-            if row is None or row[0] is None:
+            view = effective_catalog.published_views(connection, [int(target_id)]).get(int(target_id))
+            if view is None or view["sort_key"] is None:
                 raise ApiError("CATALOG_FILTER_REVISION_STALE", "人物照片时间已变化，请重新打开", status=409)
-            inner = _encode_position((1, int(row[0]), int(target_id), revision), order, revision=revision)
+            inner = _encode_position((1, int(view["sort_key"]), int(target_id), revision), order, revision=revision)
             positioned = _encode(["personphotos1", canonical, order], inner)
             page = _photo_page(catalog, cache, person_id=canonical, limit=limit, cursor=None,
                                include_locations=include_locations, anchor=positioned, order=order)
@@ -627,10 +627,12 @@ def _photo_page(
     boundary_ids = [int(item["asset_id"]) for item in (page["assets"][:1] + page["assets"][-1:])]
     facts = {}
     if boundary_ids:
-        table, field = ("asset_effective_times", "effective_time_sort") if order == "effective_desc" and effective_catalog.is_ready(catalog.connection) else ("asset_media_time_facts", "taken_at_sort")
-        facts = {int(row["asset_id"]): row["taken_at_sort"] for row in catalog.read_all(
-            f"SELECT asset_id,{field} AS taken_at_sort FROM {table} WHERE asset_id IN (" +
-            ",".join("?" for _ in boundary_ids) + ")", tuple(boundary_ids))}
+        if order == "effective_desc" and effective_catalog.is_ready(catalog.connection):
+            facts = {asset_id: item["sort_key"] for asset_id, item in effective_catalog.published_views(catalog.connection, boundary_ids).items()}
+        else:
+            facts = {int(row["asset_id"]): row["taken_at_sort"] for row in catalog.read_all(
+                "SELECT asset_id,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN (" +
+                ",".join("?" for _ in boundary_ids) + ")", tuple(boundary_ids))}
     def cursor_for(item: dict[str, Any] | None) -> str | None:
         if item is None:
             return None

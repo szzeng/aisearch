@@ -233,10 +233,10 @@ def search_card_metadata(catalog: Any, asset_ids: list[int]) -> dict[int, dict[s
     grouped = locations_by_asset(catalog, asset_ids)
     selected = {asset_id: min(locations, key=lambda item: (item["availability"] != "PRESENT", item["location_id"]))
                 for asset_id, locations in grouped.items() if locations}
-    effective = effective_catalog.published_views(catalog.connection, asset_ids)
     video_context = effective_catalog.video_display_context(
         catalog.connection, asset_ids
     )
+    effective = effective_catalog.published_views(catalog.connection, asset_ids, video_context=video_context)
     views = time_read.asset_views(catalog.connection, asset_ids, video_context=video_context)
     location_ids = [int(location["location_id"]) for asset_id, location in selected.items()
                     if int(asset_id) not in effective and int(asset_id) not in video_context]
@@ -384,10 +384,10 @@ def random_asset_summaries(
             f"WHERE v.asset_id IN ({placeholders})", tuple(ordered_ids),
         )} if ordered_ids else {}
         capture_times: dict[int, str] = {}
-        effective_times = effective_catalog.published_views(catalog.connection, ordered_ids)
         video_context = effective_catalog.video_display_context(
             catalog.connection, ordered_ids
         )
+        effective_times = effective_catalog.published_views(catalog.connection, ordered_ids, video_context=video_context)
         if ordered_ids and len(effective_times) != len(ordered_ids) and time_read.rules_version_matches(catalog.connection):
             rows = catalog.read_all(
                 f"SELECT asset_id,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN ({placeholders}) "
@@ -636,7 +636,7 @@ def _asset_page(
         )
     start: int | tuple[int, int] | None
     if order in (ORDER_CAPTURE_DESC, ORDER_EFFECTIVE_DESC):
-        start = decode_capture_cursor(cursor, prefix="e1" if order == ORDER_EFFECTIVE_DESC else CAPTURE_CURSOR_PREFIX)
+        start = decode_capture_cursor(cursor, prefix="e2" if order == ORDER_EFFECTIVE_DESC else CAPTURE_CURSOR_PREFIX)
         if start is not None and int(start[3]) != filter_revision:
             raise ApiError(
                 CATALOG_FILTER_REVISION_STALE,
@@ -788,7 +788,7 @@ def _encode_position(position: Any, order: str, *, revision: int) -> str | None:
     if order in (ORDER_CAPTURE_DESC, ORDER_EFFECTIVE_DESC):
         known, sort_key, asset_id, bound_revision = position
         if order == ORDER_EFFECTIVE_DESC:
-            return _encode_cursor("e1", (known, sort_key, asset_id, bound_revision))
+            return _encode_cursor("e2", (known, sort_key, asset_id, bound_revision))
         return encode_capture_cursor(known, sort_key, asset_id, bound_revision)
     return encode_cursor(position)
 
@@ -828,7 +828,7 @@ def _asset_chunk(
                 "AND v.input_revision = a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED')")
         capture_sort = "(CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END)"
         if order == ORDER_EFFECTIVE_DESC and effective_catalog.is_ready(catalog.connection):
-            join += " LEFT JOIN asset_effective_times AS et ON et.asset_id=a.asset_id"
+            join += " LEFT JOIN " + effective_catalog.published_relation(catalog.connection, "et") + " ON et.asset_id=a.asset_id"
             capture_sort = "et.effective_time_sort"
         selection += f", {capture_sort} AS capture_sort"
         if after is not None:
@@ -1037,7 +1037,7 @@ def asset_detail(
     # so a viewer cannot combine values from opposite sides of that commit.
     with catalog.read_snapshot() as connection:
         snapshot_video = effective_catalog.video_display_context(connection, [int(asset_id)])
-        effective = effective_catalog.published_views(connection, [int(asset_id)]).get(int(asset_id))
+        effective = effective_catalog.published_views(connection, [int(asset_id)], video_context=snapshot_video).get(int(asset_id))
         taken_time = time_read.asset_view(connection, int(asset_id))
         if (int(asset_id) in snapshot_video and taken_time and taken_time.get("label") == "capture"
                 and snapshot_video[int(asset_id)] is None):

@@ -727,6 +727,10 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
         ).hexdigest()
         binding = [int(smart_id), str(instance_token), int(collection["rule_revision"]),
                    int(collection["exclusions_revision"]), build_id, signature, order, eligible_hash]
+        if order == "effective_desc":
+            from photo_search.taken_time import effective_catalog
+            binding.extend([effective_catalog.VIDEO_RULES_VERSION,
+                            effective_catalog.video_migration_complete(catalog.connection)])
         supplied = [value for value in (cursor, before_cursor, anchor, before_anchor) if value is not None]
         if len(supplied) > 1:
             raise _fail("不能同时使用多个游标", status=409, code=INVALID_CURSOR)
@@ -767,7 +771,7 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             trusted = (f"({time_sort}) IS NOT NULL" if effective_ready else
                        f"({time_source}) IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') AND ({time_sort}) IS NOT NULL")
             nav_source = (" FROM photo_smart_cache_entries e JOIN assets a ON a.asset_id=e.asset_id " +
-                ("JOIN asset_effective_times et ON et.asset_id=a.asset_id " if effective_ready else "") +
+                ("JOIN " + effective_catalog.published_relation(catalog.connection, "et") + " ON et.asset_id=a.asset_id " if effective_ready else "") +
                 "LEFT JOIN asset_metadata m ON m.asset_id=a.asset_id "
                 "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
                 "AND v.probe_status IN ('READY','UNSUPPORTED') WHERE " + " AND ".join(where) + f" AND ({trusted})")
@@ -831,7 +835,7 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             f"SELECT a.asset_id,a.sha256,a.byte_size,a.created_at,e.rank,({time_sort}) AS taken_at_sort,({time_source}) AS time_source,"
             "v.asset_id AS video_asset_id,v.duration_ms,v.poster_time_ms,v.processor_id,"
             + selected + " FROM photo_smart_cache_entries e JOIN assets a ON a.asset_id=e.asset_id "
-            + ("JOIN asset_effective_times et ON et.asset_id=a.asset_id " if effective_ready else "") +
+            + ("JOIN " + effective_catalog.published_relation(catalog.connection, "et") + " ON et.asset_id=a.asset_id " if effective_ready else "") +
             "LEFT JOIN asset_metadata m ON m.asset_id=a.asset_id "
             "LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
             "AND v.probe_status IN ('READY','UNSUPPORTED') WHERE " + " AND ".join(where) +
