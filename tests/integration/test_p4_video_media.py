@@ -1055,3 +1055,24 @@ def test_mp4_location_bound_after_migration_cursor_is_refreshed(tmp_path: Path):
         assert current[0] != civil_key(1970,1,1)
     finally:
         library.close()
+
+
+def test_video_capture_timeline_does_not_attach_original_offset_to_beijing_time(api_env):
+    (api_env.library / "timeline-utc.mp4").write_bytes(b"synthetic video")
+    source_id = int(api_env.register_source()["source_id"])
+    api_env.scan(source_id)
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT l.*,a.sha256 FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id WHERE l.relative_path='timeline-utc.mp4'")
+    facts = parse_probe({"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"tags":{"creation_time":"2024-12-31T23:00:00Z"}}})
+    with catalog.write() as db:
+        assert publish_video_facts(db,asset_id=int(row["asset_id"]),location_id=int(row["location_id"]),input_revision=str(row["sha256"]),observed_size=int(row["size"]),observed_mtime_ns=int(row["mtime_ns"]),facts=facts,poster_time_ms=1000,now_ms=1)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        response = await client.get("/api/v1/timeline/assets",params={"time_basis":"capture","limit":10})
+        assert response.status_code == 200, response.text
+        item = next(x for x in response.json()["assets"] if x["asset_id"] == row["asset_id"])
+        assert item["display_time"] == "2025-01-01T07:00:00.000"
+        detail = await client.get(f"/api/v1/assets/{row['asset_id']}")
+        assert detail.status_code == 200
+        assert detail.json()["taken_time"]["timezone_offset_minutes"] == 0
+    api_env.scenario(scenario)

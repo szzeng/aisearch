@@ -57,6 +57,21 @@ def filter_active(connection: sqlite3.Connection) -> bool:
     return rules_version_matches(connection)
 
 
+def install_video_time_validator(connection: sqlite3.Connection) -> None:
+    """Install the snapshot's transition-aware container time check for SQL filters."""
+    from photo_search.media.video import legacy_capture_time_valid, recorded_capture_time_valid
+    from photo_search.taken_time.effective_catalog import VIDEO_VERSION_KEY
+
+    row = connection.execute("SELECT value FROM metadata WHERE key=?", (VIDEO_VERSION_KEY,)).fetchone()
+    legacy_allowed = row is None
+
+    def valid(raw: Any, sort: Any, zone: Any) -> int:
+        return int(recorded_capture_time_valid(raw, sort, zone) or
+                   (legacy_allowed and legacy_capture_time_valid(raw, sort, zone)))
+
+    connection.create_function("timeline_video_time_valid", 3, valid, deterministic=True)
+
+
 def capture_predicate(
     connection: sqlite3.Connection,
     capture: contract.CaptureRange | None,
@@ -80,11 +95,16 @@ def capture_predicate(
         return "1", []
     if not filter_active(connection):
         return "0", []
+    install_video_time_validator(connection)
     places = ", ".join("?" for _ in (*contract.CAPTURE_SOURCES, "VIDEO_CONTAINER"))
     pieces = [
         "EXISTS (SELECT 1 FROM asset_media_time_facts AS m WHERE m.asset_id = "
         f"{alias}.asset_id AND m.time_source IN ({places}) AND m.taken_at_sort IS NOT NULL"
     ]
+    from photo_search.taken_time.effective_catalog import video_asset_sql
+    pieces.append(" AND ((m.time_source='VIDEO_CONTAINER' AND EXISTS (SELECT 1 FROM asset_video_metadata tv "
+                  "WHERE tv.asset_id=m.asset_id AND timeline_video_time_valid(tv.capture_time_raw,tv.capture_time_sort,tv.timezone_offset))) "
+                  f"OR (m.time_source!='VIDEO_CONTAINER' AND NOT {video_asset_sql(alias)}))")
     parameters: list[Any] = [*contract.CAPTURE_SOURCES, "VIDEO_CONTAINER"]
     if capture.from_key is not None:
         pieces.append(" AND m.taken_at_sort >= ?")
@@ -104,10 +124,15 @@ def counts(connection: sqlite3.Connection) -> tuple[int, int, int]:
     extracted = int(
         connection.execute("SELECT COUNT(*) FROM asset_media_time_facts").fetchone()[0]
     )
+    install_video_time_validator(connection)
+    from photo_search.taken_time.effective_catalog import video_asset_sql
     captured = int(
         connection.execute(
-            "SELECT COUNT(*) FROM asset_media_time_facts WHERE time_source IN "
-            "('EXIF_ORIGINAL', 'EXIF_DIGITIZED', 'VIDEO_CONTAINER')"
+            "SELECT COUNT(*) FROM asset_media_time_facts m JOIN assets a ON a.asset_id=m.asset_id "
+            "LEFT JOIN asset_video_metadata v ON v.asset_id=m.asset_id "
+            "WHERE m.time_source IN ('EXIF_ORIGINAL', 'EXIF_DIGITIZED', 'VIDEO_CONTAINER') "
+            "AND ((m.time_source='VIDEO_CONTAINER' AND timeline_video_time_valid(v.capture_time_raw,v.capture_time_sort,v.timezone_offset)) "
+            f"OR (m.time_source!='VIDEO_CONTAINER' AND NOT {video_asset_sql('a')}))"
         ).fetchone()[0]
     )
     return assets_total, extracted, captured
@@ -134,6 +159,10 @@ def asset_view(connection: sqlite3.Connection, asset_id: int) -> dict[str, Any] 
     ).fetchone()
     if row is None:
         return None
+    from photo_search.taken_time.effective_catalog import video_display_context
+    video = video_display_context(connection, [asset_id])
+    if int(asset_id) in video and video[int(asset_id)] is None:
+        return None
     return _row_view(row)
 
 
@@ -153,7 +182,8 @@ def _row_view(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def asset_views(connection: sqlite3.Connection, asset_ids: list[int]) -> dict[int, dict[str, Any]]:
+def asset_views(connection: sqlite3.Connection, asset_ids: list[int], *,
+                video_context: dict[int, int | None] | None = None) -> dict[int, dict[str, Any]]:
     """Project one bounded page with the same trust gate as the detail endpoint."""
     if not asset_ids or not rules_version_matches(connection):
         return {}
@@ -162,7 +192,17 @@ def asset_views(connection: sqlite3.Connection, asset_ids: list[int]) -> dict[in
         f"SELECT asset_id, {', '.join(COLUMNS)} FROM asset_media_time_facts "
         f"WHERE asset_id IN ({marks})", tuple(int(value) for value in asset_ids),
     ).fetchall()
-    return {int(row["asset_id"]): _row_view(row) for row in rows}
+    video_ids = [int(row["asset_id"]) for row in rows]
+    if video_ids:
+        if video_context is None:
+            from photo_search.taken_time.effective_catalog import video_display_context
+            videos = video_display_context(connection, video_ids)
+        else:
+            videos = video_context
+    else:
+        videos = {}
+    return {int(row["asset_id"]): _row_view(row) for row in rows
+            if int(row["asset_id"]) not in videos or videos[int(row["asset_id"])] is not None}
 
 
 def asset_label(connection: sqlite3.Connection, asset_id: int) -> str | None:

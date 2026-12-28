@@ -25,10 +25,12 @@ class MiniCatalog:
         self.connection.executescript(
             """
             CREATE TABLE asset_video_metadata(asset_id INTEGER PRIMARY KEY, input_revision TEXT, probe_status TEXT,
-              processor_id TEXT, duration_ms INTEGER, poster_time_ms INTEGER, capture_time_sort INTEGER, time_source TEXT);
+              processor_id TEXT, duration_ms INTEGER, poster_time_ms INTEGER, capture_time_sort INTEGER, time_source TEXT,
+              capture_time_raw TEXT, timezone_offset INTEGER);
             CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE effective_time_backfill(singleton INTEGER PRIMARY KEY, rules_version INTEGER, complete INTEGER);
             CREATE TABLE asset_effective_times(asset_id INTEGER PRIMARY KEY, effective_time_sort INTEGER, effective_time_source TEXT);
+            CREATE TABLE effective_time_pending_locations(location_id INTEGER PRIMARY KEY, asset_id INTEGER, created_ns INTEGER, mtime_ns INTEGER);
             INSERT INTO metadata VALUES ('taken_time_rules_version', '1');
             CREATE TABLE asset_metadata(asset_id INTEGER PRIMARY KEY, taken_at_sort INTEGER, time_source TEXT);
             CREATE VIEW asset_media_time_facts AS SELECT asset_id,taken_at_sort,time_source FROM asset_metadata;

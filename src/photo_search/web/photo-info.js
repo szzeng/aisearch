@@ -718,7 +718,8 @@
         if (taken && taken.taken_at && taken.label !== "capture")
           addField(list, taken.time_source === "EXIF_ROOT" ? "EXIF 根时间（参考）" : "文件时间（参考）", window.AIPhotoTime.format(taken.taken_at));
       } else {
-        addField(list, "时间", taken && taken.taken_at ? (taken.label === "capture" ? "拍摄时间 " : "文件时间 ") + window.AIPhotoTime.format(taken.taken_at) : null);
+        var pendingVideoTime = detail.media_type === "video" && !(taken && taken.label === "capture" && taken.taken_at);
+        addField(list, "时间", pendingVideoTime ? "时间待处理" : taken && taken.taken_at ? (taken.label === "capture" ? "拍摄时间 " : "文件时间 ") + window.AIPhotoTime.format(taken.taken_at) : null);
       }
       addField(list, "相机", taken && taken.camera);
       content.append(list);
@@ -1008,10 +1009,11 @@
     capture.appendChild(element("h3", null, "拍摄时间（EXIF）"));
     var captureList = element("dl", "media-list");
     var time = body.taken_time || null;
+    var videoTimePending = body.media_type === "video" && (!body.effective_time || body.effective_time.state === "PENDING") && !(time && time.label === "capture" && time.taken_at);
     [
       [
         "结论",
-        time === null
+        videoTimePending ? "时间待处理" : time === null
           ? "未抽取（或本程序不信任当前规则版本的既有结果）"
           : time.label === "capture"
             ? "拍摄时间"

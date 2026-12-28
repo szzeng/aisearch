@@ -96,8 +96,9 @@ PLACE_LEGACY_MAX_FLOOR = 16
 # guarded deletion of machine results during asset retention; package data and
 # resolution generation semantics remain unchanged.
 # Migration 52 adds effective-time tables; 53 tracks event-day changes. Neither
-# changes place package data or resolution semantics.
-PLACE_COMPAT_REVIEWED_THROUGH = 53
+# changes place package data or resolution semantics. 54 narrows the video map
+# revision trigger; it also leaves place package data and resolution unchanged.
+PLACE_COMPAT_REVIEWED_THROUGH = 54
 
 #: Earth radius used by the deterministic haversine distance, in metres.
 EARTH_RADIUS_M = 6371008.8

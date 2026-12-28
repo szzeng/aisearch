@@ -5250,10 +5250,17 @@ def _search_session_time_worker(
         cached = session.extra.get("_date_navigation_order") if navigation else None
         if not isinstance(cached, tuple) or cached[0] != navigation_binding:
             cached = None
+        if not effective_ready and not cached:
+            taken_time_read.install_video_time_validator(conn)
         metadata = ({} if effective_ready or cached else {
             int(row[0]): (str(row[1]), None if row[2] is None else int(row[2]))
             for row in conn.execute(
-                f"SELECT asset_id,time_source,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN ({placeholders})",
+                "SELECT m.asset_id,m.time_source,m.taken_at_sort FROM asset_media_time_facts m "
+                "JOIN assets a ON a.asset_id=m.asset_id LEFT JOIN asset_video_metadata v ON v.asset_id=m.asset_id "
+                "WHERE ((m.time_source='VIDEO_CONTAINER' AND "
+                "timeline_video_time_valid(v.capture_time_raw,v.capture_time_sort,v.timezone_offset)) OR "
+                f"(m.time_source!='VIDEO_CONTAINER' AND NOT {effective_catalog.video_asset_sql('a')})) "
+                f"AND m.asset_id IN ({placeholders})",
                 ids,
             ).fetchall()
         })

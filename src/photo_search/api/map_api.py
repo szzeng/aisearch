@@ -79,7 +79,12 @@ def _display_time_value(taken_at_sort: Any, time_source: Any, file_creation_time
     return file_creation_time
 
 
-def _creation_times(conn: Any, asset_ids: list[int]) -> dict[int, str]:
+def _creation_times(conn: Any, asset_ids: list[int], *, video_assets: set[int] | None = None) -> dict[int, str]:
+    if not asset_ids:
+        return {}
+    if video_assets is None:
+        video_assets = set(effective_catalog.video_display_context(conn, asset_ids))
+    asset_ids = [asset_id for asset_id in asset_ids if int(asset_id) not in video_assets]
     if not asset_ids:
         return {}
     rows = conn.execute(
@@ -142,19 +147,7 @@ async def _disconnectable_read(request: Request, query: Any, **kwargs: Any) -> A
 
 
 def _video_asset_sql(asset_alias: str = "a") -> str:
-    """Classify current videos from prepared facts or their registered MP4 path."""
-    from photo_search.catalog.image_policy import image_location_sql
-
-    image = image_location_sql("video_image")
-    return (
-        f"(EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id={asset_alias}.asset_id "
-        f"AND v.input_revision={asset_alias}.sha256) OR ("
-        f"EXISTS (SELECT 1 FROM file_locations video_path WHERE video_path.asset_id={asset_alias}.asset_id "
-        "AND LOWER(SUBSTR(video_path.relative_path,-4))='.mp4') AND NOT EXISTS "
-        f"(SELECT 1 FROM file_locations video_image WHERE video_image.asset_id={asset_alias}.asset_id "
-        f"AND {image})))"
-    )
-
+    return effective_catalog.video_asset_sql(asset_alias)
 
 def _private_response(body: dict[str, Any]) -> JSONResponse:
     return JSONResponse(body, headers={"Cache-Control": "no-store, private"})
@@ -890,6 +883,7 @@ def _map_assets(
         elif order in time_orders:
             trusted_time = time_read.rules_version_matches(conn)
             if trusted_time:
+                time_read.install_video_time_validator(conn)
                 # Match asset_media_time_facts: a current READY/UNSUPPORTED video
                 # suppresses the photo fact even when its own time is untrusted.
                 source_with_time = (
@@ -901,9 +895,10 @@ def _map_assets(
                 capture_sort_sql = (
                     "CASE WHEN sort_video.asset_id IS NOT NULL THEN "
                     "CASE WHEN sort_video.time_source='VIDEO_CONTAINER' "
-                    "AND sort_video.capture_time_sort IS NOT NULL THEN sort_video.capture_time_sort "
+                    "AND sort_video.capture_time_sort IS NOT NULL "
+                    "AND timeline_video_time_valid(sort_video.capture_time_raw,sort_video.capture_time_sort,sort_video.timezone_offset) THEN sort_video.capture_time_sort "
                     "ELSE a.created_at END "
-                    "WHEN sort_photo.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
+                    f"WHEN NOT {effective_catalog.video_asset_sql('a')} AND sort_photo.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED') "
                     "AND sort_photo.taken_at_sort IS NOT NULL THEN sort_photo.taken_at_sort "
                     "ELSE a.created_at END"
                 )
@@ -967,6 +962,10 @@ def _map_assets(
                 f" WHERE a.asset_id IN ({marks}) GROUP BY a.asset_id,v.asset_id,v.duration_ms"
                 + (",m.taken_at_sort,m.time_source,m.time_confidence,m.timezone_offset,m.camera" if trusted_time else ""), page_ids,
             )
+            effective_views = effective_catalog.published_views(conn, page_ids)
+            video_context = effective_catalog.video_display_context(
+                conn, page_ids
+            )
             needs_creation_time: list[int] = []
             for row in media_rows:
                 asset_id_value = int(row[0])
@@ -978,14 +977,23 @@ def _map_assets(
                     sort_key = None if row[3] is None else int(row[3])
                     source = str(row[4])
                     capture_times[asset_id_value] = {"taken_at": None if sort_key is None else time_contract.normalize_bound(sort_key), "taken_at_sort": sort_key, "time_source": source, "time_confidence": str(row[5]), "timezone_offset_minutes": None if row[6] is None else int(row[6]), "label": time_contract.label_for(source), "camera": None if row[7] is None else str(row[7])}
-                display_time = _display_time_value(row[3], row[4], None)
+                if asset_id_value in video_context:
+                    video_assets.add(asset_id_value)
+                    key = video_context[asset_id_value]
+                    display_time = time_contract.normalize_bound(key) if key is not None else None
+                    if display_time is None:
+                        display_time_sources[asset_id_value] = "pending"
+                        if capture_times.get(asset_id_value, {}).get("label") == "capture":
+                            capture_times.pop(asset_id_value, None)
+                else:
+                    display_time = _display_time_value(row[3], row[4], None)
                 if display_time:
                     display_times[asset_id_value] = display_time
                     display_time_sources[asset_id_value] = "capture"
-                else:
+                elif asset_id_value not in video_context:
                     needs_creation_time.append(asset_id_value)
-            effective_views = effective_catalog.published_views(conn, page_ids)
-            creation_times = _creation_times(conn, [value for value in needs_creation_time if value not in effective_views])
+            creation_times = _creation_times(conn, [value for value in needs_creation_time if value not in effective_views],
+                                             video_assets=set(video_context))
             display_times.update(creation_times)
             display_time_sources.update({asset_id: "creation" for asset_id in creation_times})
             for current_id, view in effective_views.items():
@@ -1109,9 +1117,16 @@ def _map_points(
             ).fetchall()
             point_display_times: dict[int, str] = {}
             point_display_sources: dict[int, str] = {}
+            point_ids = [int(row[0]) for row in rows]
+            point_video = effective_catalog.video_display_context(conn, point_ids) if (include_capture or include_display_time) else {}
+            point_capture = {}
+            if include_capture or include_display_time:
+                for row in rows:
+                    asset_id_value = int(row[0])
+                    value = point_video[asset_id_value] if asset_id_value in point_video else row[4]
+                    point_capture[asset_id_value] = None if value is None else int(value)
             if include_display_time:
                 point_effective: dict[int, dict] = {}
-                point_ids = [int(row[0]) for row in rows]
                 for start in range(0, len(point_ids), effective_catalog.MAX_BATCH_SIZE):
                     point_effective.update(effective_catalog.published_views(
                         conn, point_ids[start:start + effective_catalog.MAX_BATCH_SIZE],
@@ -1119,9 +1134,10 @@ def _map_points(
                 sort_index = 7 if baidu_candidates else 5
                 needs_creation_time = [
                     int(row[0]) for row in rows
-                    if int(row[0]) not in point_effective and _display_time_value(row[sort_index], row[sort_index + 1], None) is None
+                    if int(row[0]) not in point_effective and int(row[0]) not in point_video
+                    and _display_time_value(row[sort_index], row[sort_index + 1], None) is None
                 ]
-                file_creation_times = _creation_times(conn, needs_creation_time)
+                file_creation_times = _creation_times(conn, needs_creation_time, video_assets=set(point_video))
                 for row in rows:
                     asset_id_value = int(row[0])
                     effective = point_effective.get(asset_id_value)
@@ -1132,9 +1148,15 @@ def _map_points(
                         else:
                             point_display_sources[asset_id_value] = "pending" if effective["state"] == "PENDING" else "unknown"
                         continue
-                    display_time = _display_time_value(
-                        row[sort_index], row[sort_index + 1], file_creation_times.get(asset_id_value)
-                    )
+                    if asset_id_value in point_video:
+                        key = point_video[asset_id_value]
+                        display_time = time_contract.normalize_bound(key) if key is not None else None
+                        if display_time is None:
+                            point_display_sources[asset_id_value] = "pending"
+                    else:
+                        display_time = _display_time_value(
+                            row[sort_index], row[sort_index + 1], file_creation_times.get(asset_id_value)
+                        )
                     if display_time:
                         point_display_times[asset_id_value] = display_time
                         point_display_sources[asset_id_value] = (
@@ -1149,8 +1171,9 @@ def _map_points(
                         "created_sort": int(r[3]),
                         **({"cover_video_asset_id": int(r[0])} if bool(r[-1]) else {}),
                         **({"baidu_candidate": [float(r[4]), float(r[5])]} if baidu_candidates and r[4] is not None else {}),
-                        **({"capture_sort": None if r[4] is None else int(r[4]),
-                            "capture_time": None if r[4] is None else time_contract.normalize_bound(int(r[4]))}
+                        **({"capture_sort": point_capture[int(r[0])],
+                            "capture_time": (None if point_capture[int(r[0])] is None else
+                                             time_contract.normalize_bound(point_capture[int(r[0])]))}
                            if include_capture or include_display_time else {}),
                         **({"display_time": point_display_times.get(int(r[0])),
                             "display_time_source": point_display_sources[int(r[0])]}

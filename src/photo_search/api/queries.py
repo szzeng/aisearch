@@ -233,9 +233,13 @@ def search_card_metadata(catalog: Any, asset_ids: list[int]) -> dict[int, dict[s
     grouped = locations_by_asset(catalog, asset_ids)
     selected = {asset_id: min(locations, key=lambda item: (item["availability"] != "PRESENT", item["location_id"]))
                 for asset_id, locations in grouped.items() if locations}
-    views = time_read.asset_views(catalog.connection, asset_ids)
     effective = effective_catalog.published_views(catalog.connection, asset_ids)
-    location_ids = [int(location["location_id"]) for location in selected.values()]
+    video_context = effective_catalog.video_display_context(
+        catalog.connection, asset_ids
+    )
+    views = time_read.asset_views(catalog.connection, asset_ids, video_context=video_context)
+    location_ids = [int(location["location_id"]) for asset_id, location in selected.items()
+                    if int(asset_id) not in effective and int(asset_id) not in video_context]
     created: dict[int, str] = {}
     if location_ids and len(effective) != len(asset_ids):
         marks = ",".join("?" for _ in location_ids)
@@ -252,10 +256,16 @@ def search_card_metadata(catalog: Any, asset_ids: list[int]) -> dict[int, dict[s
     for asset_id in asset_ids:
         view = views.get(int(asset_id))
         capture = view and view.get("label") == "capture" and view.get("taken_at")
+        is_video_fallback = int(asset_id) in video_context
+        if is_video_fallback:
+            key = video_context[int(asset_id)]
+            capture = time_contract.normalize_bound(key) if key is not None else None
+            if not capture and view and view.get("label") == "capture":
+                view = None
         location = selected.get(int(asset_id))
         creation = created.get(int(location["location_id"])) if location else None
         derived = effective.get(int(asset_id))
-        display = {"source": "capture" if capture else "creation" if creation else "unknown",
+        display = {"source": "capture" if capture else "pending" if is_video_fallback else "creation" if creation else "unknown",
                    "value": capture or creation}
         if derived is not None:
             display = {"source": {"CAPTURE": "capture", "FILE_CREATION": "creation", "FILE_MTIME": "mtime",
@@ -375,6 +385,9 @@ def random_asset_summaries(
         )} if ordered_ids else {}
         capture_times: dict[int, str] = {}
         effective_times = effective_catalog.published_views(catalog.connection, ordered_ids)
+        video_context = effective_catalog.video_display_context(
+            catalog.connection, ordered_ids
+        )
         if ordered_ids and len(effective_times) != len(ordered_ids) and time_read.rules_version_matches(catalog.connection):
             rows = catalog.read_all(
                 f"SELECT asset_id,taken_at_sort FROM asset_media_time_facts WHERE asset_id IN ({placeholders}) "
@@ -387,7 +400,8 @@ def random_asset_summaries(
             asset_id: next((item for item in locations.get(asset_id, []) if item["availability"] == "PRESENT"), None)
             for asset_id in ordered_ids
         }
-        location_ids = [item["location_id"] for item in selected_locations.values() if item is not None]
+        location_ids = [item["location_id"] for asset_id, item in selected_locations.items()
+                        if item is not None and asset_id not in effective_times and asset_id not in video_context]
         creation_times = {}
         if location_ids and len(effective_times) != len(ordered_ids):
             marks = ",".join("?" for _ in location_ids)
@@ -410,8 +424,11 @@ def random_asset_summaries(
                 video=videos.get(asset_id),
             )
             value = capture_times.get(asset_id)
-            source = "capture" if value is not None else "unknown"
-            if value is None and selected_locations[asset_id] is not None:
+            if asset_id in video_context:
+                key = video_context[asset_id]
+                value = time_contract.normalize_bound(key) if key is not None else None
+            source = "capture" if value is not None else "pending" if asset_id in video_context else "unknown"
+            if value is None and asset_id not in video_context and selected_locations[asset_id] is not None:
                 value = creation_times.get(selected_locations[asset_id]["location_id"])
                 if value is not None:
                     source = "creation"
@@ -996,12 +1013,8 @@ def asset_detail(
         "FROM asset_video_metadata WHERE asset_id=? AND input_revision=?",
         (int(asset_id), str(row["sha256"])),
     )
-    from photo_search.catalog.image_policy import is_image_path
-    from photo_search.catalog.video import is_supported_video_path
-    is_video = video is not None or (
-        any(is_supported_video_path(item["relative_path"]) for item in locations)
-        and not any(is_image_path(item["relative_path"]) for item in locations)
-    )
+    video_context = effective_catalog.video_display_context(catalog.connection, [int(asset_id)])
+    is_video = int(asset_id) in video_context
     if is_video:
         from photo_search.media.video_processing import POSTER_SPEC
 
@@ -1019,7 +1032,16 @@ def asset_detail(
         }
     else:
         states = asset_media_states(catalog, cache, asset_id=int(asset_id), sha256=str(row["sha256"]), is_video=False)
-    effective = effective_catalog.published_views(catalog.connection, [int(asset_id)]).get(int(asset_id))
+    # The background repair switches the container fact and effective time in
+    # one transaction. Read both from one snapshot, after filesystem status work,
+    # so a viewer cannot combine values from opposite sides of that commit.
+    with catalog.read_snapshot() as connection:
+        snapshot_video = effective_catalog.video_display_context(connection, [int(asset_id)])
+        effective = effective_catalog.published_views(connection, [int(asset_id)]).get(int(asset_id))
+        taken_time = time_read.asset_view(connection, int(asset_id))
+        if (int(asset_id) in snapshot_video and taken_time and taken_time.get("label") == "capture"
+                and snapshot_video[int(asset_id)] is None):
+            taken_time = None
     return {
         "asset_id": int(row["asset_id"]),
         "_has_live_candidate": bool(row["has_live_candidate"]),
@@ -1042,7 +1064,7 @@ def asset_detail(
         # P4-00B (ADR-0011 §8.1 item 3): the closed per-asset taken-time object, or ``null``
         # when this build has no trustworthy row for the asset. ``taken_at_raw`` never leaves
         # the catalog.
-        "taken_time": time_read.asset_view(catalog.connection, int(asset_id)),
+        "taken_time": taken_time,
         "effective_time": effective,
         "media": {
             kind: {

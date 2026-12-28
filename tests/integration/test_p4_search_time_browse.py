@@ -18,9 +18,9 @@ def test_time_window_preserves_video_projection_and_original_rank(api_env):
     with catalog.write() as conn:
         conn.execute(
             "INSERT INTO asset_video_metadata(asset_id,input_revision,probe_status,duration_ms,"
-            "capture_time_sort,time_source,time_confidence,timezone_offset,geo_status,datum_status,"
+            "capture_time_sort,time_source,time_confidence,timezone_offset,capture_time_raw,geo_status,datum_status,"
             "raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) "
-            "VALUES(?,?,'READY',12500,63850161600000,'VIDEO_CONTAINER','HIGH',0,'ABSENT','ABSENT',?,'g',1,1500,'test',1)",
+            "VALUES(?,?,'READY',12500,63850161600000,'VIDEO_CONTAINER','HIGH',0,'2024-05-01T04:00:00Z','ABSENT','ABSENT',?,'g',1,1500,'test',1)",
             (asset_id, row["sha256"], "0" * 64),
         )
         revision = int(conn.execute("SELECT revision FROM catalog_filter_revision WHERE revision_id=1").fetchone()[0])

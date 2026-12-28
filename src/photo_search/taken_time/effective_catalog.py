@@ -126,6 +126,65 @@ def calculate_batch(
     return result
 
 
+
+def video_asset_sql(asset_alias: str = "a") -> str:
+    """Classify current videos from prepared facts or their registered MP4 path."""
+    from photo_search.catalog.image_policy import image_location_sql
+
+    image = image_location_sql("video_image")
+    return (
+        f"(EXISTS (SELECT 1 FROM asset_video_metadata v WHERE v.asset_id={asset_alias}.asset_id "
+        f"AND v.input_revision={asset_alias}.sha256) OR ("
+        f"(EXISTS (SELECT 1 FROM file_locations video_path WHERE video_path.asset_id={asset_alias}.asset_id "
+        "AND LOWER(SUBSTR(video_path.relative_path,-4))='.mp4') OR EXISTS "
+        "(SELECT 1 FROM effective_time_pending_locations vp JOIN file_locations video_path ON video_path.location_id=vp.location_id "
+        f"WHERE vp.asset_id={asset_alias}.asset_id AND LOWER(SUBSTR(video_path.relative_path,-4))='.mp4')) AND NOT ("
+        f"EXISTS (SELECT 1 FROM file_locations video_image WHERE video_image.asset_id={asset_alias}.asset_id AND {image}) "
+        "OR EXISTS (SELECT 1 FROM effective_time_pending_locations vp JOIN file_locations video_image "
+        f"ON video_image.location_id=vp.location_id WHERE vp.asset_id={asset_alias}.asset_id AND {image}))))"
+    )
+
+def video_display_context(connection: sqlite3.Connection, asset_ids: Sequence[int]) -> dict[int, int | None]:
+    """Map video IDs to trusted capture keys, using bounded set-based reads.
+
+    A missing key denotes a photo. A video mapped to None has no currently
+    trusted container time and must wait for its effective time instead of using
+    a computer-local file timestamp. Pending and offline locations follow the
+    same media classification as the effective-time calculation.
+    """
+    ids = sorted({int(value) for value in asset_ids})
+    result: dict[int, int | None] = {}
+    for start in range(0, len(ids), MAX_BATCH_SIZE):
+        batch = ids[start:start + MAX_BATCH_SIZE]
+        marks = ",".join("?" for _ in batch)
+        rows = connection.execute(
+            "SELECT a.asset_id,v.asset_id,v.probe_status,v.time_source,v.capture_time_raw,"
+            "v.capture_time_sort,v.timezone_offset,"
+            "(SELECT value FROM metadata WHERE key=?), "
+            "(SELECT value FROM metadata WHERE key=?), "
+            "(v.asset_id IS NOT NULL OR ((EXISTS(SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id "
+            "AND LOWER(SUBSTR(l.relative_path,-4))='.mp4') OR EXISTS "
+            "(SELECT 1 FROM effective_time_pending_locations p JOIN file_locations l ON l.location_id=p.location_id "
+            "WHERE p.asset_id=a.asset_id AND LOWER(SUBSTR(l.relative_path,-4))='.mp4')) AND NOT "
+            f"(EXISTS(SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id AND {image_location_sql('l')}) "
+            "OR EXISTS(SELECT 1 FROM effective_time_pending_locations p JOIN file_locations l "
+            f"ON l.location_id=p.location_id WHERE p.asset_id=a.asset_id AND {image_location_sql('l')})))) "
+            "FROM assets a LEFT JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
+            f"WHERE a.asset_id IN ({marks})", (VIDEO_VERSION_KEY, contract.RULES_VERSION_KEY, *batch),
+        )
+        for asset_id, video_id, status, source, raw, sort, zone, video_version, time_version, is_video in rows:
+            if not is_video:
+                continue
+            trusted = False
+            if (video_id is not None and status in ("READY", "UNSUPPORTED") and source == "VIDEO_CONTAINER"
+                    and time_version is not None and str(time_version).strip() == str(contract.RULES_VERSION)):
+                trusted = recorded_capture_time_valid(raw, sort, zone)
+                if not trusted and video_version is None:
+                    trusted = legacy_capture_time_valid(raw, sort, zone)
+            result[int(asset_id)] = int(sort) if trusted else None
+    return result
+
+
 def initialize_state(connection: sqlite3.Connection, *, offset_minutes: int) -> None:
     """Persist one fixed offset on first use; subsequent restarts retain it."""
     if not connection.in_transaction:

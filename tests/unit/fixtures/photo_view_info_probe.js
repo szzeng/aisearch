@@ -506,6 +506,11 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   const host=new Element("aside"); document.body.append(host); let chosen=0;
   let first=context.window.AIPhotoInfo.render(host,101,{onPerson:id=>{chosen=id;}});
   await flush(); await flush();
+  const pendingVideoHost=new Element("aside"); document.body.append(pendingVideoHost);
+  const pendingVideo=context.window.AIPhotoInfo.render(pendingVideoHost,301,{detail:{...detail(301),media_type:"video",taken_time:null,effective_time:null}});
+  await flush(); await flush();
+  assert.match(pendingVideoHost.textContent,/时间待处理/,"unpublished video time is explicitly pending");
+  pendingVideo.dispose(); pendingVideoHost.remove();
   assert.match(host.textContent,/分辨率1200 × 800 像素/,"photo facts show source pixel resolution");
   assert.equal(fetches.filter(url=>url==="/api/v1/assets/101/ocr-text").length,1,"the shared photo-info panel requests OCR once for the viewed asset");
   const ocrSection=all(host,n=>n.className==="photo-info-ocr")[0];

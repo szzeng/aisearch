@@ -94,7 +94,8 @@ from photo_search.catalog.errors import SCHEMA_INCONSISTENT, CatalogError
 # 0050 permits guarded retention cleanup of machine-only place resolutions.
 # 0052 adds derived asset effective time and resumable backfill state.
 # 0053 tracks event input changes by civil day, without modifying existing global revisions.
-SUPPORTED_SCHEMA_VERSION = 53
+# 0054 narrows video map revision invalidation to actual geo identity changes.
+SUPPORTED_SCHEMA_VERSION = 54
 SCHEMA_VERSION_KEY = "schema_version"
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

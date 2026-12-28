@@ -24,7 +24,6 @@ from photo_search.api.queries import location_summaries_by_asset
 from photo_search.catalog.errors import CATALOG_FILTER_REVISION_STALE
 from photo_search.catalog.image_policy import image_location_sql, photo_asset_sql
 from photo_search.catalog.video import (
-    is_supported_video_path,
     media_asset_sql,
     media_filter_sql,
 )
@@ -420,6 +419,8 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
     capture order without sorting all capture rows across both sources. Unknown/pending
     buckets use the asset creation index and are visited only if earlier buckets run out.
     """
+    if time_basis == "capture":
+        time_read.install_video_time_validator(connection)
     if time_basis == "effective":
         return _effective_timeline_rows(
             connection, where, params, after=after, inclusive=inclusive, size=size,
@@ -473,9 +474,15 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
             if time_basis == "capture":
                 source += (" CROSS JOIN asset_metadata AS m ON m.asset_id=a.asset_id" if capture else
                            " LEFT JOIN asset_metadata AS m ON m.asset_id=a.asset_id")
-        effective_source = "CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END"
-        effective_id = "COALESCE(v.asset_id,m.asset_id)"
-        effective_sort = "CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END"
+        valid_video = "v.time_source='VIDEO_CONTAINER' AND timeline_video_time_valid(v.capture_time_raw,v.capture_time_sort,v.timezone_offset)"
+        processed_video = ("v.time_source IN ('EXIF_ROOT','FILE_MTIME') AND EXISTS "
+                           "(SELECT 1 FROM asset_effective_times ev WHERE ev.asset_id=v.asset_id)"
+                           if effective_catalog.is_ready(connection) else "0")
+        video_source = f"CASE WHEN {valid_video} OR ({processed_video}) THEN v.time_source END"
+        unprobed_video = effective_catalog.video_asset_sql("a")
+        effective_source = f"CASE WHEN v.asset_id IS NOT NULL THEN {video_source} WHEN {unprobed_video} THEN NULL ELSE m.time_source END"
+        effective_id = f"CASE WHEN v.asset_id IS NOT NULL THEN CASE WHEN ({video_source}) IS NOT NULL THEN v.asset_id END WHEN {unprobed_video} THEN NULL ELSE m.asset_id END"
+        effective_sort = f"CASE WHEN v.asset_id IS NOT NULL THEN CASE WHEN {valid_video} THEN v.capture_time_sort END WHEN {unprobed_video} THEN NULL ELSE m.taken_at_sort END"
         effective_confidence = "CASE WHEN v.asset_id IS NOT NULL THEN v.time_confidence ELSE m.time_confidence END"
         effective_offset = "CASE WHEN v.asset_id IS NOT NULL THEN v.timezone_offset ELSE m.timezone_offset END"
         if time_basis == "capture" and not capture:
@@ -501,14 +508,12 @@ def _timeline_rows(connection: Any, where: str, params: list[Any], *, time_basis
                 values.extend(folder_values)
             if capture and capture_source == "VIDEO_CONTAINER":
                 video_table = ("(SELECT asset_id,input_revision,capture_time_sort AS taken_at_sort,"
-                               "time_source,time_confidence,timezone_offset FROM asset_video_metadata "
+                               "time_source,time_confidence,timezone_offset,capture_time_raw FROM asset_video_metadata "
                                "WHERE probe_status IN ('READY','UNSUPPORTED')) AS m")
                 source_for_query = source.replace("asset_metadata AS m", video_table)
-                conditions.append("m.input_revision=a.sha256")
+                conditions.append("m.input_revision=a.sha256 AND timeline_video_time_valid(m.capture_time_raw,m.taken_at_sort,m.timezone_offset)")
             elif capture and not memory_only:
-                conditions.append("NOT EXISTS (SELECT 1 FROM asset_video_metadata v "
-                                  "WHERE v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
-                                  "AND v.probe_status IN ('READY','UNSUPPORTED'))")
+                conditions.append("NOT " + effective_catalog.video_asset_sql("a"))
             elif time_basis == "capture" and not capture:
                 conditions[0] = re.sub(
                     r"(?<![A-Za-z0-9_])m\.(time_source|asset_id|taken_at_sort)\b",
@@ -611,11 +616,12 @@ def _project_timeline_rows(connection: Any, result: list[dict[str, Any]], *,
             "JOIN assets a ON a.asset_id=v.asset_id AND a.sha256=v.input_revision "
             f"WHERE v.asset_id IN ({marks})", [row["asset_id"] for row in result],
         )}
+        video_context = effective_catalog.video_display_context(connection, [row["asset_id"] for row in result])
         for row in result:
             location = locations[row["asset_id"]]
             row.update(relative_path=location["relative_path"], root_path=location["root_path"])
             item = videos.get(int(row["asset_id"]))
-            is_video = item is not None or is_supported_video_path(str(location["relative_path"] or ""))
+            is_video = int(row["asset_id"]) in video_context
             row.update(media_type="video" if is_video else "photo",
                        duration_ms=item["duration_ms"] if item is not None else None)
     return result
@@ -966,6 +972,10 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         assets: list[dict[str, Any]] = []
         effective_views = (effective_catalog.published_views(connection, [int(row["asset_id"]) for row in page])
                            if time_basis == "effective" else {})
+        # Capture mode can be used directly or as the temporary effective-time
+        # fallback. Validate only the bounded video page, preserving photo rules.
+        video_ids = [int(row["asset_id"]) for row in page if row["media_type"] == "video"] if time_basis == "capture" else []
+        capture_videos = effective_catalog.video_display_context(connection, video_ids) if video_ids else {}
         location_summaries = location_summaries_by_asset(catalog, [int(row["asset_id"]) for row in page])
         if folder_scope is not None and page:
             marks = ",".join("?" for _ in page)
@@ -986,7 +996,17 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             source = None if row["time_source"] is None or not rules_match else str(row["time_source"])
             sort_value = None if row["sort_value"] is None else int(row["sort_value"])
             is_capture = time_basis == "capture" and rules_match and source in CAPTURE_SOURCES
+            video_untrusted = asset_id in capture_videos and capture_videos[asset_id] is None
+            video_pending = False
+            if video_untrusted:
+                # Missing or invalid container facts cannot be presented as capture.
+                is_capture = False
+                video_pending = (int(row["timeline_rank"]) != 1)
+                if video_pending:
+                    source = None
             state = ("capture" if is_capture else "unknown" if rules_match and source in UNKNOWN_SOURCES else "pending") if time_basis == "capture" else "library"
+            if video_untrusted and not video_pending:
+                state = "unknown"
             if time_basis == "library":
                 try:
                     day_key = _library_day(int(row["created_at"]))
@@ -1009,7 +1029,9 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 day_key, _ = _date_parts(sort_value, group_by)
                 display_time = time_contract.normalize_bound(sort_value)
                 offset = row["timezone_offset"]
-                if offset is not None:
+                # Video sort keys are Beijing civil time; the recorded offset is
+                # original metadata and must not be attached to this converted value.
+                if offset is not None and source != "VIDEO_CONTAINER":
                     minutes = int(offset)
                     sign = "+" if minutes >= 0 else "-"
                     hours, rest = divmod(abs(minutes), 60)
@@ -1036,9 +1058,10 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 "display_time": display_time,
                 "time_basis": time_basis,
                 "time_source": source if time_basis in ("capture", "effective") else "LIBRARY_ADDED",
-                "time_confidence": None if row["time_confidence"] is None or not rules_match else str(row["time_confidence"]),
+                "time_confidence": None if video_pending or row["time_confidence"] is None or not rules_match else str(row["time_confidence"]),
                 "time_label": ({"capture": "拍摄时间", "estimated": "推定时间", "unknown": "时间未知", "pending": "时间待处理"}[state]
-                               if time_basis == "effective" else time_contract.label_for(source) if source else
+                               if time_basis == "effective" else "时间待处理" if video_pending else
+                               "时间未知" if video_untrusted else time_contract.label_for(source) if source else
                                ("日期待就绪" if time_basis == "capture" else "加入图库时间")),
                 "date_state": state,
                 "group_key": group_key,
@@ -1139,6 +1162,7 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
             time_basis = "capture"
             if effective_range is not None and capture is None:
                 capture = effective_range
+        time_read.install_video_time_validator(connection)
         trusted_sql = "m.time_source IN ('EXIF_ORIGINAL','EXIF_DIGITIZED','VIDEO_CONTAINER') AND m.taken_at_sort IS NOT NULL"
         rank_sql = (f"CASE WHEN {trusted_sql} THEN 0 WHEN m.time_source IN ('EXIF_ROOT','FILE_MTIME') "
                     "THEN 1 ELSE 2 END") if rules_match else "2"
@@ -1186,10 +1210,16 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
             member_params = []
         source += (" LEFT JOIN asset_video_metadata AS v ON v.asset_id=a.asset_id "
                    "AND v.input_revision=a.sha256 AND v.probe_status IN ('READY','UNSUPPORTED')")
+        valid_video = "v.time_source='VIDEO_CONTAINER' AND timeline_video_time_valid(v.capture_time_raw,v.capture_time_sort,v.timezone_offset)"
+        processed_video = ("v.time_source IN ('EXIF_ROOT','FILE_MTIME') AND EXISTS "
+                           "(SELECT 1 FROM asset_effective_times ev WHERE ev.asset_id=v.asset_id)"
+                           if effective_catalog.is_ready(connection) else "0")
+        video_source = f"CASE WHEN {valid_video} OR ({processed_video}) THEN v.time_source END"
+        unprobed_video = effective_catalog.video_asset_sql("a")
         effective_source = ("m.time_source" if memory_range else
-                            "(CASE WHEN v.asset_id IS NOT NULL THEN v.time_source ELSE m.time_source END)")
+                            f"(CASE WHEN v.asset_id IS NOT NULL THEN {video_source} WHEN {unprobed_video} THEN NULL ELSE m.time_source END)")
         effective_sort = ("m.taken_at_sort" if memory_range else
-                          "(CASE WHEN v.asset_id IS NOT NULL THEN v.capture_time_sort ELSE m.taken_at_sort END)")
+                          f"(CASE WHEN v.asset_id IS NOT NULL THEN CASE WHEN {valid_video} THEN v.capture_time_sort END WHEN {unprobed_video} THEN NULL ELSE m.taken_at_sort END)")
         if capture is not None:
             scope.update(capture_from=capture.from_text, capture_to_exclusive=capture.to_text)
             base, params = _capture_filter(base, params, capture, rules_match)

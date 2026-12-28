@@ -1470,9 +1470,9 @@ def test_photo_event_0053_upgrade_preserves_data_and_rolls_back_failure(tmp_path
     assert conn.execute('SELECT COUNT(*) FROM asset_favorites').fetchone()[0] == 1
     conn.close()
     result = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert result.previous_version == 52 and result.applied == (53,)
+    assert result.previous_version == 52 and result.applied == tuple(range(53, SUPPORTED + 1))
     assert result.backup_path is not None
-    assert inspect_database(db_path) == 53
+    assert inspect_database(db_path) == SUPPORTED
     conn = connect_rw(db_path)
     assert conn.execute('SELECT COUNT(*) FROM asset_favorites').fetchone()[0] == 1
     assert conn.execute('SELECT COUNT(*) FROM asset_effective_times').fetchone()[0] == 1
@@ -1483,3 +1483,82 @@ def test_photo_event_0053_upgrade_preserves_data_and_rolls_back_failure(tmp_path
     }
     assert not list(conn.execute('PRAGMA foreign_key_check'))
     conn.close()
+
+
+@pytest.mark.parametrize("completed", [False, True])
+def test_video_map_0054_upgrade_preserves_progress_and_rolls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, completed: bool) -> None:
+    db_path = _db_path(tmp_path)
+    _create_historical_catalog(db_path, 53)
+    conn = connect_rw(db_path)
+    conn.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(1,?,1,1,'ACTIVE')", ("a" * 64,))
+    conn.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(2,?,1,1,'ACTIVE')", ("b" * 64,))
+    conn.execute("INSERT INTO source_roots(source_id,display_name,root_path,status) VALUES(1,'s','synthetic://s','ONLINE')")
+    conn.execute("INSERT INTO file_locations(location_id,asset_id,source_id,relative_path,path_key,size,mtime_ns,availability) VALUES(18,2,1,'pending.mp4','pending.mp4',1,2000000000,'PRESENT')")
+    conn.execute("INSERT INTO asset_effective_times VALUES(2,100,'FILE_MTIME')")
+    conn.execute("INSERT INTO asset_favorites(asset_id,added_at_ms) VALUES(1,1)")
+    conn.execute("INSERT INTO persons(person_id,name,name_key,created_at,updated_at) VALUES(1,'person','person',1,1)")
+    conn.execute("INSERT INTO photo_collections(collection_id,instance_token,name,name_key,member_count,create_request_id,create_request_hash,created_at_ms,updated_at_ms) VALUES(1,'tok','album','album',1,'req','hash',1,1)")
+    conn.execute("INSERT INTO photo_collection_members(collection_id,asset_id,position,added_at_ms) VALUES(1,1,1,1)")
+    conn.execute("INSERT INTO places(place_id,kind,canonical_name,normalized_name,origin,lifecycle,revision,created_at,updated_at) VALUES(1,'custom','home','home','USER','ACTIVE',1,1,1)")
+    conn.execute("INSERT INTO place_operations(operation_id,request_id,payload_sha256,operation_type,operation_revision,actor,atomic,status,created_at,committed_at) VALUES('op','request',?,'ASSIGN',1,'LOCAL_USER',1,'COMMITTED',1,1)", ("c" * 64,))
+    conn.execute("INSERT INTO asset_place_assignments(asset_id,assignment_id,place_id,mode,origin,manual_lock,revision,record_state,actor,operation_id,created_at,updated_at) VALUES(1,'assign',1,'MANUAL_ASSIGNED','MANUAL',1,1,'ACTIVE','LOCAL_USER','op',1,1)")
+    conn.execute("INSERT INTO asset_effective_times VALUES(1,100,'CAPTURE')")
+    conn.execute("INSERT INTO effective_time_backfill VALUES(1,1,0,1,1)")
+    conn.execute("INSERT INTO metadata(key,value) VALUES('video_beijing_time_migration_cursor','locations:17')")
+    if completed:
+        conn.execute("INSERT INTO metadata(key,value) VALUES('video_beijing_time_rules_version','1')")
+    conn.execute("INSERT INTO asset_video_metadata(asset_id,input_revision,probe_status,capture_time_raw,capture_time_sort,time_source,time_confidence,timezone_offset,geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) VALUES(1,?,'READY','2025-01-01T00:00:00+08:00',100,'VIDEO_CONTAINER','HIGH',480,'ABSENT','ABSENT',?,'fact',1,1000,'video-poster@1',1)", ("a" * 64, "b" * 64))
+    before = tuple(conn.execute("SELECT * FROM asset_video_metadata").fetchone())
+    old_trigger = conn.execute("SELECT sql FROM sqlite_master WHERE name='trg_map_member_video_update'").fetchone()[0]
+    conn.close()
+    broken = tmp_path / "migrations-0054-broken"
+    shutil.copytree(schema.MIGRATIONS_DIR, broken)
+    script = broken / "0054_video_map_revision_scope.sql"
+    script.write_text(script.read_text(encoding="utf-8") + "\nSELECT injected_failure;\n", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, "MIGRATIONS_DIR", broken)
+        with pytest.raises(CatalogError) as failure:
+            migrate_database(db_path, data_root=_data_root(tmp_path))
+        assert failure.value.code == MIGRATION_FAILED
+        assert inspect_database(db_path) == 53
+    conn = open_readonly(db_path)
+    assert conn.execute("SELECT sql FROM sqlite_master WHERE name='trg_map_member_video_update'").fetchone()[0] == old_trigger
+    assert tuple(conn.execute("SELECT * FROM asset_video_metadata").fetchone()) == before
+    conn.close()
+    result = migrate_database(db_path, data_root=_data_root(tmp_path))
+    assert result.previous_version == 53 and result.applied == (54,) and result.backup_path is not None
+    assert inspect_database(db_path) == 54
+    conn = connect_rw(db_path)
+    assert tuple(conn.execute("SELECT * FROM asset_video_metadata").fetchone()) == before
+    assert tuple(conn.execute("SELECT * FROM asset_effective_times").fetchone()) == (1,100,"CAPTURE")
+    assert conn.execute("SELECT COUNT(*) FROM asset_favorites").fetchone()[0] == 1
+    assert conn.execute("SELECT name FROM persons WHERE person_id=1").fetchone()[0] == "person"
+    assert conn.execute("SELECT asset_id FROM photo_collection_members WHERE collection_id=1").fetchone()[0] == 1
+    assert tuple(conn.execute("SELECT place_id,mode,manual_lock FROM asset_place_assignments WHERE asset_id=1").fetchone()) == (1,"MANUAL_ASSIGNED",1)
+    assert conn.execute("SELECT value FROM metadata WHERE key='video_beijing_time_migration_cursor'").fetchone()[0] == "locations:17"
+    row = conn.execute("SELECT value FROM metadata WHERE key='video_beijing_time_rules_version'").fetchone()
+    assert (None if row is None else row[0]) == ("1" if completed else None)
+    version_before = conn.execute("SELECT revision FROM map_member_revision").fetchone()[0]
+    conn.execute("UPDATE asset_video_metadata SET capture_time_sort=101 WHERE asset_id=1")
+    assert conn.execute("SELECT revision FROM map_member_revision").fetchone()[0] == version_before
+    assert not list(conn.execute("PRAGMA foreign_key_check"))
+    conn.close()
+    from photo_search.catalog.db import Catalog
+    from photo_search.taken_time.contract import civil_key
+    from photo_search.taken_time.effective_catalog import run_background_batch
+    with Catalog.open(data_root=_data_root(tmp_path)) as catalog:
+        statements = []
+        catalog.connection.set_trace_callback(statements.append)
+        try:
+            resumed = run_background_batch(catalog, limit=1)
+        finally:
+            catalog.connection.set_trace_callback(None)
+        if completed:
+            assert resumed["complete"] and resumed["processed"] == 0
+            assert not any("FROM file_locations" in statement for statement in statements)
+            assert catalog.read_one("SELECT effective_time_sort FROM asset_effective_times WHERE asset_id=2")[0] == 100
+        else:
+            assert not resumed["complete"] and resumed["processed"] == 1
+            assert catalog.read_one("SELECT value FROM metadata WHERE key='video_beijing_time_migration_cursor'")[0] == "locations:18"
+            assert catalog.read_one("SELECT effective_time_sort FROM asset_effective_times WHERE asset_id=2")[0] == civil_key(1970,1,1,8,0,2)
+            assert run_background_batch(catalog,limit=1)["complete"]

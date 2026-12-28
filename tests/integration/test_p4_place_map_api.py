@@ -873,6 +873,7 @@ def test_map_focus_asset_page_respects_scope_and_order(api_env):
 def test_map_effective_time_paging_unknown_tail_and_focus(api_env):
     import pytest
     from fastapi import HTTPException
+
     from photo_search.api import map_api
     from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
 
@@ -905,3 +906,221 @@ def test_map_effective_time_paging_unknown_tail_and_focus(api_env):
         assert focused["assets"][0]["asset_id"] == unknown[0]
         with pytest.raises(HTTPException):
             map_api._map_assets(catalog, order="capture_time_desc", cursor=page["start_cursor"])
+
+
+def test_video_time_update_keeps_map_cache_but_invalidates_time_cursor(api_env):
+    import pytest
+    from fastapi import HTTPException
+
+    from photo_search.api import map_api
+    from photo_search.api.catalog_reads import map_count_cache
+    from photo_search.media.video import parse_probe
+    from photo_search.media.video_store import publish_video_facts
+
+    _seed_map(api_env)
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT l.*,a.sha256 FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id JOIN asset_geo_facts g ON g.asset_id=a.asset_id WHERE g.status='VALID' AND g.input_revision=a.sha256 ORDER BY a.asset_id LIMIT 1")
+    def publish(raw):
+        facts = parse_probe({"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"tags":{"creation_time":raw,"location":"+00.0+000.0/"}}})
+        with catalog.write() as db:
+            assert publish_video_facts(db,asset_id=int(row["asset_id"]),location_id=int(row["location_id"]),input_revision=str(row["sha256"]),observed_size=int(row["size"]),observed_mtime_ns=int(row["mtime_ns"]),facts=facts,poster_time_ms=1000,now_ms=1)
+    publish("2024-12-31T23:00:00Z")
+    first = map_api._map_assets(catalog,limit=2,order="capture_time_desc")
+    assert first["next_cursor"]
+    before_map = catalog.read_one("SELECT revision FROM map_member_revision")[0]
+    before_filter = catalog.read_one("SELECT revision FROM catalog_filter_revision")[0]
+    before_cache = dict(map_count_cache(catalog)._values)
+    assert before_cache
+    publish("2025-01-01T23:00:00Z")
+    assert catalog.read_one("SELECT revision FROM map_member_revision")[0] == before_map
+    assert catalog.read_one("SELECT revision FROM catalog_filter_revision")[0] == before_filter + 1
+    with pytest.raises(HTTPException) as exc:
+        map_api._map_assets(catalog,limit=2,order="capture_time_desc",cursor=first["next_cursor"])
+    assert exc.value.status_code == 422
+    statements = []
+    catalog.connection.set_trace_callback(statements.append)
+    try:
+        again = map_api._map_assets(catalog,limit=2,order="capture_time_desc")
+    finally:
+        catalog.connection.set_trace_callback(None)
+    assert again["total"] == first["total"]
+    assert dict(map_count_cache(catalog)._values) == before_cache
+    assert not any("SELECT COUNT(*) FROM assets a JOIN asset_media_geo_facts" in sql for sql in statements)
+
+
+def test_unpublished_video_time_never_uses_local_creation_across_surfaces(api_env, monkeypatch):
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from photo_search.api import map_api, queries
+    from photo_search.media.cache import MediaCache
+    from photo_search.media.video import parse_probe
+    from photo_search.media.video_store import publish_video_facts
+    from photo_search.taken_time.effective_catalog import (
+        backfill_batch,
+        initialize_state,
+        video_display_context,
+    )
+
+    _seed_map(api_env, count=15)
+    catalog = api_env.service.catalog
+    rows = catalog.read_all("SELECT l.*,a.sha256 FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id WHERE l.relative_path LIKE 'map%' ORDER BY a.asset_id LIMIT 5")
+    photo, pending, captured, mixed, mtime_only = [int(row["asset_id"]) for row in rows]
+    assert len({photo,pending,captured,mixed,mtime_only}) == 5
+    with catalog.write() as db:
+        db.execute("UPDATE effective_time_backfill SET complete=0")
+        for index in (1,2,4):
+            db.execute("UPDATE file_locations SET relative_path=?,path_key=? WHERE location_id=?", (f'video-{index}.MP4',f'video-{index}.mp4',rows[index]["location_id"]))
+        db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,'mixed.mp4','mixed.mp4',?,1,1,'PRESENT')", (mixed,))
+        for row in rows[:4]:
+            db.execute("INSERT INTO file_location_creation_times(location_id,created_ns) VALUES(?,?) ON CONFLICT(location_id) DO UPDATE SET created_ns=excluded.created_ns", (row["location_id"],1700000000000000000))
+        db.executemany("UPDATE file_locations SET mtime_ns=? WHERE location_id=?", [(1700003600000000000, rows[index]["location_id"]) for index in (0,1,3)])
+        db.execute("DELETE FROM file_location_creation_times WHERE location_id=?", (rows[4]["location_id"],))
+        from photo_search.taken_time.contract import civil_key
+        db.execute("INSERT INTO asset_metadata(asset_id,taken_at_raw,taken_at_sort,time_source,time_confidence) VALUES(?, '2024-06-01', ?, 'EXIF_ORIGINAL', 'HIGH') ON CONFLICT(asset_id) DO UPDATE SET taken_at_raw=excluded.taken_at_raw,taken_at_sort=excluded.taken_at_sort,time_source=excluded.time_source,time_confidence=excluded.time_confidence,timezone_offset=NULL", (pending,civil_key(2024,6,1)))
+        facts = parse_probe({"streams":[{"codec_type":"video","codec_name":"h264"}], "format":{"tags":{"creation_time":"2024-12-31T23:00:00Z","location":"+30.0+120.0/"}}})
+        assert publish_video_facts(db,asset_id=captured,location_id=int(rows[2]["location_id"]),input_revision=str(rows[2]["sha256"]),observed_size=int(rows[2]["size"]),observed_mtime_ns=int(rows[2]["mtime_ns"]),facts=facts,poster_time_ms=1000,now_ms=1)
+        no_capture = parse_probe({"streams":[{"codec_type":"video","codec_name":"h264"}], "format":{"tags":{"location":"+30.0+120.0/"}}})
+        assert publish_video_facts(db,asset_id=mtime_only,location_id=int(rows[4]["location_id"]),input_revision=str(rows[4]["sha256"]),observed_size=int(rows[4]["size"]),observed_mtime_ns=int(rows[4]["mtime_ns"]),facts=no_capture,poster_time_ms=1000,now_ms=1)
+    assert pending in video_display_context(catalog.connection,[pending])
+    assert mixed not in video_display_context(catalog.connection,[mixed])
+    for offset in (0,8,9):
+        class LocalDateTime(datetime):
+            @classmethod
+            def fromtimestamp(cls, timestamp, tz=None):
+                return datetime(1970,1,1) + timedelta(seconds=timestamp,hours=offset)
+        monkeypatch.setattr(queries,"dt",SimpleNamespace(datetime=LocalDateTime))
+        monkeypatch.setattr(map_api,"datetime",LocalDateTime)
+        expected_photo = LocalDateTime.fromtimestamp(1700000000).isoformat(timespec='seconds')
+        statements=[]
+        catalog.connection.set_trace_callback(statements.append)
+        try:
+            cards = queries.search_card_metadata(catalog,[photo,pending,captured,mixed,mtime_only])
+            random = queries.random_asset_summaries(catalog,MediaCache.open(catalog.data_root),[photo,pending,captured,mixed,mtime_only],source_id=None)
+            page = map_api._map_assets(catalog,limit=50)
+            points = map_api._map_points(catalog,include_display_time=True)
+        finally:
+            catalog.connection.set_trace_callback(None)
+        assert cards[photo]["display_time"] == {"source":"creation","value":expected_photo}
+        assert cards[mixed]["display_time"] == {"source":"creation","value":expected_photo}
+        for asset_id in (pending,mtime_only):
+            assert cards[asset_id]["display_time"] == {"source":"pending","value":None}
+        assert cards[captured]["display_time"] == {"source":"capture","value":"2025-01-01T07:00:00.000"}
+        by_random = {item["asset_id"]:item for item in random}
+        by_map = {item["asset_id"]:item for item in page["assets"]}
+        by_point = {feature["properties"]["asset_id"]:feature["properties"] for feature in points["features"]}
+        for asset_id in (pending,mtime_only):
+            assert by_random[asset_id]["display_time"] == {"source":"pending","value":None}
+            assert (by_map[asset_id]["display_time_source"],by_map[asset_id]["display_time"]) == ("pending",None)
+            assert (by_point[asset_id]["display_time_source"],by_point[asset_id]["display_time"]) == ("pending",None)
+        assert by_random[captured]["display_time"]["value"] == by_map[captured]["display_time"] == by_point[captured]["display_time"] == "2025-01-01T07:00:00.000"
+        # One set-based projection per surface, never one query per video.
+        projections = [sql for sql in statements if "v.capture_time_raw,v.capture_time_sort,v.timezone_offset" in sql]
+        assert len(projections) <= 4
+    assert map_api._creation_times(catalog.connection,[pending,mtime_only]) == {}
+    from photo_search.api.timeline import timeline_page
+    timeline = timeline_page(catalog,time_basis="effective",limit=50)
+    assert timeline["time_organizing"] is True
+    timeline_items = {item["asset_id"]:item for item in timeline["assets"]}
+    assert timeline_items[mixed]["media_type"] == "photo"
+    dated = timeline_page(catalog,time_basis="capture",bucket="capture",year=2024,limit=50)
+    assert pending not in {item["asset_id"] for item in dated["assets"]}
+    waiting = timeline_page(catalog,time_basis="capture",bucket="pending",limit=50)
+    assert pending in {item["asset_id"] for item in waiting["assets"]}
+    from photo_search.taken_time import contract as time_contract
+    from photo_search.taken_time import read as time_read
+    predicate, values = time_read.capture_predicate(catalog.connection, time_contract.parse_capture_range("2024-01-01", "2025-01-01"))
+    assert catalog.connection.execute("SELECT count(*) FROM assets a WHERE a.asset_id=? AND " + predicate, [pending, *values]).fetchone()[0] == 0
+    assert time_read.asset_view(catalog.connection, pending) is None
+    for asset_id in (pending,mtime_only):
+        assert (timeline_items[asset_id]["date_state"],timeline_items[asset_id]["time_label"],timeline_items[asset_id]["display_time"]) == ("pending","时间待处理",None)
+    assert timeline_items[captured]["date_state"] == "capture"
+    async def check_details(client):
+        await api_env.authenticate(client)
+        waiting = await client.get(f"/api/v1/assets/{pending}")
+        assert waiting.status_code == 200
+        assert waiting.json()["media_type"] == "video" and waiting.json()["effective_time"] is None
+        assert waiting.json()["taken_time"] is None
+        with_time = await client.get(f"/api/v1/assets/{captured}")
+        assert with_time.status_code == 200
+        assert with_time.json()["taken_time"]["timezone_offset_minutes"] == 0
+        assert with_time.json()["taken_time"]["taken_at"] == "2025-01-01T07:00:00.000"
+    api_env.scenario(check_details)
+    with catalog.write() as db:
+        initialize_state(db,offset_minutes=0)
+        backfill_batch(db,now_ms=1)
+        backfill_batch(db,now_ms=1)
+    cards = queries.search_card_metadata(catalog,[photo,pending,captured,mixed,mtime_only])
+    assert cards[pending]["display_time"] == {"source":"creation","value":"2023-11-15T06:13:20.000"}
+    assert cards[captured]["display_time"] == {"source":"capture","value":"2025-01-01T07:00:00.000"}
+    assert cards[photo]["display_time"] == {"source":"creation","value":"2023-11-14T22:13:20.000"}
+    random = {item["asset_id"]: item for item in queries.random_asset_summaries(catalog, MediaCache.open(catalog.data_root), [pending,captured,mtime_only], source_id=None)}
+    page = {item["asset_id"]: item for item in map_api._map_assets(catalog,limit=50)["assets"]}
+    points = {feature["properties"]["asset_id"]: feature["properties"] for feature in map_api._map_points(catalog,include_display_time=True)["features"]}
+    timeline = {item["asset_id"]: item for item in timeline_page(catalog,time_basis="effective",limit=50)["assets"]}
+    capture_unknown = timeline_page(catalog,time_basis="capture",bucket="unknown",limit=50)
+    assert mtime_only in {item["asset_id"] for item in capture_unknown["assets"]}
+    assert next(item for item in capture_unknown["assets"] if item["asset_id"] == mtime_only)["date_state"] == "unknown"
+    for asset_id in (pending,captured,mtime_only):
+        expected = cards[asset_id]["display_time"]["value"]
+        assert expected is not None
+        assert random[asset_id]["display_time"]["value"] == expected
+        assert page[asset_id]["display_time"] == points[asset_id]["display_time"] == expected
+        assert timeline[asset_id]["display_time"] == expected
+
+
+def test_untrusted_video_capture_is_pending_before_historical_repair(api_env):
+    from photo_search.api import map_api, queries
+    from photo_search.api.timeline import timeline_page
+    from photo_search.media.video import parse_probe
+    from photo_search.media.video_store import publish_video_facts
+    from photo_search.taken_time.contract import civil_key
+
+    _seed_map(api_env, count=15)
+    catalog = api_env.service.catalog
+    row = catalog.read_one("SELECT l.*,a.sha256 FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id JOIN asset_geo_facts g ON g.asset_id=a.asset_id WHERE g.status='VALID' AND g.input_revision=a.sha256 ORDER BY a.asset_id LIMIT 1")
+    asset_id = int(row["asset_id"])
+    facts = parse_probe({"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"tags":{"creation_time":"2024-12-31T23:00:00Z","location":"+00.0+000.0/"}}})
+    with catalog.write() as db:
+        assert publish_video_facts(db,asset_id=asset_id,location_id=int(row["location_id"]),input_revision=str(row["sha256"]),observed_size=int(row["size"]),observed_mtime_ns=int(row["mtime_ns"]),facts=facts,poster_time_ms=1000,now_ms=1)
+        db.execute("UPDATE asset_video_metadata SET capture_time_sort=? WHERE asset_id=?", (civil_key(2024,12,31,23),asset_id))
+    legacy = queries.search_card_metadata(catalog,[asset_id])[asset_id]
+    assert legacy["display_time"] == {"source":"capture","value":"2024-12-31T23:00:00.000"}
+    from photo_search.api.timeline import timeline_periods
+    dated = timeline_page(catalog,time_basis="capture",bucket="capture",year=2024,limit=50)
+    assert asset_id in {item["asset_id"] for item in dated["assets"]}
+    counts_before = timeline_periods(catalog,time_basis="capture")["counts"]
+    from photo_search.taken_time import read as time_read
+    trusted_before = time_read.counts(catalog.connection)[2]
+    with catalog.write() as db:
+        db.execute("UPDATE asset_video_metadata SET capture_time_raw='invalid' WHERE asset_id=?", (asset_id,))
+    from photo_search.taken_time import contract as time_contract
+    from photo_search.taken_time import read as time_read
+    predicate, values = time_read.capture_predicate(catalog.connection, time_contract.parse_capture_range("2024-01-01", "2025-01-01"))
+    assert catalog.connection.execute("SELECT count(*) FROM assets a WHERE a.asset_id=? AND " + predicate, [asset_id, *values]).fetchone()[0] == 0
+    assert asset_id not in time_read.asset_views(catalog.connection, [asset_id])
+    assert time_read.asset_view(catalog.connection, asset_id) is None
+    assert time_read.counts(catalog.connection)[2] == trusted_before - 1
+    for basis in ("capture", "effective"):
+        dated = timeline_page(catalog,time_basis=basis,bucket="capture",year=2024,limit=50)
+        assert asset_id not in {item["asset_id"] for item in dated["assets"]}
+        pending_page = timeline_page(catalog,time_basis=basis,bucket="pending",limit=50)
+        assert asset_id in {item["asset_id"] for item in pending_page["assets"]}
+        counts_after = timeline_periods(catalog,time_basis=basis)["counts"]
+        assert counts_after["trusted"] == counts_before["trusted"] - 1
+        assert counts_after["pending"] == counts_before["pending"] + 1
+    card = queries.search_card_metadata(catalog,[asset_id])[asset_id]
+    assert card["display_time"] == {"source":"pending","value":None} and card["capture_time"] is None
+    mapped = next(item for item in map_api._map_assets(catalog,limit=50)["assets"] if item["asset_id"] == asset_id)
+    assert (mapped["display_time_source"],mapped["display_time"]) == ("pending",None)
+    point = next(feature["properties"] for feature in map_api._map_points(catalog,include_display_time=True)["features"] if feature["properties"]["asset_id"] == asset_id)
+    assert (point["display_time_source"],point["display_time"],point["capture_sort"]) == ("pending",None,None)
+    for basis in ("effective", "capture"):
+        item = next(item for item in timeline_page(catalog,time_basis=basis,limit=50)["assets"] if item["asset_id"] == asset_id)
+        assert (item["date_state"],item["time_label"],item["display_time"],item["time_confidence"]) == ("pending","时间待处理",None,None)
+    async def scenario(client):
+        await api_env.authenticate(client)
+        detail = await client.get(f"/api/v1/assets/{asset_id}")
+        assert detail.status_code == 200
+        assert detail.json()["taken_time"] is None and detail.json()["effective_time"] is None
+    api_env.scenario(scenario)
