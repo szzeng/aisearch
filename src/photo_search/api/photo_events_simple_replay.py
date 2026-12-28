@@ -9,7 +9,7 @@ from photo_search.api import photo_events_accumulator, photo_events_replay
 from photo_search.api.photo_events_day_scan import day_revision
 from photo_search.api.photo_events_day_store import DayStoreError, _require_binding, read_days
 from photo_search.api.photo_events_revisions import revision_head
-from photo_search.api.photo_events_rules import DAY_MS
+from photo_search.api.photo_events_rules import DAY_MS, routine_window
 from photo_search.api.photo_events_simple_update import finish
 
 
@@ -105,8 +105,10 @@ def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.da
             return {'phase': 'windows', 'complete': True}
         # Empty windows cannot contain a complete event. Jump to the next
         # populated window while retaining the original 90-day alignment.
-        high = work[2] - ((work[2] - 1 - newest) // 90) * 90
-        low = high - 90
+        anchor = cache.execute('SELECT anchor FROM event_cache_meta WHERE singleton=1').fetchone()[0]
+        if type(anchor) is not int or not 1 <= anchor <= 3_652_059:
+            raise DayStoreError('invalid window anchor')
+        low, high = routine_window(newest, anchor)
         if low < 0:
             cache.execute("UPDATE simple_replay SET phase='publish' WHERE singleton=1")
             return {'phase': 'windows', 'complete': True}
@@ -125,16 +127,20 @@ def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.da
         cache.execute('UPDATE simple_replay SET before_day=? WHERE singleton=1', (low,))
         return {'phase': 'windows', 'low_day': low, 'complete': False}
     if work[0] == 'publish':
-        from photo_search.api.photo_events import WINDOW_DAYS, _new_state, _valid_state
+        from photo_search.api.photo_events import _new_state, _valid_state
 
         anchored_today = dt.date.fromordinal(work[2])
         if anchored_today > today:
             raise DayStoreError('event replay date is in the future')
         state = _new_state(anchored_today)
+        anchor = cache.execute('SELECT anchor FROM event_cache_meta WHERE singleton=1').fetchone()[0]
+        if type(anchor) is not int or not 1 <= anchor <= 3_652_059:
+            raise DayStoreError('invalid window anchor')
+        state['routine_anchor_day'] = anchor
+        state['low'] = max(0, min(state['low'], routine_window(work[2] - 1, anchor)[0] * DAY_MS))
         earliest = cache.execute('SELECT min(day) FROM event_routine_day WHERE day<?', (work[2],)).fetchone()[0]
         if earliest is not None:
-            span = WINDOW_DAYS * DAY_MS
-            state['low'] = max(0, state['high'] - ((state['high'] - earliest * DAY_MS + span - 1) // span) * span)
+            state['low'] = max(0, routine_window(earliest, anchor)[0] * DAY_MS)
         state['complete'] = True
         state['history_exhausted'] = True
         state['progress'] = {'checked_assets': work[3], 'eligible_photos': work[4], 'earlier_unknown': False}
@@ -148,6 +154,15 @@ def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.da
             'SELECT low_day,payload FROM simple_window')}
         if not _valid_state(state, today):
             raise DayStoreError('rebuilt event state is invalid')
+        # The old published snapshot must agree before it can be replaced.
+        from photo_search.api.photo_events_simple_store import read
+        _, published = read(cache, catalog)
+        if published is not None:
+            if not _valid_state(published, today):
+                raise DayStoreError('cached event state is invalid')
+            published_anchor = published.get('routine_anchor_day', published['high'] // DAY_MS)
+            if (published_anchor - anchor) % 90:
+                raise DayStoreError('event window anchor incompatible with snapshot')
         finish(cache, catalog, state=state)
         cache.execute('DELETE FROM simple_replay WHERE singleton=1')
         return {'phase': 'publish', 'complete': True}

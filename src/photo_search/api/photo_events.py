@@ -19,6 +19,7 @@ from photo_search.api import photo_events_routine as routine
 from photo_search.api.errors import ApiError
 from photo_search.api.photo_events_cache import EventCacheFile, EventTimeNotReady, snapshot_binding
 from photo_search.api.photo_events_filter import suppression_reason
+from photo_search.api.photo_events_rules import DAY_MS, routine_window
 from photo_search.api.photo_events_scan import (
     EventScanBudgetExceeded,
     EventScanInterrupted,
@@ -111,6 +112,9 @@ def _valid_state(state: Any, today: dt.date) -> bool:
                                      or type(fallback['after_location_id']) is not int
                                      or not 0 <= fallback['after_location_id'] <= 2**63 - 1):
             return False
+        anchor = state.get('routine_anchor_day', high // DAY_MS)
+        if type(anchor) is not int or not 1 <= anchor <= 3_652_059:
+            return False
         windows = state.get('routine_windows', {})
         if not isinstance(windows, dict) or len(windows) > 40579:
             return False
@@ -122,19 +126,20 @@ def _valid_state(state: Any, today: dt.date) -> bool:
                     or len(entry['daily']) > WINDOW_DAYS):
                 return False
             window_low = int(key)
-            if not low <= window_low < high or (high - window_low) % (WINDOW_DAYS * 86_400_000):
+            if (not low <= window_low < high or window_low % DAY_MS
+                    or routine_window(window_low // DAY_MS, anchor)[0] != window_low // DAY_MS):
                 return False
             for decision in entry['decisions']:
                 if (not isinstance(decision, list) or len(decision) != 3
                         or type(decision[0]) is not int or type(decision[1]) is not int
-                        or not window_low <= decision[0] < decision[1] <= window_low + WINDOW_DAYS * 86_400_000
+                        or not window_low <= decision[0] < decision[1] <= min(high, window_low + WINDOW_DAYS * DAY_MS)
                         or decision[2] not in {'frequent_place', 'routine_route', 'new_destination', 'special_activity'}):
                     return False
             if not entry['complete'] and entry['decisions']:
                 return False
             for day in entry['daily']:
                 if (not isinstance(day, list) or len(day) != 4 or any(type(x) is not int for x in day[:3])
-                        or not window_low <= day[0] * 86_400_000 < window_low + WINDOW_DAYS * 86_400_000
+                        or not window_low <= day[0] * DAY_MS < min(high, window_low + WINDOW_DAYS * DAY_MS)
                         or not day[0] * 86_400_000 <= day[1] <= day[2] < (day[0] + 1) * 86_400_000
                         or day[3] not in (None, 'gps_insufficient', 'gps_dispersed')):
                     return False
@@ -384,8 +389,8 @@ def _display(state: dict[str, Any], binding: dict[str, Any], kept: frozenset[str
                       for key, entry in windows.items()}
     for item in sorted(visible['events'], key=lambda event: (event['start'], event['end'], event['kind']), reverse=True):
         midpoint = (item['start'] + item['end'] - 1) // 2
-        index = (state['high'] - 1 - midpoint) // span
-        low = state['high'] - (index + 1) * span
+        anchor = state.get('routine_anchor_day', state['high'] // DAY_MS)
+        low = routine_window(midpoint // DAY_MS, anchor)[0] * DAY_MS
         key = str(low)
         window = windows.get(key)
         reason = suppression_reason(item, low=low, high=low + span, window=window, by_day=by_day,

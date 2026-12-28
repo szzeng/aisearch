@@ -1,8 +1,8 @@
 """On-demand simplified event workflow with a single durable snapshot."""
 from __future__ import annotations
 
-import datetime as dt
 import copy
+import datetime as dt
 import json
 import os
 import sqlite3
@@ -12,10 +12,18 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from photo_search.api import photo_events_simple_display, photo_events_simple_replay
-from photo_search.api import photo_events_simple_store, photo_events_simple_update
-from photo_search.api.photo_events_cache import EventCacheFile, incremental_binding, snapshot_binding
-from photo_search.api.photo_events_day_store import DayStoreError
+from photo_search.api import (
+    photo_events_simple_display,
+    photo_events_simple_replay,
+    photo_events_simple_store,
+    photo_events_simple_update,
+)
+from photo_search.api.photo_events_cache import (
+    EventCacheFile,
+    incremental_binding,
+    snapshot_binding,
+)
+from photo_search.api.photo_events_day_store import DayStoreError, set_window_anchor
 from photo_search.api.photo_events_revisions import decision_revision, revision_head
 from photo_search.api.photo_events_rules import DAY_MS
 from photo_search.api.photo_events_scan import EventScanInterrupted, next_scan_candidate
@@ -67,6 +75,7 @@ class SimpleEventService:
         exists = cache.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='simple_tracking'").fetchone()
         if exists:
             photo_events_simple_update.initialize(cache, head=revision_head(catalog), history_complete=False)
+            self._ensure_anchor(cache, today=today)
             return
         legacy = EventCacheFile(self.data_root)
         if legacy.path.exists():
@@ -79,6 +88,42 @@ class SimpleEventService:
             # Record future-dated assets once as well; replay excludes them
             # until their calendar date arrives.
             photo_events_simple_update.start_history(cache, upper_day=3_652_059)
+        self._ensure_anchor(cache, today=today)
+
+    @staticmethod
+    def _ensure_anchor(cache: sqlite3.Connection, *, today: dt.date) -> None:
+        from photo_search.api.photo_events import _valid_state
+
+        row = cache.execute('SELECT anchor FROM event_cache_meta WHERE singleton=1').fetchone()
+        if row is None:
+            raise DayStoreError('event cache is not bound')
+        anchor = row[0]
+        if anchor is not None:
+            set_window_anchor(cache, anchor)
+            return
+        snapshot = cache.execute('SELECT payload FROM simple_snapshot WHERE singleton=1').fetchone()
+        baseline = cache.execute('SELECT payload FROM simple_baseline WHERE singleton=1').fetchone()
+        state = None
+        if snapshot or baseline:
+            try:
+                state = json.loads((snapshot or baseline)[0])
+            except (ValueError, TypeError, UnicodeError, RecursionError) as error:
+                raise DayStoreError('simple event cache is corrupt') from error
+            if not _valid_state(state, today):
+                raise DayStoreError('simple event cache is corrupt')
+        anchor = state.get('routine_anchor_day', state['high'] // DAY_MS) if state else today.toordinal()
+        set_window_anchor(cache, anchor)
+        # Restart old moving-window intermediates, preserving the update and summaries.
+        replay = cache.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='simple_replay'").fetchone()
+        if replay:
+            cache.execute('DELETE FROM simple_replay WHERE singleton=1')
+
+    @staticmethod
+    def _check_snapshot_anchor(cache: sqlite3.Connection, current: dict[str, Any]) -> None:
+        anchor = cache.execute('SELECT anchor FROM event_cache_meta WHERE singleton=1').fetchone()[0]
+        current_anchor = current.get('routine_anchor_day', current['high'] // DAY_MS)
+        if type(anchor) is not int or (current_anchor - anchor) % 90:
+            raise DayStoreError('event window anchor incompatible with snapshot')
 
     def _discover_calendar(self, cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.date) -> None:
         """Discover newly arrived dates that predate the tracking migration."""
@@ -183,6 +228,8 @@ class SimpleEventService:
         for state in (baseline, current):
             if state is not None and not _valid_state(state, today):
                 raise DayStoreError('cached event state is invalid')
+        if current is not None:
+            self._check_snapshot_anchor(cache, current)
         hidden, kept = photo_events_ignored.decisions(catalog)
         binding = snapshot_binding(catalog, self.database, self.data_root)
         job = cache.execute('SELECT phase FROM simple_update WHERE singleton=1').fetchone()
@@ -240,6 +287,7 @@ class SimpleEventService:
             invalid_binding = isinstance(error, DayStoreError) and str(error) in {
                 'simple event cache identity mismatch', 'event tracking identity changed or regressed',
                 'simple event cache is corrupt', 'invalid event snapshot', 'invalid legacy baseline',
+                'invalid window anchor',
             }
             corrupt = isinstance(error, sqlite3.DatabaseError) and getattr(error, 'sqlite_errorcode', None) in {
                 sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB,
@@ -265,6 +313,7 @@ class SimpleEventService:
             # tracking generation or a regressed database history.
             photo_events_simple_store.read(cache, source)
             photo_events_simple_store.read_baseline(cache, source)
+            verified = {}
             for table in ('simple_snapshot', 'simple_baseline'):
                 row = cache.execute(f'SELECT payload FROM {table} WHERE singleton=1').fetchone()
                 if row is not None:
@@ -274,9 +323,23 @@ class SimpleEventService:
                         raise DayStoreError('simple event cache is corrupt') from error
                     if not _valid_state(state, today):
                         raise DayStoreError('simple event cache is corrupt')
+                    verified[table] = state
+            # A confirmed rebuild may recover the anchor from a verified
+            # published snapshot. Ordinary reads never alter a damaged anchor.
+            anchor = cache.execute('SELECT anchor FROM event_cache_meta WHERE singleton=1').fetchone()[0]
+            repaired = False
+            authoritative = verified.get('simple_snapshot') or verified.get('simple_baseline')
+            if authoritative is not None and anchor is not None:
+                expected = authoritative.get('routine_anchor_day', authoritative['high'] // DAY_MS)
+                if type(anchor) is not int or not 1 <= anchor <= 3_652_059 or (anchor - expected) % 90:
+                    cache.execute('UPDATE event_cache_meta SET anchor=? WHERE singleton=1', (expected,))
+                    repaired = True
+            self._ensure_anchor(cache, today=today)
             if cache.execute('SELECT 1 FROM simple_full').fetchone():
-                raise DayStoreError('full event rebuild is already active')
-            cache.execute("INSERT INTO simple_full VALUES(1,'clear',?)", (today.toordinal(),))
+                if not repaired:
+                    raise DayStoreError('full event rebuild is already active')
+            else:
+                cache.execute("INSERT INTO simple_full VALUES(1,'clear',?)", (today.toordinal(),))
             cache.execute('DELETE FROM simple_pause WHERE singleton=1')
         self._memo = None
 

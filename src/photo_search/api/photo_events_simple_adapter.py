@@ -16,7 +16,11 @@ from photo_search.api.errors import ApiError
 from photo_search.api.photo_events import EventDiscovery, _event_id, _valid_state
 from photo_search.api.photo_events_cache import EventTimeNotReady, snapshot_binding
 from photo_search.api.photo_events_day_store import DayStoreError
-from photo_search.api.photo_events_scan import EventScanBudgetExceeded, EventScanInterrupted, has_present_image
+from photo_search.api.photo_events_scan import (
+    EventScanBudgetExceeded,
+    EventScanInterrupted,
+    has_present_image,
+)
 from photo_search.api.photo_events_simple_service import SimpleEventService
 
 
@@ -106,6 +110,8 @@ class SimpleEventDiscovery(EventDiscovery):
             if ('legacy event cache' in str(error) or str(error) in {
                     'simple event cache identity mismatch', 'event tracking identity changed or regressed',
                     'invalid event snapshot', 'invalid legacy baseline', 'cached event state is invalid',
+                    'simple event cache is corrupt', 'invalid window anchor',
+                    'event window anchor incompatible with snapshot',
                     'invalid day scan checkpoint', 'invalid stored day payload', 'invalid stored day record',
             }) and target_event_id is None:
                 from photo_search.api.photo_events import _display, _new_state

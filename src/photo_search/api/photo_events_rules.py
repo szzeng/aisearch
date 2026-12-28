@@ -189,3 +189,9 @@ def multiday_event(days: list[dict[str, Any]]) -> dict[str, Any] | None:
     return {'kind': 'travel' if travel else 'multiday', 'start': ordered[0]['first'],
             'end': ordered[-1]['last'] + 1, 'count': sum(day['count'] for day in ordered),
             'preview': [item for day in reversed(ordered) for item in day['preview']][:MAX_PREVIEW]}
+
+
+def routine_window(day: int, anchor: int) -> tuple[int, int]:
+    """Return the fixed, half-open 90-day civil-day window containing day."""
+    low = anchor + ((day - anchor) // 90) * 90
+    return low, low + 90

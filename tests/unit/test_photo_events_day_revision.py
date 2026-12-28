@@ -543,6 +543,8 @@ def test_simplified_replay_publishes_existing_v8_state_from_day_summaries(db, tm
     with sqlite3.connect(path) as cache:
         cache.execute('BEGIN')
         photo_events_simple_store.initialize(cache, binding={'library': 'synthetic'})
+        from photo_search.api.photo_events_day_store import set_window_anchor
+        set_window_anchor(cache, today.toordinal())
         photo_events_simple_update.initialize(cache, head=revision_head(db), history_complete=False)
         photo_events_simple_update.start_history(cache, upper_day=today.toordinal())
     db.rollback()
@@ -748,6 +750,10 @@ def test_simplified_service_keeps_verified_legacy_when_new_date_is_added(db, tmp
     service = SimpleEventService(database, root)
     result = service.run(catalog, today=old_today)
     assert result['complete'] and result['progress']['checked_assets'] == 3
+    # Exercise an older baseline alongside a later snapshot whose fixed
+    # alignment was established independently.
+    with service._cache() as cache:
+        cache.execute('UPDATE event_cache_meta SET anchor=anchor+2')
     db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(2,?,1,0,'ACTIVE')", ('2' * 64,))
     db.execute("INSERT INTO asset_effective_times VALUES(2,?,'CAPTURE')", (old_today.toordinal() * 86_400_000 + 1,))
     db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) "
@@ -761,6 +767,12 @@ def test_simplified_service_keeps_verified_legacy_when_new_date_is_added(db, tmp
     else:
         pytest.fail('legacy incremental workflow did not finish')
     assert result['progress']['checked_assets'] == 4 and not result['updating']
+    with service._cache() as cache:
+        import json
+        baseline = json.loads(cache.execute('SELECT payload FROM simple_baseline').fetchone()[0])
+        current = json.loads(cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0])
+        assert baseline['high'] // 86_400_000 == old_today.toordinal()
+        assert current['routine_anchor_day'] == old_today.toordinal() + 2
     assert legacy.path.read_bytes() == original
 
 

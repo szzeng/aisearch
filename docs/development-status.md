@@ -12,6 +12,8 @@
 
 ## 2. 当前任务
 
+- **P4-PHOTO-EVENTS-STABLE-WINDOW-A — IMPLEMENTED / VALIDATION PENDING**：90 天统计锚点持久化，兼容旧快照、未完成重放及确认重整；最终事件受影响组合 277 项通过，独立 Sol / low 复核及修复后复看完成；用户浏览器、真实图库及部分场景待验。[任务卡](tasks/P4-PHOTO-EVENTS-STABLE-WINDOW-A.md) · [报告](reports/P4-PHOTO-EVENTS-STABLE-WINDOW-A.md)。
+
 - **P4-VIDEO-BEIJING-TIME-B — IMPLEMENTED / VALIDATION PENDING**：启动后台自动修正旧视频、Schema 54 地图缓存和时间过渡处理已实施；完整回归先有 73 项失败，修正地点兼容后剩余 29 项均在基线复现。最终增量 547 通过、1 项基线失败；独立复核发现问题已修，末次复看因额度限制未完成，性能和用户浏览器待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-B.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-B.md)。
 
 - **P4-VIDEO-BEIJING-TIME-A — IMPLEMENTED / VALIDATION PENDING**：北京时间、分批位置修正和无效时间一致性已实施，独立 Sol / low 复核问题已修并复看；最终受影响 281 项通过，快速扫描 23 通过、1 项基线失败未关闭。历史全量 5455 通过、29 失败（基线全复现）、51 跳过；真实图库、浏览器及规模体验待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-A.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-A.md)。

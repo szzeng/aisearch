@@ -1586,3 +1586,328 @@ def test_simplified_controls_report_unready_time_index(catalog, monkeypatch):
             with pytest.raises(ApiError) as error:
                 invoke()
             assert error.value.code == 'PHOTO_EVENTS_TIME_PENDING'
+
+
+def test_stable_routine_window_calendar_boundaries():
+    from photo_search.api.photo_events_rules import routine_window
+
+    anchor = dt.date(2024, 3, 1).toordinal() - 1
+    for day in range(anchor - 365, anchor + 366):
+        low, high = routine_window(day, anchor)
+        assert low <= day < high and high - low == 90
+        assert routine_window(low, anchor) == (low, high)
+        assert routine_window(high, anchor) == (high, high + 90)
+        assert routine_window(low - 1, anchor) == (low - 90, low)
+    assert routine_window(anchor, anchor) == (anchor, anchor + 90)
+    assert routine_window(anchor - 1, anchor) == (anchor - 90, anchor)
+    assert routine_window(dt.date(2000, 2, 29).toordinal() - 1, anchor)[0] % 90 == anchor % 90
+
+
+def test_simple_replay_keeps_windows_stable_and_includes_new_window(catalog):
+    import json
+
+    from photo_search.api import photo_events_simple_replay
+    from photo_search.api.photo_events_rules import DAY_MS
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    start = dt.date(2024, 5, 2)
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=start)['complete']
+    with service.simple._cache() as cache:
+        initial = json.loads(cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0])
+        anchor = cache.execute('SELECT anchor FROM event_cache_meta').fetchone()[0]
+        assert anchor == start.toordinal() == initial['routine_anchor_day']
+        original = initial['routine_windows']
+        scanned = cache.execute('SELECT day,revision,payload FROM event_day_build ORDER BY day').fetchall()
+    for offset in (1, 7, 90):
+        day = start + dt.timedelta(days=offset)
+        with catalog.read_snapshot() as source, service.simple._cache() as cache:
+            photo_events_simple_replay.start(cache, source, today=day)
+        result = service.run(catalog, action='scan', today=day)
+        assert result['complete']
+        with service.simple._cache() as cache:
+            state = json.loads(cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0])
+            assert state['routine_anchor_day'] == anchor
+            assert state['routine_windows'] == original
+            assert cache.execute('SELECT day,revision,payload FROM event_day_build ORDER BY day').fetchall() == scanned
+    # The day after initial publication is the first day of the new window.
+    new_day = start + dt.timedelta(days=1)
+    with catalog.write() as db:
+        for asset_id in range(101, 126):
+            db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')", (asset_id, f'{asset_id:064x}'))
+            db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,?,?,?,1,1,'PRESENT')", (f'n{asset_id}.jpg', f'n{asset_id}.jpg', asset_id))
+            db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (asset_id, contract.civil_key(2024, 5, 3, 12, (asset_id % 3) * 10)))
+    result = service.run(catalog, action='scan', today=start + dt.timedelta(days=90))
+    assert result['complete']
+    with service.simple._cache() as cache:
+        state = json.loads(cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0])
+        assert state['routine_windows'][str(anchor * DAY_MS)]['daily'][0][0] == new_day.toordinal() - 1
+        assert all(state['routine_windows'][key] == value for key, value in original.items())
+    assert any(e['count'] == 25 for e in result['events'] + result['suppressed_events'])
+
+
+def test_simple_anchor_upgrade_and_full_rebuild_preserve_alignment(catalog):
+    import json
+
+    from photo_search.api.photo_events_day_store import DayStoreError
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=today)['complete']
+    with service.simple._cache() as cache:
+        state = json.loads(cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0])
+        del state['routine_anchor_day']
+        cache.execute('UPDATE simple_snapshot SET payload=?', (json.dumps(state).encode(),))
+        cache.execute('UPDATE event_cache_meta SET anchor=NULL')
+    service.run(catalog, today=today + dt.timedelta(days=7))
+    assert service.run(catalog, today=today + dt.timedelta(days=7))['complete']
+    with service.simple._cache() as cache:
+        assert cache.execute('SELECT anchor FROM event_cache_meta').fetchone()[0] == today.toordinal()
+    service.simple.start_full(catalog, today=today + dt.timedelta(days=7), confirmed=True)
+    assert service.run(catalog, action='scan', today=today + dt.timedelta(days=7))['complete']
+    with service.simple._cache() as cache:
+        assert cache.execute('SELECT anchor FROM event_cache_meta').fetchone()[0] == today.toordinal()
+        cache.execute('UPDATE event_cache_meta SET anchor=-1')
+    with pytest.raises(DayStoreError, match='invalid window anchor'):
+        service.simple.run(catalog, today=today + dt.timedelta(days=7))
+    service.simple.start_full(catalog, today=today + dt.timedelta(days=7), confirmed=True)
+    with service.simple._cache() as cache:
+        assert cache.execute('SELECT anchor FROM event_cache_meta').fetchone()[0] == today.toordinal()
+    assert service.run(catalog, action='scan', today=today + dt.timedelta(days=7))['complete']
+
+
+def test_simple_clock_advance_without_changes_does_not_replay(catalog, monkeypatch):
+    from photo_search.api import photo_events_simple_replay, photo_events_simple_update
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=today)['complete']
+    def unexpected(*args, **kwargs):
+        pytest.fail('unchanged calendar triggered replay or daily scanning')
+    monkeypatch.setattr(photo_events_simple_replay, 'start', unexpected)
+    monkeypatch.setattr(photo_events_simple_update, 'scan_day_step', unexpected)
+    for offset in (1, 7, 90):
+        assert service.run(catalog, action='scan', today=today + dt.timedelta(days=offset))['complete']
+
+
+def test_simple_upgrade_restarts_old_replay_and_keeps_published_data(catalog):
+    import json
+
+    from photo_search.api import photo_events_simple_replay
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=today)['complete']
+    with catalog.read_snapshot() as source, service.simple._cache() as cache:
+        state = json.loads(cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0])
+        del state['routine_anchor_day']
+        cache.execute('UPDATE simple_snapshot SET payload=?', (json.dumps(state).encode(),))
+        photo_events_simple_replay.start(cache, source, today=today + dt.timedelta(days=1))
+        cache.execute('UPDATE event_cache_meta SET anchor=NULL')
+        before = cache.execute('SELECT day,revision,payload FROM event_day_build').fetchall()
+    with catalog.read_snapshot() as source, service.simple._cache() as cache:
+        service.simple._prepare(cache, source, today=today + dt.timedelta(days=1))
+        assert cache.execute('SELECT anchor FROM event_cache_meta').fetchone()[0] == today.toordinal()
+        assert cache.execute('SELECT 1 FROM simple_replay').fetchone() is None
+        assert cache.execute('SELECT phase FROM simple_update').fetchone()[0] == 'ready'
+        assert cache.execute('SELECT day,revision,payload FROM event_day_build').fetchall() == before
+        assert json.loads(cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0]) == state
+    assert service.run(catalog, action='scan', today=today + dt.timedelta(days=1))['complete']
+
+
+def test_simple_replay_keeps_cutoff_when_midnight_passes(catalog):
+    import json
+
+    from photo_search.api import photo_events_simple_replay
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    tomorrow = today + dt.timedelta(days=1)
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=today)['complete']
+    with catalog.read_snapshot() as source, service.simple._cache() as cache:
+        photo_events_simple_replay.start(cache, source, today=today)
+    for _ in range(50):
+        with catalog.read_snapshot() as source, service.simple._cache() as cache:
+            result = photo_events_simple_replay.step(cache, source, today=tomorrow)
+        if result['phase'] == 'publish':
+            break
+    else:
+        pytest.fail('replay did not publish')
+    with service.simple._cache() as cache:
+        state = json.loads(cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0])
+        assert state['today'] == today.isoformat()
+        assert state['high'] == today.toordinal() * 86_400_000
+
+
+def test_simple_new_window_today_and_future_photo_boundary(catalog):
+    import json
+
+    from photo_search.api.photo_events_rules import DAY_MS
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    first = dt.date(2024, 5, 2)
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=first)['complete']
+    with catalog.write() as db:
+        for offset, base in ((1, 100), (2, 200)):
+            day = first + dt.timedelta(days=offset)
+            for asset_id in range(base + 1, base + 26):
+                db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')", (asset_id, f'{asset_id:064x}'))
+                db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,?,?,?,1,1,'PRESENT')", (f'n{asset_id}.jpg', f'n{asset_id}.jpg', asset_id))
+                db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (asset_id, contract.civil_key(day.year, day.month, day.day, 12, (asset_id % 3) * 10)))
+    for offset in (1, 2):
+        day = first + dt.timedelta(days=offset)
+        result = service.run(catalog, action='scan', today=day)
+        assert result['complete']
+        with service.simple._cache() as cache:
+            state = json.loads(cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0])
+            window = state['routine_windows'][str(first.toordinal() * DAY_MS)]
+            days = {item[0] for item in window['daily']}
+            assert day.toordinal() - 1 in days
+            assert (first.toordinal() + 1 in days) == (offset == 2)
+        all_events = result['events'] + result['suppressed_events']
+        assert any(event['start'] // DAY_MS == day.toordinal() - 1 for event in all_events)
+        assert any(event['start'] // DAY_MS == day.toordinal() - 1
+                   and event['suppression_reason'] == 'gps_insufficient'
+                   for event in result['suppressed_events'])
+
+
+def test_simple_confirmed_full_recovers_misaligned_anchor_from_snapshot(catalog):
+    from photo_search.api.photo_events_day_store import DayStoreError
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=today)['complete']
+    with service.simple._cache() as cache:
+        cache.execute('UPDATE event_cache_meta SET anchor=anchor+1')
+    with pytest.raises(DayStoreError, match='incompatible'):
+        service.simple.run(catalog, today=today)
+    service.simple.start_full(catalog, today=today, confirmed=True)
+    with service.simple._cache() as cache:
+        assert cache.execute('SELECT anchor FROM event_cache_meta').fetchone()[0] == today.toordinal()
+    assert service.run(catalog, action='scan', today=today)['complete']
+
+
+def test_new_window_state_rejects_days_and_decisions_after_cutoff(catalog):
+    import copy
+    import json
+
+    from photo_search.api.photo_events import _valid_state
+    from photo_search.api.photo_events_rules import DAY_MS
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=today)['complete']
+    with service.simple._cache() as cache:
+        state = json.loads(cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0])
+    anchor = state['routine_anchor_day']
+    # Simulate a complete current partial window at the publication boundary.
+    state['routine_windows'][str(anchor * DAY_MS)] = {'complete': True, 'decisions': [], 'daily': []}
+    state['today'] = (today + dt.timedelta(days=1)).isoformat()
+    state['high'] += DAY_MS
+    assert _valid_state(state, today + dt.timedelta(days=1))
+    corrupt = copy.deepcopy(state)
+    corrupt['routine_windows'][str(anchor * DAY_MS)]['daily'] = [[anchor + 1, (anchor + 1) * DAY_MS, (anchor + 1) * DAY_MS, None]]
+    assert not _valid_state(corrupt, today + dt.timedelta(days=1))
+    corrupt = copy.deepcopy(state)
+    corrupt['routine_windows'][str(anchor * DAY_MS)]['decisions'] = [[state['high'], state['high'] + 1, 'frequent_place']]
+    assert not _valid_state(corrupt, today + dt.timedelta(days=1))
+
+
+def test_simple_scan_refuses_misaligned_anchor_before_publication(catalog):
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=today)['complete']
+    with service.simple._cache() as cache:
+        original = cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0]
+        cache.execute('UPDATE event_cache_meta SET anchor=anchor+1')
+    with catalog.write() as db:
+        db.execute('UPDATE asset_effective_times SET effective_time_sort=effective_time_sort+1 WHERE asset_id=1')
+    result = service.run(catalog, action='scan', today=today)
+    assert result['requires_rebuild']
+    with service.simple._cache() as cache:
+        assert cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0] == original
+    service.simple.start_full(catalog, today=today, confirmed=True)
+    assert service.run(catalog, action='scan', today=today)['complete']
+
+
+def test_simple_travel_crosses_fixed_window_without_split(catalog):
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    with catalog.write() as db:
+        db.execute('UPDATE asset_effective_times SET effective_time_sort=?', (contract.civil_key(2020, 1, 1),))
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=today)['complete']
+    with catalog.write() as db:
+        for offset in (0, 1):
+            day = today + dt.timedelta(days=offset)
+            for index in range(4):
+                asset_id = 500 + offset * 10 + index
+                digest = f'{asset_id:064x}'
+                name = f'cross-{asset_id}.jpg'
+                db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')", (asset_id, digest))
+                db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,?,?,?,1,1,'PRESENT')", (name, name, asset_id))
+                db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (asset_id, contract.civil_key(day.year, day.month, day.day, 12, index)))
+                db.execute("INSERT INTO asset_geo_facts(asset_id,geo_fact_id,input_revision,fact_revision,status,source,processor_id,raw_fields_checksum_sha256,raw_gps_json,latitude,longitude,datum_status,created_at,updated_at) VALUES(?,?,?,1,'VALID','EXIF_GPS','test',?,'{}',0,?,'WGS84',1,1)", (asset_id, f'cross-geo-{asset_id}', digest, digest, float(offset)))
+    result = service.run(catalog, action='scan', today=today + dt.timedelta(days=1))
+    assert result['complete']
+    travel = [event for event in result['events'] if event['kind'] == 'travel']
+    assert len(travel) == 1 and travel[0]['count'] == 8
+
+
+def test_simple_confirmed_rebuild_repairs_anchor_and_resumes_existing_full(catalog):
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    today = dt.date(2024, 5, 2)
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=today)['complete']
+    service.simple.start_full(catalog, today=today, confirmed=True)
+    with service.simple._cache() as cache:
+        full = cache.execute('SELECT phase,anchor FROM simple_full').fetchone()
+        cache.execute('UPDATE event_cache_meta SET anchor=anchor+1')
+    assert service.run(catalog, action='scan', today=today)['requires_rebuild']
+    service.simple.start_full(catalog, today=today, confirmed=True)
+    with service.simple._cache() as cache:
+        assert cache.execute('SELECT anchor FROM event_cache_meta').fetchone()[0] == today.toordinal()
+        assert cache.execute('SELECT phase,anchor FROM simple_full').fetchone() == full
+    assert service.run(catalog, action='scan', today=today)['complete']
+
+
+def test_simple_partial_window_builds_frequent_place_evidence(catalog):
+    from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
+
+    first = dt.date(2024, 5, 2)
+    service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
+    assert service.run(catalog, action='scan', today=first)['complete']
+
+    def add_visit(occurrence):
+        day = first + dt.timedelta(days=1 + 4 * occurrence)
+        with catalog.write() as db:
+            for index in range(24):
+                asset_id = 2000 + occurrence * 100 + index
+                digest = f'{asset_id:064x}'
+                name = f'visit-{asset_id}.jpg'
+                db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(?,?,1,1,'ACTIVE')", (asset_id, digest))
+                db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,?,?,?,1,1,'PRESENT')", (name, name, asset_id))
+                db.execute("INSERT INTO asset_effective_times VALUES(?,?,'CAPTURE')", (asset_id, contract.civil_key(day.year, day.month, day.day, 12, (index % 3) * 10)))
+                db.execute("INSERT INTO asset_geo_facts(asset_id,geo_fact_id,input_revision,fact_revision,status,source,processor_id,raw_fields_checksum_sha256,raw_gps_json,latitude,longitude,datum_status,created_at,updated_at) VALUES(?,?,?,1,'VALID','EXIF_GPS','test',?,'{}',30,120,'WGS84',1,1)", (asset_id, f'visit-geo-{asset_id}', digest, digest))
+        return day
+
+    for occurrence in range(7):
+        day = add_visit(occurrence)
+    before = service.run(catalog, action='scan', today=day)
+    assert before['complete']
+    assert not any(event['suppression_reason'] == 'frequent_place' for event in before['suppressed_events'])
+    day = add_visit(7)
+    after = service.run(catalog, action='scan', today=day)
+    assert after['complete']
+    assert any(event['suppression_reason'] == 'frequent_place' for event in after['suppressed_events'])
