@@ -123,3 +123,96 @@ def test_trimmed_unknown_day_without_gps_has_no_location_fallback():
     assert trip['count'] == 4 and trip['location_preview'] == []
     summaries(None, None, [trip])
     assert trip['location_summary'] is None
+
+@pytest.fixture
+def home_catalog():
+    from contextlib import contextmanager
+
+    conn = sqlite3.connect(':memory:')
+    conn.executescript('''
+        CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE writes(kind TEXT);
+        CREATE TRIGGER metadata_insert AFTER INSERT ON metadata BEGIN INSERT INTO writes VALUES ('insert'); END;
+        CREATE TRIGGER metadata_update AFTER UPDATE ON metadata BEGIN INSERT INTO writes VALUES ('update'); END;
+        CREATE TABLE assets(asset_id INTEGER PRIMARY KEY, sha256 TEXT, state TEXT);
+        CREATE TABLE file_locations(asset_id INTEGER, availability TEXT);
+        CREATE TABLE asset_video_metadata(asset_id INTEGER, input_revision TEXT, probe_status TEXT, geo_status TEXT, datum_status TEXT, latitude REAL, longitude REAL);
+        CREATE TABLE asset_geo_facts(asset_id INTEGER, input_revision TEXT, status TEXT, datum_status TEXT, latitude REAL, longitude REAL);
+        INSERT INTO assets VALUES (1,'a','ACTIVE'),(2,'b','ACTIVE'),(3,'c','ACTIVE'),(4,'d','ACTIVE'),(5,'e','INACTIVE');
+        INSERT INTO file_locations VALUES (1,'PRESENT'),(2,'PRESENT'),(3,'PRESENT'),(4,'PRESENT'),(5,'PRESENT');
+        INSERT INTO asset_geo_facts VALUES (1,'a','VALID','WGS84',30,0),(2,'b','VALID','WGS84',30.0,-0.0),(3,'c','VALID','WGS84',30.00000001,0),(5,'e','VALID','WGS84',30,0);
+    ''')
+    class Catalog:
+        @contextmanager
+        def write(self):
+            with conn:
+                yield conn
+    yield Catalog(), conn
+    conn.close()
+
+
+def test_update_setting_idempotency_and_actual_writes(home_catalog):
+    from photo_search.api.photo_events_home_base import SETTING_KEY, update_setting
+
+    catalog, conn = home_catalog
+    default = update_setting(catalog, clear=True)
+    assert default['revision'] == 0
+    assert conn.execute('SELECT * FROM metadata').fetchall() == []
+    first = update_setting(catalog, asset_id=1)
+    assert first['revision'] == 1
+    raw = conn.execute('SELECT value FROM metadata WHERE key=?', (SETTING_KEY,)).fetchone()[0]
+    for args in ({'asset_id': 1}, {'asset_id': 2}, {'radius_km': 20}, {'asset_id': 2, 'radius_km': 20}):
+        assert update_setting(catalog, **args) == first
+    assert conn.execute('SELECT value FROM metadata WHERE key=?', (SETTING_KEY,)).fetchone()[0] == raw
+    assert conn.execute('SELECT kind FROM writes').fetchall() == [('insert',)]
+    assert update_setting(catalog, asset_id=3)['revision'] == 2
+    assert update_setting(catalog, radius_km=30)['revision'] == 3
+    assert update_setting(catalog, asset_id=1, radius_km=25)['revision'] == 4
+    cleared = update_setting(catalog, clear=True)
+    assert cleared['revision'] == 5 and cleared['radius_km'] == 25
+    assert update_setting(catalog, clear=True) == cleared
+    assert update_setting(catalog, asset_id=1)['revision'] == 6
+    assert conn.execute('SELECT kind FROM writes').fetchall() == [('insert',)] + [('update',)] * 5
+
+
+def test_noop_still_validates_asset_radius_and_disabled_setting(home_catalog):
+    from photo_search.api.errors import ApiError
+    from photo_search.api.photo_events_home_base import update_setting
+
+    catalog, conn = home_catalog
+    with pytest.raises(ApiError):
+        update_setting(catalog, radius_km=20)
+    first = update_setting(catalog, asset_id=1)
+    for kwargs in ({'asset_id': 999}, {'asset_id': 4}, {'asset_id': 5}, {'radius_km': 4}, {'radius_km': 51}):
+        with pytest.raises(ApiError):
+            update_setting(catalog, **kwargs)
+    conn.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=1")
+    with pytest.raises(ApiError):
+        update_setting(catalog, asset_id=1)
+    assert update_setting(catalog, asset_id=2) == first
+    assert conn.execute('SELECT kind FROM writes').fetchall() == [('insert',)]
+
+
+
+def test_two_catalogs_keep_home_settings_independent(home_catalog):
+    from contextlib import contextmanager
+    from photo_search.api.photo_events_home_base import read_setting, update_setting
+
+    catalog_a, conn_a = home_catalog
+    conn_b = sqlite3.connect(':memory:')
+    conn_a.backup(conn_b)
+    class SecondCatalog:
+        @contextmanager
+        def write(self):
+            with conn_b:
+                yield conn_b
+    try:
+        update_setting(catalog_a, asset_id=1)
+        update_setting(SecondCatalog(), asset_id=3)
+        before = read_setting(conn_b)
+        update_setting(catalog_a, asset_id=2)
+        assert read_setting(conn_b) == before
+        assert conn_b.execute('SELECT count(*) FROM writes').fetchone()[0] == 1
+        assert read_setting(conn_a)['latitude'] != before['latitude']
+    finally:
+        conn_b.close()

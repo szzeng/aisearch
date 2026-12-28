@@ -13,6 +13,8 @@
 
 - **P4-PHOTO-DATE-NAVIGATION-POSITION-A — IMPLEMENTED / VALIDATION PENDING**：时间轴、精彩事件、收藏、人物窗口、时间搜索和稳定智能合集已接入；受影响组合及增量验证、合成性能和独立复核已完成；导航条首尾消失经用户复验已改善；末页滑块问题修复后用户反馈简单测试可以。首屏及连续分页位置回归补强 37 项及本地恢复测试通过，用户反馈浏览器简单测试可以（覆盖未逐项说明）；其他浏览器场景及真实图库性能待验。[任务卡](tasks/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md) · [报告](reports/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md)。
 
+- **P2-PHOTO-EVENTS-HOME-BASE-IDEMPOTENCY-A — IMPLEMENTED / VALIDATION PENDING**：常住地无变化时不写入或增加版本，避免无谓重放；定向 108 项及重放相关 46 项通过，独立 Sol / low 复核完成；用户浏览器和真实图库待验。[任务卡](tasks/P2-PHOTO-EVENTS-HOME-BASE-IDEMPOTENCY-A.md) · [报告](reports/P2-PHOTO-EVENTS-HOME-BASE-IDEMPOTENCY-A.md)。
+
 - **P4-PHOTO-EVENTS-HOME-BASE-A — IMPLEMENTED / VALIDATION PENDING**：常住地设置与旅行首尾裁剪已接入，原分组判断旅行；合成摘要重放、成员、人工决定和旧基线测试及独立 Sol / low 复核完成。用户浏览器、真实图库、部分恢复场景和重放 75ms/400 条预算待验。[任务卡](tasks/P4-PHOTO-EVENTS-HOME-BASE-A.md) · [报告](reports/P4-PHOTO-EVENTS-HOME-BASE-A.md)。
 
 - **P4-VIDEO-BEIJING-TIME-C — IMPLEMENTED / VALIDATION PENDING**：迁移期视频时间的共享发布、排序及完成通知已实施；独立复核问题已修并复看；完整回归 5505 通过、30 失败、51 跳过，30 项均复现于基线，其中 1 项夹具已修并重跑通过；剩余 29 项未关闭。迁移期间合成查询变慢，真实图库和用户浏览器待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-C.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-C.md)。

@@ -2078,3 +2078,40 @@ def test_simple_partial_window_builds_frequent_place_evidence(catalog):
     after = service.run(catalog, action='scan', today=day)
     assert after['complete']
     assert any(event['suppression_reason'] == 'frequent_place' for event in after['suppressed_events'])
+
+
+def test_home_noop_does_not_start_other_library_replay(catalog, tmp_path):
+    from photo_search.api.photo_events_home_base import get_setting, update_setting
+    from photo_search.api.photo_events_simple_service import SimpleEventService
+
+    other = Catalog.open(data_root=tmp_path / 'other-replay')
+    today = dt.date(2024, 5, 2)
+    try:
+        with other.write() as db:
+            db.execute("INSERT INTO source_roots(display_name,root_path,status) VALUES('synthetic','/other','ONLINE')")
+            db.execute("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (contract.RULES_VERSION_KEY, str(contract.RULES_VERSION)))
+            db.execute('INSERT INTO effective_time_backfill VALUES(1,1,0,0,1)')
+            db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at,state) VALUES(17,?,1,1,'ACTIVE')", ('a' * 64,))
+            db.execute("INSERT INTO file_locations(source_id,relative_path,path_key,asset_id,size,mtime_ns,availability) VALUES(1,'x.jpg','x.jpg',17,1,1,'PRESENT')")
+            db.execute("INSERT INTO asset_effective_times VALUES(17,?,'CAPTURE')", (contract.civil_key(2024, 5, 1, 12),))
+            db.execute("INSERT INTO asset_geo_facts(asset_id,geo_fact_id,input_revision,fact_revision,status,source,processor_id,raw_fields_checksum_sha256,raw_gps_json,latitude,longitude,datum_status,created_at,updated_at) VALUES(17,'geo',?,1,'VALID','EXIF_GPS','test',?,'{}',31,121,'WGS84',1,1)", ('a' * 64, 'a' * 64))
+        assert update_setting(catalog, asset_id=17)['revision'] == 1
+        before = update_setting(other, asset_id=17)
+        service = SimpleEventService(other.db_path, other.data_root)
+        for _ in range(40):
+            view = service.run(other, today=today, scan=True)
+            if view['complete'] and not view['updating']:
+                break
+        else:
+            pytest.fail('other library replay did not finish')
+        with service._cache() as cache:
+            applied = cache.execute('SELECT revision FROM simple_home_applied').fetchone()[0]
+            assert applied == 1
+        assert update_setting(catalog, asset_id=17)['revision'] == 1
+        assert get_setting(other) == before
+        with other.read_snapshot() as source, service._cache() as cache:
+            assert service._step(cache, source, today=today)['phase'] == 'current'
+            assert cache.execute('SELECT * FROM simple_replay').fetchone() is None
+            assert cache.execute('SELECT revision FROM simple_home_applied').fetchone()[0] == applied
+    finally:
+        other.close()

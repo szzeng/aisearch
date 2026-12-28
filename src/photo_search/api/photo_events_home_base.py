@@ -105,6 +105,7 @@ def update_setting(catalog: Any, *, asset_id: int | None = None,
         raise ApiError('PHOTO_EVENTS_INVALID', '常住地设置无效', status=422)
     with catalog.write() as connection:
         setting = read_setting(connection)
+        previous = setting.copy()
         if clear:
             setting.update(enabled=False, latitude=None, longitude=None)
         else:
@@ -122,6 +123,8 @@ def update_setting(catalog: Any, *, asset_id: int | None = None,
                 raise ApiError('PHOTO_EVENTS_INVALID', '请先选择有 GPS 的照片', status=422)
             if radius_km is not None:
                 setting['radius_km'] = radius_km
+        if all(setting[key] == previous[key] for key in ('enabled', 'latitude', 'longitude', 'radius_km')):
+            return previous
         setting['revision'] += 1
         connection.execute('INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                            (SETTING_KEY, json.dumps(setting, separators=(',', ':'), allow_nan=False)))

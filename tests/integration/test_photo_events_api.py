@@ -32,7 +32,7 @@ def test_home_base_replays_summaries_without_rescanning(api_env, monkeypatch):
                        (item['asset_id'], contract.civil_key(day.year, day.month, day.day, 12, index * 10)))
             _seed_event_gps(db, item['asset_id'])
             if day_index == 1:
-                db.execute('UPDATE asset_geo_facts SET longitude=121 WHERE asset_id=?', (item['asset_id'],))
+                db.execute('UPDATE asset_geo_facts SET longitude=120.25 WHERE asset_id=?', (item['asset_id'],))
     async def scenario(client):
         csrf = await api_env.authenticate(client)
         headers = api_env.post_headers(csrf)
@@ -52,6 +52,14 @@ def test_home_base_replays_summaries_without_rescanning(api_env, monkeypatch):
                 break
         else:
             pytest.fail('home base replay did not finish')
+        discovery = api_env.context.photo_events()
+        for query in (f'asset_id={asset}', f"asset_id={seeded['home-0-1.jpg']['asset_id']}", 'radius_km=20'):
+            repeated = await client.put(f'/api/v1/memories/events/home-base?{query}', headers=headers)
+            assert repeated.status_code == 200 and repeated.json()['revision'] == 1
+            with catalog.read_snapshot() as source, discovery.simple._cache() as cache:
+                assert discovery.simple._step(cache, source, today=dt.date.today())['phase'] == 'current'
+                assert cache.execute('SELECT * FROM simple_replay').fetchone() is None
+                assert cache.execute('SELECT revision FROM simple_home_applied').fetchone()[0] == 1
         event = next(event for event in response.json()['events'] if event['kind'] == 'travel')
         assert event['count'] == 4
         members = await client.get(f"/api/v1/memories/events/{event['event_id']}/assets")
@@ -73,11 +81,36 @@ def test_home_base_replays_summaries_without_rescanning(api_env, monkeypatch):
             assert discovery.simple._step(cache, source, today=dt.date.today())['phase'] == 'start_replay'
         with catalog.read_snapshot() as source, discovery.simple._cache() as cache:
             assert discovery.simple._step(cache, source, today=dt.date.today())['phase'] == 'clear'
+        with discovery.simple._cache() as cache:
+            before_replay = tuple(cache.execute('SELECT * FROM simple_replay').fetchone())
+            before_job = tuple(cache.execute('SELECT * FROM simple_home_replay').fetchone())
+            assert cache.execute('SELECT revision FROM simple_home_applied').fetchone()[0] == 1
+        repeated = await client.put('/api/v1/memories/events/home-base?radius_km=30', headers=headers)
+        assert repeated.status_code == 200 and repeated.json()['revision'] == 2
+        with catalog.read_snapshot() as source, discovery.simple._cache() as cache:
+            assert tuple(cache.execute('SELECT * FROM simple_replay').fetchone()) == before_replay
+            assert tuple(cache.execute('SELECT * FROM simple_home_replay').fetchone()) == before_job
+            assert cache.execute('SELECT revision FROM simple_home_applied').fetchone()[0] == 1
+            assert discovery.simple._step(cache, source, today=dt.date.today())['phase'] == 'days'
+        for _ in range(20):
+            response = await client.post('/api/v1/memories/events/scan', headers=headers)
+            assert response.status_code == 200, response.text
+            if response.json()['complete'] and not response.json()['updating']:
+                break
+        else:
+            pytest.fail('radius replay did not finish')
+        with discovery.simple._cache() as cache:
+            assert cache.execute('SELECT revision FROM simple_home_applied').fetchone()[0] == 2
+            assert not any(json.loads(row[0])['kind'] == 'travel' for row in cache.execute('SELECT payload FROM event_raw_candidate'))
+        changed = await client.put('/api/v1/memories/events/home-base?radius_km=25', headers=headers)
+        assert changed.status_code == 200 and changed.json()['revision'] == 3
+        with catalog.read_snapshot() as source, discovery.simple._cache() as cache:
+            assert discovery.simple._step(cache, source, today=dt.date.today())['phase'] == 'start_replay'
         cleared = await client.delete('/api/v1/memories/events/home-base', headers=headers)
-        assert cleared.status_code == 200 and cleared.json()['revision'] == 3
+        assert cleared.status_code == 200 and cleared.json()['revision'] == 4
         with catalog.read_snapshot() as source, discovery.simple._cache() as cache:
             assert discovery.simple._step(cache, source, today=dt.date.today())['phase'] == 'restart'
-            assert cache.execute('SELECT revision FROM simple_home_applied').fetchone()[0] == 1
+            assert cache.execute('SELECT revision FROM simple_home_applied').fetchone()[0] == 2
         for _ in range(20):
             response = await client.post('/api/v1/memories/events/scan', headers=headers)
             assert response.status_code == 200, response.text
@@ -85,6 +118,12 @@ def test_home_base_replays_summaries_without_rescanning(api_env, monkeypatch):
                 break
         else:
             pytest.fail('clear replay did not finish')
+        repeated = await client.delete('/api/v1/memories/events/home-base', headers=headers)
+        assert repeated.status_code == 200 and repeated.json()['revision'] == 4
+        with catalog.read_snapshot() as source, discovery.simple._cache() as cache:
+            assert discovery.simple._step(cache, source, today=dt.date.today())['phase'] == 'current'
+            assert cache.execute('SELECT * FROM simple_replay').fetchone() is None
+            assert cache.execute('SELECT revision FROM simple_home_applied').fetchone()[0] == 4
         assert not any(event['kind'] == 'travel' for event in response.json()['events'])
         ignored = await client.get('/api/v1/memories/events/ignored')
         assert ignored.status_code == 200, ignored.text
