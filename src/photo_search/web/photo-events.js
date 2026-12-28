@@ -5,6 +5,11 @@
     result:null, event:null, items:[], cursor:null, pageCursor:null, history:[], lastDay:null, observer:null, autoRemaining:4, peopleMap:{}, peopleNext:null, peoplePending:false, ignoredOpen:false, ignoredCursor:null, ignoredBusy:false, ignoredEvent:null, ignoredAssetCursor:null, ignoredItems:[], timelineMount:null, timelineKey:null, peopleTimer:null, peopleController:null, loading:false, scroll:0, requestId:null, scanning:false, scanEpoch:0, scanPaused:false, olderPending:false, verified:false, viewer:null };
   var pauseChain = Promise.resolve();
   function id(name) { return document.getElementById("photo-events-" + name); }
+  function syncRebuildButton() {
+    var busy = state.scanning || state.rebuildPending;
+    id("rebuild").disabled = Boolean(busy);
+    id("rebuild").textContent = busy ? "正在整理" : "重新整理全部";
+  }
   function node(tag, cls, text) { var el = document.createElement(tag); if (cls) el.className = cls; if (text != null) el.textContent = text; return el; }
   function alive(version) { return state.active && version === state.version && isCurrent() && !document.hidden; }
   function scanMessage(message) { return message + (state.result && state.result.updating ? " 上次结果仅供参考。" : "") + (state.restoreNotice ? " " + state.restoreNotice : ""); }
@@ -252,7 +257,7 @@
           if (restore.disabled || state.actionPending) return;
           var resumeScan = state.scanning;
           if (resumeScan) {
-            stopScan(false); state.scanning = true;
+            stopScan(false); state.scanning = true; syncRebuildButton();
             id("continue").hidden = false; id("continue").textContent = "停止整理";
           }
           state.actionPending = true; restoreButtons.forEach(function (button) { button.disabled = true; });
@@ -288,7 +293,7 @@
               state.actionPending = false; restoreButtons.forEach(function (button) { button.disabled = false; });
               id("continue").disabled = id("older").disabled = false;
               if (resumeScan && state.scanning && !state.scanPaused) {
-                state.scanning = false;
+                state.scanning = false; syncRebuildButton();
                 if (state.result && state.result.complete && !state.result.can_scan_older) {
                   id("continue").hidden = true; id("continue").textContent = "继续整理";
                 } else beginScan(Boolean(state.result && state.result.complete), true);
@@ -319,7 +324,7 @@
   }
 
   function stopScan(showStatus) {
-    state.scanPaused = Boolean(showStatus); state.scanning = false; state.scanEpoch += 1;
+    state.scanPaused = Boolean(showStatus); state.scanning = false; state.scanEpoch += 1; syncRebuildButton();
     if (state.timer) clearTimeout(state.timer); state.timer = null;
     if (state.controller) state.controller.abort(); state.controller = null;
     id("continue").textContent = "继续整理"; id("continue").disabled = false;
@@ -384,23 +389,24 @@
       id("status").textContent = "整理已暂停：" + (error.message || "请重试");
     } })
       .finally(function () { if (alive(version) && epoch === state.scanEpoch && !scheduled) {
-        state.scanning = false; id("continue").textContent = "继续整理";
+        state.scanning = false; syncRebuildButton(); id("continue").textContent = "继续整理";
         id("continue").hidden = Boolean(state.result && state.result.complete);
         id("continue").disabled = id("older").disabled = false;
       } });
   }
   function beginScan(older, continuous) {
-    if (!state.active || state.scanning || state.ignoredOpen || state.actionPending) return;
+    if (!state.active || state.scanning || state.ignoredOpen || state.actionPending || state.rebuildPending) return;
     var resumeOlder = !older && state.olderPending;
     if (older) { state.olderPending = true; state.olderStart = state.result && (state.result.range_start || (state.result.progress && state.result.progress.range_start_date)); }
-    state.scanPaused = false; state.scanning = true; state.scanEpoch += 1;
+    state.scanPaused = false; state.scanning = true; state.scanEpoch += 1; syncRebuildButton();
     var version = state.version, epoch = state.scanEpoch;
     if (!resumeOlder) {
       setPause(false, 6).then(function () {
         if (alive(version) && state.scanning && epoch === state.scanEpoch)
           scan(older, 4, version, epoch, Boolean(continuous), null, 0, 0);
       }).catch(function (error) {
-        if (!alive(version)) return; state.scanning = false; state.scanPaused = true;
+        if (!alive(version) || !state.scanning || epoch !== state.scanEpoch) return;
+        state.scanning = false; state.scanPaused = true; syncRebuildButton();
         id("status").textContent = "无法继续整理：" + (error.message || "请重试");
       });
       return;
@@ -414,7 +420,7 @@
       state.result = body;
       var currentRange = body.range_start || (body.progress && body.progress.range_start_date);
       if (body.complete && !body.can_scan_older) {
-        state.olderPending = false; state.scanning = false; renderCards();
+        state.olderPending = false; state.scanning = false; syncRebuildButton(); renderCards();
         id("continue").textContent = "继续整理"; id("continue").disabled = id("older").disabled = false;
         return;
       }
@@ -424,7 +430,7 @@
       scan(needsOlder, 4, version, epoch, Boolean(continuous), null, 0, 0);
     }).catch(function (error) {
       if (!alive(version) || !state.scanning || epoch !== state.scanEpoch) return;
-      state.scanning = false; state.scanPaused = true; id("continue").textContent = "继续整理";
+      state.scanning = false; state.scanPaused = true; syncRebuildButton(); id("continue").textContent = "继续整理";
       id("continue").disabled = id("older").disabled = false;
       id("status").textContent = "整理已暂停：" + (error.message || "请重试");
     });
@@ -1039,25 +1045,29 @@
       if (state.scanning && state.actionPending) {
         // The current scan was already cancelled to let the human write finish.
         // Stop only the scan intent; leave the restore's request/timer alone.
-        state.scanPaused = true; state.scanning = false; state.scanEpoch += 1;
+        state.scanPaused = true; state.scanning = false; state.scanEpoch += 1; syncRebuildButton();
         id("continue").textContent = "继续整理"; id("continue").disabled = true;
         id("status").textContent = "整理已停止，正在恢复候选…";
       } else if (state.scanning) stopScan(true); else beginScan(false, true);
     });
     id("older").addEventListener("click", function () { if (state.active) beginScan(true, true); });
     id("rebuild").addEventListener("click", function () {
-      if (!state.active || state.event || state.actionPending) return;
+      if (!state.active || state.event || state.actionPending || state.scanning || state.rebuildPending) return;
       if (!window.confirm("将重新计算当前图库的全部精彩事件，保留原始照片、人工设置及已保存的照片合集。整理可以暂停并继续。")) return;
       if (state.scanning) stopScan(false);
-      state.actionPending = true;
+      state.actionPending = true; state.rebuildPending = true; syncRebuildButton();
+      var rebuildVersion = state.version;
       pauseChain.catch(function () {}).then(function () {
         return api("/memories/events/full?confirmed=true", {method:"POST"});
       }).then(function () {
-        state.actionPending = false; state.scanPaused = false;
-        if (state.active) beginScan(false, true);
+        if (state.version === rebuildVersion) state.actionPending = false;
+        state.rebuildPending = false; state.scanPaused = false;
+        if (state.active && !state.event && !state.ignoredOpen && !id("cards").hidden && !document.hidden && isCurrent()) beginScan(false, true);
+        syncRebuildButton();
       }).catch(function (error) {
-        state.actionPending = false;
-        if (state.active) id("status").textContent = "无法重新整理：" + (error.message || "请重试");
+        if (state.version === rebuildVersion) state.actionPending = false;
+        state.rebuildPending = false; syncRebuildButton();
+        if (alive(rebuildVersion)) id("status").textContent = "无法重新整理：" + (error.message || "请重试");
       });
     });
     id("more").addEventListener("click", function () { if (state.active && (state.cursor || !state.items.length)) { state.autoRemaining = 4; loadPage(state.cursor, state.version, state.cursor ? "next" : "first"); } });
