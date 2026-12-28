@@ -9,6 +9,21 @@ import pytest
 from photo_search.api import files
 
 
+def test_opened_file_closes_if_headers_cannot_be_sent() -> None:
+    from io import BytesIO
+
+    stream = BytesIO(b"test")
+    response = files.OpenedFileResponse(stream, length=4, status_code=200, headers={})
+
+    async def reject_headers(message):
+        assert message["type"] == "http.response.start"
+        raise RuntimeError("interrupted headers")
+
+    with pytest.raises(RuntimeError, match="interrupted headers"):
+        asyncio.run(response({"type": "http", "asgi": {"spec_version": "2.4"}}, None, reject_headers))
+    assert stream.closed
+
+
 def test_slow_open_does_not_block_loop_and_cancel_closes_file(monkeypatch) -> None:
     entered, release = threading.Event(), threading.Event()
 

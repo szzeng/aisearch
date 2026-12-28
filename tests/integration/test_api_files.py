@@ -12,6 +12,7 @@ import os
 import random
 import stat
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -825,6 +826,81 @@ def test_place_cover_warmer_generates_and_reuses_the_existing_thumbnail_cache(
         assert artifact.read_bytes() == first_bytes
     finally:
         warmer.close()
+
+
+def test_original_checks_off_loop_and_rejects_changed_location(api_env, monkeypatch) -> None:
+    from photo_search.api import files
+
+    api_env.add_photo("slow-original.jpg", size=(320, 240), color=(80, 90, 100))
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+    url = f"/api/v1/assets/{asset_id}/original"
+    resolve = files._resolve_row
+    entered, release = threading.Event(), threading.Event()
+    callers = []
+    loop_thread = threading.get_ident()
+
+    def delayed(row):
+        callers.append(threading.get_ident())
+        entered.set()
+        if callers[-1] != loop_thread:
+            assert release.wait(5)
+        return resolve(row)
+
+    monkeypatch.setattr(files, "_resolve_row", delayed)
+
+    async def scenario(client: AsyncClient) -> None:
+        await api_env.authenticate(client)
+        task = asyncio.create_task(client.get(url))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            assert len(callers) == 1 and callers[0] != threading.get_ident()
+            assert (await client.get("/api/v1/health")).status_code == 200
+            assert not task.done()
+            with api_env.service.catalog.write() as connection:
+                connection.execute("UPDATE file_locations SET availability='MISSING' WHERE asset_id=?", (asset_id,))
+        finally:
+            release.set()
+            result = await task
+        assert result.status_code == 409 and result.json()["code"] == "INPUT_UNSTABLE"
+        with api_env.service.catalog.write() as connection:
+            connection.execute("UPDATE file_locations SET availability='PRESENT' WHERE asset_id=?", (asset_id,))
+        assert (await client.head(url)).status_code == 200
+        assert len(callers) == 2 and callers[-1] != threading.get_ident()
+
+    api_env.scenario(scenario)
+
+
+def test_original_keeps_verified_handle_during_catalog_recheck(api_env, monkeypatch) -> None:
+    from photo_search.api import routes
+
+    target = api_env.add_photo("replace.jpg", size=(96, 64), color=(20, 40, 60))
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+    original = target.read_bytes()
+    replacement = target.with_suffix(".new")
+    replacement.write_bytes(b"X" * len(original))
+    snapshot = routes._original_snapshot
+    calls = 0
+
+    def replace_on_recheck(catalog, selected):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            # Windows cannot replace an existing destination with an open handle.
+            target.rename(target.with_suffix(".saved"))
+            replacement.rename(target)
+        return snapshot(catalog, selected)
+
+    monkeypatch.setattr(routes, "_original_snapshot", replace_on_recheck)
+
+    async def scenario(client: AsyncClient) -> None:
+        await api_env.authenticate(client)
+        response = await client.get(f"/api/v1/assets/{asset_id}/original")
+        assert response.status_code == 200 and response.content == original
+        assert calls == 2 and target.read_bytes() != original
+
+    api_env.scenario(scenario)
 
 
 def test_original_bytes_ranges_and_headers(api_env) -> None:

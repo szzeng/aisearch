@@ -3000,6 +3000,7 @@
         underfilled: Boolean(saved.pendingBatch.underfilled),
         assetIds: saved.pendingBatch.assetIds.map(Number).filter(function (id) { return Number.isSafeInteger(id) && id > 0; }),
       } : null;
+    if (random.pendingBatch && !random.pendingBatch.assetIds.length) random.pendingBatch = null;
     random.assets = [];
     random.restorePagesTarget = 0; random.returnAssetId = null;
     random.hasMore = random.loadedPages * PAGE_SIZE < random.batchIds.length;
@@ -3267,6 +3268,7 @@
           underfilled: Boolean(body.underfilled), assetIds: Array.from(new Set(ids)).slice(0, 1000) };
       }
       if (!random.pendingBatch || !random.pendingBatch.assetIds.length) {
+        random.pendingBatch = null;
         random.nextInFlight = false;
         random.loading = false;
         updateRandomStatus("当前图库范围没有抽取到可浏览的照片。", true);

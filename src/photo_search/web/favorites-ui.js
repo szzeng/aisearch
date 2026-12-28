@@ -33,6 +33,11 @@
     button.setAttribute("aria-label", value === null ? "正在读取收藏状态" : value ? "取消收藏" : "收藏这张照片");
     button.title = value === true ? "取消收藏" : "收藏这张照片";
   }
+  function paintReadFailure(button) {
+    button.disabled = false;
+    button.title = "收藏状态读取失败，点击重试";
+    button.setAttribute("aria-label", button.title);
+  }
   function favoriteButton(assetId, options) {
     var button = document.createElement("button");
     button.favoritePendingFocusable = Boolean(options && options.focusablePending);
@@ -41,7 +46,14 @@
     paint(button, null, false);
     button.addEventListener("click", function (event) {
       event.stopPropagation();
-      if (button.favoriteState === null) { var state = roots.get(button.favoriteRoot); if (state) readStates(state, [button]); return; }
+      if (button.favoriteState === null) {
+        var current = roots.get(button.favoriteRoot);
+        if (current) {
+          current.failed.delete(button.dataset.favoriteId);
+          readStates(current, [button]);
+        }
+        return;
+      }
       if (button.favoriteBusy) return;
       var desired = !button.favoriteState, id = button.dataset.favoriteId;
       var state = roots.get(button.favoriteRoot);
@@ -70,18 +82,24 @@
   function readStates(state, buttons) {
     var unique = Array.from(new Set(buttons.filter(function (button) { return button.isConnected; }).map(function (button) { return button.dataset.favoriteId; })));
     if (!unique.length) return Promise.resolve();
-    var pending = unique.filter(function (id) { return state.revisions.get(id) === undefined && !state.inFlight.has(id); });
+    var pending = unique.filter(function (id) {
+      return !state.revisions.has(id) && !state.inFlight.has(id) && !state.failed.has(id);
+    });
     var chunks = [];
     while (pending.length) chunks.push(pending.splice(0, 100));
     return Promise.all(chunks.map(function (ids) {
       var requestEpoch = state.epoch;
+      var revisionAtStart = latestRevision;
       var stale = false;
       ids.forEach(function (id) { state.inFlight.add(id); });
       return jsonRequest("/favorites/states?" + ids.map(function (id) { return "asset_ids=" + encodeURIComponent(id); }).join("&"))
         .then(function (body) {
           var revision = Number(body.favorites_revision) || 0;
           if (requestEpoch !== state.epoch) return;
-          if (revision < latestRevision) { stale = true; return; }
+          if (revision < latestRevision) {
+            if (latestRevision === revisionAtStart) throw new Error("stale favorite state");
+            stale = true; return;
+          }
           latestRevision = Math.max(latestRevision, revision);
           var favorites = new Set((body.favorite_asset_ids || []).map(String));
           var visibleIds = new Set(Array.from(state.buttons).filter(function (button) {
@@ -97,11 +115,14 @@
             });
           });
         }).catch(function () {
-          ids.forEach(function (id) { state.buttons.forEach(function (button) {
-            if (button.isConnected && button.dataset.favoriteId === id) {
-              button.disabled = false; button.innerHTML = starMarkup(false); button.setAttribute("aria-label", "收藏状态读取失败，点击重试");
-            }
-          }); });
+          if (requestEpoch !== state.epoch) return;
+          var failedIds = new Set(ids);
+          state.buttons.forEach(function (button) {
+            var id = button.dataset.favoriteId;
+            if (!failedIds.has(id) || state.revisions.has(id) || !button.isConnected || !state.root.contains(button)) return;
+            state.failed.add(id);
+            paintReadFailure(button);
+          });
         }).finally(function () {
           ids.forEach(function (id) { state.inFlight.delete(id); });
           if (stale || requestEpoch !== state.epoch) schedule(state);
@@ -112,7 +133,7 @@
     if (!root) return;
     var state = roots.get(root);
     if (!state) {
-      state = { root: root, buttons: new Set(), revisions: new Map(), values: new Map(), inFlight: new Set(), epoch: 0, onChange: onChange, onError: onError, queued: false };
+      state = { root: root, buttons: new Set(), revisions: new Map(), values: new Map(), inFlight: new Set(), failed: new Set(), epoch: 0, onChange: onChange, onError: onError, queued: false };
       roots.set(root, state);
       var observer = new MutationObserver(function () { schedule(state); });
       observer.observe(root, { childList: true, subtree: true }); state.observer = observer;
@@ -128,11 +149,13 @@
         state.buttons.add(button);
         var cached = state.values.get(button.dataset.favoriteId);
         if (cached) paint(button, cached.isFavorite, false); else paint(button, null, false);
+        if (state.failed.has(button.dataset.favoriteId)) paintReadFailure(button);
       }
     });
     if (known && Array.isArray(known.ids)) {
       known.ids.forEach(function (rawId) {
         var id = String(rawId), revision = Number(known.revision) || 0;
+        state.failed.delete(id);
         state.revisions.set(id, revision);
         state.values.set(id, { isFavorite: Boolean(known.isFavorite), revision: revision });
         state.buttons.forEach(function (button) {
@@ -141,6 +164,7 @@
       });
     }
     var activeIds = new Set(fresh.filter(function (button) { return button.isConnected; }).map(function (button) { return button.dataset.favoriteId; }));
+    state.failed.forEach(function (id) { if (!activeIds.has(id)) state.failed.delete(id); });
     state.revisions.forEach(function (_revision, id) {
       if (!activeIds.has(id)) {
         state.revisions.delete(id);
@@ -157,7 +181,7 @@
   function invalidate(root) {
     var state = root && roots.get(root);
     if (!state) return;
-    state.epoch += 1; state.revisions.clear(); state.values.clear();
+    state.epoch += 1; state.revisions.clear(); state.values.clear(); state.failed.clear();
     Array.from(state.buttons).forEach(function (button) { if (button.isConnected) paint(button, null, false); });
     mount(root, state.onChange, state.onError);
   }
@@ -176,6 +200,7 @@
       if (!visible) return;
       if (revision < priorRevision || revision < (state.revisions.get(id) || 0)) { invalidate(state.root); return; }
       state.epoch += 1;
+      state.failed.delete(id);
       state.revisions.set(id, revision);
       state.values.set(id, {isFavorite:result.is_favorite, revision:revision});
       state.buttons.forEach(function (button) {

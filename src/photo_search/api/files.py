@@ -422,6 +422,23 @@ class FileStreamingResponse(StreamingResponse):
                 await _finish_worker(asyncio.create_task(close()))
 
 
+class OpenedFileResponse(FileStreamingResponse):
+    """Own an already verified file even if sending the headers is interrupted."""
+
+    def __init__(self, stream: Any, *, length: int, status_code: int, headers: dict[str, str]):
+        self._stream = stream
+        super().__init__(_read_chunks(stream, length), status_code=status_code, headers=headers)
+
+    async def close(self) -> None:
+        await _finish_worker(asyncio.create_task(asyncio.to_thread(self._stream.close)))
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.close()
+
+
 async def stream_file(path: Path, *, start: int = 0, length: int | None = None) -> AsyncIterator[bytes]:
     """Yield ``length`` bytes from ``start`` without blocking the event loop."""
     remaining = None if length is None else int(length)
@@ -447,23 +464,28 @@ async def stream_file(path: Path, *, start: int = 0, length: int | None = None) 
             await _finish_worker(asyncio.create_task(asyncio.to_thread(stream.close)))
         raise
     try:
-        while remaining is None or remaining > 0:
-            request = READ_CHUNK_BYTES if remaining is None else min(READ_CHUNK_BYTES, remaining)
-            reading = asyncio.create_task(asyncio.to_thread(stream.read, request))
-            try:
-                chunk = await asyncio.shield(reading)
-            except asyncio.CancelledError:
-                try:
-                    await _finish_worker(reading, propagate_cancel=False)
-                finally:
-                    raise
-            if not chunk:
-                break
-            if remaining is not None:
-                remaining -= len(chunk)
+        async for chunk in _read_chunks(stream, remaining):
             yield chunk
     finally:
         await _finish_worker(asyncio.create_task(asyncio.to_thread(stream.close)))
+
+
+async def _read_chunks(stream: Any, remaining: int | None) -> AsyncIterator[bytes]:
+    while remaining is None or remaining > 0:
+        request = READ_CHUNK_BYTES if remaining is None else min(READ_CHUNK_BYTES, remaining)
+        reading = asyncio.create_task(asyncio.to_thread(stream.read, request))
+        try:
+            chunk = await asyncio.shield(reading)
+        except asyncio.CancelledError:
+            try:
+                await _finish_worker(reading, propagate_cancel=False)
+            finally:
+                raise
+        if not chunk:
+            break
+        if remaining is not None:
+            remaining -= len(chunk)
+        yield chunk
 
 
 def resolve_source_relative_location(

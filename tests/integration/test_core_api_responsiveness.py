@@ -291,6 +291,53 @@ def test_slow_dimension_probe_does_not_block_health(api_env, monkeypatch):
     api_env.scenario(scenario)
 
 
+def test_cancelled_original_drains_worker_closes_handle_and_leaves_preview_slots(api_env, monkeypatch):
+    from photo_search import photo_export
+
+    api_env.add_photo("cancel.jpg", size=(80, 60), color=(90, 100, 110))
+    api_env.scan(api_env.register_source()["source_id"])
+    asset_id = api_env.first_asset_id()
+    opened, release = threading.Event(), threading.Event()
+    streams = []
+    original_open = photo_export.open_controlled
+
+    def delayed_open(location):
+        streams.append(original_open(location))
+        opened.set()
+        assert release.wait(5)
+        return streams[-1]
+
+    monkeypatch.setattr(photo_export, "open_controlled", delayed_open)
+
+    async def scenario():
+        class Request:
+            app = api_env.app
+            headers = {}
+            method = "GET"
+
+            async def is_disconnected(self):
+                return False
+
+        available = routes._ORIGINAL_IO_SLOTS._value
+        preview = routes._MEDIA_CLASSIFY_SLOTS._value
+        task = asyncio.create_task(routes.asset_original(Request(), asset_id))
+        try:
+            assert await asyncio.to_thread(opened.wait, 3)
+            task.cancel()
+            await asyncio.sleep(0.05)
+            assert not task.done()
+            assert routes._ORIGINAL_IO_SLOTS._value == available - 1
+            assert routes._MEDIA_CLASSIFY_SLOTS._value == preview
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+        assert streams[0].closed
+        assert routes._ORIGINAL_IO_SLOTS._value == available
+
+    asyncio.run(scenario())
+
+
 def test_dimension_disconnect_keeps_slot_until_probe_ends(api_env, monkeypatch):
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
     def slow(rows, asset_id, stop):

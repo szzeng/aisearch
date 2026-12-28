@@ -72,6 +72,26 @@ def _copy(source: Path, target: Path, hook: CopyHook | None) -> None:
         hook(source, target)
 
 
+def _copy_backup_member(source: Path, target: Path, hook: CopyHook | None) -> tuple[int, str]:
+    """Hash the source bytes as we copy. The staged tree is verified independently."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    size = 0
+    with source.open("rb") as reader, target.open("xb") as writer:
+        before = os.fstat(reader.fileno())
+        for block in iter(lambda: reader.read(1024 * 1024), b""):
+            digest.update(block)
+            size += len(block)
+            writer.write(block)
+        after = os.fstat(reader.fileno())
+    if size != before.st_size or size != after.st_size or before.st_mtime_ns != after.st_mtime_ns:
+        raise _fail("BACKUP_INVALID", "backup source changed during copy", path=str(source))
+    shutil.copystat(source, target)
+    if hook:
+        hook(source, target)
+    return size, digest.hexdigest()
+
+
 def _members(source_root: Path, staging: Path, hook: CopyHook | None) -> list[dict[str, object]]:
     result: list[dict[str, object]] = []
     for root_name in MEMBER_ROOTS:
@@ -104,14 +124,8 @@ def _members(source_root: Path, staging: Path, hook: CopyHook | None) -> list[di
             if relative_path.startswith("runtime/storage-maintenance-consuming-"):
                 continue
             target = staging / relative
-            _copy(source, target, hook)
-            result.append(
-                {
-                    "path": relative.as_posix(),
-                    "size": target.stat().st_size,
-                    "sha256": _digest(target),
-                }
-            )
+            size, digest = _copy_backup_member(source, target, hook)
+            result.append({"path": relative_path, "size": size, "sha256": digest})
     return result
 
 
@@ -256,6 +270,7 @@ def create_backup(
             try:
                 staging.mkdir(parents=True)
                 members = _members(source, staging, copy_hook)
+                _verify(staging, members)
                 payload = {
                     "format_version": FORMAT_VERSION,
                     "created_at": datetime.now(timezone.utc).isoformat(),

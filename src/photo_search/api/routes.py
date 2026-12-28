@@ -48,6 +48,7 @@ from photo_search.api.errors import (
 )
 from photo_search.api.files import (
     FileStreamingResponse,
+    OpenedFileResponse,
     artifact_etag,
     content_disposition,
     list_asset_locations,
@@ -311,6 +312,7 @@ _FACE_CROP_DECODE_SLOTS = asyncio.Semaphore(2)
 _RAW_FOREGROUND_SLOTS = asyncio.Semaphore(2)
 _MEDIA_FOREGROUND_SLOTS = asyncio.Semaphore(2)
 _MEDIA_CLASSIFY_SLOTS = asyncio.Semaphore(2)
+_ORIGINAL_IO_SLOTS = asyncio.Semaphore(2)
 # Dimension probes share the existing decode slots; cap their admitted waiters.
 _DETAIL_DIMENSION_MAX_PENDING = 16
 _detail_dimension_pending = 0
@@ -3231,21 +3233,60 @@ async def asset_live_photo_video(request: Request, asset_id: int, location_id: i
                              status_code=status, headers=headers, media_type=None)
 
 
+def _original_snapshot(catalog: Any, asset_id: int) -> tuple[str | None, list[dict[str, Any]], bool]:
+    from photo_search.catalog.video import is_video_asset
+
+    with catalog.read_snapshot() as connection:
+        asset = catalog.read_one("SELECT sha256 FROM assets WHERE asset_id=?", (asset_id,))
+        if asset is None:
+            return None, [], False
+        rows = [dict(row) for row in list_asset_locations(catalog, asset_id)]
+        return str(asset["sha256"]), rows, is_video_asset(connection, asset_id)
+
+
 @router.get("/assets/{asset_id}/original", summary="Original bytes behind a controlled id")
 async def asset_original(request: Request, asset_id: int) -> Response:
     """Serve the original only through the registered, still-matching position."""
-    service = service_of(request)
-    row = service.catalog.read_one(
-        "SELECT sha256 FROM assets WHERE asset_id = ?", (int(asset_id),)
-    )
-    if row is None:
+    catalog = service_of(request).catalog
+    before = await run_catalog_read(catalog, _original_snapshot, asset_id)
+    digest, rows, video = before
+    if digest is None:
         raise ApiError(
             "ASSET_NOT_FOUND",
             f"asset {int(asset_id)} does not exist",
             details={"asset_id": int(asset_id)},
         )
-    location = resolve_present_location(service.catalog, int(asset_id))
-    etag = original_etag(str(row["sha256"]), location.size, location.mtime_ns)
+    head = request.method.upper() == "HEAD"
+    condition = request.headers.get("if-none-match")
+    range_header = request.headers.get("range")
+    prepared: Response | None = None
+
+    def prepare() -> None:
+        nonlocal prepared
+        location = resolve_present_location_rows(rows, asset_id)
+        prepared = _original_response(location, digest, asset_id, video, head, condition, range_header)
+
+    # Cancellation drains the worker before cleanup. Never reopen a path after the recheck.
+    try:
+        await _request_media_call(
+            request, _ORIGINAL_IO_SLOTS, prepare,
+            worker_stop=_MediaStop(context_of(request).shutdown_requested),
+        )
+        if before != await run_catalog_read(catalog, _original_snapshot, asset_id):
+            raise ApiError("INPUT_UNSTABLE", "source location changed during original file checks")
+        assert prepared is not None
+        return prepared
+    except BaseException:
+        if isinstance(prepared, OpenedFileResponse):
+            await prepared.close()
+        raise
+
+
+def _original_response(location: Any, digest: str, asset_id: int, video: bool, head: bool,
+                       condition: str | None, range_header: str | None) -> Response:
+    from photo_search.photo_export import open_controlled
+
+    etag = original_etag(digest, location.size, location.mtime_ns)
     headers = {
         "ETag": etag,
         "Accept-Ranges": "bytes",
@@ -3255,10 +3296,10 @@ async def asset_original(request: Request, asset_id: int) -> Response:
             safe_display_filename(location.relative_path, f"asset-{int(asset_id)}")
         ),
     }
-    if _not_modified(request, etag):
+    if _etag_matches(condition, etag):
         return Response(status_code=304, headers=headers)
     try:
-        byte_range = parse_range(request.headers.get("range"), size=location.size)
+        byte_range = parse_range(range_header, size=location.size)
     except ApiError as refusal:
         # RFC 7233 §4.4: an unsatisfiable range answers 416 with the current extent.
         if refusal.status == 416 and "Content-Range" not in refusal.headers:
@@ -3270,17 +3311,20 @@ async def asset_original(request: Request, asset_id: int) -> Response:
         start, length, status = byte_range.start, byte_range.length, 206
         headers["Content-Range"] = f"bytes {byte_range.start}-{byte_range.end}/{location.size}"
     headers["Content-Length"] = str(int(length))
-    from photo_search.catalog.video import is_video_asset
-    headers["Content-Type"] = ("video/mp4" if is_video_asset(service.catalog.connection, int(asset_id))
-                               else media_type_for(location.relative_path))
-    if request.method.upper() == "HEAD":
+    headers["Content-Type"] = "video/mp4" if video else media_type_for(location.relative_path)
+    if head:
         return Response(status_code=status, headers=headers)
-    return FileStreamingResponse(
-        stream_file(location.absolute_path, start=start, length=length),
-        status_code=status,
-        headers=headers,
-        media_type=None,
-    )
+    try:
+        stream = open_controlled(location)
+    except (ValueError, OSError) as error:
+        raise ApiError("INPUT_UNSTABLE", "cannot verify the opened original") from error
+    try:
+        if start:
+            stream.seek(start)
+        return OpenedFileResponse(stream, length=length, status_code=status, headers=headers)
+    except BaseException:
+        stream.close()
+        raise
 
 
 @router.head("/assets/{asset_id}/original", include_in_schema=False)
@@ -3592,7 +3636,10 @@ def _generate_one_in_worker(service: CatalogService, asset_id: int, kind: str, s
 
 
 def _not_modified(request: Request, etag: str) -> bool:
-    header = request.headers.get("if-none-match")
+    return _etag_matches(request.headers.get("if-none-match"), etag)
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
     if not header:
         return False
     candidates = [value.strip() for value in str(header).split(",")]

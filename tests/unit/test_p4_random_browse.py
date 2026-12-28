@@ -288,9 +288,9 @@ const state={browse:{mode:"random",sourceId:"",loading:false,requestVersion:0,re
     scrollY:0,statusError:"",restorePagesTarget:0}}};
 const el=()=>({value:"2",textContent:"",disabled:false,hidden:false,classList:{toggle(){}}});
 const els={browseRandomState:el(),browseRandomNext:el(),browseRandomSize:el(),assetGrid:el(),loadMore:el(),gridSentinel:el()};
-let failSummary=false,sampleCalls=0;
+let failSummary=false,sampleCalls=0,emptySample=false;
 const request=async(path,{body}={})=>{
-  if(path==="/photo-random-sample"){sampleCalls++;return{body:{asset_ids:[3,4],underfilled:false}};}
+  if(path==="/photo-random-sample"){sampleCalls++;return{body:{asset_ids:emptySample?[]:[3,4],underfilled:emptySample}};}
   if(path==="/photo-random-summaries"){
     if(failSummary){failSummary=false;throw new Error("synthetic summary failure");}
     return{body:{assets:body.asset_ids.map(asset_id=>({asset_id}))}};
@@ -300,10 +300,11 @@ const request=async(path,{body}={})=>{
 const context={state,els,document:{getElementById(){return {value:"all"};}},window:{PhotoScrollPager:null,PhotoFavorites:null,scrollTo(){},requestAnimationFrame(fn){fn();}},
   PAGE_SIZE:50,request,Promise,Number,Array,Set,Boolean,Math,String,Date,
   text:(element,value)=>{element.textContent=value;},describe:error=>error.message,persistRandomBrowse(){},
-  renderRandomAssets(){const random=state.browse.random;random.hasMore=random.loadedPages*PAGE_SIZE<random.batchIds.length;},
+  renderRandomAssets(){const random=state.browse.random;random.hasMore=random.loadedPages*context.PAGE_SIZE<random.batchIds.length;},
   console};
 vm.createContext(context);
 vm.runInContext([
+  extract("restoreRandomSnapshot","updateRandomStatus"),
   extract("updateRandomStatus","activateRandomBrowse"),
   extract("activateRandomBrowse","resetRandomForSource"),
   extract("readRandomPage","loadRandomPage"),
@@ -326,6 +327,18 @@ vm.runInContext([
   await context.requestNextRandomBatch();
   assert.equal(JSON.stringify(random.batchIds),"[3,4]");assert.equal(JSON.stringify(random.assets.map(x=>x.asset_id)),"[3,4]");
   assert.equal(sampleCalls,1,"retry reuses the exact pending IDs instead of sampling again");
+  emptySample=true;
+  await context.requestNextRandomBatch();
+  assert.equal(random.pendingBatch,null);
+  assert.equal(els.browseRandomSize.disabled,false);
+  assert.equal(JSON.stringify(random.assets.map(x=>x.asset_id)),"[3,4]");
+  assert.ok(els.browseRandomState.textContent.includes("没有抽取到"));
+  emptySample=false;
+  await context.requestNextRandomBatch();
+  assert.equal(sampleCalls,3,"empty samples must allow another draw");
+  assert.equal(random.statusError,"");
+  assert.ok(context.restoreRandomSnapshot({batchIds:[3,4],recentIds:[],pendingBatch:{assetIds:[0,-1]}}));
+  assert.equal(random.pendingBatch,null,"empty saved candidates must not pin retries");
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
     result = subprocess.run(

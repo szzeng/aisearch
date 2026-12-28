@@ -135,6 +135,7 @@
 
 ## 5. 最近完成的任务
 
+- 2026-12-28 | P4-REVIEW-FIXES-A | 备份复制校验、原图异步核验、收藏重试和随机空批恢复已实施。CLI 237 + 15 项通过，独立复核完成，浏览器由用户验收。[报告](reports/P4-REVIEW-FIXES-A.md)
 - 2026-12-28 | P4-QWEN-QUERY-INSTRUCTION-A | Qwen 默认增加相册查询指令，保留原有索引。定向 157 项通过，扩大组合 179 通过、1 项 CLIP 恢复用例在基线同样失败。用户试用未感到明显改善。[报告](reports/P4-QWEN-QUERY-INSTRUCTION-A.md)
 - 2026-12-28 | P4-PHOTO-DATE-NAVIGATION-POSITION-REGRESSION-A | 首屏与连续分页位置回归补强 | USER CHECKED（浏览器简单测试，覆盖未逐项说明） | [报告](reports/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md)
 

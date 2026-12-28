@@ -274,6 +274,34 @@ def test_restore_cli_discloses_consistency_declaration(tmp_path: Path) -> None:
     assert payload["consistency"]["status"] == "operator_declared"
     assert payload["consistency"]["declaration"]["operator_confirmed"] is True
 
+@pytest.mark.parametrize("damage", ["same-size", "truncate", "later-copy"])
+def test_backup_rejects_silent_copy_damage_before_publication(tmp_path: Path, damage: str) -> None:
+    source, bundle = tmp_path / "source", tmp_path / "backup"
+    _seed(source)
+    member = Path("vectors/generation/rows.lance")
+    original = b"vectors" * 160_000
+    (source / member).write_bytes(original)
+    copied = []
+
+    def damage_copy(src: Path, dst: Path) -> None:
+        if src == source / member:
+            copied.append(dst)
+            if damage == "same-size":
+                dst.write_bytes(original[:-1] + b"X")
+            elif damage == "truncate":
+                dst.write_bytes(original[:-1])
+        elif copied and damage == "later-copy":
+            copied[0].write_bytes(original[:-1] + b"X")
+
+    with pytest.raises(CatalogError) as error:
+        create_backup(data_root=source, destination=bundle, stopped=True, copy_hook=damage_copy)
+    assert error.value.code == "BACKUP_INVALID"
+    assert copied and not bundle.exists() and not list(tmp_path.glob(".backup.backup-staging-*"))
+    assert (source / member).read_bytes() == original
+    create_backup(data_root=source, destination=bundle, stopped=True)
+    assert (bundle / member).read_bytes() == original
+
+
 def test_backup_failure_leaves_no_published_bundle(tmp_path: Path) -> None:
     source, bundle = tmp_path / "source", tmp_path / "bundle"
     _seed(source)

@@ -217,6 +217,34 @@ async function viewerChangeProbe() {
   assert.equal(second.favoriteState,true,"changes reach mounted page roots from their shared container");
 }
 
+async function failedReadProbe() {
+  const document = {cookie:"", createElement: name => new FakeNode(name)};
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  let reads=0;
+  const {api,observers} = loadHelper({document,fetch:async (url, options) => {
+    assert.ok(url.includes("/favorites/states?") && !options.method);
+    reads++;
+    if (reads === 1) throw new Error("offline");
+    if (reads === 2) return {ok:false, status:503, json:async()=>({})};
+    return {ok:true,json:async()=>({favorites_revision:8,favorite_asset_ids:[9]})};
+  }});
+  const root=new FakeRoot(document), button=api.PhotoFavorites.button(9);
+  root.appendChild(button); api.PhotoFavorites.mount(root); await tick();
+  for (let i=0;i<4;i++) { observers[0].callback([]); await tick(); }
+  assert.equal(reads,1,"observer churn must not retry failed reads");
+  assert.equal(button.disabled,false);
+  const click=()=>button.handlers.click[0]({stopPropagation(){}});
+  click(); click(); await tick();
+  observers[0].callback([]); await tick();
+  assert.equal(reads,2,"one retry per explicit action, including HTTP errors");
+  assert.equal(button.favoriteState,null);
+  click(); await tick();
+  assert.equal(reads,3);
+  assert.equal(button.favoriteState,true);
+  api.PhotoFavorites.invalidate(root); await tick();
+  assert.equal(reads,4);
+}
+
 async function focusablePendingProbe() {
   const document = { cookie: "", createElement: (name) => new FakeNode(name) };
   let rejectRead;
@@ -235,6 +263,7 @@ async function focusablePendingProbe() {
 }
 
 (async () => {
+  await failedReadProbe();
   await viewerChangeProbe();
   await focusablePendingProbe();
   await selectionLimitProbe();
