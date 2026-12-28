@@ -11,7 +11,7 @@
 - 主要验收边界：未验证真实图库、30 万容量、真实 GPU/最低配置或干净 Windows 主机；按任务范围验收，不视为发布资格。
 
 
-- **P4-PHOTO-DATE-NAVIGATION-POSITION-A — IMPLEMENTED / VALIDATION PENDING**：时间轴、精彩事件、收藏、人物窗口、时间搜索和稳定智能合集已接入；受影响组合及增量验证、合成性能和独立复核已完成；导航条首尾消失经用户复验已改善；末页滑块问题修复后用户反馈简单测试可以，其他浏览器场景及真实图库性能待验。[任务卡](tasks/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md) · [报告](reports/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md)。
+- **P4-PHOTO-DATE-NAVIGATION-POSITION-A — IMPLEMENTED / VALIDATION PENDING**：时间轴、精彩事件、收藏、人物窗口、时间搜索和稳定智能合集已接入；受影响组合及增量验证、合成性能和独立复核已完成；导航条首尾消失经用户复验已改善；末页滑块问题修复后用户反馈简单测试可以。首屏及连续分页位置回归补强 37 项及本地恢复测试通过，用户反馈浏览器简单测试可以（覆盖未逐项说明）；其他浏览器场景及真实图库性能待验。[任务卡](tasks/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md) · [报告](reports/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md)。
 
 - **P4-PHOTO-EVENTS-HOME-BASE-A — IMPLEMENTED / VALIDATION PENDING**：常住地设置与旅行首尾裁剪已接入，原分组判断旅行；合成摘要重放、成员、人工决定和旧基线测试及独立 Sol / low 复核完成。用户浏览器、真实图库、部分恢复场景和重放 75ms/400 条预算待验。[任务卡](tasks/P4-PHOTO-EVENTS-HOME-BASE-A.md) · [报告](reports/P4-PHOTO-EVENTS-HOME-BASE-A.md)。
 
@@ -132,6 +132,8 @@
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务
+
+- 2026-12-28 | P4-PHOTO-DATE-NAVIGATION-POSITION-REGRESSION-A | 首屏与连续分页位置回归补强 | USER CHECKED（浏览器简单测试，覆盖未逐项说明） | [报告](reports/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md)
 
 - 2026-12-19 | P4-VIEWER-MAP-COORDINATE-FIX-A | 查看器和地图相册坐标、缩放及百度地址 | USER CHECKED（浏览器覆盖未逐项说明；SDK 内部坐标契约未独立证实） | [报告](reports/P4-VIEWER-MAP-COORDINATE-FIX-A.md)
 

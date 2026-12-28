@@ -58,3 +58,10 @@
 用户确认导航条不再消失，但滚到末页时滑块未到末端。此前滚动同步总是选择最上面的可见照片；现仅在范围有效、没有后续页、滚动容器实际到底且全局末张在视口可见时选择末张；向上滚动回到首个可见照片，拖动保护保持不变。无数据库查询。独立复核指出异步末页加载完成后没有新的滚动事件时也需同步，已修复并增测空尾页；`test-results/position-bottom-sync-final2.xml` 共 64 项通过，包括时间轴和窗口的到底与向上滚动测试。脚本模拟不替代用户浏览器复验。
 
 用户随后反馈简单测试可以，授权提交推送；未提供完整场景覆盖，其他浏览器路径、真实图库性能和页面内存仍未验证，不将该反馈记为完整验收。
+
+
+## 首屏位置回归补强（P4-PHOTO-DATE-NAVIGATION-POSITION-REGRESSION-A）
+
+在真实 `PhotoTimeline.mount()` 和模拟适配器下读取实际照片卡片：首屏 0～9，游标续页 10～19、20～29；首屏渲染时范围摘要尚未返回，首请求没有 `position_metadata`。检查滚动同步 0 和 10、位置定位的 3～12（目标 5）、日期定位 20～29、锚点恢复 40～49，以及超出活动页面限制后释放并通过查看器恢复首屏。空页、末尾无日期照片、版本变动续页拒绝和重开归零也有断言；保留拖动期间保护。测试使用合成 DOM，未改变生产代码、数据库查询或资源限制。未发现生产代码缺陷。
+
+验证：Python 3.12.10，`pytest -q tests/unit/test_photo_date_navigation.py tests/unit/test_p4_ui_timeline_core.py tests/integration/test_p4_ui_timeline_integration.py --junitxml=test-results/position-regression-final-4.xml --basetemp=.pytest-tmp/position-regression-final-4`：37 通过，退出码 0。`node tests/unit/photo_timeline_local_restore.js`：退出码 0。初次测试因模拟 DOM 默认位置不在视口而失败，设置显式合成视口坐标后通过，原始 JUnit 保留于 `test-results/position-regression-1.xml`。不触发完整回归；用户反馈浏览器简单测试可以，具体覆盖未逐项说明，规模性能未测试。独立 GPT-6.2-Sol / low 复核发现范围摘要回包后的同步断言及异步脚本提前退出风险；已补回包后新同步断言和完成标记，独立复看确认两项问题关闭（复核未独立重跑测试）。

@@ -146,6 +146,7 @@ nav.update({earliest:"2024-01-01",latest:"2024-01-01",position_total:200000,posi
 const slider=nav.node.children[1],label=nav.node.children[4].children[0];
 assert.equal(nav.node.hidden,false);assert.equal(slider.max,"199999");
 nav.sync("2024-01-01",123456);assert.equal(slider.value,"123456");assert.equal(label.textContent,"2024-01-01");
+nav.sync("2024-01-01",0);assert.equal(slider.value,"0");assert.equal(label.textContent,"2024-01-01");
 slider.fire("pointerdown");slider.value="123457";nav.sync("2024-01-01",42);assert.equal(slider.value,"123457");
 slider.fire("pointerup");slider.fire("change");assert.deepEqual(sought,[123457]);
 slider.fire("pointerdown");assert(signals[0].aborted,"a new drag cancels the earlier pending seek");slider.fire("pointerup");
@@ -186,22 +187,44 @@ def test_opted_in_timeline_adapter_uses_position_contract():
 const fs=require("fs"),vm=require("vm");
 let prefix=fs.readFileSync("tests/unit/photo_timeline_local_restore.js","utf8").split('const host=new Element("div"),mount=')[0];
 prefix += `
-let control;calls=[];document.querySelector=()=>null;
-window.PhotoDateNavigation={mount:options=>{control=options;return {update(){},dispose(){},sync(){}}}};
+let control, synced=[], ranges=[];calls=[];document.querySelector=()=>null;
+window.PhotoDateNavigation={mount:options=>{control=options;return {update:range=>ranges.push(range),dispose(){},sync:(date,pos)=>synced.push([date,pos])}}};
 const rows=start=>Array.from({length:10},(_,i)=>({asset_id:start+i,anchor:"a"+(start+i),group_key:"2022-01-01",display_time:"2022-01-01",date_state:"capture"}));
+let version="v", empty=false, undated=false, resolveRange, delayRange=true;
+for(let id=1;id<=200;id++)rectPositions[id]=900;rectPositions[1]=20;
 const host=new Element("div"),mount=window.PhotoTimeline.mount({host,scope:{kind:"person",person_id:2},adapter:{positionNavigation:true,
- fetchPage:async params=>{calls.push(params);if(params.navigation_range)return {earliest:"2022-01-01",latest:"2022-01-01",position_total:10,position_months:[{month:"2022-01",count:10}],position_revision:"1",read_version:"v",catalog_filter_revision:1};
- if(params.seek_position!==undefined)return {assets:rows(4),position_start:3,position_total:10,position_revision:"1",read_version:"v",catalog_filter_revision:1,seek_asset_id:6,target_status:"found",previous_cursor:"a4"};
- return {assets:rows(1),read_version:"v",catalog_filter_revision:1};},renderAsset:()=>{const card=new Element("button");card.className="photo-timeline__card";return card;}}});
-const settle=async()=>{for(let i=0;i<12;i++)await Promise.resolve()};
-(async()=>{await settle();assert(calls.some(x=>x.position_summary==="true"));assert(!calls[0].position_metadata);
- await control.seekPosition(5,new AbortController().signal);assert(calls.some(x=>x.seek_position==="5"&&x.position_read_version==="v"));
- assert(host.querySelector('.photo-timeline__item[data-asset-id="6"]'));mount.dispose();
+ fetchPage:async params=>{calls.push({...params});if(params.navigation_range){const range={earliest:"2022-01-01",latest:"2022-01-01",position_total:100,position_months:[{month:"2022-01",count:100}],position_revision:"1",read_version:version,catalog_filter_revision:1};if(delayRange){delayRange=false;return new Promise(resolve=>resolveRange=()=>resolve(range));}return range;}
+ if(params.seek_position!==undefined)return {assets:rows(4),position_start:3,position_total:100,position_revision:"1",read_version:version,catalog_filter_revision:1,seek_asset_id:6,target_status:"found"};
+ if(params.seek_date)return {assets:rows(21),position_start:20,seek_asset_id:23,target_status:"found",read_version:version,catalog_filter_revision:1};
+ if(params.anchor)return {assets:rows(Number(params.anchor.slice(1))),position_start:40,read_version:version,catalog_filter_revision:1};
+ const start=params.cursor?Number(params.cursor)+1:1;
+ const assets=empty?[]:rows(start);if(undated&&assets.length)assets[9].display_time=null;
+ return {assets,next_cursor:empty?null:String(start+9),read_version:version,catalog_filter_revision:1};},renderAsset:()=>{const card=new Element("button");card.className="photo-timeline__card";return card;}}});
+const settle=async()=>{for(let i=0;i<16;i++)await Promise.resolve()};
+const card=id=>{const item=host.querySelector('.photo-timeline__item[data-asset-id="'+id+'"]');assert(item,"missing item "+id);return item.firstElementChild};
+const check=(start,position)=>{for(let i=0;i<10;i++)assert.equal(card(start+i).dataset.navigationPosition,String(position+i));};
+(async()=>{await settle();assert(calls.some(x=>x.position_summary==="true"));assert(!calls[0].position_metadata);check(1,0);assert(resolveRange,"range request is pending while first page renders");
+ assert(synced.some(x=>x[0]==="2022-01-01"&&x[1]===0),"first visible card synchronizes position zero");
+ rectPositions[1]=900;rectPositions[2]=20;const syncCount=synced.length;resolveRange();await settle();
+ assert(ranges.some(x=>x&&x.position_total===100));assert(synced.length>syncCount);assert.deepEqual(synced.at(-1),["2022-01-01",1]);rectPositions[2]=900;rectPositions[1]=20;
+ await mount.append();await mount.append();check(1,0);check(11,10);check(21,20);
+ assert(calls.some(x=>x.cursor==="10"));assert(calls.some(x=>x.cursor==="20"));
+ rectPositions[1]=900;rectPositions[11]=20;events.scroll();assert.deepEqual(synced.at(-1),["2022-01-01",10]);
+ for(let i=0;i<7;i++)await mount.append();assert.equal(host.querySelector('.photo-timeline__item[data-asset-id="1"]'),null,"first page was released");
+ assert.ok(await mount.restoreViewerAsset(1,"a1"));check(1,0);assert.equal(card(1).dataset.navigationDate,"2022-01-01");
+ await control.seekPosition(5,new AbortController().signal);assert(calls.some(x=>x.seek_position==="5"&&x.position_read_version==="v"));check(4,3);assert.equal(card(6).dataset.navigationPosition,"5");
+ await control.seekDate("2022-01-01",new AbortController().signal);check(21,20);assert(calls.some(x=>x.seek_date&&x.position_metadata==="true"));
+ await mount.setReturnAnchor(41,"a41");check(41,40);assert(calls.some(x=>x.anchor==="a41"&&x.position_metadata==="true"));
+ empty=true;await mount.reset();assert.equal(host.querySelectorAll(".photo-timeline__item").length,0);
+ empty=false;undated=true;await mount.reset();assert.equal(card(9).dataset.navigationPosition,"8");assert.equal(card(10).dataset.navigationPosition,undefined);
+ undated=false;version="v2";await mount.append();assert.equal(host.querySelector('.photo-timeline__item[data-asset-id="11"]'),null,"changed read version must reject stale continuation");
+ await mount.reset();check(1,0);mount.dispose();console.log("POSITION_TEST_COMPLETE");
 })().catch(e=>{console.error(e);process.exitCode=1});`;
 new Function("require","process","console","AbortController","setTimeout","clearTimeout",prefix)(require,process,console,AbortController,setTimeout,clearTimeout);
 '''
     result = subprocess.run([node, "-e", script], cwd=root, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
+    assert "POSITION_TEST_COMPLETE" in result.stdout
 
 
 def test_timeline_seek_preserves_content_on_failure_and_old_scope():
