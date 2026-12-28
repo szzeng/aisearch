@@ -694,6 +694,7 @@ def test_fast_refresh_repairs_legacy_invalid_recorded_timezone(tmp_path: Path, m
         assert video_processing.prepare_asset(library.catalog, asset_id, source_ids=[library.source_id],
                                                cancelled=lambda: False) == "READY"
         with library.catalog.write() as db:
+            db.execute("INSERT INTO metadata(key,value) VALUES('video_beijing_time_rules_version','1')")
             db.execute("UPDATE asset_video_metadata SET capture_time_raw='2025-01-02T03:04:05+00:99' WHERE asset_id=?", (asset_id,))
         result["time"] = "2025-01-02T03:04:05+00:99"
         stage = _video_stage(library.catalog, scopes=[library.source_id], content_delta=set(),
@@ -983,3 +984,74 @@ def test_photo_alias_and_current_video_metadata_share_classification(api_env):
     assert is_video_asset(catalog.connection, asset_id)
     assert not select_targets(catalog)
     assert api_env.service.media_report()["kinds"]["thumbnail"]["failed"] == 0
+
+
+def test_pending_beijing_migration_reuses_legacy_video_without_reprobe(tmp_path: Path, monkeypatch):
+    from photo_search.taken_time.contract import civil_key
+    library = build_library(tmp_path, ("photo.jpg",))
+    try:
+        (library.root / "legacy-beijing.mp4").write_bytes(b"synthetic-video")
+        library.clock.advance(61_000)
+        execute_scan(library.service, library.source_id, mode=SCAN_MODE_FAST)
+        asset_id = int(library.catalog.read_one("SELECT asset_id FROM file_locations WHERE relative_path='legacy-beijing.mp4'")[0])
+        row = library.catalog.read_one("SELECT l.*,a.sha256 FROM file_locations l JOIN assets a ON a.asset_id=l.asset_id WHERE l.asset_id=?", (asset_id,))
+        facts = parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}], "format": {"tags": {"creation_time": "2025-01-02T03:04:05Z"}}})
+        with library.catalog.write() as db:
+            assert publish_video_facts(db, asset_id=asset_id, location_id=row["location_id"], input_revision=row["sha256"], observed_size=row["size"], observed_mtime_ns=row["mtime_ns"], facts=facts, poster_time_ms=1000, now_ms=1)
+            db.execute("UPDATE asset_video_metadata SET capture_time_sort=? WHERE asset_id=?", (civil_key(2025,1,2,3,4,5),asset_id))
+        cache = video_processing.MediaCache.open(library.catalog.data_root)
+        cache.publish(cache.artifact_path(spec=video_processing.POSTER_SPEC, sha256=row["sha256"]), b"poster")
+        def forbidden(*args, **kwargs):
+            raise AssertionError("historical time repair must not probe")
+        monkeypatch.setattr(video_processing, "probe_video", forbidden)
+        monkeypatch.setattr(video_processing, "extract_poster", forbidden)
+        assert video_processing.prepare_asset(library.catalog, asset_id, source_ids=[library.source_id], cancelled=lambda: False) == "REUSED"
+        result = _video_stage(library.catalog, scopes=[library.source_id], content_delta=set(), full=False, cancel_check=None, pause_control=None)
+        assert result["READY"] == 0
+        with library.catalog.write() as db:
+            db.execute("UPDATE asset_video_metadata SET capture_time_raw='9999-12-31T23:00:00Z',capture_time_sort=?,timezone_offset=0 WHERE asset_id=?", (civil_key(9999,12,31,23),asset_id))
+        assert video_processing.prepare_asset(library.catalog, asset_id, source_ids=[library.source_id], cancelled=lambda: False) == "REUSED"
+        result = _video_stage(library.catalog, scopes=[library.source_id], content_delta=set(), full=False, cancel_check=None, pause_control=None)
+        assert result["READY"] == 0
+    finally:
+        library.close()
+
+
+def test_mp4_location_bound_after_migration_cursor_is_refreshed(tmp_path: Path):
+    from photo_search.taken_time.contract import civil_key
+    from photo_search.taken_time.effective_catalog import (
+        VIDEO_CURSOR_KEY,
+        backfill_batch,
+        calculate_batch,
+        initialize_state,
+        run_background_batch,
+    )
+    library = build_library(tmp_path, ("photo.jpg",))
+    try:
+        first = library.root / "first.mp4"
+        first.write_bytes(b"same synthetic video bytes")
+        library.clock.advance(61_000)
+        execute_scan(library.service, library.source_id, mode=SCAN_MODE_FAST)
+        row = library.catalog.read_one("SELECT location_id,asset_id FROM file_locations WHERE relative_path='first.mp4'")
+        asset_id = int(row["asset_id"])
+        with library.catalog.write() as db:
+            initialize_state(db, offset_minutes=0)
+            backfill_batch(db, now_ms=1)
+            backfill_batch(db, now_ms=1)
+        assert run_background_batch(library.catalog, limit=300)["complete"] is False
+        assert run_background_batch(library.catalog, limit=300)["complete"] is False
+        saved = library.catalog.read_one("SELECT value FROM metadata WHERE key=?", (VIDEO_CURSOR_KEY,))[0]
+        assert saved.startswith("locations:") and int(saved.split(":")[1]) >= int(row["location_id"])
+        with library.catalog.write() as db:
+            db.execute("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source='FILE_MTIME' WHERE asset_id=?", (civil_key(1970,1,1),asset_id))
+        (library.root / "second.mp4").write_bytes(first.read_bytes())
+        library.clock.advance(61_000)
+        execute_scan(library.service, library.source_id, mode=SCAN_MODE_FAST)
+        new = library.catalog.read_one("SELECT location_id,asset_id FROM file_locations WHERE relative_path='second.mp4'")
+        assert int(new["asset_id"]) == asset_id and int(new["location_id"]) > int(saved.split(":")[1])
+        expected = calculate_batch(library.catalog.connection, [asset_id], offset_minutes=0)[asset_id]
+        current = library.catalog.read_one("SELECT effective_time_sort,effective_time_source FROM asset_effective_times WHERE asset_id=?", (asset_id,))
+        assert tuple(current) == (expected.sort_key, expected.source)
+        assert current[0] != civil_key(1970,1,1)
+    finally:
+        library.close()

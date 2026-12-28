@@ -695,7 +695,10 @@ def _video_stage(
         # A prior failed probe/poster may have no content delta on the next fast
         # scan. Retry a bounded page of unfinished media without re-decoding ready ones.
         from photo_search.media.cache import MediaCache
-        from photo_search.media.video import POSTER_PROCESSOR_ID, recorded_capture_time_valid
+        from photo_search.media.video import (
+            POSTER_PROCESSOR_ID,
+            recorded_capture_time_valid,
+        )
         from photo_search.media.video_processing import POSTER_SPEC
 
         for scope in scopes:
@@ -755,7 +758,9 @@ def _video_stage(
                 parameters = (() if scope is None else (int(scope),)) + (after, POSTER_PROCESSOR_ID, audit_limit)
                 return catalog.read_all(
                     f"SELECT DISTINCT l.asset_id,a.sha256,v.time_source,v.capture_time_raw,"
-                    f"v.capture_time_sort,v.timezone_offset,v.probe_status FROM file_locations l INDEXED BY {index} "
+                    f"v.capture_time_sort,v.timezone_offset,v.probe_status, "
+                    "(SELECT value FROM metadata WHERE key='video_beijing_time_rules_version') AS video_rules_version "
+                    f"FROM file_locations l INDEXED BY {index} "
                     "JOIN assets a ON a.asset_id=l.asset_id "
                     "JOIN asset_video_metadata v ON v.asset_id=a.asset_id AND v.input_revision=a.sha256 "
                     "WHERE l.availability='PRESENT' "
@@ -780,6 +785,10 @@ def _video_stage(
                 poster = cache.artifact_path(spec=POSTER_SPEC, sha256=str(row["sha256"]))
                 invalid_time = (row["time_source"] == "VIDEO_CONTAINER" and not recorded_capture_time_valid(
                     row["capture_time_raw"], row["capture_time_sort"], row["timezone_offset"]))
+                if invalid_time and row["video_rules_version"] is None:
+                    # The historical pass will repair or demote this fact without
+                    # probing the file; defer ordinary invalid-fact audit until then.
+                    invalid_time = False
                 missing_poster = row["probe_status"] == "READY" and not cache.is_published(poster)
                 if (missing_poster or invalid_time) and asset_id not in content_delta:
                     if not process(asset_id, [scope]):

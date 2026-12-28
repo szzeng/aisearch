@@ -279,7 +279,9 @@ def test_invalid_or_unknown_timezone_offsets_are_not_trusted(zone):
 def test_valid_timezone_offsets_are_preserved(zone, minutes):
     facts = parse_probe({"streams": [{"codec_type": "video", "codec_name": "h264"}],
                          "format": {"tags": {"creation_time": "2025-01-02T03:04:05" + zone}}})
-    assert facts.capture_time_sort == civil_key(2025, 1, 2, 3, 4, 5)
+    from datetime import datetime, timedelta
+    expected = datetime(2025, 1, 2, 3, 4, 5) + timedelta(minutes=480-minutes)
+    assert facts.capture_time_sort == civil_key(expected.year, expected.month, expected.day, expected.hour, expected.minute, expected.second)
     assert facts.timezone_offset == minutes
 
 
@@ -344,3 +346,31 @@ def test_search_video_facts_use_bounded_locations_and_valid_content_identity():
         assert len(statements) == 1
     finally:
         connection.close()
+
+
+@pytest.mark.parametrize("raw,expected,zone", [
+    ("2024-12-31T23:00:00.123Z", (2025, 1, 1, 7, 0, 0, 123), 0),
+    ("2025-03-01T00:00:00+09:00", (2025, 2, 28, 23, 0, 0, 0), 540),
+    ("2025-01-02T23:00:00-05:00", (2025, 1, 3, 12, 0, 0, 0), -300),
+    ("2025-01-02T03:00:00+08:00", (2025, 1, 2, 3, 0, 0, 0), 480),
+    ("0001-01-01T00:00:00+07:00", (1, 1, 1, 1, 0, 0, 0), 420),
+    ("0001-01-01T00:00:00+08:00", (1, 1, 1, 0, 0, 0, 0), 480),
+])
+def test_beijing_container_time(raw, expected, zone):
+    saved_raw, key, saved_zone = video._time(raw)
+    assert (saved_raw, key, saved_zone) == (raw, civil_key(*expected), zone)
+    assert video.recorded_capture_time_valid(raw, key, zone)
+    assert not video.recorded_capture_time_valid(raw, key, zone + 1)
+
+
+def test_unrepresentable_beijing_time_preserves_raw_but_is_not_trusted():
+    raw = "9999-12-31T23:00:00Z"
+    assert video._time(raw) == (raw, None, 0)
+    assert not video.recorded_capture_time_valid(raw, None, 0)
+    facts = parse_probe({"format": {"tags": {"creation_time": raw}}})
+    assert (facts.capture_time_raw, facts.capture_time_sort, facts.timezone_offset) == (raw, None, None)
+    valid = "2025-01-02T03:04:05+08:00"
+    facts = parse_probe({"format": {"tags": {"com.apple.quicktime.creationdate": raw, "creation_time": valid}}})
+    assert (facts.capture_time_raw, facts.capture_time_sort, facts.timezone_offset) == (valid, civil_key(2025,1,2,3,4,5), 480)
+    facts = parse_probe({"format": {"tags": {"com.apple.quicktime.creationdate": raw, "creation_time": "bad"}}})
+    assert (facts.capture_time_raw, facts.capture_time_sort, facts.timezone_offset) == (raw, None, None)

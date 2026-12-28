@@ -122,13 +122,21 @@ def prepare_asset(
     poster_cached = cache.is_published(poster)
     previous = catalog.read_one(
         "SELECT input_revision,processor_id,probe_status,poster_time_ms,capture_time_raw,"
-        "capture_time_sort,timezone_offset,time_source FROM asset_video_metadata "
-        "WHERE asset_id=?", (asset_id,),
+        "capture_time_sort,timezone_offset,time_source, "
+        "(SELECT value FROM metadata WHERE key=?) AS video_rules_version FROM asset_video_metadata "
+        "WHERE asset_id=?", ("video_beijing_time_rules_version", asset_id),
     )
+    time_valid = previous is None or previous["time_source"] != "VIDEO_CONTAINER"
+    if previous is not None and not time_valid:
+        args = (previous["capture_time_raw"], previous["capture_time_sort"], previous["timezone_offset"])
+        time_valid = recorded_capture_time_valid(*args)
+        # Until the historical pass completes, it owns every old invalid time:
+        # reusing a current poster must not re-probe media merely for that time.
+        if not time_valid and previous["video_rules_version"] is None:
+            time_valid = True
     if (previous is not None and previous["input_revision"] == digest
             and previous["processor_id"] == POSTER_PROCESSOR_ID
-            and (previous["time_source"] != "VIDEO_CONTAINER" or recorded_capture_time_valid(
-                previous["capture_time_raw"], previous["capture_time_sort"], previous["timezone_offset"]))
+            and time_valid
             and (previous["probe_status"] == "UNSUPPORTED"
                  or (previous["probe_status"] == "READY" and previous["poster_time_ms"] is not None
                      and poster_cached))):

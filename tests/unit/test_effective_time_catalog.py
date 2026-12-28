@@ -18,7 +18,7 @@ def db():
         CREATE TABLE asset_video_metadata (asset_id INTEGER PRIMARY KEY, input_revision TEXT,
             probe_status TEXT, time_source TEXT, capture_time_raw TEXT, capture_time_sort INTEGER,
             timezone_offset INTEGER);
-        CREATE TABLE file_locations (location_id INTEGER PRIMARY KEY, asset_id INTEGER, mtime_ns INTEGER, availability TEXT NOT NULL DEFAULT 'PRESENT');
+        CREATE TABLE file_locations (location_id INTEGER PRIMARY KEY, asset_id INTEGER, mtime_ns INTEGER, relative_path TEXT NOT NULL DEFAULT 'photo.jpg', availability TEXT NOT NULL DEFAULT 'PRESENT');
         CREATE TABLE file_location_creation_times (location_id INTEGER PRIMARY KEY, created_ns INTEGER);
         CREATE TABLE effective_time_pending_locations (location_id INTEGER PRIMARY KEY,
             asset_id INTEGER, created_ns INTEGER, mtime_ns INTEGER);
@@ -59,7 +59,7 @@ def test_trusted_capture_does_not_query_file_times(db):
     db.set_trace_callback(statements.append)
     assert calculate_batch(db, [1], offset_minutes=0)[1].source == "CAPTURE"
     assert len(statements) == 2
-    assert all("file_locations" not in sql for sql in statements)
+    assert all("file_location_creation_times" not in sql for sql in statements)
 
 
 def test_current_video_validates_raw_key_and_offset(db):
@@ -197,3 +197,13 @@ def test_backfill_and_incremental_interleave_without_overwriting_facts(write_db)
         backfill_batch(write_db, limit=2, now_ms=3)
         backfill_batch(write_db, limit=2, now_ms=3)
     assert dict(write_db.execute("SELECT asset_id,effective_time_sort FROM asset_effective_times WHERE asset_id IN (1,2)")) == {1: 1234, 2: 5678}
+
+
+def test_legacy_video_capture_is_converted_while_migration_pending(db):
+    old = contract.civil_key(2025, 1, 2, 3, 4, 5)
+    db.execute("INSERT INTO asset_video_metadata VALUES (1,'aaa','READY','VIDEO_CONTAINER',?,?,0)",
+               ("2025-01-02T03:04:05Z", old))
+    value = calculate_batch(db, [1], offset_minutes=0)[1]
+    assert (value.source, value.sort_key) == ("CAPTURE", old)
+    db.execute("INSERT INTO metadata VALUES ('video_beijing_time_rules_version','1')")
+    assert calculate_batch(db, [1], offset_minutes=0)[1].source == "FILE_MTIME"

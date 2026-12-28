@@ -9,7 +9,9 @@ from photo_search.api.settings import ApiSettings
 
 def test_application_startup_schedules_and_finishes_backfill(tmp_path):
     import sqlite3
+
     from starlette.testclient import TestClient
+
     from photo_search.app import create_app
     from photo_search.ingestion.service import CatalogService
 
@@ -104,3 +106,78 @@ def test_foreground_write_during_synthetic_backfill(tmp_path, record_property):
         record_property("backfill_concurrent_favorite_ms", round(concurrent_ms, 2))
     finally:
         context.close()
+
+
+def test_video_location_migration_yields_to_favorite_and_resumes_after_restart(tmp_path, record_property):
+    from photo_search.taken_time.effective_catalog import VIDEO_CURSOR_KEY, VIDEO_VERSION_KEY
+    settings = ApiSettings.create(data_root=tmp_path / "video-restart-data")
+    context = ApiContext(settings)
+    service = context.service()
+    with service.catalog.write() as db:
+        db.execute("INSERT INTO source_roots(source_id,display_name,root_path,status) VALUES(1,'s','synthetic://s','ONLINE')")
+        db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at) VALUES(1,?,1,1)", ("a" * 64,))
+        db.executemany("INSERT INTO file_locations(asset_id,source_id,relative_path,path_key,size,mtime_ns,availability) VALUES(1,1,?,?,1,2,'PRESENT')", [(f"{i}.jpg",f"{i}.jpg") for i in range(4000)])
+    assert context.initialize_effective_time_after_lock()
+    with service.catalog.write() as db:
+        db.execute("UPDATE effective_time_backfill SET complete=1 WHERE singleton=1")
+    worker = context._person_write_worker
+    worker.submit("favorite", asset_id=1, favorite=False).result(timeout=10)
+    paused = threading.Event()
+    class Pause:
+        def requested(self):
+            return paused.is_set()
+    class Refresher:
+        _pause = Pause()
+        def is_running(self):
+            return True
+    context._refresher = Refresher()
+    runner = threading.Thread(target=context._run_effective_time_backfill)
+    try:
+        runner.start()
+        deadline = time.monotonic() + 10
+        current = None
+        while time.monotonic() < deadline:
+            current = service.catalog.read_one("SELECT value FROM metadata WHERE key=?", (VIDEO_CURSOR_KEY,))
+            if current is not None and str(current[0]).startswith("locations:") and current[0] != "locations:0":
+                break
+            time.sleep(0.005)
+        assert current is not None and current[0].startswith("locations:") and current[0] != "locations:0"
+        started = time.perf_counter_ns()
+        worker.submit("favorite", asset_id=1, favorite=True).result(timeout=10)
+        record_property("location_migration_active_favorite_ms", round((time.perf_counter_ns() - started) / 1_000_000, 2))
+        paused.set()
+        time.sleep(0.15)  # Allow an already-submitted bounded batch to finish.
+        paused_cursor = service.catalog.read_one("SELECT value FROM metadata WHERE key=?", (VIDEO_CURSOR_KEY,))[0]
+        time.sleep(0.15)
+        assert service.catalog.read_one("SELECT value FROM metadata WHERE key=?", (VIDEO_CURSOR_KEY,))[0] == paused_cursor
+        started = time.perf_counter_ns()
+        worker.submit("favorite", asset_id=1, favorite=False).result(timeout=10)
+        concurrent_ms = (time.perf_counter_ns() - started) / 1_000_000
+        record_property("location_migration_paused_favorite_ms", round(concurrent_ms, 2))
+        paused.clear()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if service.catalog.read_one("SELECT value FROM metadata WHERE key=?", (VIDEO_CURSOR_KEY,))[0] != paused_cursor:
+                break
+            time.sleep(0.005)
+        else:
+            raise AssertionError("video migration did not resume")
+        context.shutdown_requested.set()
+        runner.join(timeout=10)
+        assert not runner.is_alive()
+        saved = service.catalog.read_one("SELECT value FROM metadata WHERE key=?", (VIDEO_CURSOR_KEY,))[0]
+        assert saved.startswith("locations:")
+        assert service.catalog.read_one("SELECT value FROM metadata WHERE key=?", (VIDEO_VERSION_KEY,)) is None
+    finally:
+        context._refresher = None
+        context.close()
+    resumed = ApiContext(settings)
+    try:
+        resumed_service = resumed.service()
+        assert resumed.initialize_effective_time_after_lock()
+        assert resumed_service.catalog.read_one("SELECT value FROM metadata WHERE key=?", (VIDEO_CURSOR_KEY,))[0] == saved
+        resumed._run_effective_time_backfill()
+        assert resumed_service.catalog.read_one("SELECT value FROM metadata WHERE key=?", (VIDEO_VERSION_KEY,))[0] == "1"
+        assert resumed_service.catalog.read_one("SELECT asset_id FROM asset_favorites WHERE asset_id=1") is None
+    finally:
+        resumed.close()

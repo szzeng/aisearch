@@ -16,7 +16,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping
@@ -246,17 +246,39 @@ def _time(value: Any) -> tuple[str | None, int | None, int | None]:
         offset_seconds = offset.total_seconds()
         if offset_seconds % 60 or not -720 <= offset_seconds // 60 <= 840:
             return None, None, None
-        key = civil_key(parsed.year, parsed.month, parsed.day, parsed.hour, parsed.minute,
-                        parsed.second, parsed.microsecond // 1000)
-        return raw, key, int(offset_seconds // 60)
     except (ValueError, OverflowError):
         return None, None, None
+    original_offset = int(offset_seconds // 60)
+    try:
+        # Avoid overflowing an intermediate UTC year if Beijing is representable.
+        beijing = parsed.replace(tzinfo=None) + timedelta(minutes=480 - original_offset)
+        key = civil_key(beijing.year, beijing.month, beijing.day, beijing.hour, beijing.minute,
+                        beijing.second, beijing.microsecond // 1000)
+        return raw, key, original_offset
+    except (ValueError, OverflowError):
+        # Keep the valid raw observation even when this catalog cannot represent
+        # the Beijing year. It is not a trusted capture key.
+        return raw, None, original_offset
 
 
 def recorded_capture_time_valid(raw: Any, sort_time: Any, zone: Any) -> bool:
     """Check a persisted trusted time against the current strict parser."""
     parsed_raw, parsed_sort, parsed_zone = _time(raw)
-    return (parsed_raw is not None and parsed_sort == sort_time and parsed_zone == zone)
+    return (parsed_raw is not None and parsed_sort is not None
+            and parsed_sort == sort_time and parsed_zone == zone)
+
+
+def legacy_capture_time_valid(raw: Any, sort_time: Any, zone: Any) -> bool:
+    """Recognize the previous civil-time encoding while its migration is pending."""
+    parsed_raw, _, parsed_zone = _time(raw)
+    if parsed_raw is None or parsed_zone != zone:
+        return False
+    try:
+        value = datetime.fromisoformat(parsed_raw.replace("Z", "+00:00"))
+        return civil_key(value.year, value.month, value.day, value.hour, value.minute,
+                         value.second, value.microsecond // 1000) == sort_time
+    except (ValueError, OverflowError):
+        return False
 
 
 def _gps(value: Any) -> tuple[str | None, float | None, float | None]:
@@ -290,11 +312,18 @@ def parse_probe(payload: Mapping[str, Any]) -> VideoFacts:
     if fps_num is None:
         fps_num, fps_den = _fps(stream.get("r_frame_rate"))
     raw_time = sort_time = zone = None
+    unrepresentable_raw = None
     for candidate in (tags.get("com.apple.quicktime.creationdate"), tags.get("creation_time"),
                       stream_tags.get("creation_time")):
-        raw_time, sort_time, zone = _time(candidate)
-        if sort_time is not None:
+        candidate_raw, candidate_sort, candidate_zone = _time(candidate)
+        if candidate_sort is not None:
+            raw_time, sort_time, zone = candidate_raw, candidate_sort, candidate_zone
             break
+        if candidate_raw is not None and unrepresentable_raw is None:
+            unrepresentable_raw = candidate_raw
+    if sort_time is None:
+        # FILE_MTIME rows must retain a NULL offset under the catalog CHECK.
+        raw_time = unrepresentable_raw
     gps_raw, latitude, longitude = _gps(tags.get("com.apple.quicktime.location.iso6709")
                                          or tags.get("location"))
     duration = _duration_ms(container.get("duration"))
