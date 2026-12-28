@@ -135,6 +135,7 @@
 
 ## 5. 最近完成的任务
 
+- 2026-12-28 | P4-QWEN-QUERY-INSTRUCTION-A | Qwen 默认增加相册查询指令，保留原有索引。定向 157 项通过，扩大组合 179 通过、1 项 CLIP 恢复用例在基线同样失败。用户试用未感到明显改善。[报告](reports/P4-QWEN-QUERY-INSTRUCTION-A.md)
 - 2026-12-28 | P4-PHOTO-DATE-NAVIGATION-POSITION-REGRESSION-A | 首屏与连续分页位置回归补强 | USER CHECKED（浏览器简单测试，覆盖未逐项说明） | [报告](reports/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md)
 
 - 2026-12-19 | P4-VIEWER-MAP-COORDINATE-FIX-A | 查看器和地图相册坐标、缩放及百度地址 | USER CHECKED（浏览器覆盖未逐项说明；SDK 内部坐标契约未独立证实） | [报告](reports/P4-VIEWER-MAP-COORDINATE-FIX-A.md)

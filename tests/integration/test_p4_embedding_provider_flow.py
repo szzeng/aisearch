@@ -68,6 +68,7 @@ class StubAdapter:
         self._spec = spec
         self.pytorch = bool(pytorch)
         self.paths: list[str] = []
+        self.queries: list[str] = []
 
     def spec(self) -> Any:
         return self._spec
@@ -123,6 +124,7 @@ class StubAdapter:
         return [self.encode_image(str(item)) for item in asset_inputs]
 
     def encode_queries(self, texts: Sequence[str], cancellation: Any = None) -> list[list[float]]:
+        self.queries.extend(texts)
         dimension = int(self._spec.envelope["dimension"])
         return [[1.0] + [0.0] * (dimension - 1) for _ in texts]
 
@@ -1330,6 +1332,22 @@ def test_the_selected_provider_serves_search_and_reports_the_strong_match_statis
                 headers=headers,
             )
             assert search.status_code == 200, search.text
+            literal = await client.post(
+                "/api/v1/search",
+                json={"request_id": "literal-query", "text": "海边日落", "retrieval_mode": "text"},
+                headers=headers,
+            )
+            assert literal.status_code == 200, literal.text
+            assert literal.json()["query"] == search.json()["query"]
+            # The UI route should reuse the vector without expanding the query again.
+            repeated = await client.post(
+                "/api/v1/search/place-aware",
+                json={"request_id": "repeat-content", "text": "海边日落", "original_query": "海边日落"},
+                headers=headers,
+            )
+            assert repeated.status_code == 200, repeated.text
+            assert repeated.json()["channels"]["vector"]["engaged"] is True
+            assert repeated.json()["query"] == search.json()["query"]
             image_search = await client.post(
                 "/api/v1/search/image",
                 data={"request_id": "p4-embedding-image-query"},
@@ -1340,6 +1358,14 @@ def test_the_selected_provider_serves_search_and_reports_the_strong_match_statis
             return capabilities.json(), search.json(), image_search.json()
 
     capabilities, body, image_body = asyncio.run(scenario())
+    assert body["query"]["text"] == "海边日落"
+    assert "Retrieve" not in body["query"]["match_expression"]
+    expected = (
+        "Retrieve images from a personal album that visually match the user's description, "
+        "focusing on the main subject, objects, actions and scene.\n海边日落"
+        if is_qwen else "海边日落"
+    )
+    assert adapter.queries == [expected]
     model = capabilities["search"]["active_embedding_model"]
     assert model["provider_id"] == provider_id
     assert model["adapter"] == ("qwen3_vl" if is_qwen else "chinese_clip_onnx")

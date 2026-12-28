@@ -124,6 +124,19 @@ CLIP_EXIF_V2_SPACE_PREFIX = "chinese-clip-vit-b-16-exif-v2:"
 QWEN_EXIF_V2_SPACE_PREFIX = "qwen3-vl-embedding-2b-exif-v2:"
 QWEN_1024D_EXIF_V2_SPACE_PREFIX = "qwen3-vl-embedding-2b-1024d-exif-v2:"
 
+_QWEN_PHOTO_QUERY_PREFIX = (
+    "Retrieve images from a personal album that visually match the user's description, "
+    "focusing on the main subject, objects, actions and scene.\n"
+)
+
+
+def _semantic_query_text(text: str, space_id: str) -> str:
+    """Expand only the retrieval input, leaving FTS and the pinned chat template intact."""
+    if space_id.startswith((QWEN_SPACE_PREFIX, QWEN_EXIF_V2_SPACE_PREFIX, QWEN_1024D_EXIF_V2_SPACE_PREFIX)):
+        return _QWEN_PHOTO_QUERY_PREFIX + text
+    return text
+
+
 _STRONG_MATCH_THRESHOLDS = {
     CLIP_SPACE_PREFIX: CLIP_STRONG_MATCH_MAX_DISTANCE,
     CLIP_EXIF_V2_SPACE_PREFIX: CLIP_STRONG_MATCH_MAX_DISTANCE,
@@ -328,7 +341,10 @@ def search_assets(
         )
         encode_started = time.perf_counter() if perf_metrics is not None else 0.0
         vector = (
-            encode_query(encoder, str(text), space_id=str(space_id), dimension=int(dimension))
+            encode_query(
+                encoder, _semantic_query_text(str(text), str(space_id)),
+                space_id=str(space_id), dimension=int(dimension),
+            )
             if query_vector is None
             # An uploaded-image vector is re-checked here as well: the service layer never
             # trusts a vector it did not see validated, whatever produced it.
@@ -1289,7 +1305,8 @@ def search_request(
     if (perf_metrics is None and query_vector is None and match is not None and binding is not None
             and encoder is not None and callable(cache_read) and callable(cache_write)):
         spec = encoder.spec()
-        cache_key = ("text", str(request.text), str(binding.space_id), int(binding.dimension),
+        cache_key = ("text", _semantic_query_text(str(request.text), str(binding.space_id)),
+                     str(binding.space_id), int(binding.dimension),
                      str(binding.processor_id), str(binding.generation_id),
                      getattr(spec, "config_hash", None), getattr(spec, "spec_revision", None),
                      getattr(spec, "runtime_package_id", None),
