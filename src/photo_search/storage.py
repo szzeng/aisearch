@@ -797,6 +797,17 @@ def _is_referenced(connection: Any, uri: str | None) -> bool:
     return row is not None
 
 
+def _index_artifact_references(connection: sqlite3.Connection) -> None:
+    """Snapshot all lifecycle states once for inventory only, on its private connection."""
+    # The catalog has no index on the normalized URI. SQLite can spill this
+    # connection-local lookup to disk without materializing a Python set of all paths.
+    connection.execute("CREATE TEMP TABLE inventory_refs(uri TEXT PRIMARY KEY) WITHOUT ROWID")
+    connection.execute(
+        "INSERT OR IGNORE INTO inventory_refs SELECT lower(replace(storage_uri, char(92), '/')) FROM artifacts"
+    )
+    connection.commit()
+
+
 def inspect_storage(data_root: str | Path | None, *, max_files: int = MAX_SCAN_FILES, progress: Callable[[int], None] | None = None, now_ms: int | None = None) -> tuple[dict[str, Any], list[Candidate]]:
     """Boundedly inventory derived directories and return internal deletion candidates."""
     root = resolve_data_root(data_root).resolve()
@@ -809,6 +820,8 @@ def inspect_storage(data_root: str | Path | None, *, max_files: int = MAX_SCAN_F
     candidates_kept_by_scope: dict[str, int] = {}
     total_files = total_bytes = examined = 0
     partial = False
+    refs_ready = False
+    refs_failed = connection is None
     try:
         for name in STORAGE_DIRS:
             directory = root / name
@@ -847,25 +860,24 @@ def inspect_storage(data_root: str | Path | None, *, max_files: int = MAX_SCAN_F
                 if name == "previews" and _is_managed_preview(path, root) and not raw_protected:
                     bucket["preview_clear_files"] += 1
                     bucket["preview_clear_bytes"] += size
-                candidate = _artifact_candidate(path, root, now, ARTIFACT_ORPHAN_AGE_MS) if name == "artifacts" else None
-                reference_uncertain = bool(name == "artifacts" and candidate is not None and connection is None)
-                if candidate:
-                    try:
-                        if _is_referenced(connection, candidate.relative_uri):
-                            candidate = None
-                    except sqlite3.Error:
-                        candidate = None
-                        reference_uncertain = True
-                if candidate is None and name == "artifacts" and path.name.endswith(".tmp"):
-                    candidate = _artifact_candidate(path, root, now, TEMPORARY_AGE_MS)
-                    reference_uncertain = bool(candidate is not None and connection is None)
-                    if candidate:
+                reference_uncertain = False
+                candidate = None
+                if name == "artifacts":
+                    age = TEMPORARY_AGE_MS if path.name.endswith(".tmp") else ARTIFACT_ORPHAN_AGE_MS
+                    candidate = _artifact_candidate(path, root, now, age)
+                    if candidate and not refs_failed:
                         try:
-                            if _is_referenced(connection, candidate.relative_uri):
+                            if not refs_ready:
+                                _index_artifact_references(connection)
+                                refs_ready = True
+                            if connection.execute("SELECT 1 FROM inventory_refs WHERE uri=lower(?)",
+                                                  (candidate.relative_uri,)).fetchone():
                                 candidate = None
                         except sqlite3.Error:
-                            candidate = None
-                            reference_uncertain = True
+                            refs_failed = True
+                    if candidate and refs_failed:
+                        candidate = None
+                        reference_uncertain = True
                 if reference_uncertain:
                     partial = True
                     reasons = categories[name]["skip_reasons"]
@@ -1064,7 +1076,7 @@ def storage_clean(data_root: str | Path | None, *, scopes: tuple[str, ...], appl
             )
             batch = sum(1 for item in selected if item.scope == scope)
             remaining += max(0, int(total) - batch)
-        return {"status": "ok", "scopes": list(scopes), "deleted_files": removed, "freed_bytes": freed, "skipped_changed_or_referenced": skipped, "failed_files": failures, "remaining_estimate": remaining, "partial": skipped > 0 or failures > 0 or remaining > 0}
+        return {"status": "ok", "scopes": list(scopes), "deleted_files": removed, "freed_bytes": freed, "skipped_changed_or_referenced": skipped, "failed_files": failures, "remaining_estimate": remaining, "partial": scan_report["partial"] or skipped > 0 or failures > 0 or remaining > 0}
     finally:
         if lease is not None:
             lease.close()

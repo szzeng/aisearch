@@ -93,6 +93,7 @@ from photo_search.search.retrieval import (
     SearchScope,
     VectorBinding,
     authoritative_page,
+    check_search_cancelled,
     fts_channel,
     pending_projection_page,
     resolve_binding,
@@ -268,6 +269,7 @@ def search_assets(
     favorites_only: bool = False,
     perf_metrics: dict[str, Any] | None = None,
     on_query_vector: Callable[[list[float]], None] | None = None,
+    include_authority_ids: bool = True,
 ) -> dict[str, Any]:
     """One fused retrieval over the authoritative candidate scope.
 
@@ -339,6 +341,7 @@ def search_assets(
             space_id=str(space_id),
             dimension=int(dimension),
         )
+        check_search_cancelled(catalog)
         encode_started = time.perf_counter() if perf_metrics is not None else 0.0
         vector = (
             encode_query(
@@ -355,8 +358,16 @@ def search_assets(
         if perf_metrics is not None and query_vector is None:
             perf_metrics["query_encode_ms"] = (time.perf_counter() - encode_started) * 1000
 
+    check_search_cancelled(catalog)
     catch_started = time.perf_counter() if perf_metrics is not None and match is not None else 0.0
-    catch_up = search_documents.catch_up(catalog) if match is not None else None
+    catch_up = None
+    if match is not None:
+        cancelled = getattr(catalog, "_catalog_cancel_event", None)
+        if cancelled is None:
+            catch_up = search_documents.catch_up(catalog)
+        else:
+            catch_up = search_documents.catch_up(catalog, before_batch=lambda: not cancelled.is_set())
+            check_search_cancelled(catalog)
     if perf_metrics is not None and match is not None:
         perf_metrics["projection_catch_up_ms"] = (time.perf_counter() - catch_started) * 1000
     fts_started = time.perf_counter() if perf_metrics is not None and match is not None else 0.0
@@ -410,7 +421,9 @@ def search_assets(
         ]
     else:
         authority_started = time.perf_counter() if perf_metrics is not None else 0.0
-        authority = authoritative_page(catalog, scope, limit=AUTHORITY_PAGE_LIMIT)
+        authority = authoritative_page(
+            catalog, scope, limit=AUTHORITY_PAGE_LIMIT, include_ids=include_authority_ids,
+        )
         still_authoritative = _verified_ids(
             catalog, scope, [hit.asset_id for hit in fused]
         )
@@ -1329,6 +1342,7 @@ def search_request(
         try:
             return search_assets(
             catalog,
+            include_authority_ids=False,
             text=request.text,
             encoder=encoder if match is not None and uses_vector_channel and cached_text_vector is None else None,
             # The vector channel engages only when there is both a text query and a resolved
@@ -1395,6 +1409,7 @@ def search_request(
             )
             search_prepare_recorded = True
         candidate = run_retrieval()
+        check_search_cancelled(catalog)
         if int(candidate["catalog_filter_revision"]) != base.filter_revision:
             return None  # the cheap early discard: nothing is built or rendered
         entries = perf_diagnostics.timed_call(perf_metrics, "entries_build_ms", _entries_of, candidate)
@@ -1509,6 +1524,7 @@ def search_request(
                     perf_metrics, "publication_check_ms", (time.perf_counter() - publication_started) * 1000,
                 )
         register_started = time.perf_counter() if perf_metrics is not None else 0.0
+        check_search_cancelled(catalog)
         sessions.register(session)
         if perf_metrics is not None:
             perf_diagnostics.add_duration(

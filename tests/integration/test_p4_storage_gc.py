@@ -49,6 +49,51 @@ def _catalog(root: Path, refs: tuple[str, ...] = ()) -> None:
         )
 
 
+def test_inventory_scans_artifact_references_once_and_apply_rechecks(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    files = [_make_artifact(root, age_ms=10 * 86_400_000, digest=f"{i:064x}") for i in range(32)]
+    _catalog(root, tuple(uri.upper().replace("/", "\\") for _, uri in files[:30]))
+    statements = []
+    original = storage_module._connection
+
+    def traced(path):
+        db = original(path)
+        db.set_trace_callback(statements.append)
+        return db
+
+    monkeypatch.setattr(storage_module, "_connection", traced)
+    result = storage_clean(root, scopes=("artifacts",))
+    assert result["eligible_files"] == 2
+    assert len([sql for sql in statements if "from artifacts " in sql.lower() + " "]) == 1
+    inventory = storage_module.inspect_storage
+
+    def late_reference(*args, **kwargs):
+        report = inventory(*args, **kwargs)
+        with sqlite3.connect(catalog_db_path(root)) as db:
+            db.execute("INSERT INTO artifacts VALUES (?, 'new', 'PUBLISHED')", (files[-1][1],))
+        return report
+
+    monkeypatch.setattr(storage_module, "inspect_storage", late_reference)
+    applied = storage_clean(root, scopes=("artifacts",), apply=True, stopped=True)
+    assert applied["deleted_files"] == 1 and applied["skipped_changed_or_referenced"] == 1
+    assert files[-1][0].exists() and not files[-2][0].exists()
+
+
+def test_inventory_cannot_delete_when_reference_lookup_fails(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    old, _ = _make_artifact(root, age_ms=10 * 86_400_000)
+    _catalog(root)
+
+    def unavailable(connection):
+        raise sqlite3.OperationalError("temporary index unavailable")
+
+    monkeypatch.setattr(storage_module, "_index_artifact_references", unavailable)
+    report = storage_clean(root, scopes=("artifacts",))
+    assert report["partial"] and report["eligible_files"] == 0
+    result = storage_clean(root, scopes=("artifacts",), apply=True, stopped=True)
+    assert result["partial"] and result["deleted_files"] == 0 and old.exists()
+
+
 def test_a1_artifact_reference_and_age_rules_preserve_all_metadata_states(tmp_path: Path) -> None:
     root = tmp_path / "data"
     published, published_uri = _make_artifact(root, age_ms=10 * 24 * 60 * 60 * 1000, digest="a" * 64)

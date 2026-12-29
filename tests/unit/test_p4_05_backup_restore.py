@@ -109,6 +109,43 @@ def test_cli_non_sqlite_catalog_emits_structured_json(tmp_path: Path) -> None:
     assert result.stderr == ""
 
 
+def test_backup_optional_non_directory_and_nested_destination(tmp_path):
+    root = tmp_path / "data"
+    _seed(root)
+    (root / "cache").write_bytes(b"not a managed directory")
+    result = create_backup(data_root=root, destination=tmp_path / "bundle", stopped=True)
+    assert not any(item["path"] == "cache" for item in result["members"])
+    with pytest.raises(CatalogError) as error:
+        create_backup(data_root=root, destination=root / "artifacts" / "nested", stopped=True)
+    assert error.value.code == "BACKUP_INVALID"
+    assert [p.name for p in (root / "artifacts").iterdir()] == ["pending"]
+
+
+def test_backup_streams_tree_and_manifest_in_original_order(tmp_path, monkeypatch):
+    root, bundle = tmp_path / "data", tmp_path / "backup"
+    _seed(root)
+    for rel in ("cache/a/x.jpg", "cache/a.jpg", "cache/b/z.jpg", "cache/a/b/c.jpg"):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture")
+    expected = [path.relative_to(root).as_posix() for path in sorted((root / "cache").rglob("*"))
+                if path.is_file()]
+    original = json.dumps
+
+    def forbid_whole_manifest(obj, **kwargs):
+        assert not isinstance(obj, dict) or "members" not in obj
+        return original(obj, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(json, "dumps", forbid_whole_manifest)
+        patch.setattr(Path, "rglob", lambda *args: pytest.fail("whole-tree backup enumeration"))
+        result = create_backup(data_root=root, destination=bundle, stopped=True)
+    manifest = json.loads((bundle / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert result["members"] == manifest["members"]
+    assert [m["path"] for m in result["members"] if m["path"].startswith("cache/")] == expected
+    restore_backup(bundle=bundle, data_root=tmp_path / "restore")
+
+
 def test_backup_manifest_and_empty_restore_preserve_all_members(tmp_path: Path) -> None:
     source, bundle, target = tmp_path / "source", tmp_path / "bundle", tmp_path / "restored"
     _seed(source)

@@ -9,7 +9,7 @@ import shutil
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -92,25 +92,34 @@ def _copy_backup_member(source: Path, target: Path, hook: CopyHook | None) -> tu
     return size, digest.hexdigest()
 
 
+def _ordered_files(root: Path) -> Iterator[Path]:
+    """Depth-first component order matches sorted paths without retaining the whole tree."""
+    stack = [iter(sorted(root.iterdir()))]
+    while stack:
+        path = next(stack[-1], None)
+        if path is None:
+            stack.pop()
+        elif path.is_symlink() or path.is_junction():
+            raise _fail("BACKUP_INVALID", "backup member must not contain links", path=str(path))
+        elif path.is_dir():
+            stack.append(iter(sorted(path.iterdir())))
+        elif path.is_file():
+            yield path
+
+
 def _members(source_root: Path, staging: Path, hook: CopyHook | None) -> list[dict[str, object]]:
     result: list[dict[str, object]] = []
     for root_name in MEMBER_ROOTS:
         root = source_root / root_name
         if not root.exists():
             continue
-        if root.is_symlink():
+        if root.is_symlink() or root.is_junction():
             raise _fail(
                 "BACKUP_INVALID", "backup member must not be a symbolic link", member=root_name
             )
-        for source in sorted(root.rglob("*")):
-            if source.is_symlink():
-                raise _fail(
-                    "BACKUP_INVALID",
-                    "backup member must not contain symbolic links",
-                    path=str(source),
-                )
-            if not source.is_file():
-                continue
+        if not root.is_dir():
+            continue
+        for source in _ordered_files(root):
             relative = source.relative_to(source_root)
             # The OS lock is live process state, not recoverable application data; copying it
             # is both meaningless and rejected by Windows while this backup holds the lease.
@@ -262,6 +271,8 @@ def create_backup(
         raise _fail(
             "BACKUP_TARGET_EXISTS", "backup destination already exists", destination=str(target)
         )
+    if any(target.resolve().is_relative_to((source / name).resolve()) for name in MEMBER_ROOTS):
+        raise _fail("BACKUP_INVALID", "backup destination overlaps backed-up data")
     try:
         with acquire_data_root_lease(source):
             version = _schema(source)
@@ -287,9 +298,9 @@ def create_backup(
                         "models": "not included; installed model remains external",
                     },
                 }
-                (staging / MANIFEST_NAME).write_text(
-                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
-                )
+                with (staging / MANIFEST_NAME).open("w", encoding="utf-8", newline="\n") as stream:
+                    json.dump(payload, stream, ensure_ascii=False, indent=2)
+                    stream.write("\n")
                 _publish(staging, target)
             except BaseException:
                 shutil.rmtree(staging, ignore_errors=True)

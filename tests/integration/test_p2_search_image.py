@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import hashlib
 import tempfile
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +142,47 @@ def upload_directories() -> set[str]:
 
 
 # --------------------------------------------------------------------- success path
+def test_disconnect_during_upload_staging_skips_encoding_and_cleans_file(image_env, tmp_path, monkeypatch):
+    staged, cleaned = threading.Event(), threading.Event()
+    original_stage = routes.stage_upload
+    original_worker = routes._search_image_worker
+    cancelled = None
+    paths = []
+
+    def worker(catalog, *args, **kwargs):
+        nonlocal cancelled
+        cancelled = catalog._catalog_cancel_event
+        return original_worker(catalog, *args, **kwargs)
+
+    @contextmanager
+    def pause_stage(*args, **kwargs):
+        try:
+            with original_stage(*args, **kwargs) as upload_stage:
+                paths.append(upload_stage.path)
+                staged.set()
+                assert cancelled.wait(3)
+                yield upload_stage
+        finally:
+            cleaned.set()
+
+    async def disconnected(self):
+        return staged.is_set()
+
+    monkeypatch.setattr(routes, "_search_image_worker", worker)
+    monkeypatch.setattr(routes, "stage_upload", pause_stage)
+    monkeypatch.setattr(routes.Request, "is_disconnected", disconnected)
+
+    async def scenario(client):
+        csrf = await image_env.authenticate(client)
+        return await upload(client, image_env, csrf, payload=jpeg(tmp_path),
+                            fields={"request_id": "cancel-upload"})
+
+    assert image_env.scenario(scenario).status_code == 499
+    assert cleaned.wait(4) and cancelled.is_set()
+    assert len(paths) == 1 and not paths[0].exists()
+    assert image_env.encoder.image_calls == 0
+
+
 def test_upload_passes_original_exif_bytes_to_the_selected_adapter(
     image_env: SearchEnv, tmp_path: Path
 ) -> None:

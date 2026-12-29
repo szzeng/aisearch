@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Sequence
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from typing import Any
 
@@ -515,12 +516,12 @@ def scope_view(connection: sqlite3.Connection, scope: SearchScope) -> dict[str, 
 
 
 def authoritative_page(
-    catalog: Any, scope: SearchScope, *, limit: int = AUTHORITY_PAGE_LIMIT
+    catalog: Any, scope: SearchScope, *, limit: int = AUTHORITY_PAGE_LIMIT, include_ids: bool = True,
 ) -> dict[str, Any]:
     """The bounded authoritative candidate list, in ``asset_id`` order.
 
-    This is the list a pure filter query answers with, and the proof that no channel could
-    have reached a row outside the authority.
+    Pure filters use this list as their answer. Ranked sessions may omit the IDs and
+    retain only the exact count and the metadata of the bounded page.
     """
     where, parameters = scope_condition(catalog.connection, scope)
     if scope == SearchScope():
@@ -534,16 +535,23 @@ def authoritative_page(
     else:
         count_sql = f"SELECT COUNT(*) AS value FROM assets AS a WHERE {where}"
     total = int(catalog.read_one(count_sql, tuple(parameters))["value"])
-    rows = catalog.read_all(
-        f"SELECT a.asset_id FROM assets AS a WHERE {where} ORDER BY a.asset_id LIMIT ?",
-        (*parameters, int(limit)),
-    )
+    # Ranked sessions expose the page size but recheck their own fused IDs separately.
+    limit = int(limit)
+    count = min(total, limit) if limit >= 0 else total
+    page = {}
+    if include_ids:
+        rows = catalog.read_all(
+            f"SELECT a.asset_id FROM assets AS a WHERE {where} ORDER BY a.asset_id LIMIT ?",
+            (*parameters, limit),
+        )
+        page["asset_ids"] = [int(row["asset_id"]) for row in rows]
+        count = len(rows)
     return {
-        "asset_ids": [int(row["asset_id"]) for row in rows],
-        "count": len(rows),
+        **page,
+        "count": count,
         "total": total,
-        "limit": int(limit),
-        "truncated": total > len(rows),
+        "limit": limit,
+        "truncated": total > count,
         "order": "asset_id",
     }
 
@@ -618,6 +626,13 @@ def _confirmed_candidate_cursor(
     )
 
 
+def check_search_cancelled(catalog: Any) -> None:
+    """Cooperate with the HTTP worker between non-interruptible model/index calls."""
+    event = getattr(catalog, "_catalog_cancel_event", None)
+    if event is not None and event.is_set():
+        raise CancelledError()
+
+
 def _confirmed_candidate_batch(cursor: sqlite3.Cursor, size: int) -> list[sqlite3.Row]:
     """Fetch one bounded block; kept separate so diagnostics include actual SQL work."""
     return cursor.fetchmany(size)
@@ -651,6 +666,7 @@ def vector_channel(
     cursor = _confirmed_candidate_cursor(catalog, binding, where, parameters)
     try:
         while True:
+            check_search_cancelled(catalog)
             rows = _confirmed_candidate_batch(cursor, int(block_size))
             ids = [int(row["asset_id"]) for row in rows]
             if not ids:
@@ -688,6 +704,7 @@ def vector_channel(
                     space_id=binding.space_id,
                 )
                 if not resolved:
+                    check_search_cancelled(catalog)
                     hits = index.search_candidates(
                         generation_id=binding.generation_id,
                         dimension=binding.dimension,
@@ -696,6 +713,7 @@ def vector_channel(
                         limit=int(top_k),
                         space_id=binding.space_id,
                     )
+            check_search_cancelled(catalog)
             for row in hits:
                 merged[int(row["asset_id"])] = row
             # Candidate ids are unique across the streamed blocks. Once a row falls below

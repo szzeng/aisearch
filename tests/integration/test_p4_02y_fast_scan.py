@@ -691,6 +691,7 @@ def test_fast_refresh_backfills_creation_without_hashing(library, monkeypatch):
         from dataclasses import replace
         return replace(original(relative, absolute), created_ns=1234567890000000000)
     monkeypatch.setattr(scanner, "observe_file", observe)
+    original_hash = scanner.sha256_file
     monkeypatch.setattr(scanner, "sha256_file", lambda *args, **kwargs: pytest.fail("unexpected hash"))
     outcome = scan(library)
     assert outcome["hash_targets"] == 0
@@ -699,5 +700,16 @@ def test_fast_refresh_backfills_creation_without_hashing(library, monkeypatch):
         from dataclasses import replace
         return replace(original(relative, absolute), created_ns=None)
     monkeypatch.setattr(scanner, "observe_file", unknown)
-    scan(library)
+    # A missing observation on an unchanged file must preserve confirmed creation time.
+    assert scan(library)["hash_targets"] == 0
+    assert library.catalog.read_one(
+        "SELECT count(*) AS n FROM file_location_creation_times WHERE created_ns=1234567890000000000"
+    )["n"] == 3
+    # Confirmed replacements cannot inherit creation times from the previous files.
+    monkeypatch.setattr(scanner, "sha256_file", original_hash)
+    for name in NAMES:
+        target = library.root / name
+        target.write_bytes(target.read_bytes() + b"replacement")
+        stamp(target)
+    assert scan(library)["hash_targets"] == 3
     assert library.catalog.read_one("SELECT count(*) AS n FROM file_location_creation_times")["n"] == 0

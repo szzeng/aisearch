@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import CancelledError
 from typing import Any
 
 import pytest
@@ -52,6 +54,58 @@ def add_ocr(catalog: Any, asset_id: int, text: str) -> None:
             (asset_id, f"text-mode-{asset_id}", row["sha256"], "a" * 64,
              index_text(text), TOKENIZER_VERSION),
         )
+
+
+def test_cancel_stops_projection_between_batches_and_next_search_recovers(api_env, monkeypatch):
+    seed_library(api_env, {"sunset.jpg": [], "other.jpg": [], "third.jpg": []})
+    catalog = api_env.service.catalog
+    documents = service.search_documents
+    with catalog.write() as db:
+        db.execute("UPDATE file_locations SET relative_path='new-' || relative_path, path_key='new-' || path_key")
+    assert documents.queue_depth(catalog.connection) == 3
+    event = catalog._catalog_cancel_event = threading.Event()
+    drain = documents.drain_queue
+    catch_up = documents.catch_up
+
+    def one_per_batch(catalog, **kwargs):
+        return catch_up(catalog, batch_size=1, **kwargs)
+
+    def cancel_after_one(connection, *, now_ms, limit):
+        result = drain(connection, now_ms=now_ms, limit=limit)
+        event.set()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(documents, "catch_up", one_per_batch)
+        patch.setattr(documents, "drain_queue", cancel_after_one)
+        with pytest.raises(CancelledError):
+            service.search_assets(catalog, text="sunset")
+    assert not catalog.connection.in_transaction
+    assert documents.queue_depth(catalog.connection) == 2
+    event.clear()
+    assert len(service.search_assets(catalog, text="sunset")["hits"]) == 1
+    assert documents.queue_depth(catalog.connection) == 0
+
+
+def test_ranked_session_counts_scope_without_listing_unmatched_ids(api_env, monkeypatch):
+    seeded = seed_library(api_env, {"sunset.jpg": [], "other.jpg": [], "third.jpg": []})
+    catalog = api_env.service.catalog
+    monkeypatch.setattr(service, "AUTHORITY_PAGE_LIMIT", 2)
+    statements = []
+    catalog.connection.set_trace_callback(statements.append)
+    try:
+        result = service.search_request(
+            catalog, SearchRequest(**payload()), sessions=SearchSessionStore(),
+        )
+    finally:
+        catalog.connection.set_trace_callback(None)
+    assert result["channels"]["authoritative"] == {
+        "total": 3, "listed": 2, "truncated": True, "order": "asset_id",
+    }
+    assert [hit["asset_id"] for hit in result["hits"]] == [seeded["sunset.jpg"]["asset_id"]]
+    assert result["total_candidates"] == 1 and not result["candidates_truncated"]
+    assert not any(sql.startswith("SELECT a.asset_id FROM assets AS a WHERE")
+                   and sql.endswith("ORDER BY a.asset_id LIMIT 2") for sql in statements)
 
 
 def test_text_search_uses_original_words_ocr_and_cross_field_explanations(api_env, forbid_semantics):

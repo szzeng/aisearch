@@ -885,7 +885,14 @@
   function successNotices(body) {
     var lines = [];
     var channels = body.channels || {};
-    if (body.candidates_truncated || (channels.authoritative || {}).truncated) {
+    var fts = channels.fts || {};
+    var vector = channels.vector || {};
+    var scope = channels.authoritative || {};
+    var scopeIsResult = !fts.engaged && !vector.engaged;
+    var topK = (state.search.lastRequestBody || {}).top_k || DEFAULT_SIMILAR_TOP_K;
+    var vectorAtLimit = vector.engaged && !vector.scan_truncated &&
+      vector.candidates >= topK && scope.total > vector.candidates;
+    if (body.candidates_truncated || fts.truncated || vectorAtLimit || (scopeIsResult && scope.truncated)) {
       lines.push({ kind: "informational", text: "搜索结果可能不完整，候选数量已达到上限。可以增加文字或筛选条件缩小范围。" });
     }
     var projection = body.search_projection || {};
@@ -921,7 +928,6 @@
           "。这些照片可能相关但语义通道现在还看不到。",
       });
     }
-    var vector = channels.vector || {};
     if (vector.scan_truncated) {
       lines.push({ kind: "", text: "向量扫描未完整完成，本次结果可能不完整。" });
     }

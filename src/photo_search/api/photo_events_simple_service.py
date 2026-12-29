@@ -178,7 +178,7 @@ class SimpleEventService:
             return photo_events_simple_update.history_step(cache, catalog, cancelled=cancelled, limit=limit)
         replay = cache.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='simple_replay'").fetchone()
         if replay and cache.execute('SELECT 1 FROM simple_replay').fetchone():
-            result = photo_events_simple_replay.step(cache, catalog, today=today)
+            result = photo_events_simple_replay.step(cache, catalog, today=today, cancelled=cancelled)
             if result['phase'] == 'publish':
                 cache.execute('UPDATE simple_calendar SET needs_replay=0 WHERE singleton=1')
                 if full:
@@ -226,15 +226,21 @@ class SimpleEventService:
         return bool(cache.execute('SELECT 1 FROM event_day_build WHERE day>=? AND day<? AND complete=1 LIMIT 1',
                                   (high // DAY_MS, today.toordinal())).fetchone())
 
-    def _view(self, cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.date) -> dict[str, Any]:
+    def _view(self, cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.date,
+              published_state: dict[str, Any] | None = None) -> dict[str, Any]:
         from photo_search.api import photo_events_ignored
         from photo_search.api.photo_events import _display, _new_state, _valid_state
 
         baseline_status, baseline = photo_events_simple_store.read_baseline(cache, catalog)
-        current_status, current = photo_events_simple_store.read(cache, catalog)
-        for state in (baseline, current):
-            if state is not None and not _valid_state(state, today):
+        if baseline is not None and not _valid_state(baseline, today):
+            raise DayStoreError('cached event state is invalid')
+        if published_state is None:
+            current_status, current = photo_events_simple_store.read(cache, catalog)
+            if current is not None and not _valid_state(current, today):
                 raise DayStoreError('cached event state is invalid')
+        else:
+            # Already validated and published under these same two transactions.
+            current_status, current = 'current', published_state
         if current is not None:
             self._check_snapshot_anchor(cache, current)
         hidden, kept = photo_events_ignored.decisions(catalog)
@@ -390,16 +396,20 @@ class SimpleEventService:
             binding = snapshot_binding(source, self.database, self.data_root)
             memo_key = (binding, revision_head(source), decision_revision(source), today, before, read_setting(source)['revision'])
             blocked = False
+            published_state = None
+            cancelled = getattr(catalog, '_catalog_cancel_event', None) if scan else None
             if scan and not cache.execute('SELECT 1 FROM simple_pause WHERE singleton=1').fetchone():
                 self._memo = None
                 remaining = 400
                 deadline = time.monotonic() + 0.2
-                cancelled = getattr(catalog, '_catalog_cancel_event', None)
                 for _ in range(100):
                     if cancelled is not None and cancelled.is_set():
                         raise EventScanInterrupted()
                     step = self._step(cache, source, today=today,
                                       cancelled=cancelled, limit=remaining)
+                    if step['phase'] == 'publish':
+                        published_state = step['published_state']
+                        break
                     remaining -= step.get('processed', 0)
                     blocked = bool(step.get('blocked'))
                     if (remaining <= 0 or blocked or step['phase'] in {'current', 'historical_update_required'}
@@ -412,7 +422,9 @@ class SimpleEventService:
                 result = copy.deepcopy(self._memo[1])
                 memo_hit = True
             else:
-                result = self._view(cache, source, today=today)
+                result = self._view(cache, source, today=today, published_state=published_state)
+            if cancelled is not None and cancelled.is_set():
+                raise EventScanInterrupted()
             if blocked:
                 result['paused_reason'] = 'budget'
             source_binding = binding

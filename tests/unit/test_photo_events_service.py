@@ -1638,6 +1638,7 @@ def test_simplified_confirmed_rebuild_preserves_mismatched_or_corrupt_cache(cata
 
 def test_simplified_confirmed_rebuild_preserves_malformed_snapshot(catalog):
     import sqlite3
+
     from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
 
     service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
@@ -1679,6 +1680,7 @@ def test_simplified_memo_never_hides_another_instance_rebuild(catalog):
 
 def test_simplified_confirmed_rebuild_preserves_wrong_snapshot_generation(catalog):
     import sqlite3
+
     from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
 
     service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
@@ -1697,7 +1699,6 @@ def test_simplified_confirmed_rebuild_preserves_wrong_snapshot_generation(catalo
 
 @pytest.mark.parametrize('corrupt_payload', [b'{', b'{"scanned":1e999}'])
 def test_simplified_rebuild_clears_corrupt_partial_day_in_batches(catalog, corrupt_payload):
-    import sqlite3
     from photo_search.api.photo_events_simple_adapter import SimpleEventDiscovery
 
     service = SimpleEventDiscovery(catalog.db_path, catalog.data_root)
@@ -1883,6 +1884,91 @@ def test_simple_upgrade_restarts_old_replay_and_keeps_published_data(catalog):
         assert cache.execute('SELECT day,revision,payload FROM event_day_build').fetchall() == before
         assert json.loads(cache.execute('SELECT payload FROM simple_snapshot').fetchone()[0]) == state
     assert service.run(catalog, action='scan', today=today + dt.timedelta(days=1))['complete']
+
+
+def test_simple_publication_reuses_validated_snapshot_in_same_transaction(catalog, monkeypatch):
+    from photo_search.api import photo_events_simple_store
+    from photo_search.api.photo_events_simple_service import SimpleEventService
+
+    today = dt.date(2024, 5, 2)
+    service = SimpleEventService(catalog.db_path, catalog.data_root)
+    reads = []
+    original = photo_events_simple_store.read
+
+    def counted(*args):
+        result = original(*args)
+        reads.append(result[0])
+        return result
+
+    monkeypatch.setattr(photo_events_simple_store, 'read', counted)
+    first = service.run(catalog, today=today, scan=True)
+    assert first['complete'] and len(first['events']) == 1
+    assert reads == ['empty']
+    restarted = SimpleEventService(catalog.db_path, catalog.data_root).run(catalog, today=today)
+    assert restarted['events'] == first['events']
+    assert reads == ['empty', 'current']
+
+
+@pytest.mark.parametrize('trigger', ['SELECT payload FROM event_raw_candidate',
+                                     'UPDATE simple_tracking SET watermark', 'render'])
+def test_cancel_during_event_publication_preserves_previous_snapshot(catalog, monkeypatch, trigger):
+    import threading
+
+    from photo_search.api.photo_events_scan import EventScanInterrupted
+    from photo_search.api.photo_events_simple_service import SimpleEventService
+
+    today = dt.date(2024, 5, 2)
+    service = SimpleEventService(catalog.db_path, catalog.data_root)
+    first = service.run(catalog, today=today, scan=True)
+    cancel = threading.Event()
+    tomorrow = today + dt.timedelta(days=1)
+    with catalog.write() as db:
+        db.execute('UPDATE asset_effective_times SET effective_time_sort=effective_time_sort+1 WHERE asset_id=1')
+    with catalog.read_snapshot() as source, service._cache() as cache:
+        previous = cache.execute('SELECT * FROM simple_snapshot').fetchone()
+        tracking = cache.execute('SELECT * FROM simple_tracking').fetchone()
+        for _ in range(50):
+            if cache.execute('SELECT phase FROM simple_replay').fetchone() == ('publish',):
+                break
+            service._step(cache, source, today=tomorrow)
+        else:
+            pytest.fail('never reached publication')
+        target = cache.execute('SELECT target FROM simple_update').fetchone()[0]
+        assert target > tracking[2]
+
+    def interrupt(sql):
+        if trigger in sql:
+            cancel.set()
+
+    if trigger == 'render':
+        original = service._view
+
+        def interrupted_view(*args, **kwargs):
+            result = original(*args, **kwargs)
+            cancel.set()
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(catalog, '_catalog_cancel_event', cancel, raising=False)
+            patch.setattr(service, '_view', interrupted_view)
+            with pytest.raises(EventScanInterrupted):
+                service.run(catalog, today=tomorrow, scan=True)
+    else:
+        with pytest.raises(EventScanInterrupted), catalog.read_snapshot() as source, service._cache() as cache:
+            cache.set_trace_callback(interrupt)
+            service._step(cache, source, today=tomorrow, cancelled=cancel, limit=400)
+    assert cancel.is_set()
+    with service._cache() as cache:
+        assert cache.execute('SELECT * FROM simple_snapshot').fetchone() == previous
+        assert cache.execute('SELECT * FROM simple_tracking').fetchone() == tracking
+        assert cache.execute('SELECT phase FROM simple_update').fetchone() == ('ready',)
+        assert cache.execute('SELECT phase FROM simple_replay').fetchone() == ('publish',)
+    # Asset 1 moved just past the other middle timestamps, changing the preview only.
+    assert first['events'][0]['preview'] == [23, 25, 24]
+    expected = [{**first['events'][0], 'preview': [23, 1, 24]}]
+    assert service.run(catalog, today=tomorrow, scan=True)['events'] == expected
+    with service._cache() as cache:
+        assert cache.execute('SELECT watermark FROM simple_tracking').fetchone() == (target,)
 
 
 def test_simple_replay_keeps_cutoff_when_midnight_passes(catalog):

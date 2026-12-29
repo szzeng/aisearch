@@ -270,6 +270,7 @@ const nodes = {
   "storage-maintenance-review-gate": {textContent:""},
 };
 const context = {document:{readyState:"loading", addEventListener(){}, getElementById:id=>nodes[id], querySelectorAll:()=>[]}};
+context.window = context;
 let code = fs.readFileSync("src/photo_search/web/app.js", "utf8");
 code = code.replace('  if (document.readyState === "loading") {',
   '  globalThis.storageUI = {renderMaintenance, els};\n  if (document.readyState === "loading") {');

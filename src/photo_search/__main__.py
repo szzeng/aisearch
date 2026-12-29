@@ -615,7 +615,11 @@ def main() -> None:
             payload, code = {"status": "error", "error": error.as_dict()}, 1
         else:
             code = 0
-        print(json.dumps(payload, ensure_ascii=False, sort_keys=True) if args.json else payload)
+        if args.json:
+            json.dump(payload, sys.stdout, ensure_ascii=False, sort_keys=True)
+            print()
+        else:
+            print(payload)
         raise SystemExit(code)
     if args.command == "storage":
         try:

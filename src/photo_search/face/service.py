@@ -38,6 +38,7 @@ from photo_search.face.engine import FaceEngineCache
 from photo_search.face.index import FaceIndexCoordinator, reconcile
 from photo_search.face.processor import face_executor, face_processor_spec
 from photo_search.jobs import queue as jobs
+from photo_search.media.video import POSTER_PROCESSOR_ID
 from photo_search.runtime.background_slot import (
     BackgroundSlotBusy,
     BackgroundSlotCancelled,
@@ -81,9 +82,10 @@ def _report_face_slot_errors(function: Callable[..., dict[str, Any]]) -> Callabl
 REWINDABLE_STATES = ("SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "RETRY_WAIT")
 
 _TARGET_SQL = (
-    "SELECT DISTINCT a.asset_id AS asset_id, a.sha256 AS sha256 "
+    "SELECT DISTINCT a.asset_id AS asset_id, a.sha256 AS sha256{poster_column} "
     "FROM assets AS a "
     "JOIN file_locations AS f ON f.asset_id = a.asset_id AND f.availability = 'PRESENT' "
+    "{poster_join}"
     "WHERE {filters} "
     "ORDER BY a.asset_id"
 )
@@ -95,6 +97,7 @@ def face_targets(
     asset_ids: Sequence[int] | None = None,
     source_id: int | None = None,
     limit: int | None = None,
+    with_poster_time: bool = False,
 ) -> list[dict[str, Any]]:
     """Every asset that currently has a readable original - the face work set."""
     wanted = None if asset_ids is None else sorted({int(value) for value in asset_ids})
@@ -102,19 +105,30 @@ def face_targets(
         return []
     filters = ["f.availability = 'PRESENT'"]
     parameters: list[Any] = []
+    poster_column = poster_join = ""
+    if with_poster_time:
+        # LEFT JOIN keeps the original LIMIT over present assets, even for missing/stale posters.
+        poster_column = ", v.poster_time_ms"
+        poster_join = (
+            "LEFT JOIN asset_video_metadata AS v ON v.asset_id=a.asset_id "
+            "AND v.input_revision=a.sha256 AND v.processor_id=? AND v.probe_status='READY' "
+        )
+        parameters.append(POSTER_PROCESSOR_ID)
     if wanted is not None:
         filters.append("a.asset_id IN (" + ",".join("?" for _ in wanted) + ")")
         parameters.extend(wanted)
     if source_id is not None:
         filters.append("f.source_id = ?")
         parameters.append(int(source_id))
-    sql = _TARGET_SQL.format(filters=" AND ".join(filters))
+    sql = _TARGET_SQL.format(filters=" AND ".join(filters), poster_column=poster_column,
+                             poster_join=poster_join)
     if limit is not None:
         sql += " LIMIT ?"
         parameters.append(max(0, int(limit)))
     rows = catalog.read_all(sql, tuple(parameters))
     targets = [
-        {"asset_id": int(row["asset_id"]), "input_revision": str(row["sha256"])}
+        {"asset_id": int(row["asset_id"]), "input_revision": str(row["sha256"]),
+         **({"poster_time_ms": row["poster_time_ms"]} if with_poster_time else {})}
         for row in rows
     ]
     return targets
@@ -868,14 +882,9 @@ def detect(
     if video_poster and video_poster_time is None:
         # Separate scheduler identities by actual poster frame, preserving photo job identities.
         groups: dict[int, list[int]] = {}
-        for candidate in face_targets(catalog, asset_ids=asset_ids, limit=limit):
-            row = catalog.read_one(
-                "SELECT poster_time_ms FROM asset_video_metadata WHERE asset_id=? AND input_revision=? "
-                "AND processor_id='video-poster@1' AND probe_status='READY' AND poster_time_ms IS NOT NULL",
-                (candidate["asset_id"], candidate["input_revision"]),
-            )
-            if row is not None:
-                groups.setdefault(int(row["poster_time_ms"]), []).append(int(candidate["asset_id"]))
+        for candidate in face_targets(catalog, asset_ids=asset_ids, limit=limit, with_poster_time=True):
+            if candidate["poster_time_ms"] is not None:
+                groups.setdefault(int(candidate["poster_time_ms"]), []).append(int(candidate["asset_id"]))
         combined: dict[str, Any] = {"enqueue": {"targets": 0, "queued": 0, "rewound": 0, "live": 0},
                                     "run": {"steps": 0}, "index": {}, "association": {},
                                     "index_after_association": {}, "jobs": {}}
@@ -905,17 +914,14 @@ def detect(
         from photo_search.media.cache import MediaCache
         from photo_search.media.video_processing import POSTER_SPEC
 
-        candidates = face_targets(catalog, asset_ids=asset_ids, limit=limit)
+        candidates = face_targets(catalog, asset_ids=asset_ids, limit=limit, with_poster_time=True)
         media_cache = MediaCache.open(data_root if data_root is not None else catalog.data_root)
         targets = []
         for candidate in candidates:
-            row = catalog.read_one(
-                "SELECT 1 FROM asset_video_metadata WHERE asset_id=? AND input_revision=? "
-                "AND processor_id=? AND probe_status='READY' AND poster_time_ms=?",
-                (candidate["asset_id"], candidate["input_revision"], POSTER_SPEC.processor_id, video_poster_time),
-            )
+            if candidate.pop("poster_time_ms") != video_poster_time:
+                continue
             path = media_cache.artifact_path(spec=POSTER_SPEC, sha256=candidate["input_revision"])
-            if row is not None and media_cache.is_published(path):
+            if media_cache.is_published(path):
                 targets.append(candidate)
     else:
         targets = face_targets(catalog, asset_ids=asset_ids, limit=limit)

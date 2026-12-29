@@ -9,13 +9,25 @@ def test_truncated_candidates_show_one_clear_notice_for_either_source():
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
 const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
 const a=src.indexOf('  function successNotices(body)'),b=src.indexOf('\n  //: P4-00B:',a);
-assert(a>=0&&b>a);const ctx={captureCondition(){return {present:false};},number:Number,safeText:String};
+assert(a>=0&&b>a);const ctx={captureCondition(){return {present:false};},number:Number,safeText:String,
+ state:{search:{lastRequestBody:null}},DEFAULT_SIMILAR_TOP_K:5000};
 vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.successNotices=successNotices;',ctx);
 for(const [candidate,authoritative] of [[false,false],[true,false],[false,true],[true,true]]){
  const notices=ctx.successNotices({query:'日落',candidates_truncated:candidate,channels:{authoritative:{truncated:authoritative}}});
  assert.equal(notices.length, candidate||authoritative?1:0);
  if(notices.length){assert.match(notices[0].text,/结果可能不完整/);assert.doesNotMatch(notices[0].text,/order=|权威候选/);}
 }
+const ranked=(fts,vector={})=>ctx.successNotices({query:'日落',candidates_truncated:false,
+ channels:{authoritative:{total:9000,listed:5000,truncated:true},fts,vector}});
+assert.equal(ranked({engaged:true,candidates:1,truncated:false}).length,0);
+assert.equal(ranked({engaged:true,truncated:true}).length,1);
+assert.equal(ranked({}, {engaged:true,candidates:1}).length,0);
+assert.equal(ranked({}, {engaged:true,candidates:5000}).length,1);
+ctx.state.search.lastRequestBody={top_k:20};
+assert.equal(ranked({}, {engaged:true,candidates:20}).length,1);
+assert.equal(ranked({}, {engaged:true,candidates:19}).length,0);
+const partial=ranked({}, {engaged:true,scan_truncated:true});
+assert.equal(partial.length,1);assert.match(partial[0].text,/向量扫描/);
 '''
     result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
     assert result.returncode == 0, result.stderr

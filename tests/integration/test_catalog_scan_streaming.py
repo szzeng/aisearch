@@ -234,6 +234,76 @@ def test_an_edit_during_hashing_never_binds_the_old_content(
     assert harness.service.counts(source_id=source_id)["assets_total"] == 2
 
 
+def test_multi_run_directory_keeps_original_casefold_order(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    names = [f"p{i:04}.jpg" for i in reversed(range(2500))] + ["P0100.jpg", "P1000.jpg"]
+    entries = [SimpleNamespace(name=name) for name in names]
+    monkeypatch.setattr(scanner, "_scandir", lambda path: nullcontext(iter(entries)))
+    assert [entry.name for entry in scanner._ordered_entries(tmp_path, None)] == sorted(
+        names, key=lambda name: (name.casefold(), name)
+    )
+
+
+def test_flat_directory_cancellation_before_first_observation(harness, tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    root.mkdir()
+    source_id = harness.service.register_source(display_name="flat", root_path=root)["source_id"]
+    original = scanner._scandir
+    seen = []
+    for i in range(300):
+        _write(root / f"{i}.jpg", b"quiet")
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def observed(path):
+        with original(path) as entries:
+            def listing():
+                for entry in entries:
+                    seen.append(entry.name)
+                    yield entry
+            yield listing()
+
+    monkeypatch.setattr(scanner, "_scandir", observed)
+    with pytest.raises(ScanInterrupted):
+        harness.service.run_scan(source_id, cancel_check=lambda: len(seen) >= 20)
+    assert 20 <= len(seen) < 300
+    assert not _locations(harness)
+    assert harness.service.get_source(source_id)["last_successful_scan"] is None
+
+
+def test_slow_directory_renews_lease_and_checks_pause_before_sort(harness, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    root = tmp_path / "slow"
+    for i in range(4):
+        _write(root / f"{i}.jpg", str(i).encode())
+    source_id = harness.service.register_source(display_name="slow", root_path=root)["source_id"]
+    original = scanner._scandir
+    seen, checkpoints = [], []
+
+    @contextmanager
+    def slow(path):
+        with original(path) as entries:
+            def listing():
+                for entry in entries:
+                    harness.clock.advance(20_000)
+                    seen.append(entry.name)
+                    yield entry
+            yield listing()
+
+    class Pause:
+        def checkpoint(self, **kwargs):
+            checkpoints.append(len(seen))
+
+    monkeypatch.setattr(scanner, "_scandir", slow)
+    result = harness.service.run_scan(source_id, pause_control=Pause())
+    assert result["files_seen"] == 4 and result["state"] == "SUCCEEDED"
+    assert any(0 < n < 4 for n in checkpoints)
+
+
 def test_processing_cancellation_resumes_the_same_scan_without_duplicate_jobs(
     harness: Harness, tmp_path: Path
 ) -> None:
@@ -448,7 +518,7 @@ def test_streaming_enumeration_detects_a_path_key_collision_without_merging(
     )
     assert upper.path_key == lower.path_key
 
-    def colliding_enumeration(path: Path):
+    def colliding_enumeration(path: Path, *, checkpoint=None):
         yield upper
         yield lower
 

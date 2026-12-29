@@ -21,6 +21,7 @@ transaction and the user's originals are only ever read.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import os
 import sqlite3
 import stat
@@ -342,7 +343,29 @@ def _record_creation_time(connection: Any, location_id: int | None, created_ns: 
     return bool(cursor.rowcount)
 
 
-def iter_observations(root: Path) -> Iterator[FileObservation]:
+def _ordered_entries(directory: Path, checkpoint: Callable[[], None] | None) -> Iterable[os.DirEntry[str]]:
+    """Bound each non-interruptible sort while keeping the original directory order."""
+    def key(entry: os.DirEntry[str]) -> tuple[str, str]:
+        return entry.name.casefold(), entry.name
+
+    runs = []
+    chunk = []
+    with _scandir(directory) as entries:
+        for entry in entries:
+            if checkpoint is not None:
+                checkpoint()
+            chunk.append(entry)
+            if len(chunk) == 1024:
+                chunk.sort(key=key)
+                runs.append(chunk)
+                chunk = []
+    chunk.sort(key=key)
+    if not runs:
+        return chunk
+    return heapq.merge(*runs, chunk, key=key)
+
+
+def iter_observations(root: Path, *, checkpoint: Callable[[], None] | None = None) -> Iterator[FileObservation]:
     """Stream one source tree depth-first, without ever following junctions or symlinks.
 
     Memory stays bounded by one directory's entries plus the stack of subdirectories that
@@ -351,13 +374,16 @@ def iter_observations(root: Path) -> Iterator[FileObservation]:
     stack: list[tuple[str, Path]] = [("", root)]
     while stack:
         relative_dir, absolute_dir = stack.pop()
+        if checkpoint is not None:
+            checkpoint()
         try:
-            with _scandir(absolute_dir) as iterator:
-                entries = sorted(iterator, key=lambda item: (item.name.casefold(), item.name))
+            entries = _ordered_entries(absolute_dir, checkpoint)
         except OSError as error:
             raise _wrap_os_error(error, target=absolute_dir, directory=True) from error
         subdirectories: list[tuple[str, Path]] = []
         for entry in entries:
+            if checkpoint is not None:
+                checkpoint()
             try:
                 relative = f"{relative_dir}\\{entry.name}" if relative_dir else entry.name
                 if _is_reparse_point(entry):
@@ -904,7 +930,22 @@ class _ScanRun:
             check_path_key_collisions(listing)
             iterator: Iterator[FileObservation] = iter(listing)
         else:
-            iterator = iter_observations(root)
+            # Both enumeration and metadata reads can run for a long time before
+            # a single supported file reaches the observation batch.
+            next_check = self.catalog.now_ms() + 100
+            remaining = 128
+
+            def checkpoint() -> None:
+                nonlocal next_check, remaining
+                remaining -= 1
+                now = self.catalog.now_ms()
+                if remaining > 0 and now < next_check:
+                    return
+                remaining = 128
+                next_check = now + 100
+                self._io_checkpoint()
+
+            iterator = iter_observations(root, checkpoint=checkpoint)
         # A fast refresh commits its "nothing changed" observations in bounded batches
         # (P4-02Y §10) - the per-file write transaction is the dominant fixed cost once the
         # full SHA-256 pass is skipped. The complete-verification scan keeps the frozen
@@ -1127,6 +1168,17 @@ class _ScanRun:
                 "hashing_files", completed=self.processed, total=total
             )
 
+    def _io_checkpoint(self) -> None:
+        self._check_cancel()
+        expires = self.execution.job.lease_expires_at
+        if expires is not None and self.catalog.now_ms() + self.lease * 500 >= expires:
+            # Recheck the clock after acquiring the writer. A stale owner cannot revive.
+            with self.catalog.write() as connection:
+                self.execution.maybe_extend(
+                    connection, worker=self.worker, lease_seconds=self.lease,
+                    now_ms=self.catalog.now_ms(),
+                )
+
     def _process_file(
         self, *, row: Any, relative: str, absolute: Path, total: int
     ) -> _ContentBinding | None:
@@ -1165,20 +1217,7 @@ class _ScanRun:
                 self._write_progress(
                     connection, _processing_progress(self.processed, total), now_ms
                 )
-            def hash_checkpoint() -> None:
-                self._check_cancel()
-                now_ms = self.catalog.now_ms()
-                expires = self.execution.job.lease_expires_at
-                if expires is not None and now_ms + self.lease * 500 >= expires:
-                    # File reads occur outside the short heartbeat transaction. Recheck the
-                    # clock after acquiring the writer so an expired owner cannot revive.
-                    with self.catalog.write() as connection:
-                        self.execution.maybe_extend(
-                            connection, worker=self.worker, lease_seconds=self.lease,
-                            now_ms=self.catalog.now_ms(),
-                        )
-
-            digest = sha256_file(current.absolute_path, on_chunk=hash_checkpoint)
+            digest = sha256_file(current.absolute_path, on_chunk=self._io_checkpoint)
             confirmed = observe_file(current.relative_path, current.absolute_path)
             if confirmed.size != current.size or confirmed.mtime_ns != current.mtime_ns:
                 attempts += 1

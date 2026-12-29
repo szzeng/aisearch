@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
+from concurrent.futures import CancelledError
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -110,6 +112,29 @@ def run(catalog: Catalog, index: Index, **kwargs: Any) -> dict[str, Any]:
         query_vector=[1.0, 0.0, 0.0],
         scope=kwargs.pop("scope", retrieval.SearchScope()), top_k=5, **kwargs,
     )
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_cancel_during_vector_call_stops_before_retry_or_next_block(bounded):
+    catalog = database()
+    event = catalog._catalog_cancel_event = threading.Event()
+    index = Index(action=event.set)
+    if bounded:
+        def cancel_before_fallback(**kwargs):
+            event.set()
+            return [], False
+
+        index.search_candidates_bounded = cancel_before_fallback
+    connection = catalog.connection
+    connection.execute("BEGIN")
+    try:
+        with pytest.raises(CancelledError):
+            run(catalog, index, block_size=2)
+        assert index.fallback_calls == (0 if bounded else 1)
+        assert connection.candidate_cursors[0].closed and connection.in_transaction
+        assert connection.candidate_cursors[0].batch_sizes == [2]
+    finally:
+        connection.close()
 
 
 @pytest.mark.parametrize("block_size", [1, 4, 5, 30])
@@ -237,6 +262,9 @@ def test_global_count_checks_shared_nonimage_missing_and_orphan_locations() -> N
             assert result["total"] == len(ids)
             assert result["asset_ids"] == ids[:2]
             assert result["truncated"] == (len(ids) > 2)
+            assert retrieval.authoritative_page(catalog, scope, limit=2, include_ids=False) == {
+                key: value for key, value in result.items() if key != "asset_ids"
+            }
     finally:
         catalog.connection.close()
 

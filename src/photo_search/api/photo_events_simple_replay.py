@@ -4,6 +4,8 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
+import threading
+from collections.abc import Iterator
 
 from photo_search.api import photo_events_accumulator, photo_events_replay
 from photo_search.api.photo_events_day_scan import day_revision
@@ -11,6 +13,7 @@ from photo_search.api.photo_events_day_store import DayStoreError, _require_bind
 from photo_search.api.photo_events_home_base import read_setting
 from photo_search.api.photo_events_revisions import revision_head
 from photo_search.api.photo_events_rules import DAY_MS, routine_window
+from photo_search.api.photo_events_scan import EventScanInterrupted
 from photo_search.api.photo_events_simple_update import finish
 
 
@@ -60,7 +63,25 @@ def start(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.d
                   (setting['revision'], json.dumps(setting, separators=(',', ':'))))
 
 
-def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.date) -> dict:
+def _check_cancelled(cancelled: threading.Event | None) -> None:
+    if cancelled is not None and cancelled.is_set():
+        raise EventScanInterrupted()
+
+
+def _publication_rows(cursor: sqlite3.Cursor, cancelled: threading.Event | None) -> Iterator[tuple]:
+    try:
+        while True:
+            _check_cancelled(cancelled)
+            rows = cursor.fetchmany(64)
+            if not rows:
+                return
+            yield from rows
+    finally:
+        cursor.close()
+
+
+def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.date,
+         cancelled: threading.Event | None = None) -> dict:
     """Replay at most one day, or clear up to 400 old intermediate rows."""
     if not cache.in_transaction or not catalog.in_transaction:
         raise DayStoreError('event replay requires both database snapshots')
@@ -156,6 +177,18 @@ def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.da
         anchor = cache.execute('SELECT anchor FROM event_cache_meta WHERE singleton=1').fetchone()[0]
         if type(anchor) is not int or not 1 <= anchor <= 3_652_059:
             raise DayStoreError('invalid window anchor')
+        # Validate and release the previous snapshot before assembling its replacement.
+        from photo_search.api.photo_events_simple_store import read
+        _check_cancelled(cancelled)
+        _, published = read(cache, catalog)
+        if published is not None:
+            if not _valid_state(published, today):
+                raise DayStoreError('cached event state is invalid')
+            published_anchor = published.get('routine_anchor_day', published['high'] // DAY_MS)
+            if (published_anchor - anchor) % 90:
+                raise DayStoreError('event window anchor incompatible with snapshot')
+            del published
+        _check_cancelled(cancelled)
         state['routine_anchor_day'] = anchor
         state['low'] = max(0, min(state['low'], routine_window(work[2] - 1, anchor)[0] * DAY_MS))
         earliest = cache.execute('SELECT min(day) FROM event_routine_day WHERE day<?', (work[2],)).fetchone()[0]
@@ -165,25 +198,21 @@ def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.da
         state['history_exhausted'] = True
         state['progress'] = {'checked_assets': work[3], 'eligible_photos': work[4], 'earlier_unknown': False}
         accumulator = photo_events_accumulator.initial_state()
-        accumulator['events'] = [json.loads(row[0]) for row in cache.execute('SELECT payload FROM event_raw_candidate')]
+        events = cache.execute('SELECT payload FROM event_raw_candidate')
+        accumulator['events'] = [json.loads(row[0]) for row in _publication_rows(events, cancelled)]
         minimum = cache.execute('SELECT min(low_day) FROM simple_window').fetchone()[0]
-        accumulator['routine_days'] = [json.loads(row[0]) for row in cache.execute(
-            'SELECT payload FROM event_routine_day WHERE (? IS NULL OR day<?) ORDER BY day DESC', (minimum, minimum))]
+        days = cache.execute('SELECT payload FROM event_routine_day ORDER BY day DESC') if minimum is None else (
+            cache.execute('SELECT payload FROM event_routine_day WHERE day<? ORDER BY day DESC', (minimum,)))
+        accumulator['routine_days'] = [json.loads(row[0]) for row in _publication_rows(days, cancelled)]
         state['accumulator'] = accumulator
-        state['routine_windows'] = {str(low * DAY_MS): json.loads(payload) for low, payload in cache.execute(
-            'SELECT low_day,payload FROM simple_window')}
+        windows = cache.execute('SELECT low_day,payload FROM simple_window')
+        state['routine_windows'] = {str(low * DAY_MS): json.loads(payload)
+                                    for low, payload in _publication_rows(windows, cancelled)}
         if not _valid_state(state, today):
             raise DayStoreError('rebuilt event state is invalid')
-        # The old published snapshot must agree before it can be replaced.
-        from photo_search.api.photo_events_simple_store import read
-        _, published = read(cache, catalog)
-        if published is not None:
-            if not _valid_state(published, today):
-                raise DayStoreError('cached event state is invalid')
-            published_anchor = published.get('routine_anchor_day', published['high'] // DAY_MS)
-            if (published_anchor - anchor) % 90:
-                raise DayStoreError('event window anchor incompatible with snapshot')
+        _check_cancelled(cancelled)
         finish(cache, catalog, state=state)
+        _check_cancelled(cancelled)
         baseline = cache.execute('SELECT 1 FROM simple_baseline WHERE singleton=1').fetchone()
         full = cache.execute('SELECT 1 FROM simple_full WHERE singleton=1').fetchone()
         if not baseline or full:
@@ -191,5 +220,5 @@ def step(cache: sqlite3.Connection, catalog: sqlite3.Connection, *, today: dt.da
                           'DO UPDATE SET revision=excluded.revision', (setting['revision'],))
         cache.execute('DELETE FROM simple_home_replay WHERE singleton=1')
         cache.execute('DELETE FROM simple_replay WHERE singleton=1')
-        return {'phase': 'publish', 'complete': True}
+        return {'phase': 'publish', 'complete': True, 'published_state': state}
     raise DayStoreError('invalid event replay phase')

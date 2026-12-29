@@ -14,6 +14,53 @@ from photo_search.media.video_processing import POSTER_SPEC
 from photo_search.scheduler.contracts import RuntimeCapabilities
 
 
+def test_poster_targets_batch_metadata_and_recheck_frames_before_enqueue(api_env, monkeypatch):
+    for i in range(10):
+        (api_env.library / f"{i}.mp4").write_bytes(f"synthetic video {i}".encode())
+    api_env.scan(api_env.register_source()["source_id"])
+    catalog = api_env.service.catalog
+    rows = catalog.read_all(
+        "SELECT a.asset_id,a.sha256,l.location_id FROM assets a JOIN file_locations l "
+        "ON l.asset_id=a.asset_id ORDER BY a.asset_id"
+    )
+    with catalog.write() as db:
+        db.executemany(
+            "INSERT INTO asset_video_metadata(asset_id,input_revision,location_id,probe_status,time_source,time_confidence,"
+            "geo_status,datum_status,raw_fields_checksum_sha256,geo_fact_id,fact_revision,poster_time_ms,processor_id,updated_at) "
+            "VALUES(?,?,?,'READY','FILE_MTIME','LOW','ABSENT','ABSENT',?,?,1,0,?,1)",
+            [(row["asset_id"], "b" * 64 if i == 0 else row["sha256"], row["location_id"],
+              "a" * 64, f"geo-{i}", "old" if i == 1 else POSTER_SPEC.processor_id)
+             for i, row in enumerate(rows)],
+        )
+
+    def change_frame():
+        with catalog.write() as db:
+            db.execute("UPDATE asset_video_metadata SET poster_time_ms=999 WHERE asset_id=?",
+                       (rows[2]["asset_id"],))
+        return True
+
+    class EnqueueReached(Exception):
+        pass
+
+    def capture(catalog, targets, **kwargs):
+        assert kwargs["task_type"] == contract.video_face_task_type(0)
+        assert targets == [{"asset_id": row["asset_id"], "input_revision": row["sha256"]}
+                           for row in rows[3:9]]
+        raise EnqueueReached
+
+    monkeypatch.setattr(MediaCache, "is_published", lambda *args: True)
+    monkeypatch.setattr(service, "enqueue_targets", capture)
+    statements = []
+    catalog.connection.set_trace_callback(statements.append)
+    try:
+        with pytest.raises(EnqueueReached):
+            service.detect(catalog, video_poster=True, limit=9, claim_check=change_frame)
+    finally:
+        catalog.connection.set_trace_callback(None)
+    reads = [s for s in statements if s.startswith("SELECT") and "asset_video_metadata" in s]
+    assert len(reads) == 2
+
+
 def test_video_hd_frame_uses_verified_current_location_and_detects_stale_fact(api_env, monkeypatch):
     from photo_search.catalog.errors import CatalogError
     from photo_search.media import video_processing

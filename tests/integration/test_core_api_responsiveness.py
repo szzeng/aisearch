@@ -78,6 +78,39 @@ def test_primary_query_does_not_block_health(api_env, monkeypatch, case):
     api_env.scenario(scenario)
 
 
+@pytest.mark.parametrize(("suffix", "worker", "extra"), [
+    ("", "_search_request_worker", {"text": "sunset"}),
+    ("/place-aware", "_place_aware_search_worker", {"original_query": "sunset"}),
+    ("/by-asset", "_search_by_asset_worker", {"asset_id": 1}),
+    ("/image", "_search_image_worker", None),
+])
+def test_disconnected_search_signals_running_worker(api_env, monkeypatch, suffix, worker, extra):
+    started, observed = threading.Event(), threading.Event()
+
+    def busy(catalog, *args, **kwargs):
+        started.set()
+        if catalog._catalog_cancel_event.wait(2):
+            observed.set()
+        return {}
+
+    async def disconnected(self):
+        return started.is_set()
+
+    monkeypatch.setattr(routes, worker, busy)
+    monkeypatch.setattr(routes.Request, "is_disconnected", disconnected)
+
+    async def scenario(client):
+        csrf = await api_env.authenticate(client)
+        body = ({"json": {"request_id": "cancel", **extra}} if extra is not None
+                else {"files": {"image": ("test.jpg", b"test", "image/jpeg")}})
+        response = await client.post("/api/v1/search" + suffix + "?include_locations=true",
+                                     headers=api_env.post_headers(csrf), **body)
+        assert response.status_code == 499
+        assert await asyncio.to_thread(observed.wait, 1)
+
+    api_env.scenario(scenario)
+
+
 @pytest.mark.parametrize("cancel_request", [False, True])
 def test_search_shutdown_drains_model_and_connection_before_encoder_close(api_env, monkeypatch, cancel_request):
     entered, release, closing = threading.Event(), threading.Event(), threading.Event()

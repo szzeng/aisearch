@@ -275,7 +275,12 @@ from photo_search.search.contracts import FeedbackRequest, SearchRequest
 from photo_search.search.contracts import fail as search_fail
 from photo_search.search.embedding import check_encoder_binding
 from photo_search.search.profile import activate_profile, profile_projection
-from photo_search.search.retrieval import SearchScope, person_condition, scope_condition
+from photo_search.search.retrieval import (
+    SearchScope,
+    check_search_cancelled,
+    person_condition,
+    scope_condition,
+)
 from photo_search.search.service import (
     _person_authority_base,
     _projection_block,
@@ -5072,7 +5077,9 @@ async def post_search(request: Request, payload: SearchRequestModel,
     context = context_of(request)
     envelope = SearchRequest.from_envelope(payload.model_dump())
     catalog = context.service().catalog
-    result = await run_catalog_search(catalog, _search_request_worker, envelope, context=context)
+    result = await _disconnectable_search(request, _search_request_worker, envelope, context=context)
+    if isinstance(result, Response):
+        return result
     return await run_catalog_read(catalog, _search_page_locations, result) if include_locations else result
 
 
@@ -5629,19 +5636,19 @@ async def post_place_aware_search(
     if metrics is not None:
         metrics["page_size"] = int(payload.page_size)
     search_execution_started = perf_diagnostics.started() if diagnostic else 0.0
-    try:
-        result = await run_catalog_search(
-            service.catalog, _place_aware_search_worker, payload,
-            context=context, data_root=service.data_root, perf_metrics=metrics,
-        )
-    finally:
-        if diagnostic and metrics is not None:
-            elapsed = perf_diagnostics.elapsed_ms(search_execution_started)
-            metrics["search_execution_ms"] = elapsed
-            metrics["phase_tree"] = perf_diagnostics.phase_tree(metrics, elapsed)
-            response.headers["Server-Timing"] = perf_diagnostics.server_timing(metrics, elapsed)
-            response.headers["X-Search-Perf-Meta"] = perf_diagnostics.encode_metrics(metrics)
-            response.headers["X-Search-Request-Id"] = payload.request_id
+    result = await _disconnectable_search(
+        request, _place_aware_search_worker, payload,
+        context=context, data_root=service.data_root, perf_metrics=metrics,
+    )
+    if isinstance(result, Response):
+        return result
+    if diagnostic and metrics is not None:
+        elapsed = perf_diagnostics.elapsed_ms(search_execution_started)
+        metrics["search_execution_ms"] = elapsed
+        metrics["phase_tree"] = perf_diagnostics.phase_tree(metrics, elapsed)
+        response.headers["Server-Timing"] = perf_diagnostics.server_timing(metrics, elapsed)
+        response.headers["X-Search-Perf-Meta"] = perf_diagnostics.encode_metrics(metrics)
+        response.headers["X-Search-Request-Id"] = payload.request_id
     source_mode = result.pop("photo_collection_source_mode", None)
     auth_session_id = request.cookies.get(SESSION_COOKIE)
     if source_mode and auth_session_id and payload.cursor is None:
@@ -7330,8 +7337,10 @@ async def post_search_image(request: Request, include_locations: bool = False) -
     context = context_of(request)
     body = await _read_bounded_body(request, limit=DEFAULT_LIMITS.max_body_bytes)
     catalog = context.service().catalog
-    result = await run_catalog_search(catalog, _search_image_worker, body,
+    result = await _disconnectable_search(request, _search_image_worker, body,
         content_type=request.headers.get("content-type"), context=context)
+    if isinstance(result, Response):
+        return result
     return await run_catalog_read(catalog, _search_page_locations, result) if include_locations else result
 
 
@@ -7346,9 +7355,11 @@ async def post_search_by_asset(
 ) -> dict[str, Any]:
     context = context_of(request)
     service = context.service()
-    result = await run_catalog_search(
-        service.catalog, _search_by_asset_worker, payload.model_dump(), context=context,
+    result = await _disconnectable_search(
+        request, _search_by_asset_worker, payload.model_dump(), context=context,
     )
+    if isinstance(result, Response):
+        return result
     return await run_catalog_read(service.catalog, _search_page_locations, result) if include_locations else result
 
 
@@ -7531,6 +7542,7 @@ def _search_image_worker(
     with intent:
         encoder = image_encoder_of(context.query_encoder())
         facts, vector = _prepare_upload(
+            catalog,
             upload.payload,
             encoder,
             str(binding.space_id),
@@ -7620,6 +7632,7 @@ def _form_boolean(value: str, *, field: str) -> bool:
 
 
 def _prepare_upload(
+    catalog: Any,
     payload: bytes,
     encoder: Any,
     space_id: str,
@@ -7633,6 +7646,7 @@ def _prepare_upload(
     :func:`stage_upload`, so this function cannot leak one whatever it raises.
     """
     with stage_upload(payload, limits=DEFAULT_LIMITS) as staged:
+        check_search_cancelled(catalog)
         vector: list[float] | None = None
         if encoder is not None and not continuation:
             spec = encoder.spec()
@@ -7645,9 +7659,11 @@ def _prepare_upload(
                 check_encoder_binding(spec, space_id=str(space_id), dimension=int(dimension))
                 vector = cache_read(key)
             if vector is None:
+                check_search_cancelled(catalog)
                 vector = encode_image_query(
                     encoder, staged.path, space_id=str(space_id), dimension=int(dimension)
                 )
+                check_search_cancelled(catalog)
                 if callable(cache_write):
                     cache_write(key, vector)
         return staged.facts, vector
