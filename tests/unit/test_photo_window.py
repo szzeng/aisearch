@@ -836,7 +836,7 @@ def test_window_continuation_requires_progress_and_cancels_on_input() -> None:
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");let top=-90,timer=null,scheduled=0,reported=0;
 const entry={live:false,count:100,node:{getBoundingClientRect:()=>({top,bottom:top+200})}};
 const root={setTimeout(fn){timer=fn;return 1},clearTimeout(){timer=null}};
-const ctx={root,disposed:false,suspended:false,blocked:false,activeRequest:null,continuationAllowed:true,options:{},attempts:8,
+const ctx={root,navigation:null,disposed:false,suspended:false,blocked:false,activeRequest:null,continuationAllowed:true,options:{},attempts:8,
  viewport:()=>({top:0,bottom:20}),direction:1,entries:[entry],pageSize:50,burstStartDistance:100,continuationTimer:null,rearmTimer:null,continuationEpoch:0,
  schedule(){scheduled++},recover(){throw Error("must wait for next burst")},host:{getBoundingClientRect:()=>({bottom:10000})},hasMore:false};
 const source=fs.readFileSync("src/photo_search/web/photo-window.js","utf8");vm.createContext(ctx);
@@ -860,7 +860,7 @@ const groups={blocks:[],querySelectorAll(){return this.blocks},insertBefore(node
 function spacerFor(parts){let node={parts,getBoundingClientRect(){return {top:-1000+(Number(part.start.slice(1))-1)*2}},remove(){groups.blocks=groups.blocks.filter(x=>x!==node)}};return node}
 groups.blocks=[spacerFor([part])];
 const window={requestAnimationFrame(fn){frames.push(fn);return frames.length},setTimeout(fn){let id=++timerSeq;timers.set(id,fn);return id},clearTimeout(id){timers.delete(id)}};
-const state={disposed:false,localRecovery:null,stalePaused:false,protectedId:null,generation:1,returnEpoch:1,assetsRevision:1,active:[],pages:[],detailCache:[],anchorCache:[]};
+const state={disposed:false,localRecovery:null,stalePaused:false,protectedId:null,generation:1,returnEpoch:1,assetsRevision:1,assetsReadVersion:null,active:[],pages:[],detailCache:[],anchorCache:[]};
 const ctx={window,groups,spacerFor,state,viewerRecovery:null,scrollFrame:null,continuationTimer:null,rearmTimer:null,continuationEpoch:0,burstStartDistance:null,continuationAllowed:true,
  coarseAttempts:0,attempted:new Set(),ACTIVE_PAGES:8,PAGE_SIZE:50,direction:1,viewport:()=>({top:0,bottom:20}),scrollPosition:()=>0,scrollByAmount(){},
  scopeParams:()=>new URLSearchParams(),AbortController,Promise,host:{querySelectorAll:()=>[]},responseRevision:body=>body.catalog_filter_revision,
@@ -868,6 +868,7 @@ const ctx={window,groups,spacerFor,state,viewerRecovery:null,scrollFrame:null,co
   const start=params.anchor?Number(params.anchor.slice(1)):Number(params.cursor.slice(1))+1;inflight--;return {catalog_filter_revision:1,assets:Array.from({length:50},(_,i)=>({asset_id:start+i,anchor:"a"+(start+i)}))}}},
  renderPage:()=>({section:{getBoundingClientRect:()=>({height:100})}}),trimPages(){},coalesceSpacers(){},setMessage(){},retry:{},next:{}};
 const source=fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8");vm.createContext(ctx);
+vm.runInContext(source.slice(source.indexOf("    function sameReadVersion("),source.indexOf("    function updateMonths(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function cancelCoarseContinuation()"),source.indexOf("    function scrollPosition()")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function candidate()"),source.indexOf("    function onScroll()")),ctx);
 (async()=>{ctx.scheduleCheck();let batches=0;
@@ -911,11 +912,12 @@ def test_timeline_automatic_paging_waits_for_recovery_and_rechecks_scope() -> No
     assert node is not None
     script = r'''
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");let release,calls=0;
-const state={disposed:false,busy:false,hasMore:true,generation:1,assetsRevision:1,localRecovery:{promise:new Promise(resolve=>release=resolve)}};
+const state={disposed:false,busy:false,hasMore:true,generation:1,scope:{kind:"all"},assetsRevision:1,assetsReadVersion:null,localRecovery:{promise:new Promise(resolve=>release=resolve)}};
 const ctx={state,continuationAllowed:true,next:{},retry:{},scopeParams:()=>new URLSearchParams(),AbortController,Promise,
  adapter:{fetchPage:async()=>{calls++;return {catalog_filter_revision:1,assets:[]}}},responseRevision:b=>b.catalog_filter_revision,
  appendPage:()=>null,scheduleCheck(){},maybeFetchVisibleSentinel(){},setMessage(){}};
 const source=fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8");vm.createContext(ctx);
+vm.runInContext(source.slice(source.indexOf("    function sameReadVersion("),source.indexOf("    function updateMonths(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function fetchNext("),source.indexOf("    function reset(")),ctx);
 (async()=>{const waiting=ctx.fetchNext(true);await Promise.resolve();assert.equal(calls,0);
  state.localRecovery=null;release();await waiting;assert.equal(calls,1,'automatic paging begins after recovery');
@@ -1007,7 +1009,7 @@ const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");let requ
  fetchNext(auto){assert.equal(auto,true);requested++}};
 const source=fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("    function maybeFetchVisibleSentinel()"),source.indexOf("    function scrollByAmount(")),ctx);
-vm.runInContext(source.slice(source.indexOf("    function onScroll()"),source.indexOf("    function onResize()")),ctx);
+vm.runInContext(source.slice(source.indexOf("    function syncNavigation()"),source.indexOf("    function onResize()")),ctx);
 ctx.onScroll();assert.equal(cancelled,1);assert.equal(requested,1,"observer visibility retained across cancellation and scroll");
 ctx.sentinel.getClientRects=()=>[];ctx.maybeFetchVisibleSentinel();assert.equal(requested,1,"hidden timeline cannot keep loading on scroll or request completion");
 ctx.sentinel.getClientRects=()=>[{}];ctx.sentinel.getBoundingClientRect=()=>({top:0,bottom:0,left:0,right:0});ctx.maybeFetchVisibleSentinel();assert.equal(requested,1,"zero-size sentinel cannot keep loading");

@@ -34,7 +34,11 @@ def test_all_photo_pages_load_the_versioned_shared_viewer() -> None:
     assert "persons.js?v=p4-ui2-person-batch-ux-fix-a-1" in (web / "persons.html").read_text(encoding="utf-8")
     assert "persons-albums.js?v=p4-video-viewer-startup-a-1" in (web / "persons.html").read_text(encoding="utf-8")
     assert "places-albums.js?v=p4-place-region-album-a-1" in (web / "places.html").read_text(encoding="utf-8")
-    assert "/web/app.js?v=p4-retention-final-a-1" in (web / "index.html").read_text(encoding="utf-8")
+    index = (web / "index.html").read_text(encoding="utf-8")
+    assert "/web/app.js?v=events-history-1-p4-photo-batch-export-a-1-retention-final-a-1" in index
+    for script in ("app", "favorites-ui", "photo-timeline", "search-history-entries", "search-scope-entry"):
+        version = index.split(f'/web/{script}.js?v=', 1)[1].split('"', 1)[0]
+        assert "search-return-c1" in version
     assert "/web/map.js?v=" in (web / "map.html").read_text(encoding="utf-8")
     assert 'event.target === dialog' in (web / "places-albums.js").read_text(encoding="utf-8"), "the place viewer fallback closes on backdrop clicks"
     assert 'element("button", "thumb-frame")' in (web / "app.js").read_text(encoding="utf-8")

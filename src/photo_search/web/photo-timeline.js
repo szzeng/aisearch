@@ -93,13 +93,14 @@
     var positionEnabled = !adapter.fetchPage || adapter.positionNavigation === true;
     var preferences = readPreferences();
     var restore = options.restoreView || {};
+    var searchReturn = options.searchReturn;
     var restoreBucket = ["all", "capture", "estimated", "unknown", "pending"].indexOf(restore.bucket) >= 0 ? restore.bucket : "all";
     var state = {
       generation: 0, periodsGeneration: 0, disposed: false, suspended: false, periodsPending: false, initialPending: false, busy: false, failed: false,
       stalePaused: false, staleAnchor: null, lastOpenParams: null, assetsRevision: null, assetsReadVersion: null, periodsRevision: null,
       revisionMismatch: false, timeOrganizing: false,
       issuesMode: false,
-      expectedRestoreRevision: restore.catalogFilterRevision === null || restore.catalogFilterRevision === undefined
+      expectedRestoreRevision: options.searchReturn || restore.catalogFilterRevision === null || restore.catalogFilterRevision === undefined
         ? null : String(restore.catalogFilterRevision),
       restoreMessage: "",
       cursor: null, hasMore: true, previousCursor: null, locateEpoch: 0, pageNumber: 0, earliestPageNumber: 1, pages: [], positionFirst:null, positionNext:null,
@@ -114,9 +115,11 @@
       seekYear: null, seekMonth: null,
       observer: null, request: null, periodsController: null, pagingPromise: null, localRecovery: null, returnEpoch: 0, returnPosition: null, protectedId: null, viewerRestore: false, restoredAssetId: options.returnAssetId || restore.assetId || null, lastGroupToken: null,
     };
-    if (state.scope.capture_from || state.scope.capture_to_exclusive) {
+    // A return already has the applied bucket, including "estimated" within
+    // a custom date range. Only new ranges need the default bucket.
+    if (!searchReturn && (state.scope.capture_from || state.scope.capture_to_exclusive)) {
       state.basis = "capture"; state.bucket = "capture"; state.year = null; state.month = null;
-    } else if (state.scope.effective_from || state.scope.effective_to_exclusive) {
+    } else if (!searchReturn && (state.scope.effective_from || state.scope.effective_to_exclusive)) {
       state.basis = "effective"; state.bucket = "all"; state.year = null; state.month = null;
     }
     host.classList.add("photo-timeline");
@@ -271,7 +274,7 @@
         return { card: card, rect: card.getBoundingClientRect() };
       }).filter(function (item) { return item.rect.bottom > 0 && item.rect.top < window.innerHeight; })
         .sort(function (a, b) { return a.rect.top - b.rect.top; })[0];
-      return visible ? { anchor: visible.card.dataset.anchor || "", assetId: visible.card.dataset.assetId || "" } : null;
+      return visible ? { anchor: visible.card.dataset.anchor || "", assetId: visible.card.dataset.assetId || "", top: visible.rect.top } : null;
     }
 
     function saveScopeView() {
@@ -786,6 +789,11 @@
 
     function reset(keepAnchor, openingParams, viewerRestore, preparedBody) {
       if (state.disposed || state.suspended) return Promise.resolve(null);
+      // Only a retry of the same initial request can inherit a pending return.
+      if (searchReturn && state.generation && (!state.initialPending || openingParams !== state.lastOpenParams)) {
+        searchReturn = null;
+        state.restoredAssetId = null;
+      }
       var keepPositionRange = Boolean(preparedBody && positionRange &&
         String(preparedBody.position_revision) === String(positionRange.position_revision) &&
         String(preparedBody.read_version) === String(positionRange.read_version));
@@ -857,7 +865,19 @@
         if (viewerRestore && params.has("anchor") && !state.previousCursor && (body.assets || []).length) {
           state.previousCursor = body.assets[0].anchor || null; previous.hidden = !state.previousCursor;
         }
-        if (state.restoredAssetId && page) {
+        if (searchReturn && page) {
+          var sameRange = restore.readVersion && restore.readVersion === state.assetsReadVersion &&
+            restore.catalogFilterRevision === state.assetsRevision && body.catalog_filter_revision != null;
+          var card = restore.assetId && page.section.querySelector('.photo-timeline__card[data-asset-id="' + CSS.escape(String(restore.assetId)) + '"]');
+          var found = !restore.assetId || (body.target_status === "found" && Boolean(card));
+          if (searchReturn.restoreSelection) searchReturn.restoreSelection(sameRange && found);
+          searchReturn = null;
+          if (found && card && Number.isFinite(restore.assetTop)) window.requestAnimationFrame(function () {
+            if (!state.disposed && !state.suspended && generation === state.generation && card.isConnected !== false)
+              scrollByAmount(card.getBoundingClientRect().top - restore.assetTop);
+          });
+          state.restoredAssetId = null;
+        } else if (state.restoredAssetId && page) {
           var target = page.section.querySelector('[data-asset-id="' + CSS.escape(String(state.restoredAssetId)) + '"]');
           if (state.viewerRestore) {
             var focusTarget = viewerFocusTarget(state.restoredAssetId);
@@ -1252,7 +1272,13 @@
     }
     attachListeners();
     if (!options.deferInitialLoad) {
-      reset(options.returnAnchor || restore.anchor || null);
+      if (options.searchReturn) {
+        // Locate in the current catalog. A saved cursor may no longer match its
+        // rules, and opening on an anchor alone loses the previous page.
+        var opening = scopeParams();
+        if (restore.assetId) opening.set("target_asset_id", String(restore.assetId));
+        reset(null, opening);
+      } else reset(options.returnAnchor || restore.anchor || null);
       if (state.scope.directory_path != null) deferPeriodSummary();
       else loadPeriodsWithYear();
     }
@@ -1788,9 +1814,11 @@
         host.replaceChildren(); host.classList.remove("photo-timeline");
       },
       returnStamp: function () { return {generation:state.generation, returnEpoch:state.returnEpoch, viewerSessionEpoch:state.viewerSessionEpoch}; },
+      get catalogFilterRevision() { return state.assetsRevision; },
       snapshot: function () { var visible = visibleAnchor(); return { generation: state.generation, returnEpoch:state.returnEpoch, suspended: state.suspended, inFlight: state.busy ? 1 : 0,
         timeBasis: state.basis, groupBy: state.group, bucket: state.bucket, year: state.year, month: state.month,
-        catalogFilterRevision: state.assetsRevision,
+        catalogFilterRevision: state.assetsRevision, readVersion: state.assetsReadVersion,
+        assetTop: visible && visible.top, issuesMode: state.issuesMode,
         scope: Object.assign({}, state.scope),
         anchor: visible && visible.anchor || null, assetId: visible && visible.assetId || null,
         activePages: state.active.length, detailPages: state.detailCache.length,

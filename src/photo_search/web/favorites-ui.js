@@ -210,6 +210,7 @@
     });
   }
   function createBatchSelection(root, controls, onSuccess, options) {
+    var selectionEpoch = 0;
     var state = { root: root, controls: controls, ids: new Set(), anchor: null, active: false, busy: false, observer: null, message: "" };
     selectionRoots.set(root, state);
     var exportButton = null;
@@ -308,6 +309,7 @@
     }, true);
     controls.toggle.addEventListener("click", function () {
       if (state.busy) return;
+      selectionEpoch += 1;
       state.active = !state.active;
       state.message = "";
       if (!state.active) { state.ids.clear(); state.anchor = null; }
@@ -357,7 +359,21 @@
     state.observer = observer;
     sync();
     return {
-      reset: function () { state.ids.clear(); state.anchor = null; state.active = false; state.message = ""; sync(); },
+      reset: function () { selectionEpoch += 1; state.ids.clear(); state.anchor = null; state.active = false; state.message = ""; sync(); },
+      snapshot: function () { return state.active && !state.busy ? Array.from(state.ids) : null; },
+      prepareRestore: function (ids, currentAtSave) {
+        var epoch = selectionEpoch;
+        return function (sameRange) {
+          if (epoch !== selectionEpoch || state.busy || state.active || !Array.isArray(ids)) return;
+          selectionEpoch += 1;
+          state.active = true;
+          if (currentAtSave && sameRange && ids.length <= 500 && ids.every(function (id) {
+            return typeof id === "string" && Number.isSafeInteger(Number(id)) && Number(id) > 0 && String(Number(id)) === id;
+          })) state.ids = new Set(ids);
+          else if (ids.length) state.message = "照片范围已变化，未恢复之前的选择。";
+          sync();
+        };
+      },
       submit: submit,
       get selected() { return new Set(state.ids); }
     };

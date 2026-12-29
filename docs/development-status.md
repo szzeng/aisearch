@@ -10,7 +10,8 @@
 - 最近交接证据：时间轴定向组合 105/105，后续增量 5/5 和 6/6；更宽组合仍有 6 项未修改搜索测试桩失败，详见[时间轴报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 - 主要验收边界：未验证真实图库、30 万容量、真实 GPU/最低配置或干净 Windows 主机；按任务范围验收，不视为发布资格。
 
-- **P4-FOREGROUND-IO-B — IMPLEMENTED / VALIDATION PENDING**：原盘核验移出主事件循环，搜索与目录读取分开调度，实况照片复用已校验句柄。搜索 354 项、媒体并发 220 项、延迟对照 5 项通过，独立复核完成。浏览器由用户验收。[任务卡](tasks/P4-FOREGROUND-IO-B.md) · [报告](reports/P4-FOREGROUND-IO-B.md)
+- **P4-SEARCH-BROWSE-RETURN-C — IMPLEMENTED / VALIDATION PENDING**：普通时间轴从搜索后退可恢复筛选、位置与临时选择。CLI 164 项通过，3 项地图及智能合集旧失败基线复现。独立复核完成，浏览器由用户验收。[任务卡](tasks/P4-SEARCH-BROWSE-RETURN-C.md) · [报告](reports/P4-SEARCH-BROWSE-RETURN-C.md)
+- **P4-FOREGROUND-IO-B — IMPLEMENTED / VALIDATION PENDING**：ab1f852 已推送。原盘核验移出主事件循环，搜索与目录读取分开调度，实况照片复用已校验句柄。搜索 354 项、媒体并发 220 项、延迟对照 5 项通过，独立复核完成。浏览器由用户验收。[任务卡](tasks/P4-FOREGROUND-IO-B.md) · [报告](reports/P4-FOREGROUND-IO-B.md)
 - **P4-TIMELINE-PERF-A — IMPLEMENTED / VALIDATION PENDING**：默认时间轴首页改用索引，日期统计与导航复用月份汇总，按日期定位减少重复计数。CLI 210 项、补强后 11 项及合成对照通过，独立复核完成。浏览器由用户验收。[任务卡](tasks/P4-TIMELINE-PERF-A.md) · [报告](reports/P4-TIMELINE-PERF-A.md)
 - **P4-REVIEW-FIXES-B — IMPLEMENTED / VALIDATION PENDING**：排名搜索省去范围 ID 读取，修正上限提示，断开后停止后续计算，视频人脸按组取帧。CLI 514 项通过，独立复核完成。补充资源 15 通过、1 项旧首页断言基线复现。浏览器由用户验收。[任务卡](tasks/P4-REVIEW-FIXES-B.md) · [报告](reports/P4-REVIEW-FIXES-B.md)。
 - **P4-PHOTO-DATE-NAVIGATION-POSITION-A — IMPLEMENTED / VALIDATION PENDING**：时间轴、精彩事件、收藏、人物窗口、时间搜索和稳定智能合集已接入；受影响组合及增量验证、合成性能和独立复核已完成；导航条首尾消失经用户复验已改善；末页滑块问题修复后用户反馈简单测试可以。首屏及连续分页位置回归补强 37 项及本地恢复测试通过，用户反馈浏览器简单测试可以（覆盖未逐项说明）；其他浏览器场景及真实图库性能待验。[任务卡](tasks/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md) · [报告](reports/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md)。
@@ -136,8 +137,7 @@
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务
-
-- 2026-12-29 | P4-PERF-UI-AUDIT-A | [性能与交互检查](reports/P4-PERF-UI-AUDIT-A.md)完成。时间轴及并发优化见上方两批。搜索返回丢选择和窄屏遮挡待修。
+- 2026-12-29 | P4-PERF-UI-AUDIT-A | [性能与交互检查](reports/P4-PERF-UI-AUDIT-A.md)完成。时间轴、并发和搜索返回见上方三批。窄屏遮挡待修。
 - 2026-12-29 | P4-REVIEW-FIXES-C | 精彩事件发布复用与取消回滚、扫描暂停续租、清理引用盘点和备份内存优化完成。CLI 596 项、合成对照 3 项通过，独立复核完成，未测真实图库。[任务卡](tasks/P4-REVIEW-FIXES-C.md) · [报告](reports/P4-REVIEW-FIXES-C.md)
 - 2026-12-28 | P4-REVIEW-FIXES-A | 备份复制校验、原图异步核验、收藏重试和随机空批恢复已实施。CLI 237 + 15 项通过，独立复核完成，浏览器由用户验收。[报告](reports/P4-REVIEW-FIXES-A.md)
 - 2026-12-28 | P4-QWEN-QUERY-INSTRUCTION-A | Qwen 默认增加相册查询指令，保留原有索引。定向 157 项通过，扩大组合 179 通过、1 项 CLIP 恢复用例在基线同样失败。用户试用未感到明显改善。[报告](reports/P4-QWEN-QUERY-INSTRUCTION-A.md)

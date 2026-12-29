@@ -3725,6 +3725,7 @@
         timeHelp: els.browseTimePolicy,
         scope: scope,
         restoreView: state.browse.returnPending && state.browse.returnContext ? state.browse.returnContext.timelineView : null,
+        searchReturn: state.browse.returnPending && state.browse.returnContext && state.browse.returnContext.searchReturn,
         returnAnchor: state.browse.returnPending ? state.browse.timelineReturnAnchor : null,
         returnAssetId: state.browse.returnPending ? state.browse.returnAssetId : null,
         adapter: {
@@ -3911,12 +3912,8 @@
   }
 
   // --------------------------------------------------------------------- detail
-  function saveBrowseReturn(assetId) {
-    if (state.browse.mode === "random") {
-      state.browse.random.scrollY = Math.max(0, Number(window.scrollY || window.pageYOffset) || 0);
-      persistRandomBrowse();
-    }
-    var snapshot = {
+  function browseSnapshot(assetId) {
+    return {
       assetId: String(assetId),
       scope: state.browse.scope,
       sourceId: state.browse.sourceId,
@@ -3938,9 +3935,102 @@
         ? state.browse.timelineMount.snapshot() : null,
       random: state.browse.mode === "random" ? readRandomBrowse() : null,
     };
+  }
+
+  function saveBrowseReturn(assetId) {
+    if (state.browse.mode === "random") {
+      state.browse.random.scrollY = Math.max(0, Number(window.scrollY || window.pageYOffset) || 0);
+      persistRandomBrowse();
+    }
+    var snapshot = browseSnapshot(assetId);
     state.browse.returnContext = snapshot;
     try { window.sessionStorage.setItem(BROWSE_RETURN_KEY, JSON.stringify(snapshot)); } catch (_error) {}
     return snapshot;
+  }
+
+  function bindBrowseSearch() {
+    if (window.SearchHistory) window.SearchHistory.beforeGlobalSearch = saveSearchBrowse;
+    els.setSearchScopeAction = window.SearchScopeEntry && window.SearchScopeEntry.configure({
+      beforeNavigate: saveSearchBrowse,
+      button: els.searchScopeAction,
+      input: document.getElementById("global-search-query"),
+      getScope: function () {
+        if (!els.views.photoCollection.hidden && state.photoCollections.collection) {
+          var collection = state.photoCollections.collection;
+          return {kind:"photo_collection", photo_collection_id:Number(collection.collection_id),
+            instance_token:String(collection.instance_token), revision:Number(collection.revision), name:String(collection.name)};
+        }
+        if (els.views.browse.hidden || state.detailRouteActive || !state.sourcesLoaded) return null;
+        if (state.browse.scope === "favorites") return { kind: "favorites" };
+        var source = state.sources.find(function (item) {
+          return String(item.source_id) === String(state.browse.sourceId);
+        });
+        return source ? { kind: "source", source_id: Number(source.source_id), name: String(source.display_name || "图库") } : null;
+      },
+    });
+  }
+
+  function trackBrowseSelection(count) {
+    var browse = state.browse;
+    if (!count) browse.selectionRevision = null;
+    else if (browse.selectionRevision == null && browse.timelineMount)
+      browse.selectionRevision = browse.timelineMount.catalogFilterRevision;
+  }
+
+  function saveSearchBrowse() {
+    var browse = state.browse;
+    if (state.currentView !== "browse" || state.detailRouteActive || browse.contextIntent || browse.memoryRange ||
+        browse.scope !== "all" || browse.mode !== "timeline" || !browse.timelineMount) return;
+    try {
+      var snapshot = browseSnapshot("");
+      var view = snapshot.timelineView;
+      if (!view || view.suspended || view.issuesMode || !view.readVersion || !view.catalogFilterRevision) return;
+      snapshot.assetId = snapshot.returnAssetId = view.assetId || "";
+      snapshot.returnAssetTop = view.assetTop;
+      snapshot.timelineReturnAnchor = "";
+      snapshot.scrollY = window.scrollY || 0;
+      // The form may still contain debounced or invalid draft values.
+      var applied = view.scope;
+      snapshot.mediaFilters = [applied.media_type || "all", applied.video_codec || "all",
+        applied.duration_min_ms == null ? "" : String(applied.duration_min_ms / 1000),
+        applied.duration_max_ms == null ? "" : String(applied.duration_max_ms / 1000), applied.resolution || "all"];
+      snapshot.selection = browse.photoSelection ? browse.photoSelection.snapshot() : null;
+      snapshot.selectionRevision = browse.selectionRevision;
+      snapshot.searchOrigin = window.location.href;
+      var entry = Object.assign({}, window.history.state, { searchBrowse: snapshot });
+      window.history.replaceState(entry, "", window.location.href);
+    } catch (_error) { /* Search still works when the browser refuses a history write. */ }
+  }
+
+  function restoreSearchBrowse(persisted) {
+    var history = window.history, snapshot = history && history.state && history.state.searchBrowse;
+    if (!snapshot) return false;
+    var entry = Object.assign({}, history.state);
+    delete entry.searchBrowse;
+    try { history.replaceState(entry, "", window.location.href); } catch (_error) { return false; }
+    var navigation = window.performance && window.performance.getEntriesByType && window.performance.getEntriesByType("navigation")[0];
+    if ((!persisted && (!navigation || navigation.type !== "back_forward")) ||
+        snapshot.searchOrigin !== window.location.href || snapshot.mode !== "timeline" ||
+        snapshot.scope !== "all" || !snapshot.timelineView) return false;
+
+    // A page restored from the back/forward cache still has its old DOM and
+    // selection. Revalidate it just like a newly loaded history entry.
+    var browse = state.browse;
+    if (browse.timelineMount) {
+      browse.timelineMount.dispose();
+      browse.timelineMount = null;
+      browse.timelineScope = "";
+    }
+    if (browse.photoSelection) browse.photoSelection.reset();
+    if (!restoreBrowseReturn(snapshot.assetId, snapshot)) return false;
+    snapshot.searchReturn = {
+      restoreSelection: browse.photoSelection && browse.photoSelection.prepareRestore(snapshot.selection,
+        snapshot.selectionRevision === snapshot.timelineView.catalogFilterRevision),
+    };
+    showView("browse");
+    browse.returnContext = null;
+    browse.returnPending = false;
+    return true;
   }
 
   function restoreBrowseReturn(assetId, snapshot) {
@@ -3989,7 +4079,7 @@
     else if (Object.keys(state.browse.advanced).length) document.getElementById("browse-media-type").value = "video";
     if (snapshot.random) restoreRandomSnapshot(snapshot.random);
     updateAdvancedSummary();
-    try { window.sessionStorage.removeItem(BROWSE_RETURN_KEY); } catch (_error) {}
+    if (!snapshot.searchOrigin) try { window.sessionStorage.removeItem(BROWSE_RETURN_KEY); } catch (_error) {}
     return true;
   }
 
@@ -6976,7 +7066,7 @@
     }, function (body) {
       els.photoSelectionCount.textContent = (body.is_favorite ? "已加入收藏 " : "已取消收藏 ") + body.changed + " 张，" + body.unchanged + " 张已是目标状态。";
       if (state.browse.scope === "favorites" && !body.is_favorite) loadBrowse(true);
-    }, {subtree: true, observeElements: [els.assetGrid, els.browseTimeline],
+    }, {subtree: true, observeElements: [els.assetGrid, els.browseTimeline], onSelectionChange: trackBrowseSelection,
       invalidateRoots: [els.assetGrid, els.browseTimeline], currentItems: function () {
       if (state.browse.scope !== "favorites" && (state.browse.mode === "timeline" || state.browse.mode === "folder"))
         return Array.from(els.browseTimeline.querySelectorAll(".photo-timeline__item[data-asset-id]"));
@@ -6988,23 +7078,7 @@
       }).filter(function (item) { return item.dataset && item.dataset.assetId; });
     }});
 
-    els.setSearchScopeAction = window.SearchScopeEntry && window.SearchScopeEntry.configure({
-      button: els.searchScopeAction,
-      input: document.getElementById("global-search-query"),
-      getScope: function () {
-        if (!els.views.photoCollection.hidden && state.photoCollections.collection) {
-          var collection = state.photoCollections.collection;
-          return {kind:"photo_collection", photo_collection_id:Number(collection.collection_id),
-            instance_token:String(collection.instance_token), revision:Number(collection.revision), name:String(collection.name)};
-        }
-        if (els.views.browse.hidden || state.detailRouteActive || !state.sourcesLoaded) return null;
-        if (state.browse.scope === "favorites") return { kind: "favorites" };
-        var source = state.sources.find(function (item) {
-          return String(item.source_id) === String(state.browse.sourceId);
-        });
-        return source ? { kind: "source", source_id: Number(source.source_id), name: String(source.display_name || "图库") } : null;
-      },
-    });
+    bindBrowseSearch();
 
     els.navButtons.forEach(function (button) {
       button.addEventListener("click", function () {
@@ -7368,7 +7442,7 @@
     window.addEventListener("hashchange", handleHash);
     window.addEventListener("pageshow", function (event) {
       if (event.persisted && state.currentView === "sources") renderSources();
-      if (event.persisted) restoreHomeContextOrigin();
+      if (event.persisted && !restoreSearchBrowse(true)) restoreHomeContextOrigin();
     });
     window.addEventListener("pagehide", function () {
       pruneSourceDetailConsumers(++state.sourceDetailGeneration);
@@ -7390,8 +7464,10 @@
     });
 
     state.observer = buildObserver();
-    if (!consumeContextBrowse()) handleHash();
-    restoreHomeContextOrigin();
+    if (!restoreSearchBrowse(false)) {
+      if (!consumeContextBrowse()) handleHash();
+      restoreHomeContextOrigin();
+    }
     loadSources().then(probeCapabilities);
     pollRefresh();
     window.addEventListener("resize", function () {
