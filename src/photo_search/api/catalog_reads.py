@@ -20,6 +20,8 @@ _CACHE_INIT_LOCK = threading.Lock()
 _POOL_INIT_LOCK = threading.Lock()
 CATALOG_WORKERS = 2
 MAP_COUNT_CACHE_SIZE = 64
+# Effective source, processed flag, civil YYYY-MM (absent for unknown), count.
+CalendarRows = tuple[tuple[str, int, str | None, int], ...]
 
 
 class MapCountCache:
@@ -34,7 +36,40 @@ class MapCountCache:
         self._values: OrderedDict[tuple[Any, ...], int] = OrderedDict()
         self._position_summaries: OrderedDict[tuple[Any, ...], tuple[tuple[str, int], ...]] = OrderedDict()
         self._position_days: OrderedDict[tuple[Any, ...], tuple[int, ...]] = OrderedDict()
+        self._calendars: OrderedDict[tuple[Any, ...], CalendarRows] = OrderedDict()
+        self._building: dict[tuple[Any, ...], threading.Event] = {}
         self._lock = threading.Lock()
+
+    def calendar_rows(self, key: tuple[Any, ...], build: Callable[[], CalendarRows] | None,
+                      cancelled: threading.Event | None) -> CalendarRows | None:
+        """Periods and navigation can arrive together on different reader connections."""
+        while True:
+            if cancelled is not None and cancelled.is_set():
+                raise CancelledError()
+            with self._lock:
+                if key in self._calendars:
+                    self._calendars.move_to_end(key)
+                    return self._calendars[key]
+                if build is None:
+                    return None
+                ready = self._building.get(key)
+                if ready is None:
+                    ready = self._building[key] = threading.Event()
+                    break
+            # Never wait with the cache lock held. Retry on our own snapshot if
+            # the other reader failed or was disconnected during aggregation.
+            ready.wait(0.05)
+        try:
+            rows = build()
+            if len(rows) <= 3602:  # three dated sources per month plus two unknown states
+                with self._lock:
+                    self._calendars[key] = rows
+                    while len(self._calendars) > 8:
+                        self._calendars.popitem(last=False)
+            return rows
+        finally:
+            with self._lock:
+                self._building.pop(key).set()
 
     def get(self, key: tuple[Any, ...]) -> int | None:
         with self._lock:

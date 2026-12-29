@@ -111,6 +111,34 @@ def test_disconnected_search_signals_running_worker(api_env, monkeypatch, suffix
     api_env.scenario(scenario)
 
 
+@pytest.mark.parametrize(("query", "path"), [
+    ("timeline_periods", "periods?time_basis=effective"),
+    ("timeline_page", "assets?time_basis=effective&seek_date=2024-03-01&position_metadata=true"),
+])
+def test_effective_calendar_disconnect_stops_worker(api_env, monkeypatch, query, path):
+    entered, stopped = threading.Event(), threading.Event()
+
+    def slow(catalog, **kwargs):
+        entered.set()
+        if catalog._catalog_cancel_event.wait(3):
+            stopped.set()
+        return {}
+
+    async def disconnected(self):
+        return entered.is_set()
+
+    monkeypatch.setattr(routes.timeline_queries, query, slow)
+    monkeypatch.setattr(routes.Request, "is_disconnected", disconnected)
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        response = await client.get("/api/v1/timeline/" + path)
+        assert response.status_code == 499
+        assert await asyncio.to_thread(stopped.wait, 1)
+
+    api_env.scenario(scenario)
+
+
 @pytest.mark.parametrize("cancel_request", [False, True])
 def test_search_shutdown_drains_model_and_connection_before_encoder_close(api_env, monkeypatch, cancel_request):
     entered, release, closing = threading.Event(), threading.Event(), threading.Event()

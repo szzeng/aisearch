@@ -19,7 +19,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from photo_search.api.catalog_reads import map_count_cache
+from photo_search.api.catalog_reads import CalendarRows, map_count_cache
 from photo_search.api.errors import INVALID_CURSOR, VALIDATION_ERROR, ApiError
 from photo_search.api.folders import location_predicate, normalize_directory, scan_fence
 from photo_search.api.queries import location_summaries_by_asset
@@ -624,6 +624,56 @@ def _position_relation(connection: Any, where: str, params: list[Any],
     return (f" FROM {source} JOIN assets a ON a.asset_id=e.asset_id WHERE {condition}", values)
 
 
+def _shared_calendar(catalog: Any, connection: Any, where: str, params: list[Any],
+                     scope: dict[str, Any], revision_value: int, *, build: bool) -> CalendarRows | None:
+    """Only called for fully published effective time, before any calendar narrowing."""
+    if scope["kind"] not in ("all", "source") or "directory_path" in scope or scope.get("memory_range"):
+        return None
+    key = (revision_value, _fingerprint(scope))
+
+    def aggregate() -> CalendarRows:
+        # Integer day offsets avoid parsing a date modifier per asset, including
+        # the last millisecond of a month. Keep pending distinct from unknown.
+        rows = connection.execute(
+            "SELECT e.effective_time_source, CASE WHEN e.effective_time_source='UNKNOWN' THEN "
+            "EXISTS(SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id) ELSE 1 END, "
+            "strftime('%Y-%m',julianday('0001-01-01') + e.effective_time_sort / 86400000), count(*) "
+            "FROM assets a JOIN asset_effective_times e ON e.asset_id=a.asset_id "
+            f"WHERE {where} GROUP BY 1,2,3", params)
+        return tuple((source, processed, period, count) for source, processed, period, count in rows)
+
+    return map_count_cache(catalog).calendar_rows(
+        key, aggregate if build else None, getattr(catalog, "_catalog_cancel_event", None))
+
+
+def _calendar_months(rows: CalendarRows) -> list[dict[str, Any]]:
+    totals: dict[str, int] = {}
+    for _, _, month, count in rows:
+        if month is not None:
+            totals[month] = totals.get(month, 0) + count
+    return [{"month": month, "count": totals[month]} for month in sorted(totals, reverse=True)]
+
+
+def _dated_start(connection: Any, relation: str, values: list[Any], first: dict[str, Any],
+                 months: list[dict[str, Any]] | None) -> int:
+    sort = int(first["timeline_sort"])
+    newer = 0
+    if months is not None:
+        # Full newer months are already counted. Resolve the partial month
+        # with the same tie-breaker as paging, including groups of equal times.
+        month = _date_parts(sort, "month")[1]
+        newer = sum(item["count"] for item in months if item["month"] > month)
+        year, number = map(int, month.split("-"))
+        upper = (time_contract.MAX_SORT_KEY + 1 if month == "9999-12" else
+                 time_contract.civil_key(year + (number == 12), number % 12 + 1, 1))
+        relation += " AND e.effective_time_sort<?"
+        values = [*values, upper]
+    row = connection.execute(
+        f"SELECT count(*) {relation} AND (e.effective_time_sort,e.asset_id) > (?,?)",
+        [*values, sort, int(first["asset_id"])]).fetchone()
+    return newer + int(row[0])
+
+
 def _position_months(connection: Any, relation: str, values: list[Any], catalog: Any,
                      cache_key: tuple[Any, ...], time_basis: str) -> list[dict[str, Any]]:
     cache = map_count_cache(catalog)
@@ -1000,9 +1050,15 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         position_relation = None
         position_values: list[Any] = []
         position_cache_key = ("timeline-position", fingerprint, cursor_revision)
+        months = None
         if position_supported and (position_summary or position_metadata or seek_position is not None):
             position_relation, position_values = _position_relation(connection, where, params,
                 int(photo_collection_id) if kind == "photo_collection" else None, time_basis)
+            if time_basis == "effective" and bucket == "all" and year is None:
+                calendar_rows = _shared_calendar(catalog, connection, where, params, scope, revision_value,
+                    build=(navigation_range and position_summary) or seek_position is not None)
+                if calendar_rows is not None:
+                    months = _calendar_months(calendar_rows)
         def memory_navigation_rows(position: list[int] | None, size: int, before: bool,
                                    inclusive: bool = False) -> list[dict[str, Any]]:
             result: list[dict[str, Any]] = []
@@ -1054,7 +1110,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 return _date_parts(key, "day")[0]
             position_extra: dict[str, Any] = {}
             if position_summary and position_relation is not None:
-                months = _position_months(connection, position_relation, position_values, catalog, position_cache_key, time_basis)
+                if months is None:
+                    months = _position_months(connection, position_relation, position_values, catalog, position_cache_key, time_basis)
                 position_extra = {"position_months": months, "position_total": sum(x["count"] for x in months),
                                   "position_revision": str(cursor_revision)}
             return {"earliest": range_date(oldest), "latest": range_date(newest), **position_extra,
@@ -1068,7 +1125,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         previous_has_more = False
         target_rows: list[dict[str, Any]] = []
         if seek_position is not None and position_relation is not None:
-            months = _position_months(connection, position_relation, position_values, catalog, position_cache_key, time_basis)
+            if months is None:
+                months = _position_months(connection, position_relation, position_values, catalog, position_cache_key, time_basis)
             target_key = _position_target(connection, position_relation, position_values, seek_position, months,
                                           catalog, ("timeline-position-day", fingerprint, cursor_revision), time_basis)
             if target_key is None:
@@ -1142,8 +1200,15 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 after=after, inclusive=anchor is not None or before_anchor is not None,
                 size=page_limit + 1, before=reverse, effective=memory_effective)
         else:
+            # A real upper range lets SQLite seek idx_effective_time_sort on
+            # the first page too. Do not change the public cursor/position.
+            page_after = after
+            if (after is None and not reverse and time_basis == "effective" and kind == "all"
+                    and bucket == "all" and year is None and media_type == "all" and not advanced
+                    and effective_range is None and effective_catalog.video_migration_complete(connection)):
+                page_after = [0, time_contract.MAX_SORT_KEY + 1, 0]
             rows = _timeline_rows(connection, where, params, time_basis=time_basis, bucket=bucket,
-                                  rules_match=rules_match, after=after, inclusive=anchor is not None or before_anchor is not None or target_status == "found",
+                                  rules_match=rules_match, after=page_after, inclusive=anchor is not None or before_anchor is not None or target_status == "found",
                                   size=page_limit - len(previous_rows) + 1, before=reverse,
                                   photo_collection_id=int(photo_collection_id) if kind == "photo_collection" else None,
                                   photo_collection_member_count=(int(scope["photo_collection_member_count"])
@@ -1264,7 +1329,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             if previous_has_more and page else None)
         position_extra = {}
         if position_relation is not None and (position_metadata or seek_position is not None):
-            total = (sum(month["count"] for month in months) if seek_position is not None else
+            total = (sum(month["count"] for month in months) if months is not None else
                      int(connection.execute(f"SELECT count(*) {position_relation}", position_values).fetchone()[0]))
             dated = [row for row in page if int(row["timeline_rank"]) == 0]
             start = None
@@ -1273,8 +1338,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 opening_first = (seek_position is None and target_asset_id is None and seek_date is None and
                                  after is None and not reverse)
                 start = (0 if opening_first else seek_position - len(previous_rows) if seek_position is not None else
-                    int(connection.execute(f"SELECT count(*) {position_relation} AND (e.effective_time_sort,e.asset_id) > (?,?)",
-                        [*position_values, int(first["timeline_sort"]), int(first["asset_id"])]).fetchone()[0]))
+                    _dated_start(connection, position_relation, position_values, first, months))
             position_extra = {"position_start": start, "position_count": len(dated), "position_total": total,
                               "position_revision": str(cursor_revision)}
         return {
@@ -1357,7 +1421,7 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
                 base += " AND (" + strict + ")"
                 params.extend(strict_params)
                 scope.update(capture_from=capture.from_text, capture_to_exclusive=capture.to_text)
-            return _effective_timeline_periods(connection, base, params, scope=scope, kind=kind,
+            return _effective_timeline_periods(catalog, connection, base, params, scope=scope, kind=kind,
                                                year=year, revision_value=revision_value, rules=rules)
         organizing = time_basis == "effective"
         if organizing:
@@ -1477,9 +1541,7 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
         }
 
 
-def _effective_timeline_periods(connection: Any, base: str, params: list[Any], *,
-                                scope: dict[str, Any], kind: str, year: int | None,
-                                revision_value: int, rules: int | None) -> dict[str, Any]:
+def _effective_period_rows(connection: Any, base: str, params: list[Any], year: int | None) -> list[Any]:
     day = "date('0001-01-01', '+' || CAST(e.effective_time_sort / 86400000 AS INTEGER) || ' days')"
     if year is None:
         period = f"strftime('%Y', {day})"
@@ -1493,13 +1555,22 @@ def _effective_timeline_periods(connection: Any, base: str, params: list[Any], *
     processed = "EXISTS(SELECT 1 FROM asset_media_time_facts tm WHERE tm.asset_id=a.asset_id)"
     if not effective_catalog.video_migration_complete(connection):
         processed = "(e.video_pending=0 AND " + processed + ")"
-    rows = connection.execute(
+    return connection.execute(
         "SELECT e.effective_time_source AS source,"
         f"CASE WHEN e.effective_time_source='UNKNOWN' THEN {processed} ELSE 1 END AS processed,"
         f"{period} AS period, COUNT(*) AS count "
         f"FROM assets a JOIN {relation} ON e.asset_id=a.asset_id "
         f"WHERE {base} GROUP BY source,processed,period", (*period_params, *params),
     ).fetchall()
+
+
+def _effective_timeline_periods(catalog: Any, connection: Any, base: str, params: list[Any], *,
+                                scope: dict[str, Any], kind: str, year: int | None,
+                                revision_value: int, rules: int | None) -> dict[str, Any]:
+    calendar_rows = (_shared_calendar(catalog, connection, base, params, scope, revision_value, build=year is None)
+                     if effective_catalog.video_migration_complete(connection) else None)
+    rows = (calendar_rows if calendar_rows is not None else
+            _effective_period_rows(connection, base, params, year))
     counts = {"trusted": 0, "estimated": 0, "unknown": 0, "pending": 0}
     periods: dict[int, int] = {}
     for row in rows:
@@ -1508,6 +1579,10 @@ def _effective_timeline_periods(connection: Any, base: str, params: list[Any], *
                     else "unknown" if processed else "pending")
         counts[category] += int(count)
         if key is not None:
+            if calendar_rows is not None:
+                if year is not None and int(key[:4]) != year:
+                    continue
+                key = key[:4] if year is None else key[5:]
             periods[int(key)] = periods.get(int(key), 0) + int(count)
     entries = [{"year" if year is None else "month": key, "count": periods[key]}
                for key in sorted(periods, reverse=True)]

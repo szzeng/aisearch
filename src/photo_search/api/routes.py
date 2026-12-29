@@ -2710,7 +2710,8 @@ async def list_timeline_assets(
 ) -> dict[str, Any]:
     service = service_of(request)
     memory_read = memory_type is not None or memory_range
-    disconnectable = memory_read or seek_position is not None or position_summary
+    disconnectable = memory_read or seek_position is not None or position_summary or (
+        time_basis == "effective" and position_metadata)
     read = _memory_disconnectable_read if disconnectable else run_catalog_read
     target = request if disconnectable else service.catalog
     return await read(
@@ -2782,8 +2783,9 @@ async def get_timeline_periods(
     year: int | None = Query(default=None, ge=1, le=9999),
 ) -> dict[str, Any]:
     service = service_of(request)
-    read = _memory_disconnectable_read if memory_range else run_catalog_read
-    target = request if memory_range else service.catalog
+    disconnectable = memory_range or time_basis == "effective"
+    read = _memory_disconnectable_read if disconnectable else run_catalog_read
+    target = request if disconnectable else service.catalog
     return await read(
         target, timeline_queries.timeline_periods,
         kind=kind,
@@ -2805,6 +2807,7 @@ async def get_timeline_periods(
         duration_max_ms=duration_max_ms, resolution=resolution,
         time_basis=time_basis,
         year=year,
+        **({"map_memory_busy": False} if disconnectable and not memory_range else {}),
     )
 
 

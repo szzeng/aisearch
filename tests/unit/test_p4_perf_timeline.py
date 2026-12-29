@@ -323,13 +323,13 @@ def test_navigation_range_matches_scope_and_ignores_unknown(api_env, basis):
     assert result["catalog_filter_revision"] == timeline_page(catalog, **params)["catalog_filter_revision"]
 
 
-def test_effective_position_navigation_matches_complete_keyset_walk(api_env):
+def _published_timeline(catalog):
     from photo_search.taken_time.effective_catalog import (
         backfill_batch,
         initialize_state,
         video_migration_batch,
     )
-    catalog = api_env.service.catalog
+
     _seed(catalog)
     with catalog.write() as db:
         initialize_state(db, offset_minutes=0)
@@ -337,6 +337,155 @@ def test_effective_position_navigation_matches_complete_keyset_walk(api_env):
             pass
         while not video_migration_batch(db, now_ms=1)["complete"]:
             pass
+
+
+def test_effective_homepage_actual_query_uses_time_index(api_env):
+    catalog = api_env.service.catalog
+    _published_timeline(catalog)
+    sql = []
+    catalog.connection.set_trace_callback(sql.append)
+    try:
+        page = timeline_page(catalog, time_basis="effective", limit=7)
+    finally:
+        catalog.connection.set_trace_callback(None)
+    assert len(page["assets"]) == 7
+    query = next(q for q in sql if "ORDER BY e.effective_time_sort DESC" in q)
+    plan = " ".join(row[3] for row in catalog.connection.execute("EXPLAIN QUERY PLAN " + query))
+    assert "idx_effective_time_sort" in plan and "TEMP B-TREE" not in plan
+    assert not any("GROUP BY" in q for q in sql)
+
+
+@pytest.mark.parametrize("navigation_first", [False, True])
+def test_effective_periods_share_one_summary_and_bound_date_rank(api_env, navigation_first):
+    catalog = api_env.service.catalog
+    _published_timeline(catalog)
+    params = dict(time_basis="effective")
+    expected = [row["asset_id"] for row in _walk(catalog, **params) if row["display_time"]]
+    sql = []
+    catalog.connection.set_trace_callback(sql.append)
+    try:
+        if navigation_first:
+            timeline_page(catalog, navigation_range=True, position_summary=True, **params)
+        periods = timeline_periods(catalog, **params)
+        selected = timeline_periods(catalog, year=2023, **params)
+        nav = timeline_page(catalog, navigation_range=True, position_summary=True, **params)
+        located = timeline_page(catalog, seek_date="2023-12-31", position_metadata=True, limit=7, **params)
+    finally:
+        catalog.connection.set_trace_callback(None)
+    assert nav["position_total"] == located["position_total"] == len(expected)
+    assert located["position_start"] == expected.index(located["assets"][0]["asset_id"])
+    assert periods["counts"] == selected["counts"]
+    assert sum(item["count"] for item in periods["years"]) == len(expected)
+    assert selected["months"] == [{"month": 12, "count": expected_count["count"]}
+                                  for expected_count in periods["years"] if expected_count["year"] == 2023]
+    assert sum("GROUP BY" in q and "asset_effective_times" in q for q in sql) == 1
+    counts = [q for q in sql if q.startswith("SELECT count(*)") and "asset_effective_times" in q]
+    assert len(counts) == 1 and "e.effective_time_sort<" in counts[0]
+
+
+def test_calendar_boundaries_filters_and_revision(api_env):
+    from photo_search.taken_time.contract import MAX_SORT_KEY
+
+    catalog = api_env.service.catalog
+    _published_timeline(catalog)
+    with catalog.write() as db:
+        db.execute("UPDATE asset_effective_times SET effective_time_sort=NULL,effective_time_source='UNKNOWN'")
+        db.executemany("UPDATE asset_effective_times SET effective_time_sort=?,effective_time_source=? WHERE asset_id=?",
+                       [(0, "CAPTURE", 1), (MAX_SORT_KEY, "CAPTURE", 2),
+                        (parse_bound("2024-03-01") - 1, "FILE_CREATION", 3),
+                        (parse_bound("2024-03-01"), "FILE_MTIME", 4),
+                        (parse_bound("2024-03-01"), "CAPTURE", 5)])
+    def periods(**kwargs):
+        return timeline_periods(catalog, time_basis="effective", **kwargs)
+
+    cold = periods(year=2024)
+    full = periods()
+    assert cold == periods(year=2024)
+    assert cold["months"] == [{"month": 3, "count": 2}, {"month": 2, "count": 1}]
+    assert full["counts"] == {"effective_total": 145, "trusted": 3, "estimated": 2, "unknown": 112, "pending": 28}
+    assert periods(effective_from="2024-03-01")["counts"]["effective_total"] == 3
+    assert periods(kind="source", source_id=1)["counts"]["effective_total"] == 144
+    assert periods(media_type="video")["counts"]["effective_total"] == 1
+    assert periods() == full
+    params = dict(time_basis="effective", position_metadata=True, limit=1)
+    for index, asset in enumerate([2, 5, 4, 3, 1]):
+        page = timeline_page(catalog, target_asset_id=asset, **params)
+        assert page["position_total"] == 5 and page["position_start"] == index
+        assert page["assets"][0]["asset_id"] == asset
+    with catalog.write() as db:
+        db.execute("UPDATE asset_effective_times SET effective_time_sort=1,effective_time_source='CAPTURE' WHERE asset_id=6")
+        revision.bump_filter_revision(db, cause="test-calendar", now_ms=2, all_assets=True)
+    assert periods()["counts"]["trusted"] == 4
+    assert timeline_page(catalog, seek_date="0001-01-01", **params)["position_total"] == 6
+
+
+@pytest.mark.parametrize("cancel", [None, "builder", "waiter"])
+def test_calendar_worker_coalescing_and_cancel_recovery(api_env, monkeypatch, cancel):
+    import asyncio
+    import threading
+    from concurrent.futures import CancelledError
+
+    from photo_search.api.catalog_reads import MapCountCache, run_catalog_read
+
+    catalog = api_env.service.catalog
+    _published_timeline(catalog)
+    entered, second, release = threading.Event(), threading.Event(), threading.Event()
+    builds = []
+    original = MapCountCache.calendar_rows
+
+    def observed(self, key, build, cancelled):
+        def controlled():
+            builds.append(key)
+            if len(builds) == 1:
+                # Observe the actual wait, not just arrival at the worker.
+                ready = self._building[key]
+                original_wait = ready.wait
+
+                def waiting(timeout):
+                    second.set()
+                    return original_wait(timeout)
+
+                monkeypatch.setattr(ready, "wait", waiting)
+                entered.set()
+                assert release.wait(5)
+            if cancelled.is_set():
+                raise CancelledError()
+            return build()
+        return original(self, key, controlled, cancelled)
+
+    monkeypatch.setattr(MapCountCache, "calendar_rows", observed)
+
+    async def run():
+        first = asyncio.create_task(run_catalog_read(catalog, timeline_periods, time_basis="effective"))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            other = asyncio.create_task(run_catalog_read(catalog, timeline_page, time_basis="effective",
+                                                        navigation_range=True, position_summary=True))
+            assert await asyncio.to_thread(second.wait, 3)
+            if cancel:
+                task = first if cancel == "builder" else other
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                if cancel == "waiter":
+                    # The second worker must be reusable while the first is still held.
+                    assert await asyncio.wait_for(run_catalog_read(catalog, lambda _: True), 2)
+        finally:
+            release.set()
+        if cancel != "builder":
+            assert (await first)["counts"]["effective_total"] == 145
+        if cancel != "waiter":
+            assert (await other)["position_total"] > 0
+        again = await run_catalog_read(catalog, timeline_periods, time_basis="effective")
+        assert again["counts"]["effective_total"] == 145
+
+    asyncio.run(run())
+    assert len(builds) == (2 if cancel == "builder" else 1)
+
+
+def test_effective_position_navigation_matches_complete_keyset_walk(api_env):
+    catalog = api_env.service.catalog
+    _published_timeline(catalog)
     params = {"time_basis": "effective"}
     expected = [row for row in _walk(catalog, **params) if row["display_time"]]
     summary = timeline_page(catalog, navigation_range=True, position_summary=True, **params)
