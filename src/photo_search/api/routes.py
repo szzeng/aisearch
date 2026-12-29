@@ -47,7 +47,6 @@ from photo_search.api.errors import (
     ApiError,
 )
 from photo_search.api.files import (
-    FileStreamingResponse,
     OpenedFileResponse,
     artifact_etag,
     content_disposition,
@@ -56,15 +55,16 @@ from photo_search.api.files import (
     original_etag,
     parse_range,
     resolve_observed_location_row,
-    resolve_optional_location,
+    resolve_optional_location_rows,
     resolve_present_location,
     resolve_present_location_rows,
     resolve_registered_location,
+    resolve_registered_location_rows,
     resolve_source_relative_location,
     safe_display_filename,
-    stream_file,
 )
 from photo_search.api.local_actions import perform_local_action
+from photo_search.api.media_generation import check_media_source
 from photo_search.api.media_generation import (
     generate_one as _generate_one_core,
 )
@@ -402,8 +402,12 @@ async def _wait_raw_publication(request: Request, paths: tuple[Path, ...], stop:
 
 async def _request_media_call(request: Request, slot: asyncio.Semaphore, call: Any, *args: Any,
                               worker_stop: _MediaStop, **kwargs: Any) -> Any:
+    stopping = asyncio.Event()
+
     async def watch_disconnect() -> None:
-        while not await request.is_disconnected():
+        while not stopping.is_set():
+            if await request.is_disconnected() or stopping.is_set():
+                return
             await asyncio.sleep(0.1)
 
     work = asyncio.create_task(_bounded_media_call(
@@ -424,8 +428,16 @@ async def _request_media_call(request: Request, slot: asyncio.Semaphore, call: A
         await _drain_cancelled_task(work)
         raise
     finally:
+        stopping.set()  # is_disconnected() can consume a simultaneous cancellation.
         watcher.cancel()
         await _drain_cancelled_task(watcher)
+
+
+async def _media_source_check(request: Request, check: Any, *args: Any, **kwargs: Any) -> Any:
+    return await _request_media_call(
+        request, _MEDIA_CLASSIFY_SLOTS, check_media_source, service_of(request).catalog.db_path,
+        check, *args, worker_stop=_MediaStop(context_of(request).shutdown_requested), **kwargs,
+    )
 
 
 def _desktop_supported() -> bool:
@@ -2933,11 +2945,10 @@ async def get_asset(request: Request, asset_id: int) -> dict[str, Any]:
             if isinstance(rows, Response):
                 return rows
             if any(_live_badge_candidate(row, PARSER_VERSION) for row in rows):
-                location = resolve_present_location(service.catalog, int(asset_id))
-                pair, _ = _current_live_pair(service.catalog, int(asset_id), location.location_id)
-                detail["live_photo"] = {"location_id": location.location_id, "mime": str(pair["motion_mime"])}
-        except (ApiError, CatalogError):
-            pass
+                detail["live_photo"] = await _media_source_check(request, _live_photo_detail, int(asset_id))
+        except (ApiError, CatalogError) as error:
+            if error.code == "MEDIA_INTERRUPTED":
+                raise
     return detail
 
 
@@ -3151,7 +3162,13 @@ async def asset_preview_head(request: Request, asset_id: int) -> Response:
     return await _media_response(request, int(asset_id), PREVIEW)
 
 
-def _current_live_pair(catalog: Any, asset_id: int, location_id: int) -> tuple[Any, Any]:
+def _live_photo_detail(catalog: Any, asset_id: int) -> dict[str, Any]:
+    location = resolve_present_location(catalog, asset_id)
+    pair, _, _ = _current_live_pair(catalog, asset_id, location.location_id)
+    return {"location_id": location.location_id, "mime": str(pair["motion_mime"])}
+
+
+def _current_live_pair(catalog: Any, asset_id: int, location_id: int) -> tuple[dict[str, Any], Any, Any]:
     from photo_search.refresh.live_photo import PARSER_VERSION
 
     pair = catalog.read_one(
@@ -3180,43 +3197,69 @@ def _current_live_pair(catalog: Any, asset_id: int, location_id: int) -> tuple[A
     offset, length = int(pair["motion_offset"]), int(pair["motion_length"])
     if offset < 0 or length <= 0 or offset > location.size or length > location.size - offset:
         raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Motion video extent is invalid", status=404)
-    return pair, location
+    return dict(pair), location, still
 
 
-async def _live_identity_digest(path: Path) -> str:
-    from photo_search.ingestion.scanner import sha256_file
+def _live_identity_digest(stream: Any, stop: _MediaStop) -> str:
+    from photo_search.ingestion.scanner import HASH_CHUNK_BYTES
 
-    async with _LIVE_IDENTITY_READ_SLOTS:
-        operation = asyncio.create_task(asyncio.to_thread(sha256_file, path))
-        try:
-            return await asyncio.shield(operation)
-        except asyncio.CancelledError:
-            try:
-                await operation
-            finally:
-                raise
+    digest = hashlib.sha256()
+    while not stop.is_set():
+        chunk = stream.read(HASH_CHUNK_BYTES)
+        if not chunk:
+            return digest.hexdigest()
+        digest.update(chunk)
+    raise ApiError("MEDIA_INTERRUPTED", "Live Photo validation stopped")
 
 
 @router.get("/assets/{asset_id}/live-photo-video", summary="Controlled Live Photo video")
 @router.head("/assets/{asset_id}/live-photo-video", include_in_schema=False)
 async def asset_live_photo_video(request: Request, asset_id: int, location_id: int = Query(..., gt=0)) -> Response:
-    catalog = service_of(request).catalog
-    pair, location = _current_live_pair(catalog, int(asset_id), int(location_id))
-    still = resolve_registered_location(catalog, int(asset_id), int(location_id))
-    still_digest = await _live_identity_digest(still.absolute_path)
-    resolve_registered_location(catalog, int(asset_id), int(location_id))
-    if still_digest != pair["still_revision"]:
-        raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Still photo has changed", status=404)
-    if pair["pair_format"] == "APPLE":
-        digest = await _live_identity_digest(location.absolute_path)
-        resolve_source_relative_location(service_of(request).catalog, int(pair["motion_source_id"]),
-                                         str(pair["motion_relative_path"]), location_id=int(location_id),
-                                         size=location.size, mtime_ns=location.mtime_ns)
-        if digest != pair["motion_revision"]:
-            raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Motion video has changed", status=404)
-    current_pair, current_location = _current_live_pair(catalog, int(asset_id), int(location_id))
-    if dict(current_pair) != dict(pair) or current_location != location:
-        raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Motion photo changed during validation", status=404)
+    from photo_search.photo_export import open_controlled
+
+    stop = _MediaStop(context_of(request).shutdown_requested)
+    head = request.method == "HEAD"
+    condition, requested = request.headers.get("if-none-match"), request.headers.get("range")
+    prepared: Response | None = None
+
+    def prepare(reader: Any) -> None:
+        nonlocal prepared
+        pair, location, still = _current_live_pair(reader, asset_id, location_id)
+        apple = pair["pair_format"] == "APPLE"
+        if apple:
+            with open_controlled(still) as image:
+                if _live_identity_digest(image, stop) != pair["still_revision"]:
+                    raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Still photo has changed", status=404)
+            if resolve_registered_location(reader, asset_id, location_id) != still:
+                raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Still photo has changed", status=404)
+        # For embedded motion this is the still itself. Hash and serve the
+        # same handle, including when the path is replaced after validation.
+        stream = open_controlled(location)
+        try:
+            if _live_identity_digest(stream, stop) != pair["motion_revision" if apple else "still_revision"]:
+                raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Motion video has changed", status=404)
+            if _current_live_pair(reader, asset_id, location_id) != (pair, location, still):
+                raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Motion photo changed during validation", status=404)
+            prepared = _live_video_response(pair, stream, head, condition, requested)
+        finally:
+            if not isinstance(prepared, OpenedFileResponse):
+                stream.close()
+
+    try:
+        await _request_media_call(request, _LIVE_IDENTITY_READ_SLOTS, check_media_source,
+                                  service_of(request).catalog.db_path, prepare, worker_stop=stop)
+        assert prepared is not None
+        return prepared
+    except BaseException as error:
+        if isinstance(prepared, OpenedFileResponse):
+            await prepared.close()
+        if isinstance(error, (OSError, ValueError)):
+            raise ApiError("LIVE_PHOTO_UNAVAILABLE", "Cannot verify motion photo", status=404) from error
+        raise
+
+
+def _live_video_response(pair: dict[str, Any], stream: Any, head: bool, condition: str | None,
+                         requested: str | None) -> Response:
     length = int(pair["motion_length"])
     offset = int(pair["motion_offset"])
     identity = ":".join(str(pair[key]) for key in (
@@ -3225,9 +3268,9 @@ async def asset_live_photo_video(request: Request, asset_id: int, location_id: i
     ))
     etag = '"' + hashlib.sha256(identity.encode("utf-8")).hexdigest() + '"'
     headers = {"ETag": etag, "Accept-Ranges": "bytes", "Cache-Control": "no-store"}
-    if _not_modified(request, etag):
+    if _etag_matches(condition, etag):
         return Response(status_code=304, headers=headers)
-    byte_range = parse_range(request.headers.get("range"), size=length)
+    byte_range = parse_range(requested, size=length)
     if byte_range is None:
         start, count, status = 0, length, 200
     else:
@@ -3235,10 +3278,10 @@ async def asset_live_photo_video(request: Request, asset_id: int, location_id: i
         headers["Content-Range"] = f"bytes {byte_range.start}-{byte_range.end}/{length}"
     headers["Content-Length"] = str(count)
     headers["Content-Type"] = str(pair["motion_mime"])
-    if request.method.upper() == "HEAD":
+    if head:
         return Response(status_code=status, headers=headers)
-    return FileStreamingResponse(stream_file(location.absolute_path, start=offset + start, length=count),
-                             status_code=status, headers=headers, media_type=None)
+    stream.seek(offset + start)
+    return OpenedFileResponse(stream, length=count, status_code=status, headers=headers)
 
 
 def _original_snapshot(catalog: Any, asset_id: int) -> tuple[str | None, list[dict[str, Any]], bool]:
@@ -3376,6 +3419,29 @@ async def asset_local_action(
     return {"status": "accepted", "action": payload.action}
 
 
+async def _photo_source(request: Request, asset_id: int, digest: str, *, classify: bool = False) -> Any:
+    """Copy catalog data on its owning thread, never hold a read transaction over source I/O."""
+    catalog = service_of(request).catalog
+    before = _dimension_location_snapshot(catalog, asset_id)
+    if before[0] != digest:
+        raise ApiError("INPUT_UNSTABLE", "photo changed before source checks", status=409)
+
+    def probe() -> Any:
+        if classify:
+            # The same successful guard supplies the RAW probe. Generation
+            # independently rechecks the chosen input and handles a changed lane.
+            location = resolve_present_location_rows(before[1], asset_id)
+            return _raw_location(location.absolute_path)
+        return resolve_optional_location_rows(before[1], asset_id)
+
+    result = await _request_media_call(
+        request, _MEDIA_CLASSIFY_SLOTS, probe, worker_stop=_MediaStop(context_of(request).shutdown_requested),
+    )
+    if before != _dimension_location_snapshot(catalog, asset_id):
+        raise ApiError("INPUT_UNSTABLE", "photo changed during source checks", status=409)
+    return result
+
+
 async def _media_response(request: Request, asset_id: int, kind: str) -> Response:
     """Serve (generating once when needed) one derived artifact for one asset."""
     service = service_of(request)
@@ -3433,14 +3499,7 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
         # Generation is only attempted when a registered position passes the same
         # controlled boundary check the original endpoint uses, so a junction swapped in
         # after the scan cannot make the media pipeline read outside its source root.
-        try:
-            resolve_present_location(service.catalog, asset_id)
-        except ApiError as refusal:
-            raise ApiError(
-                refusal.code, refusal.message, details=refusal.details, headers=refusal.headers
-            ) from refusal
-        rows = [dict(item) for item in list_asset_locations(service.catalog, asset_id)]
-        raw_lane = await _classify_raw(request, _locations_may_use_raw, rows, asset_id)
+        raw_lane = await _photo_source(request, asset_id, sha256, classify=True)
         stop = _MediaStop(context_of(request).shutdown_requested)
         if raw_lane:
             await _wait_raw_publication(request, (cache.artifact_path(spec=spec, sha256=sha256),), stop)
@@ -3471,7 +3530,7 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
     # Browsing may explicitly request the managed artifact without a live source probe.
     # Absence of X-Original-Available means unverified, never PRESENT or MISSING.
     if request.query_params.get("verify_original") != "0":
-        available = resolve_optional_location(service.catalog, asset_id) is not None
+        available = await _photo_source(request, asset_id, sha256) is not None
         headers["X-Original-Available"] = "true" if available else "false"
     if _not_modified(request, etag):
         return Response(status_code=304, headers=headers)
@@ -3538,6 +3597,55 @@ def _photo_preview_work(location: Any, *, force: bool, stop: Any = None, cached_
     return "scaled", source_format, payload
 
 
+async def _check_preview_source(request: Request, asset_id: int, digest: str, location: Any,
+                                display: str, source_format: str, headers: dict[str, str]) -> Response | None:
+    """Revalidate the exact decoded copy and pin the handle when returning original bytes."""
+    from photo_search.photo_export import open_controlled
+
+    catalog = service_of(request).catalog
+    before = _dimension_location_snapshot(catalog, asset_id)
+    if before[0] != digest:
+        raise ApiError("INPUT_UNSTABLE", "photo changed during preview", status=409)
+    head = request.method == "HEAD"
+    condition = request.headers.get("if-none-match")
+    prepared: Response | None = None
+
+    def check() -> None:
+        nonlocal prepared
+        current = resolve_registered_location_rows(before[1], location.location_id)
+        if current != location:
+            raise ApiError("INPUT_UNSTABLE", "source location changed during preview")
+        if display != "original":
+            return
+        headers["ETag"] = original_etag(digest, location.size, location.mtime_ns)
+        if _etag_matches(condition, headers["ETag"]):
+            prepared = Response(status_code=304, headers=headers)
+            return
+        headers["Content-Type"] = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp",
+                                   "GIF": "image/gif", "BMP": "image/bmp"}[source_format]
+        headers["Content-Length"] = str(location.size)
+        if head:
+            prepared = Response(status_code=200, headers=headers)
+            return
+        stream = open_controlled(current)
+        try:
+            prepared = OpenedFileResponse(stream, length=current.size, status_code=200, headers=headers)
+        except BaseException:
+            stream.close()
+            raise
+
+    try:
+        await _request_media_call(request, _MEDIA_CLASSIFY_SLOTS, check,
+                                  worker_stop=_MediaStop(context_of(request).shutdown_requested))
+        if before != _dimension_location_snapshot(catalog, asset_id):
+            raise ApiError("INPUT_UNSTABLE", "photo changed during preview checks", status=409)
+        return prepared
+    except BaseException:
+        if isinstance(prepared, OpenedFileResponse):
+            await prepared.close()
+        raise
+
+
 async def _photo_preview_response(request: Request, asset_id: int) -> Response:
     service = service_of(request)
     catalog, cache = service.catalog, service.media_cache()
@@ -3548,7 +3656,7 @@ async def _photo_preview_response(request: Request, asset_id: int) -> Response:
     raw_path = cache.artifact_path(spec=RAW_PREVIEW_SPEC, sha256=digest)
     old_path = cache.artifact_path(spec=PREVIEW_SPEC, sha256=digest)
     thumb_path = cache.artifact_path(spec=spec_for(THUMBNAIL), sha256=digest)
-    location = resolve_optional_location(catalog, asset_id)
+    location = await _photo_source(request, asset_id, digest)
     raw_location = bool(location and Path(location.relative_path).suffix.lower() in {".cr2", ".arw"})
     force = request.query_params.get("converted") == "1"
     cached = None
@@ -3569,37 +3677,27 @@ async def _photo_preview_response(request: Request, asset_id: int) -> Response:
             if raw_lane and not force:
                 await _wait_raw_publication(request, (raw_path, old_path), media_stop)
             display, source_format, payload = await _request_media_call(
-                request,                 slot, _photo_preview_work, location, force=force, stop=media_stop,
+                request, slot, _photo_preview_work, location, force=force, stop=media_stop,
                 cached_raw=published_raw_preview, pending_raw=(raw_path, old_path),
                 worker_stop=media_stop,
             )
-            current = resolve_registered_location(catalog, asset_id, location.location_id)
-            if current != location:
-                raise ApiError("INPUT_UNSTABLE", "source location changed during preview")
             headers = {"Cache-Control": "no-store", "X-Original-Available": "true", "X-Photo-Display": display}
+            prepared = await _check_preview_source(request, asset_id, digest, location, display, source_format, headers)
+            if prepared is not None:
+                return prepared
             if display == "cached":
                 try:
                     payload = await asyncio.to_thread(payload.read_bytes)
                 except FileNotFoundError:
                     display, source_format, payload = await _request_media_call(
-                request,                         slot, _photo_preview_work, location, force=force, stop=media_stop,
+                        request, slot, _photo_preview_work, location, force=force, stop=media_stop,
                         worker_stop=media_stop,
                     )
-                    current = resolve_registered_location(catalog, asset_id, location.location_id)
-                    if current != location:
-                        raise ApiError("INPUT_UNSTABLE", "source location changed during preview")
                     headers["X-Photo-Display"] = display
-            if display == "original":
-                headers["ETag"] = original_etag(digest, location.size, location.mtime_ns)
-                if _not_modified(request, headers["ETag"]):
-                    return Response(status_code=304, headers=headers)
-                mime = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp",
-                        "GIF": "image/gif", "BMP": "image/bmp"}[source_format]
-                headers["Content-Length"] = str(location.size)
-                if request.method.upper() == "HEAD":
-                    return Response(status_code=200, headers=headers, media_type=mime)
-                return FileStreamingResponse(stream_file(location.absolute_path, length=location.size),
-                                         headers=headers, media_type=mime)
+                    prepared = await _check_preview_source(
+                        request, asset_id, digest, location, display, source_format, headers)
+                    if prepared is not None:
+                        return prepared
             headers["Content-Length"] = str(len(payload))
             headers["ETag"] = artifact_etag(
                 source_format if display == "cached" else "temporary-preview@1", digest
@@ -3609,6 +3707,8 @@ async def _photo_preview_response(request: Request, asset_id: int) -> Response:
             return Response(content=b"" if request.method.upper() == "HEAD" else payload,
                             headers=headers, media_type="image/jpeg")
         except (ApiError, CatalogError, OSError, ValueError) as error:
+            if isinstance(error, ApiError) and error.code in ("MEDIA_INTERRUPTED", "INPUT_UNSTABLE"):
+                raise
             conversion_error = error
     if cached is None:
         cached = old_path if cache.is_published(old_path) else thumb_path if cache.is_published(thumb_path) else None
@@ -4928,7 +5028,7 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
             )
             location = None
             if not cache.is_published(preview) or source_size is None:
-                location = resolve_present_location(catalog, asset_id)
+                location = await _media_source_check(request, resolve_present_location, asset_id)
             media_stop = _MediaStop(context_of(request).shutdown_requested)
             raw_lane = (await _classify_raw(request, _raw_location, location.absolute_path)) if location else False
             slot = _RAW_FOREGROUND_SLOTS if raw_lane else _FACE_CROP_DECODE_SLOTS
@@ -4941,7 +5041,7 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
                     request, slot, _crop_from_original, location, box=box, source_size=source_size,
                     stop=media_stop, worker_stop=media_stop,
                 )
-                current = resolve_registered_location(catalog, asset_id, location.location_id)
+                current = await _media_source_check(request, resolve_registered_location, asset_id, location.location_id)
                 if current != location:
                     raise ApiError("INPUT_UNSTABLE", "source location changed during face crop")
             else:

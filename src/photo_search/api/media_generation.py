@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+from contextlib import closing
+from pathlib import Path
 from typing import Any, Callable
 
 from photo_search.api.errors import ApiError
@@ -46,6 +48,15 @@ class _MediaCatalogReader:
 
     def read_all(self, sql: str, parameters: tuple = ()) -> list[sqlite3.Row]:
         return list(self.connection.execute(sql, parameters).fetchall())
+
+    def read_one(self, sql: str, parameters: tuple = ()) -> sqlite3.Row | None:
+        return self.connection.execute(sql, parameters).fetchone()
+
+
+def check_media_source(db_path: Path, check: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run source guards that need catalog lookups on the media I/O thread."""
+    with closing(open_readonly(db_path, immutable=False)) as connection:
+        return check(_MediaCatalogReader(connection), *args, **kwargs)
 
 
 def generate_one(service: Any, asset_id: int, kind: str) -> bool:

@@ -18,7 +18,7 @@ def test_extract_closes_decoded_image_on_success_and_failure(monkeypatch, module
     catalog = SimpleNamespace(read_one=lambda *_: {"sha256": "digest"}, data_root="unused")
     monkeypatch.setattr(module, "_resolve_location", lambda *_: {"absolute_path": "unused", "location_id": 1})
     monkeypatch.setattr(module, "_stat_pair", lambda *_: (0, 0))
-    monkeypatch.setattr(module, "_hash_file", lambda *_: "digest")
+    monkeypatch.setattr(module, "_hash_file", lambda *_, check=None: "digest")
     monkeypatch.setattr(module, "_decode", lambda *args, **kwargs: decoded)
     exited = []
 
@@ -178,7 +178,7 @@ def test_face_and_ocr_cancel_while_waiting_for_raw_slot(tmp_path, monkeypatch, m
     catalog = SimpleNamespace(read_one=lambda *_: {"sha256": "digest"}, data_root=tmp_path)
     monkeypatch.setattr(module, "_resolve_location", lambda *_: {"absolute_path": source, "location_id": 1})
     monkeypatch.setattr(module, "_stat_pair", lambda *_: (0, 0))
-    monkeypatch.setattr(module, "_hash_file", lambda *_: "digest")
+    monkeypatch.setattr(module, "_hash_file", lambda *_, check=None: "digest")
     decoded = []
     monkeypatch.setattr(module, "_decode", lambda *args, **kwargs: decoded.append(True))
     started, cancelled, finished = Event(), Event(), Event()

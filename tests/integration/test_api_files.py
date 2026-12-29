@@ -137,12 +137,12 @@ def test_browse_cached_thumbnail_does_not_probe_original(api_env, monkeypatch) -
     asset_id = api_env.first_asset_id()
     api_env.service.generate_thumbnail(asset_ids=[asset_id])
     (api_env.library / "browse-cache.jpg").unlink()
-    original = routes.resolve_optional_location
+    original = routes.resolve_optional_location_rows
     calls = []
     def counted(*args, **kwargs):
         calls.append(1)
         return original(*args, **kwargs)
-    monkeypatch.setattr(routes, "resolve_optional_location", counted)
+    monkeypatch.setattr(routes, "resolve_optional_location_rows", counted)
 
     async def scenario(client: AsyncClient):
         await api_env.authenticate(client)
@@ -867,6 +867,51 @@ def test_original_checks_off_loop_and_rejects_changed_location(api_env, monkeypa
             connection.execute("UPDATE file_locations SET availability='PRESENT' WHERE asset_id=?", (asset_id,))
         assert (await client.head(url)).status_code == 200
         assert len(callers) == 2 and callers[-1] != threading.get_ident()
+
+    api_env.scenario(scenario)
+
+
+def test_preview_open_rechecks_location_and_closes_rejected_handle(api_env, monkeypatch) -> None:
+    from photo_search import photo_export
+
+    path = api_env.add_photo("changed.jpg")
+    api_env.scan(api_env.register_source()["source_id"])
+    catalog = api_env.service.catalog
+    url = f"/api/v1/assets/{api_env.first_asset_id()}/preview"
+    opened, release = threading.Event(), threading.Event()
+    streams = []
+    original = photo_export.open_controlled
+
+    def held(location):
+        stream = original(location)
+        streams.append(stream)
+        opened.set()
+        assert release.wait(5)
+        return stream
+
+    monkeypatch.setattr(photo_export, "open_controlled", held)
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        task = asyncio.create_task(client.get(url))
+        try:
+            assert await asyncio.to_thread(opened.wait, 3)
+            with catalog.write() as db:
+                db.execute("UPDATE file_locations SET availability='MISSING'")
+        finally:
+            release.set()
+            response = await task
+        assert response.status_code == 409 and response.json()["code"] == "INPUT_UNSTABLE"
+        assert streams[0].closed
+        with catalog.write() as db:
+            db.execute("UPDATE file_locations SET availability='PRESENT'")
+        response = await client.get(url)
+        assert response.status_code == 200 and response.content == path.read_bytes()
+        assert streams[-1].closed
+        head = await client.head(url)
+        conditional = await client.get(url, headers={"If-None-Match": head.headers["etag"]})
+        assert head.status_code == 200 and head.headers["etag"] == response.headers["etag"]
+        assert conditional.status_code == 304 and len(streams) == 2
 
     api_env.scenario(scenario)
 

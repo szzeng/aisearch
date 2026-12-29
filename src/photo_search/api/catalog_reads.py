@@ -19,6 +19,7 @@ from photo_search.search import perf_diagnostics
 _CACHE_INIT_LOCK = threading.Lock()
 _POOL_INIT_LOCK = threading.Lock()
 CATALOG_WORKERS = 2
+SEARCH_WORKERS = 2
 MAP_COUNT_CACHE_SIZE = 64
 # Effective source, processed flag, civil YYYY-MM (absent for unknown), count.
 CalendarRows = tuple[tuple[str, int, str | None, int], ...]
@@ -150,19 +151,25 @@ class _CatalogWorkers:
         self._executor = ThreadPoolExecutor(
             max_workers=CATALOG_WORKERS, thread_name_prefix="catalog-worker",
         )
+        # Encoding and index calls can outlive the request that started them.
+        # They must not occupy the threads used for paging and progress reads.
+        self._search_executor = ThreadPoolExecutor(
+            max_workers=SEARCH_WORKERS, thread_name_prefix="catalog-search",
+        )
         self._lock = threading.RLock()
         self._closed = False
         self._requests: dict[Future[Any], _Request] = {}
 
     def submit(self, query: Callable[..., Any], args: tuple[Any, ...],
-               kwargs: dict[str, Any], *, projection: bool) -> tuple[Future[Any], _Request]:
+               kwargs: dict[str, Any], *, projection: bool, search: bool = False) -> tuple[Future[Any], _Request]:
         request = _Request()
         with self._lock:
             if self._closed:
                 raise CatalogError(CATALOG_UNREADABLE, "catalog workers are closed")
             metrics = kwargs.get("perf_metrics")
             submitted_at = time.perf_counter() if isinstance(metrics, dict) else None
-            future = self._executor.submit(
+            executor = self._search_executor if search else self._executor
+            future = executor.submit(
                 self._run, request, query, args, kwargs, projection, submitted_at,
             )
             self._requests[future] = request
@@ -241,6 +248,7 @@ class _CatalogWorkers:
         # This must finish before Catalog.close returns and the app releases its
         # data-root lease. It does not shut down another Catalog's worker pool.
         self._executor.shutdown(wait=True, cancel_futures=True)
+        self._search_executor.shutdown(wait=True, cancel_futures=True)
 
 
 def _workers(catalog: Catalog) -> _CatalogWorkers:
@@ -376,4 +384,5 @@ async def run_catalog_search(catalog: Catalog, query: Callable[..., Any], *args:
     own read snapshots. They never share the request thread's SQLite connection. The
     owner drains running model calls and closes this connection before releasing its lease.
     """
-    return await _run_catalog_work(catalog, query, args, kwargs, projection=True)
+    future, request = _workers(catalog).submit(query, args, kwargs, projection=True, search=True)
+    return await _await_catalog_future(future, request)

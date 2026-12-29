@@ -2,6 +2,8 @@
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from photo_search.catalog.db import Catalog
 from photo_search.catalog.paths import path_key
 from photo_search.refresh import live_photo
@@ -37,7 +39,11 @@ def test_discovery_reuses_result_and_invalidates_changed_location(tmp_path: Path
         catalog.close()
 
 
-def test_live_video_logical_range_and_stale_rejection(api_env):
+def test_live_video_logical_range_and_stale_rejection(api_env, monkeypatch):
+    import threading
+
+    from photo_search.api import files
+
     still = api_env.library / 'motion.jpg'
     still.write_bytes(b'JPEG-prefix' + b'0123456789')
     source_id = api_env.register_source()['source_id']
@@ -53,11 +59,24 @@ def test_live_video_logical_range_and_stale_rejection(api_env):
              row['source_id'], row['relative_path'], row['size'], row['mtime_ns']),
         )
     asset_id, location_id = int(row['asset_id']), int(row['location_id'])
+    check = files._reject_reparse_points
+    threads = []
+
+    def observed(*args, **kwargs):
+        threads.append(threading.get_ident())
+        return check(*args, **kwargs)
+
+    monkeypatch.setattr(files, "_reject_reparse_points", observed)
 
     async def scenario(client):
         await api_env.authenticate(client)
+        detail = await client.get(f'/api/v1/assets/{asset_id}')
+        assert detail.json()['live_photo']['location_id'] == location_id
+        assert threads and threading.get_ident() not in threads
+        threads.clear()
         url = f'/api/v1/assets/{asset_id}/live-photo-video?location_id={location_id}'
         response = await client.get(url, headers={'Range': 'bytes=2-5'})
+        assert threads and threading.get_ident() not in threads
         assert response.status_code == 206 and response.content == b'2345'
         assert response.headers['content-range'] == 'bytes 2-5/10'
         assert response.headers['cache-control'] == 'no-store'
@@ -258,7 +277,12 @@ def test_cancelled_discovery_is_retryable(tmp_path: Path, monkeypatch):
         catalog.close()
 
 
-def test_live_video_rechecks_pair_after_async_identity_read(api_env, monkeypatch):
+@pytest.mark.parametrize("change", ["pair", "path", "cancel"])
+def test_live_video_rechecks_pair_after_async_identity_read(api_env, monkeypatch, change):
+    import asyncio
+    import os
+    import threading
+
     from photo_search.api import routes
 
     still = api_env.library / 'photo.jpg'
@@ -276,15 +300,51 @@ def test_live_video_rechecks_pair_after_async_identity_read(api_env, monkeypatch
             (row['location_id'], row['asset_id'], row['sha256'], row['size'], row['mtime_ns'],
              row['source_id'], row['relative_path'], row['size'], row['mtime_ns']),
         )
-    async def changing_digest(path):
-        with catalog.write() as conn:
-            conn.execute('UPDATE asset_live_photo_pairs SET parser_version=99')
-        return hashlib.sha256(content).hexdigest()
+    entered, release = threading.Event(), threading.Event()
+    digest = routes._live_identity_digest
+    streams = []
+
+    def changing_digest(stream, stop):
+        streams.append(stream)
+        value = digest(stream, stop)
+        entered.set()
+        assert release.wait(5)
+        return value
+
     monkeypatch.setattr(routes, '_live_identity_digest', changing_digest)
     async def scenario(client):
         await api_env.authenticate(client)
         url = f"/api/v1/assets/{row['asset_id']}/live-photo-video?location_id={row['location_id']}"
-        assert (await client.get(url)).status_code == 404
+        slots = routes._LIVE_IDENTITY_READ_SLOTS
+        available = slots._value
+        task = asyncio.create_task(client.get(url))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            assert (await client.get("/api/v1/health")).status_code == 200
+            if change == "pair":
+                with catalog.write() as conn:
+                    conn.execute('UPDATE asset_live_photo_pairs SET parser_version=99')
+            elif change == "path":
+                still.rename(still.with_suffix(".saved"))
+                still.write_bytes(b"X" * len(content))
+                os.utime(still, ns=(row["mtime_ns"], row["mtime_ns"]))
+            else:
+                for _ in range(2):
+                    task.cancel()
+                    await asyncio.sleep(0.03)
+                assert slots._value == available - 1 and not task.done()
+        finally:
+            release.set()
+        if change == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        elif change == "pair":
+            assert (await task).status_code == 404
+        else:
+            response = await task
+            assert response.status_code == 200 and response.content == content[11:]
+            assert (await client.get(url)).status_code == 404
+        assert all(stream.closed for stream in streams) and slots._value == available
     api_env.scenario(scenario)
 
 

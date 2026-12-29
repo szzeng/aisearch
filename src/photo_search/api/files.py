@@ -143,6 +143,11 @@ def resolve_registered_location(
     controlled path and unchanged-file checks as original reads.
     """
     rows = list_asset_locations(catalog, int(asset_id))
+    return resolve_registered_location_rows(rows, location_id)
+
+
+def resolve_registered_location_rows(rows: Sequence[Any], location_id: int) -> ControlledLocation:
+    """Recheck one exact position from a trusted, single-asset catalog snapshot."""
     row = next((item for item in rows if int(item["location_id"]) == int(location_id)), None)
     if row is None:
         raise ApiError(
@@ -154,10 +159,10 @@ def resolve_registered_location(
     return _resolve_row(row)
 
 
-def resolve_optional_location(catalog: Any, asset_id: int) -> ControlledLocation | None:
+def resolve_optional_location_rows(rows: Sequence[Any], asset_id: int) -> ControlledLocation | None:
     """The same resolution, but ``None`` instead of an error for the status header."""
     try:
-        return resolve_present_location(catalog, asset_id)
+        return resolve_present_location_rows(rows, asset_id)
     except (ApiError, CatalogError):
         return None
 

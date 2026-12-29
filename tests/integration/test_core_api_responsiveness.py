@@ -13,6 +13,89 @@ from photo_search.persons import albums, collections
 from photo_search.search.personal_search import PersonalSearchCoordinator
 
 
+@pytest.mark.parametrize("path,hold_last", [
+    ("preview", False), ("preview?converted=1", True),
+    ("thumbnail?verify_original=0", False), ("thumbnail", False),
+])
+def test_slow_photo_path_keeps_loop_and_browse_responsive(api_env, monkeypatch, path, hold_last):
+    from photo_search.api import files
+
+    api_env.add_photo("slow.jpg")
+    api_env.scan(api_env.register_source()["source_id"])
+    asset = api_env.first_asset_id()
+    if path == "thumbnail":
+        api_env.service.generate_thumbnail(asset_ids=[asset])
+    started, release, expired = threading.Event(), threading.Event(), threading.Event()
+    original = files._reject_reparse_points
+    threads = []
+
+    def slow(*args, **kwargs):
+        threads.append(threading.get_ident())
+        if len(threads) == (2 if hold_last else 1):
+            started.set()
+            if not release.wait(2):
+                expired.set()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(files, "_reject_reparse_points", slow)
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        task = asyncio.create_task(client.get(f"/api/v1/assets/{asset}/{path}"))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            assert (await client.get("/api/v1/health")).status_code == 200
+            assert (await client.get("/api/v1/timeline/assets?limit=1")).status_code == 200
+            assert not expired.is_set() and not task.done()
+        finally:
+            release.set()
+            response = await task
+        assert response.status_code == 200
+        assert threading.get_ident() not in threads
+
+    api_env.scenario(scenario)
+
+
+def test_saturated_search_keeps_timeline_and_scan_status_responsive(api_env, monkeypatch):
+    api_env.add_photo("busy.jpg")
+    api_env.scan(api_env.register_source()["source_id"])
+    release, expired = threading.Event(), threading.Event()
+    entered = [threading.Event(), threading.Event()]
+    original = routes.search_request
+    workers = []
+
+    def slow(*args, **kwargs):
+        workers.append(threading.get_ident())
+        entered[len(workers) - 1].set()
+        if not release.wait(3):
+            expired.set()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(routes, "search_request", slow)
+
+    async def scenario(client):
+        headers = api_env.post_headers(await api_env.authenticate(client))
+        before = await client.get("/api/v1/timeline/assets?limit=1")
+        job = await client.get("/api/v1/jobs/1")
+        assert before.status_code == job.status_code == 200
+        tasks = []
+        try:
+            for i in range(2):
+                tasks.append(asyncio.create_task(client.post("/api/v1/search",
+                    json={"request_id": f"held-{i}"}, headers=headers)))
+                assert await asyncio.to_thread(entered[i].wait, 2)
+            page = await client.get("/api/v1/timeline/assets?limit=1")
+            status = await client.get("/api/v1/jobs/1")
+            assert page.json() == before.json() and status.json() == job.json()
+            assert not expired.is_set() and not any(task.done() for task in tasks)
+        finally:
+            release.set()
+            results = await asyncio.gather(*tasks)
+        assert [response.status_code for response in results] == [200, 200]
+
+    api_env.scenario(scenario)
+
+
 @pytest.mark.parametrize("case", ["text", "place", "image", "people", "collections", "capabilities", "stats", "job", "faces"])
 def test_primary_query_does_not_block_health(api_env, monkeypatch, case):
     started, release, watchdog_fired = threading.Event(), threading.Event(), threading.Event()
@@ -207,6 +290,38 @@ def test_search_shutdown_drains_model_and_connection_before_encoder_close(api_en
     assert errors == []
     assert order == ["model-finished", "connection-closed", "encoder-closed"]
     assert all(not thread.is_alive() for thread in owner._catalog_workers._executor._threads)
+    assert all(not thread.is_alive() for thread in owner._catalog_workers._search_executor._threads)
+
+
+def test_search_queue_cancellation_while_both_workers_are_busy(api_env):
+    owner = api_env.service.catalog
+    release, obsolete = threading.Event(), threading.Event()
+    started = [threading.Event(), threading.Event()]
+
+    def hold(reader, i):
+        started[i].set()
+        assert release.wait(5)
+        return reader.read_one("SELECT 1")[0]
+
+    async def scenario():
+        tasks = [asyncio.create_task(catalog_reads.run_catalog_search(owner, hold, i)) for i in range(2)]
+        try:
+            for event in started:
+                assert await asyncio.to_thread(event.wait, 2)
+            queued = asyncio.create_task(catalog_reads.run_catalog_search(owner, lambda _: obsolete.set()))
+            await asyncio.sleep(0)
+            assert not queued.done()
+            queued.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await queued
+            assert await catalog_reads.run_catalog_read(owner, lambda reader: reader.read_one("SELECT 2")[0]) == 2
+        finally:
+            release.set()
+            assert await asyncio.gather(*tasks) == [1, 1]
+        assert await catalog_reads.run_catalog_search(owner, lambda _: True)
+        assert not obsolete.is_set()
+
+    asyncio.run(scenario())
 
 
 def test_photo_faces_disconnect_interrupts_sql_and_releases_connection(api_env, monkeypatch):
@@ -352,7 +467,8 @@ def test_slow_dimension_probe_does_not_block_health(api_env, monkeypatch):
     api_env.scenario(scenario)
 
 
-def test_cancelled_original_drains_worker_closes_handle_and_leaves_preview_slots(api_env, monkeypatch):
+@pytest.mark.parametrize("kind", ["original", "preview"])
+def test_cancelled_original_drains_worker_closes_handle_and_leaves_preview_slots(api_env, monkeypatch, kind):
     from photo_search import photo_export
 
     api_env.add_photo("cancel.jpg", size=(80, 60), color=(90, 100, 110))
@@ -375,26 +491,48 @@ def test_cancelled_original_drains_worker_closes_handle_and_leaves_preview_slots
             app = api_env.app
             headers = {}
             method = "GET"
+            query_params = {}
 
             async def is_disconnected(self):
                 return False
 
         available = routes._ORIGINAL_IO_SLOTS._value
         preview = routes._MEDIA_CLASSIFY_SLOTS._value
-        task = asyncio.create_task(routes.asset_original(Request(), asset_id))
+        endpoint = routes.asset_original if kind == "original" else routes.asset_preview
+        task = asyncio.create_task(endpoint(Request(), asset_id))
         try:
             assert await asyncio.to_thread(opened.wait, 3)
             task.cancel()
             await asyncio.sleep(0.05)
             assert not task.done()
-            assert routes._ORIGINAL_IO_SLOTS._value == available - 1
-            assert routes._MEDIA_CLASSIFY_SLOTS._value == preview
+            assert routes._ORIGINAL_IO_SLOTS._value == available - (kind == "original")
+            assert routes._MEDIA_CLASSIFY_SLOTS._value == preview - (kind == "preview")
         finally:
             release.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 3)
         assert streams[0].closed
         assert routes._ORIGINAL_IO_SLOTS._value == available
+        assert routes._MEDIA_CLASSIFY_SLOTS._value == preview
+
+    asyncio.run(scenario())
+
+
+def test_media_watcher_exits_even_if_disconnect_probe_swallows_cancel():
+    entered = threading.Event()
+
+    class Request:
+        async def is_disconnected(self):
+            entered.set()
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                return False
+
+    async def scenario():
+        result = await asyncio.wait_for(routes._request_media_call(
+            Request(), asyncio.Semaphore(1), entered.wait, 2, worker_stop=routes._MediaStop(None)), 3)
+        assert result
 
     asyncio.run(scenario())
 
