@@ -17,7 +17,14 @@ class Element {
   addEventListener(n,fn){this.events[n]=fn;}
   removeEventListener(n){delete this.events[n];}
   setAttribute(k,v){this.attrs[k]=String(v);}
-  getBoundingClientRect(){let n=this;while(n&&!n.dataset.page)n=n.parent;const top=(this.dataset.assetId && rectPositions[this.dataset.assetId] !== undefined ? rectPositions[this.dataset.assetId] : (n?(Number(n.dataset.page)-30)*100:0))+layoutOffset;return{top,bottom:top+20,height:20};}
+  getBoundingClientRect(){
+    // Only the shared grid has a box. Each synthetic batch contributes 20px.
+    if (this.dataset.page) return {top:0,bottom:0,height:0};
+    if (this.classList.contains("photo-timeline__groups")) {
+      const height=this.children.reduce((h,c)=>h+(c.parts?parseFloat(c.style.height):20),0);
+      return {top:0,bottom:height,height,width:600,left:0};
+    }
+    let n=this;while(n&&!n.dataset.page)n=n.parent;const top=(this.dataset.assetId && rectPositions[this.dataset.assetId] !== undefined ? rectPositions[this.dataset.assetId] : (n?(Number(n.dataset.page)-30)*100:0))+layoutOffset;return{top,bottom:top+20,height:20,width:100,left:((Number(this.dataset.assetId || 1)-1)%6)*100};}
   querySelectorAll(selector){const match=selector.match(/^\.([\w-]+)(?:\[data-asset-id="([^"]+)"\])?$/), cls=match&&match[1],found=[];const visit=n=>{for(const c of n.children){if(cls&&c.classList.contains(cls)&&(!match[2]||c.dataset.assetId===match[2]))found.push(c);visit(c);}};visit(this);return found;}
   querySelector(s){return this.querySelectorAll(s)[0]||null;}
 }
@@ -41,6 +48,10 @@ function tick(){const batch=frames;frames=[];batch.forEach(fn=>fn());}
 (async()=>{
  await settle();for(let i=1;i<30;i++)await mount.append();
  const block=host.querySelector(".photo-timeline__spacer");
+ const firstLive=block.nextElementSibling.querySelector(".photo-timeline__item");
+ assert.equal(firstLive.dataset.assetId,"1101");
+ assert.equal(firstLive.style.gridColumnStart,"3","recycling 1100 items preserves the next card's column in six columns");
+ assert.equal(block.style.height,"440px","22 recycled batches keep their total grid height");
  block.getBoundingClientRect=()=>({top:-300,bottom:140,height:440});
  window.scrollY=50;events.scroll();tick();await settle();
  assert.equal(calls.at(-1).anchor,"a701","upward scroll selects the page at the viewport inside merged spacer");

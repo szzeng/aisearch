@@ -113,7 +113,7 @@
       scope: options.scope || { kind: "all" },
       scopeViews: {},
       seekYear: null, seekMonth: null,
-      observer: null, request: null, periodsController: null, pagingPromise: null, localRecovery: null, returnEpoch: 0, returnPosition: null, protectedId: null, viewerRestore: false, restoredAssetId: options.returnAssetId || restore.assetId || null, lastGroupToken: null,
+      observer: null, request: null, periodsController: null, pagingPromise: null, localRecovery: null, returnEpoch: 0, returnPosition: null, protectedId: null, viewerRestore: false, restoredAssetId: options.returnAssetId || restore.assetId || null,
     };
     // A return already has the applied bucket, including "estimated" within
     // a custom date range. Only new ranges need the default bucket.
@@ -584,33 +584,87 @@
       return spacer;
     }
 
-    function releasePage(page) {
-      if (!page || page.released) return;
-      page.height = Math.max(page.section.getBoundingClientRect().height, 1);
-      var next = page.section.nextElementSibling;
-      var followingPage = state.active.find(function (candidate) { return candidate.section === next; });
-      var followingHeight = followingPage ? followingPage.section.getBoundingClientRect().height : 0;
-      if (followingPage) {
-        Array.prototype.slice.call(page.section.querySelectorAll(".photo-timeline__heading")).forEach(function (heading) {
-          var token = heading.dataset.group;
-          if (token !== followingPage.firstGroupToken || followingPage.headingTokens.indexOf(token) >= 0) return;
-          var copy = element("h3", "photo-timeline__heading", heading.textContent);
-          copy.dataset.group = token; copy.dataset.transferred = "true";
-          followingPage.section.insertBefore(copy, followingPage.section.firstChild);
-          followingPage.headingTokens.push(token);
-        });
-      }
-      if (followingPage) page.height = Math.max(1, page.height - (followingPage.section.getBoundingClientRect().height - followingHeight));
-      var descriptor = page.descriptor;
-      descriptor.height = page.height;
-      groups.replaceChild(spacerFor([descriptor]), page.section);
-      page.released = true; page.assets = null; page.section = null;
-      state.active = state.active.filter(function (value) { return value !== page; });
-      state.pages = state.pages.filter(function (value) { return value !== page; });
-      coalesceSpacers();
+    // A display:contents section has no box. Measure its cards, excluding sticky headings.
+    function pageRect(page) {
+      if (!page.firstItem) return {top: 0, bottom: 0};
+      var top = page.firstItem.getBoundingClientRect().top;
+      var bottom = page.lastItem.getBoundingClientRect().bottom;
+      return {top: top, bottom: bottom};
     }
 
-    function coalesceSpacers() {
+    function pageAt(section) {
+      return section && state.active.find(function (page) { return page.section === section; });
+    }
+
+    function joinPages(left, right) {
+      if (!left || !right || !right.firstItem) return;
+      right.firstItem.style.gridColumnStart = "";
+      if (left.lastGroup === right.firstGroupToken && right.firstHeading) {
+        right.firstHeading.remove();
+        right.firstHeading = null;
+      }
+    }
+
+    function restorePageBlock(page, block, before, after) {
+      if (before.length) groups.insertBefore(spacerFor(before), block);
+      groups.insertBefore(page.section, block);
+      if (after.length) groups.insertBefore(spacerFor(after), block);
+      block.remove();
+      var previousPage = pageAt(page.section.previousElementSibling);
+      if (previousPage) joinPages(previousPage, page);
+      else if (page.firstItem && page.descriptor.gridWidth === groups.clientWidth && page.descriptor.column) {
+        page.firstItem.style.gridColumnStart = String(page.descriptor.column);
+      }
+      joinPages(page, pageAt(page.section.nextElementSibling));
+    }
+
+    // Keep the remaining run in its original columns when recycling part of a row.
+    function gridColumn(item, grid, gap) {
+      if (!item || !grid.width) return 1;
+      var rect = item.getBoundingClientRect();
+      return rect.width ? 1 + Math.round((rect.left - grid.left) / (rect.width + gap)) : 1;
+    }
+
+    var gridObserver = typeof ResizeObserver === "function" ? new ResizeObserver(function () {
+      var width = groups.clientWidth;
+      state.active.forEach(function (page) {
+        if (page.firstItem && page.descriptor.gridWidth !== width) page.firstItem.style.gridColumnStart = "";
+      });
+    }) : null;
+    if (gridObserver) gridObserver.observe(groups);
+
+    function releasePage(page) {
+      if (!page || page.released) return;
+      var descriptor = page.descriptor;
+      var grid = groups.getBoundingClientRect();
+      var style = window.getComputedStyle && window.getComputedStyle(groups);
+      var gap = style ? parseFloat(style.columnGap) || 0 : 0;
+      var following = pageAt(page.section.nextElementSibling);
+      descriptor.gridWidth = groups.clientWidth;
+      descriptor.column = gridColumn(page.firstItem, grid, gap);
+      if (following && following.firstItem && page.lastGroup === following.firstGroupToken) {
+        following.descriptor.gridWidth = groups.clientWidth;
+        following.descriptor.column = gridColumn(following.firstItem, grid, gap);
+        following.firstItem.style.gridColumnStart = String(following.descriptor.column);
+        if (!following.firstHeading && (page.firstHeading || page.firstGroupToken !== page.lastGroup)) {
+          var heading = element("h3", "photo-timeline__heading", groupLabel(following.assets[0]));
+          heading.dataset.group = following.firstGroupToken;
+          following.section.insertBefore(heading, following.section.firstChild);
+          following.firstHeading = heading;
+        }
+      }
+      // Shared rows, transferred headings and merged spacers all affect the actual height lost.
+      descriptor.height = 1;
+      groups.replaceChild(spacerFor([descriptor]), page.section);
+      page.released = true; page.assets = null; page.section = null;
+      page.firstItem = page.lastItem = page.firstHeading = null;
+      state.active = state.active.filter(function (value) { return value !== page; });
+      state.pages = state.pages.filter(function (value) { return value !== page; });
+      coalesceSpacers(descriptor);
+      descriptor.height = Math.max(1, 1 + grid.height - groups.getBoundingClientRect().height);
+    }
+
+    function coalesceSpacers(measuring) {
       var blocks = Array.prototype.slice.call(groups.querySelectorAll(".photo-timeline__spacer"));
       var previous = null;
       blocks.forEach(function (current) {
@@ -624,7 +678,7 @@
           var index = -1, smallest = Infinity;
           compact.forEach(function (part, i) {
             var next = compact[i + 1];
-            if (!part.coarse || !next || !next.coarse || part === protectedPart || next === protectedPart) return;
+            if (!part.coarse || !next || !next.coarse || part === protectedPart || next === protectedPart || part === measuring || next === measuring) return;
             if (part.count + next.count < smallest) { smallest = part.count + next.count; index = i; }
           });
           if (index < 0) break;
@@ -653,7 +707,7 @@
         if (!candidates.length) candidates = state.active.filter(function (page) { return page !== focusPage; });
         candidates.sort(function (a, b) {
           function distance(page) {
-            var rect = page.section.getBoundingClientRect();
+            var rect = pageRect(page);
             if (rect.bottom > 0 && rect.top < window.innerHeight) return 0;
             return rect.bottom <= 0 ? -rect.bottom : rect.top - window.innerHeight;
           }
@@ -678,17 +732,18 @@
     function renderPage(body, number, previousGroup, descriptor) {
       var section = element("section", "photo-timeline__page");
       section.dataset.page = String(number);
-      var page = { number: number, section: section, assets: body.assets || [], height: 0,
+      var page = { number: number, section: section, assets: body.assets || [],
         released: false, firstAnchor: body.assets && body.assets[0] ? body.assets[0].anchor : null,
         lastAnchor: body.assets && body.assets.length ? body.assets[body.assets.length - 1].anchor : null,
-        firstGroupToken: null, headingTokens: [], cacheAssets: body.assets || [], descriptor: descriptor };
+        firstGroupToken: null, firstHeading: null, firstItem: null, lastItem: null, cacheAssets: body.assets || [], descriptor: descriptor };
       var lastGroup = previousGroup;
       page.assets.forEach(function (item, index) {
         var groupToken = item.group_key || item.date_state;
         if (index === 0) page.firstGroupToken = groupToken;
         if (groupToken !== lastGroup) {
           var heading = element("h3", "photo-timeline__heading", groupLabel(item));
-          heading.dataset.group = groupToken; section.append(heading); page.headingTokens.push(groupToken);
+          heading.dataset.group = groupToken; section.append(heading);
+          if (!index) page.firstHeading = heading;
         }
         lastGroup = groupToken;
         var card = renderAsset(item);
@@ -700,6 +755,8 @@
         presentation.dataset.assetId = String(item.asset_id); presentation.append(card);
         if (window.PhotoFavorites) presentation.append(window.PhotoFavorites.button(item.asset_id));
         if (typeof adapter.decorateAsset === "function") adapter.decorateAsset(item, card, presentation);
+        if (!index) page.firstItem = presentation;
+        page.lastItem = presentation;
         section.append(presentation);
       });
       page.lastGroup = lastGroup;
@@ -713,11 +770,12 @@
       var positionStart = Number.isInteger(body.position_start) ? body.position_start : state.positionNext;
       if (!Number.isInteger(positionStart)) positionStart = null;
       var descriptor = { number: state.pageNumber + 1, firstAnchor: rows[0] && rows[0].anchor,
-        lastAnchor: rows.length && rows[rows.length - 1].anchor, previousGroup: state.lastGroupToken,
+        lastAnchor: rows.length && rows[rows.length - 1].anchor,
         ids: rows.map(function (item) { return { id: String(item.asset_id), anchor: item.anchor }; }), height: 1,
         position_start:positionStart, position_count:datedCount };
       if (positionStart !== null) { if (state.positionFirst === null) state.positionFirst = positionStart; state.positionNext = positionStart + datedCount; }
-      var page = renderPage(body, descriptor.number, descriptor.previousGroup, descriptor);
+      var tail = pageAt(groups.children[groups.children.length - 1]);
+      var page = renderPage(body, descriptor.number, tail ? tail.lastGroup : null, descriptor);
       groups.append(page.section);
       state.pageNumber += 1;
       state.pages.push(page); state.active.push(page); state.detailCache.push(page); state.anchorCache.push(descriptor);
@@ -725,7 +783,7 @@
       state.assetsRevision = responseRevision(body);
       if (state.assetsReadVersion === null && body.read_version != null) state.assetsReadVersion = String(body.read_version);
       updateRevisionStatus();
-      state.seekYear = null; state.seekMonth = null; state.lastGroupToken = page.lastGroup;
+      state.seekYear = null; state.seekMonth = null;
       state.failed = false; retry.hidden = true; next.hidden = true;
       trimPages(page);
       if (window.PhotoFavorites) window.PhotoFavorites.mount(host);
@@ -813,7 +871,7 @@
       state.cursor = null; state.hasMore = true; state.previousCursor = null; previous.hidden = true;
       state.pageNumber = 0; state.earliestPageNumber = 1; state.pages = []; state.active = []; state.detailCache = []; state.anchorCache = [];
       attempted.clear(); coarseAttempts = 0; cancelCoarseContinuation(); continuationAllowed = true;
-      state.lastGroupToken = null; state.assetsRevision = null; state.assetsReadVersion = null;
+      state.assetsRevision = null; state.assetsReadVersion = null;
       groups.replaceChildren(); next.hidden = true; retry.hidden = true;
       retry.textContent = "重试加载";
       setMessage(options.simple ? "正在加载回忆…" : "", false);
@@ -1156,7 +1214,7 @@
         if (!block || direction !== travel) return;
         attempted.delete(part); var stillCandidate = candidate() === part; attempted.add(part);
         if (!stillCandidate) return;
-        var view = viewport(), oldRect = block.getBoundingClientRect();
+        var view = viewport(), oldRect = block.getBoundingClientRect(), gridHeight = groups.getBoundingClientRect().height;
         var stable = Array.prototype.slice.call(host.querySelectorAll(".photo-timeline__card")).find(function (card) {
           var rect = card.getBoundingClientRect(); return rect.bottom > view.top && rect.top < view.bottom;
         });
@@ -1166,7 +1224,7 @@
         var targetBottom = oldRect.top + before.reduce(function (sum, item) { return sum + item.height; }, 0) +
           (backwards ? oldHeight : restoredHeight);
         var descriptor = { number: backwards ? part.lastNumber : part.firstNumber,
-          firstAnchor: rows[0].anchor, lastAnchor: rows[rows.length - 1].anchor, previousGroup: null,
+          firstAnchor: rows[0].anchor, lastAnchor: rows[rows.length - 1].anchor,
           ids: rows.map(function (item) { return { id: String(item.asset_id), anchor: item.anchor }; }),
           height: restoredHeight, position_count:rows.filter(function (item) { return Boolean(item.display_time); }).length };
         descriptor.position_start = Number.isInteger(part.position_start) && Number.isInteger(part.position_count) ?
@@ -1177,33 +1235,14 @@
         else { part.start = rows[rows.length - 1].anchor; part.startExclusive = true; part.firstNumber += 1; }
         if (part.count) (backwards ? before : after)[backwards ? "push" : "unshift"](part);
         var page = renderPage(body, descriptor.number, null, descriptor);
-        var previousPage = !before.length && state.active.find(function (value) { return value.section === block.previousElementSibling; });
-        if (previousPage && previousPage.lastGroup === page.firstGroupToken) {
-          Array.prototype.slice.call(page.section.querySelectorAll(".photo-timeline__heading")).forEach(function (heading) {
-            if (heading.dataset.group === page.firstGroupToken) {
-              heading.remove(); page.headingTokens = page.headingTokens.filter(function (token) { return token !== page.firstGroupToken; });
-            }
-          });
-        }
-        if (before.length) groups.insertBefore(spacerFor(before), block);
-        groups.insertBefore(page.section, block);
-        if (after.length) groups.insertBefore(spacerFor(after), block);
-        block.remove();
-        var nextPage = state.active.find(function (value) { return value.section === page.section.nextElementSibling; });
-        if (nextPage && page.lastGroup === nextPage.firstGroupToken) {
-          Array.prototype.slice.call(nextPage.section.querySelectorAll(".photo-timeline__heading")).forEach(function (heading) {
-            if (heading.dataset.group === page.lastGroup) {
-              heading.remove(); nextPage.headingTokens = nextPage.headingTokens.filter(function (token) { return token !== page.lastGroup; });
-            }
-          });
-        }
+        restorePageBlock(page, block, before, after);
         state.pages.push(page); state.active.push(page); state.detailCache.push(page); state.anchorCache.push(descriptor);
         trimPages(page);
-        var newHeight = page.section.getBoundingClientRect().height; descriptor.height = Math.max(newHeight, 1);
+        var heightDelta = groups.getBoundingClientRect().height - gridHeight;
         window.requestAnimationFrame(function () {
           if (state.disposed || generation !== state.generation || epoch !== state.returnEpoch || scrollPosition() !== beforeScroll) return;
           var delta = stable && stable.isConnected !== false ? stable.getBoundingClientRect().top - stableTop :
-            (targetBottom <= view.top ? newHeight - restoredHeight : 0);
+            (targetBottom <= view.top ? heightDelta : 0);
           if (Math.abs(delta) > 1) scrollByAmount(delta);
         });
         if (window.PhotoFavorites) window.PhotoFavorites.mount(host);
@@ -1496,16 +1535,17 @@
         if (state.disposed || generation !== state.generation) return;
         if ((String(responseRevision(body)) !== String(revision) || !sameReadVersion(body))) throw new Error("照片范围已变化，请重新定位。");
         var rows = body.assets || [], first = state.active.slice().sort(function(a,b){return a.number-b.number;})[0];
-        var stable = first && first.section, oldTop = stable && stable.getBoundingClientRect().top;
+        var stable = first && first.firstItem, oldTop = stable && stable.getBoundingClientRect().top;
         var number = state.earliestPageNumber - 1;
         var descriptor = {number:number, firstAnchor:rows[0] && rows[0].anchor, lastAnchor:rows.length && rows[rows.length-1].anchor,
-          previousGroup:null, ids:rows.map(function(item){return {id:String(item.asset_id),anchor:item.anchor};}), height:1,
+          ids:rows.map(function(item){return {id:String(item.asset_id),anchor:item.anchor};}), height:1,
           position_count:rows.filter(function(item){return Boolean(item.display_time);}).length};
         descriptor.position_start = Number.isInteger(state.positionFirst) ? state.positionFirst - descriptor.position_count :
           positionRange && descriptor.position_count > 0 ? positionRange.position_total - descriptor.position_count : null;
         if (descriptor.position_start !== null) state.positionFirst = descriptor.position_start;
         var page = renderPage(body, number, null, descriptor);
         groups.insertBefore(page.section, groups.firstChild);
+        joinPages(page, pageAt(page.section.nextElementSibling));
         state.earliestPageNumber = number;
         state.pages.push(page); state.active.push(page); state.detailCache.push(page); state.anchorCache.push(descriptor);
         state.previousCursor = body.previous_cursor || null; previous.hidden = !state.previousCursor;
@@ -1672,44 +1712,25 @@
               attempted.add(descriptor);
               if (!stillCandidate) return null;
             }
-            var view = viewport(), oldRect = block.getBoundingClientRect();
+            var view = viewport(), oldRect = block.getBoundingClientRect(), gridHeight = groups.getBoundingClientRect().height;
             var stable = Array.prototype.slice.call(host.querySelectorAll(".photo-timeline__card")).find(function (card) {
               var rect = card.getBoundingClientRect(); return rect.bottom > view.top && rect.top < view.bottom;
             });
             var stableTop = stable && stable.getBoundingClientRect().top;
             var targetBottom = oldRect.top;
             for (var partIndex = 0; partIndex <= block.parts.indexOf(descriptor); partIndex += 1) targetBottom += block.parts[partIndex].height;
-            var oldHeight = descriptor.height, beforeScroll = scrollPosition();
-            var page = renderPage(body, descriptor.number, descriptor.previousGroup, descriptor);
+            var beforeScroll = scrollPosition();
+            var page = renderPage(body, descriptor.number, null, descriptor);
             var index = block.parts.indexOf(descriptor), before = block.parts.slice(0, index), after = block.parts.slice(index + 1);
-            // A restored run needs a heading when its predecessor is still a spacer.
-            if ((before.length || !state.active.some(function (value) { return value.section === block.previousElementSibling; })) &&
-                page.firstGroupToken && page.headingTokens.indexOf(page.firstGroupToken) < 0 && rows.length) {
-              var firstHeading = element("h3", "photo-timeline__heading", groupLabel(rows[0]));
-              firstHeading.dataset.group = page.firstGroupToken; firstHeading.dataset.transferred = "true";
-              page.section.insertBefore(firstHeading, page.section.firstChild); page.headingTokens.push(page.firstGroupToken);
-            }
-            if (before.length) groups.insertBefore(spacerFor(before), block);
-            groups.insertBefore(page.section, block);
-            if (after.length) groups.insertBefore(spacerFor(after), block);
-            block.remove();
-            var nextPage = state.active.find(function (value) { return value.section === page.section.nextElementSibling; });
-            if (nextPage && page.lastGroup === nextPage.firstGroupToken) {
-              Array.prototype.slice.call(nextPage.section.querySelectorAll(".photo-timeline__heading")).forEach(function (heading) {
-                if (heading.dataset.group === page.lastGroup) {
-                  heading.remove(); nextPage.headingTokens = nextPage.headingTokens.filter(function (token) { return token !== page.lastGroup; });
-                }
-              });
-            }
+            restorePageBlock(page, block, before, after);
             state.pages.push(page); state.active.push(page); state.detailCache.push(page);
             trimPages(page);
             if (automatic) {
-              var newHeight = page.section.getBoundingClientRect().height;
-              descriptor.height = Math.max(newHeight, 1);
+              var heightDelta = groups.getBoundingClientRect().height - gridHeight;
               window.requestAnimationFrame(function () {
                 if (state.disposed || generation !== state.generation || restoreEpoch !== state.returnEpoch || scrollPosition() !== beforeScroll) return;
                 var delta = stable && stable.isConnected !== false ? stable.getBoundingClientRect().top - stableTop :
-                  (targetBottom <= view.top ? newHeight - oldHeight : 0);
+                  (targetBottom <= view.top ? heightDelta : 0);
                 if (Math.abs(delta) > 1) scrollByAmount(delta);
               });
             }
@@ -1810,7 +1831,8 @@
         if (state.localRecovery && state.localRecovery.controller) state.localRecovery.controller.abort();
         if (state.request && state.request.controller) state.request.controller.abort();
         cancelCoarseContinuation(); detachListeners();
-        state.pages.forEach(releasePage); state.pages = []; state.active = [];
+        if (gridObserver) gridObserver.disconnect();
+        state.pages = []; state.active = []; state.detailCache = []; state.anchorCache = [];
         host.replaceChildren(); host.classList.remove("photo-timeline");
       },
       returnStamp: function () { return {generation:state.generation, returnEpoch:state.returnEpoch, viewerSessionEpoch:state.viewerSessionEpoch}; },

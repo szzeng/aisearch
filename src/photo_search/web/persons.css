@@ -129,7 +129,7 @@ button.pa-person-card[aria-pressed="true"] { border-color: var(--accent); outlin
 .pa-collection-toolbar { justify-content: space-between; margin: 0.75rem 0; }
 .pa-timeline { min-width: 0; }
 .pa-timeline .photo-timeline__controls { padding: 0.75rem; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); }
-.pa-timeline .photo-timeline__page { grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); gap: 0.65rem; }
+.pa-timeline .photo-timeline__groups, .pa-timeline .photo-timeline__page { grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); gap: 0.65rem; }
 .pa-timeline .photo-timeline__heading { grid-column: 1 / -1; }
 .pa-timeline .pa-photo-card { display: grid; grid-template-rows: minmax(0, 1fr) auto; border: 1px solid var(--line); background: var(--panel); }
 .pa-timeline .pa-photo-card .pa-photo { aspect-ratio: 4 / 3; }
@@ -147,7 +147,7 @@ button.pa-person-card[aria-pressed="true"] { border-color: var(--accent); outlin
   .pa-section-heading { align-items: flex-start; }
   .pa-album-actions { width: 100%; justify-content: flex-start; }
   .pa-collection-toolbar { align-items: flex-start; }
-  .pa-timeline .photo-timeline__page { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pa-timeline .photo-timeline__groups, .pa-timeline .photo-timeline__page { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .pa-shell :is(.pa-avatar, .pa-choice-avatar, .avatar, .avatar-placeholder) { transition: none; }

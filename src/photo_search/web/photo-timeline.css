@@ -131,6 +131,7 @@
   color: var(--danger, var(--danger));
 }
 
+.photo-timeline__groups:not([hidden]),
 .photo-timeline__page {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
@@ -141,6 +142,10 @@
   box-sizing: border-box;
 }
 
+/* Pages retain DOM ownership for recycling. Only headings and spacers break rows. */
+.photo-timeline__groups > .photo-timeline__page { display: contents; }
+.photo-timeline__groups > .photo-timeline__page > .photo-timeline__item { min-width: 0; }
+
 .photo-timeline__heading {
   grid-column: 1 / -1;
   position: sticky;
@@ -150,7 +155,7 @@
   margin: 0;
   padding: 0.65rem 0.2rem;
   color: var(--fg, var(--fg));
-  background: color-mix(in srgb, var(--bg, #f6f8f7) 90%, transparent);
+  background: var(--bg, #f6f8f7);
   font-size: 1.15rem;
   letter-spacing: -0.015em;
 }
@@ -276,6 +281,7 @@
     font-size: 0.75rem;
   }
 
+  .photo-timeline__groups:not([hidden]),
   .photo-timeline__page {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.55rem;

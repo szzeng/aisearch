@@ -856,7 +856,7 @@ def test_timeline_progressive_batches_restore_deep_interval() -> None:
     script = r'''
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");let frames=[],timers=new Map(),timerSeq=0,calls=0,inflight=0,maxInflight=0;
 const part={coarse:true,count:2000,height:4000,start:"a1",end:"a2000",startExclusive:false,endExclusive:false,firstNumber:1,lastNumber:40};
-const groups={blocks:[],querySelectorAll(){return this.blocks},insertBefore(node){if(node.parts)this.blocks.push(node)}};
+const groups={blocks:[],getBoundingClientRect:()=>({height:4000}),querySelectorAll(){return this.blocks},insertBefore(node){if(node.parts)this.blocks.push(node)}};
 function spacerFor(parts){let node={parts,getBoundingClientRect(){return {top:-1000+(Number(part.start.slice(1))-1)*2}},remove(){groups.blocks=groups.blocks.filter(x=>x!==node)}};return node}
 groups.blocks=[spacerFor([part])];
 const window={requestAnimationFrame(fn){frames.push(fn);return frames.length},setTimeout(fn){let id=++timerSeq;timers.set(id,fn);return id},clearTimeout(id){timers.delete(id)}};
@@ -870,6 +870,7 @@ const ctx={window,groups,spacerFor,state,viewerRecovery:null,scrollFrame:null,co
 const source=fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8");vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf("    function sameReadVersion("),source.indexOf("    function updateMonths(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function cancelCoarseContinuation()"),source.indexOf("    function scrollPosition()")),ctx);
+vm.runInContext(source.slice(source.indexOf("    function pageAt("),source.indexOf("    function gridColumn(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function candidate()"),source.indexOf("    function onScroll()")),ctx);
 (async()=>{ctx.scheduleCheck();let batches=0;
  for(let i=0;i<100&&calls<11;i++){while(frames.length){frames.shift()();await Promise.resolve()}await new Promise(setImmediate);

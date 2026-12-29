@@ -9,7 +9,7 @@
 - 完整回归：2026-12-18 首轮 **4443 passed、102 failed、52 skipped**；后续基线加增量已复测关闭所有首轮失败，契约修订已有独立受影响面审查，聚焦复核已完成，指定模型审查仍待完成，详见[发布报告](reports/P4-RELEASE-085.md)。
 - 最近交接证据：时间轴定向组合 105/105，后续增量 5/5 和 6/6；更宽组合仍有 6 项未修改搜索测试桩失败，详见[时间轴报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 - 主要验收边界：未验证真实图库、30 万容量、真实 GPU/最低配置或干净 Windows 主机；按任务范围验收，不视为发布资格。
-
+- **P4-TIMELINE-CONTINUOUS-A — IMPLEMENTED / VALIDATION PENDING**。公共时间轴同组跨页连排，修复上翻重复标题及回收后续页缺标题。CLI 330 项通过，独立复核完成，用户反馈浏览器简单测试可以，覆盖未逐项说明。[任务卡](tasks/P4-TIMELINE-CONTINUOUS-A.md) · [报告](reports/P4-TIMELINE-CONTINUOUS-A.md)
 - **P4-SEARCH-BROWSE-RETURN-C — IMPLEMENTED / VALIDATION PENDING**：普通时间轴从搜索后退可恢复筛选、位置与临时选择。CLI 164 项通过，3 项地图及智能合集旧失败基线复现。独立复核完成，浏览器由用户验收。[任务卡](tasks/P4-SEARCH-BROWSE-RETURN-C.md) · [报告](reports/P4-SEARCH-BROWSE-RETURN-C.md)
 - **P4-FOREGROUND-IO-B — IMPLEMENTED / VALIDATION PENDING**：ab1f852 已推送。原盘核验移出主事件循环，搜索与目录读取分开调度，实况照片复用已校验句柄。搜索 354 项、媒体并发 220 项、延迟对照 5 项通过，独立复核完成。浏览器由用户验收。[任务卡](tasks/P4-FOREGROUND-IO-B.md) · [报告](reports/P4-FOREGROUND-IO-B.md)
 - **P4-TIMELINE-PERF-A — IMPLEMENTED / VALIDATION PENDING**：默认时间轴首页改用索引，日期统计与导航复用月份汇总，按日期定位减少重复计数。CLI 210 项、补强后 11 项及合成对照通过，独立复核完成。浏览器由用户验收。[任务卡](tasks/P4-TIMELINE-PERF-A.md) · [报告](reports/P4-TIMELINE-PERF-A.md)

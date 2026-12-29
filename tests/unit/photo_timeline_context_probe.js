@@ -21,7 +21,7 @@ class Element {
   querySelectorAll(selector){const match=selector.match(/^\.([\w-]+)(?:\[data-asset-id="([^"]+)"\])?$/), cls=match&&match[1],found=[];const visit=n=>{for(const c of n.children){if(cls&&c.classList.contains(cls)&&(!match[2]||c.dataset.assetId===match[2]))found.push(c);visit(c);}};visit(this);return found;}
   querySelector(s){const m=s.match(/^\[data-asset-id="([^"\]]+)"\]$/);if(m){const visit=n=>{for(const c of n.children){if(c.dataset.assetId===m[1])return c;const found=visit(c);if(found)return found;}return null;};return visit(this);}return this.querySelectorAll(s)[0]||null;}
 }
-let targetStatus="found", page=0, calls=[], revision=1, pending=null, failureCode=null, layoutOffset=0, scrollDelta=null, lastScrolled=null, rectPositions={};
+let splitDayAt=Infinity, targetStatus="found", page=0, calls=[], revision=1, pending=null, failureCode=null, layoutOffset=0, scrollDelta=null, lastScrolled=null, rectPositions={};
 const events={};
 const window={scrollY:100,innerWidth:1000,innerHeight:800,localStorage:{getItem(){return null;},setItem(){}},addEventListener(n,fn){events[n]=fn;},removeEventListener(){},scrollBy(_x,y){scrollDelta=y;},requestAnimationFrame:fn=>{fn();return null;}};
 const document={cookie:"",activeElement:null,createElement:t=>new Element(t)};
@@ -34,7 +34,7 @@ const host=new Element("div"),mount=context.window.PhotoTimeline.mount({host,def
   if(failureCode){const error=new Error("图库正在扫描或同步，请完成后重新打开文件夹。");error.code=failureCode;failureCode=null;throw error;}
   if(params.target_asset_id) id=Number(params.target_asset_id)-25;
   if(pending&&((pending.holdTarget&&params.target_asset_id)||(pending.holdCoarse&&params.before_anchor)||params.anchor||(pending.holdCursor&&params.cursor&&(!pending.cursor||params.cursor===pending.cursor))))await new Promise(resolve=>pending.resolve=resolve);
-  page=Math.max(page,Math.ceil(id/50));const rows=Array.from({length:size},(_,i)=>({asset_id:id+i,anchor:"a"+(id+i),group_key:"2022-01-01",date_state:"trusted"}));
+  page=Math.max(page,Math.ceil(id/50));const rows=Array.from({length:size},(_,i)=>({asset_id:id+i,anchor:"a"+(id+i),group_key:id+i<splitDayAt?"2022-01-01":"2021-12-31",date_state:"trusted"}));
   return{assets:rows,next_cursor:id+49<6000?String(id+49):null,previous_cursor:(params.before_cursor || params.target_asset_id) && id>1 ? "a"+id : null,target_status:params.target_asset_id ? targetStatus : undefined,catalog_filter_revision:revision};
 },renderAsset:item=>{const card=new Element("button");card.className="photo-timeline__card";card.scrollIntoView=()=>{lastScrolled=String(item.asset_id);};return card;}}});
 
@@ -48,6 +48,9 @@ const host=new Element("div"),mount=context.window.PhotoTimeline.mount({host,def
  const previous=host.children.find(x=>x.className==="photo-timeline__previous"); assert.equal(previous.hidden,false);
  previous.events.click(); for(let i=0;i<12;i++) await Promise.resolve();
  assert.equal(calls.at(-1).before_cursor,"a975");
+ assert.equal(host.querySelectorAll(".photo-timeline__heading").length,1,"prepending keeps one same-day heading");
+ assert.deepEqual(host.querySelectorAll(".photo-timeline__item").map(n=>Number(n.dataset.assetId)),
+   Array.from({length:100},(_,i)=>925+i),"the two batches stay in order");
  assert.ok(host.querySelector('[data-asset-id="925"]'));
  assert.ok(host.querySelector('[data-asset-id="1000"]'));
  lastScrolled=null; pending={holdTarget:true};
@@ -85,13 +88,26 @@ const host=new Element("div"),mount=context.window.PhotoTimeline.mount({host,def
    {timeBasis:"library",groupBy:"month",bucket:"all",year:2022,month:3});
  assert.equal(calls.at(-1).time_basis,"library");assert.equal(calls.at(-1).group_by,"month");
  assert.equal(calls.at(-1).year,"2022");assert.equal(calls.at(-1).month,"3");
+ layoutOffset=4100; // The viewport follows the prepended pages.
  for(let n=0;n<10;n++){previous.events.click();for(let j=0;j<12;j++) await Promise.resolve();}
  const pages=host.querySelectorAll(".photo-timeline__page").map(x=>x.dataset.page);
  assert.equal(new Set(pages).size,pages.length,"recycled pages never reuse a live page number");
+ const grid=host.querySelector(".photo-timeline__groups");
+ assert.ok(grid.children.at(-1).parts,"reverse paging recycled the last batch");
+ await mount.append();
+ assert.equal(grid.children.at(-1).firstChild.dataset.group,"2022-01-01","a run after a spacer needs a heading");
+ layoutOffset=0;
  pending={holdTarget:true}; const interrupted=mount.locateScope({kind:"source",source_id:8,directory_path:"gone"},1200); await Promise.resolve();
  const release= pending.resolve; mount.suspend(); const count=calls.length; mount.resume(true);
  assert.equal(calls.length,count,"resuming for a new scope must not replay the old request");
  pending=null; await mount.locateScope({kind:"source",source_id:9,directory_path:"new"},1000); release(); await interrupted;
  assert.equal(calls.length,count+1); assert.equal(mount.snapshot().scope.source_id,9);
+ splitDayAt=73;
+ await mount.reset();await mount.append();
+ const second=grid.children[1];
+ assert.equal(second.firstChild.dataset.assetId,"51","the next batch starts with a card, without a row break");
+ assert.equal(second.children[21].dataset.assetId,"72");
+ assert.equal(second.children[22].dataset.group,"2021-12-31","only a date change needs another heading");
+ assert.equal(second.children[23].dataset.assetId,"73");
  mount.dispose();
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -95,3 +95,15 @@ new Function('require','process','console','AbortController','setTimeout','clear
 '''
     result = subprocess.run([node, "-e", script], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+def test_shared_grid_flattens_only_the_timeline_batches():
+    web = Path(__file__).resolve().parents[2] / "src/photo_search/web"
+    css = " ".join((web / "photo-timeline.css").read_text(encoding="utf-8").split())
+    assert ".photo-timeline__groups:not([hidden]), .photo-timeline__page { display: grid;" in css
+    assert ".photo-timeline__groups > .photo-timeline__page { display: contents; }" in css
+    assert ".photo-timeline__groups:not([hidden]), .photo-timeline__page { grid-template-columns: repeat(2," in css
+    for role in ("heading", "spacer"):
+        assert f".photo-timeline__{role} {{ grid-column: 1 / -1;" in css
+    people = (web / "persons.css").read_text(encoding="utf-8")
+    assert ".pa-timeline .photo-timeline__groups, .pa-timeline .photo-timeline__page" in people
