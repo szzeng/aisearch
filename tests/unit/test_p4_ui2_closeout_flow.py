@@ -123,8 +123,8 @@ def test_map_full_detail_return_saves_only_the_view_and_reloads_authoritative_me
     web = Path(__file__).resolve().parents[2] / "src" / "photo_search" / "web"
     map_source = (web / "map.js").read_text(encoding="utf-8")
     app_source = (web / "app.js").read_text(encoding="utf-8")
-    save = map_source.split("function saveMapReturnSnapshot()", 1)[1].split(
-        "function drawGrid(", 1
+    save = map_source.split("function saveMapReturnSnapshot(targetAssetId)", 1)[1].split(
+        "function makeGridTile(", 1
     )[0]
     fetch_snapshot = map_source.split("function fetchSnapshot(", 1)[1].split(
         "function refresh(", 1
@@ -140,19 +140,22 @@ def test_map_full_detail_return_saves_only_the_view_and_reloads_authoritative_me
     assert "zoom: zoom" in save and "version: version" in save
     assert "assets:" not in save and "cursor:" not in save
     assert "saveMapReturnSnapshot();" in map_source
-    assert "restoreState.viewOnly && restoreState.version === version" in fetch_snapshot
+    assert "restoreState.viewOnly && (restoreState.version === version || restoreState.context)" in fetch_snapshot
+    assert "if (!saved && stored && !stored.context) saved=stored;" in map_init
+    assert "if (targetAssetId != null)" in save and "validGridScope(gridScope)" in save
     assert "drawGrid(assets, true);" in fetch_snapshot
     assert "hasValidMapReturn" in draw_detail
     assert "mapReturn.version !== null && isFinite(Number(mapReturn.version))" in draw_detail
     assert 'sessionStorage.getItem(MAP_RETURN_KEY)' in map_init
     assert map_init.index('sessionStorage.getItem(MAP_RETURN_KEY)') < map_init.index('sessionStorage.removeItem(MAP_RETURN_KEY)')
     assert "saved && (!saved.engine || saved.engine === engineName)" in map_init
-    assert "else saved = null;" in map_init
+    assert "savedCenter(saved) : null" in map_init
+    assert "if (!sc)" in map_init and "else returnedView = false;" in map_init
     assert "enginePreferences.views[engineName]" in map_init
     assert "saved.version === s.member_version" in map_init
-    assert "sc[0]>=-180" in map_init and "sc[0]<=180" in map_init
-    assert "sc[1]>=-90" in map_init and "sc[1]<=90" in map_init
-    assert "isFinite(Number(saved.zoom))" in map_init and "saved.zoom>=0" in map_init and "saved.zoom<=19" in map_init
+    assert "value[0]>=-180" in map_init and "value[0]<=180" in map_init
+    assert "value[1]>=-90" in map_init and "value[1]<=90" in map_init
+    assert "Number.isFinite(view.zoom)" in map_init and "view.zoom>=0" in map_init and "view.zoom<=19" in map_init
 
 
 def test_legacy_default_snapshot_seeds_the_current_history_entry() -> None:

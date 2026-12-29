@@ -28,8 +28,9 @@ class Element {
 const requests = [];
 let rejectSave = false;
 const context = {
+  window: {},
   document: {readyState: "loading", cookie: "ps_csrf=synthetic-csrf", addEventListener() {},
-    createElement: tag => new Element(tag)},
+    getElementById: () => null, createElement: tag => new Element(tag)},
   fetch: async (url, options) => {
     requests.push({url, options});
     return {status: rejectSave ? 422 : 200, ok: !rejectSave,
@@ -78,6 +79,7 @@ const flush = () => new Promise(setImmediate);
   assert.equal(ui.els.browseSource.value,"1");
   assert.equal(ui.els.browseSource.children[1].textContent,"新名字 · #1");
   assert.equal(form.hidden,true); assert.equal(save.disabled,false);
+  assert.equal(ui.els.sourcesStatus.textContent,"来源名称已修改。");
   rejectSave = true; edit.fire("click"); input.value = "失败的名字"; form.fire("submit");
   await flush();
   assert.equal(form.hidden,false); assert.equal(save.disabled,false);

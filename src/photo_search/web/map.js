@@ -806,7 +806,7 @@
   function mountMapWindow(scope, firstPage) {
     var box = $("grid"), owner = null, initialAnchor = firstPage.start_cursor, initialPage = Array.isArray(firstPage.assets) && firstPage.end_cursor ? firstPage : null;
     box.classList.add("map-window-host");
-    owner = window.PhotoWindow.create({host:box, scrollContainer:box.parentNode, pageClass:"map-window-grid", pageSize:PAGE, beforeFirst:true,
+    owner = window.PhotoWindow.create({host:box, scrollContainer:box.parentNode, pageClass:"map-window-grid", pageSize:PAGE, fixedPageSize:true, beforeFirst:true,
       isActive:function () { return mapWindow === owner && validGridScope(scope) &&
         !(document.querySelector && document.querySelector("dialog.photo-viewer-dialog[open]")); },
       protectedNode:function () { return mapPreviewId === null ? null : owner.viewerFocusTarget(mapPreviewId); },

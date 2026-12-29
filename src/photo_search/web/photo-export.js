@@ -29,7 +29,7 @@
   }
   function readableSize(size) { if (size < 1024) return size + " B"; var units = ["KiB", "MiB", "GiB", "TiB"], i = -1; do { size /= 1024; i++; } while (size >= 1024 && i < units.length - 1); return size.toFixed(1) + " " + units[i]; }
   function summary(plan) {
-    return "选择 " + plan.selected_count + " 项，可导出 " + plan.ready_count + " 项，不可用 " + plan.skipped_count + " 项；Live Photo 配套视频 " + plan.companion_count + " 个，共 " + plan.total_file_count + " 个文件，约 " + readableSize(plan.estimated_bytes) + "。" +
+    return "已选 " + plan.selected_count + " 项，可导出 " + plan.ready_count + " 项，跳过 " + plan.skipped_count + " 项。共 " + plan.total_file_count + " 个文件，含 " + plan.companion_count + " 个实况照片配套视频，约 " + readableSize(plan.estimated_bytes) + "。" +
       (plan.skipped.length ? " 跳过原因：" + Object.keys(plan.skipped_reason_counts).map(function (key) { return key + " " + plan.skipped_reason_counts[key]; }).join("，") : "");
   }
   async function zip(ui, plan) {
@@ -76,7 +76,7 @@
       active.running = true; ui.controls.replaceChildren(pause, cancel);
       try {
         if (!job) {
-          ui.status.textContent = "请在系统窗口中选择" + (resume ? "之前的导出目录" : "导出的父目录") + "。";
+          ui.status.textContent = "请在系统窗口中选择" + (resume ? "上次未完成导出的文件夹" : "存放导出文件夹的上级目录") + "。";
           var endpoint = resume ? "/folder/resume" : "/folder/start";
           var payload = {request_id:requestId, copy_conflicts:Boolean(copyConflicts)};
           if (!resume) payload.preview_id = plan.preview_id;

@@ -172,6 +172,8 @@
           var next = entries[i + 1];
           if (entry.live || !next || next.live ||
               (activeRequest && (activeRequest.entry === entry || activeRequest.entry === next))) return;
+          // A short head/tail needs its own inclusive boundary when cursors bind page size.
+          if (options.fixedPageSize && (entry.count < pageSize || next.count < pageSize)) return;
           if (entry.count + next.count < smallest) { index = i; smallest = entry.count + next.count; }
         });
         if (index < 0) break;
@@ -254,7 +256,12 @@
     }
     function recover(entry, backwards, force) {
       if (!entry || entry.live || blocked || activeRequest || disposed || suspended) return Promise.resolve(false);
-      var limit = Math.min(pageSize, entry.count), params = { limit: limit };
+      var limit = Math.min(pageSize, entry.count);
+      var shortEdge = options.fixedPageSize && limit < pageSize;
+      // Fetch outwards from the inner boundary. The server stops at the actual
+      // edge, so the request can keep its original size without overlapping a live page.
+      if (shortEdge) backwards = entry === entries[0];
+      var params = { limit: shortEdge ? pageSize : limit };
       var boundary = backwards ? entry.end : entry.start;
       var exclusive = backwards ? entry.endExclusive : entry.startExclusive;
       params[backwards ? (exclusive ? "before_cursor" : "before_anchor") : (exclusive ? "cursor" : "anchor")] = boundary;
@@ -263,6 +270,7 @@
         if (!body || requestGeneration !== generation || disposed || entries.indexOf(entry) < 0 || (!force && oldDirection !== direction)) return false;
         var rows = body.assets || [];
         if (rows.length !== limit || !body.start_cursor || !body.end_cursor ||
+            (shortEdge && (body.start_cursor !== entry.start || body.end_cursor !== entry.end)) ||
             (!exclusive && (backwards ? body.end_cursor : body.start_cursor) !== boundary)) {
           invalid = true; blocked = true; if (options.onError) options.onError(new Error("照片范围已变化，请重新加载。")); return false;
         }

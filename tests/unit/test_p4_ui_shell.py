@@ -206,3 +206,34 @@ run(false); run(true);
 """
     result = subprocess.run([node, "-e", probe], cwd=ROOT, capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+def test_desktop_toolbar_keeps_labels_with_fields_and_preserves_tab_order() -> None:
+    document = (WEB / "index.html").read_text(encoding="utf-8")
+    toolbar = document.split('<div class="browse-toolbar">', 1)[1].split('id="photo-selection"', 1)[0]
+    groups = re.findall(r'<div class="browse-field">(.*?)</div>', toolbar, re.S)
+    fields = []
+    for group in groups:
+        ids = re.findall(r'\bid="browse-([^"]+)"', group)
+        assert f'for="browse-{ids[0]}"' in group
+        fields.append(ids)
+    assert fields == [
+        ["source"], ["media-type"], ["video-codec"], ["duration-min", "duration-max"],
+        ["resolution"], ["capture-from"], ["capture-to"],
+    ]
+    assert '<details id="browse-list-filters" hidden>' in toolbar
+    assert 'id="browse-duration-max"' in groups[3] and 'aria-label="最长时长（秒）"' in groups[3]
+    css = (WEB / "photo-timeline.css").read_text(encoding="utf-8")
+    assert "#browse-controls:not([hidden])" in css
+    assert "#photo-selection-toolbar[hidden] { display: none;" in css
+    assert "repeat(auto-fill, minmax(min(100%, 10rem), 1fr))" in css
+
+
+def test_desktop_date_gutter_survives_temporary_rail_hiding() -> None:
+    css = (WEB / "photo-date-navigation.css").read_text(encoding="utf-8")
+    assert ":has(> .photo-date-navigation)" in css
+    assert "var(--app-sticky-header-height," in css
+    for name in ("index", "persons", "places", "search"):
+        page = (WEB / f"{name}.html").read_text(encoding="utf-8")
+        assert "/web/photo-date-navigation.css?v=" in page
+        assert "/web/photo-date-navigation.js?v=" in page

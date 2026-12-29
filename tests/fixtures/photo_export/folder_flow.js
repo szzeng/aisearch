@@ -45,7 +45,8 @@ const findButton = (dialog, label) => dialog.children[3].children.find(item => i
 (async () => {
   await until(() => window.PhotoExport.supported());
   await window.PhotoExport.open([1]);
-  let dialog = dialogs.at(-1); assert.ok(findButton(dialog, '导出到文件夹')); assert.ok(findButton(dialog, '下载 ZIP'));
+  let dialog = dialogs.at(-1); assert.ok(findButton(dialog, '导出到文件夹'));
+  assert.match(dialog.children[1].textContent,/已选 1 项，可导出 1 项，跳过 0 项。共 1 个文件，含 0 个实况照片配套视频/); assert.ok(findButton(dialog, '下载 ZIP'));
   findButton(dialog, '导出到文件夹').click();
   await until(() => findButton(dialog, '继续查询'));
   await findButton(dialog, '继续查询').click();

@@ -11,7 +11,7 @@ def test_daily_copy_uses_current_entries_and_truthful_photo_recycling() -> None:
 
     assert "图库管理与分析明细" not in app
     assert "来源与扫描" not in app
-    assert "打开“图库管理”，展开“添加图库”，填写照片文件夹路径后开始建库。" in app
+    assert "打开“图库管理”，展开“添加照片文件夹”，登记后在来源卡片点“开始建库”或“建库/补齐”。" in app
     assert "当前图库范围还没有可浏览的照片" in app
     assert "照片节点已回收" not in timeline
     assert "较早的照片已暂时移除，原照片没有删除" in timeline
@@ -62,6 +62,9 @@ def test_place_management_copy_uses_natural_actions_and_keeps_safety_boundaries(
     assert "确认所选照片的地点" in page
     assert "取消所选照片的地点归属" in page
     assert "恢复所选照片的自动判断" in page
+    assert "取消归属后保持无地点" in page and "允许重新识别" in page
+    assert "跨页固定建议（最多 2000 条）" in page and "替换当前选择" in page
+    assert "var SNAPSHOT_CAP = 2000;" in script
     assert "某一批失败时会停止后续批次" in page
     assert "单条确认会保留“来自识别建议”的记录来源" in page
     assert "origin=" not in page
@@ -124,3 +127,39 @@ def test_copy_guidance_is_part_of_the_existing_visual_standard() -> None:
     standard = (ROOT / "docs" / "plans" / "P4-UI-VISUAL-TOKENS.md").read_text(encoding="utf-8")
     assert "## 用户文案与提醒" in standard
     assert "提示引用的按钮、入口和恢复操作必须实际存在" in standard
+
+
+def test_desktop_entry_labels_match_actions_and_help() -> None:
+    library = (WEB / "workspaces.html").read_text(encoding="utf-8")
+    shell = (WEB / "index.html").read_text(encoding="utf-8")
+    search = (WEB / "search.html").read_text(encoding="utf-8")
+    script = (WEB / "search.js").read_text(encoding="utf-8")
+    map_page = (WEB / "map.html").read_text(encoding="utf-8")
+    assert "尚未创建的专用目录" in library and "勿填原照片文件夹" in library
+    assert "不会被移动或复制" in library and "不会删除图库数据或原照片" in library
+    assert "<summary>添加照片文件夹</summary>" in shell
+    assert "展开“添加照片文件夹”" in shell and "建库/补齐" in shell
+    assert "升级后需重新整理" not in shell and ">重新整理全部</button>" in shell
+    assert 'type="submit">全库搜索</button>' in map_page
+    assert 'aria-label="搜索地图地区"' in map_page
+    assert "按文字找" not in search + script
+    assert ">文字搜索</button>" in search and "请点“文字搜索”" in script
+
+
+def test_browse_hints_and_maintenance_scope_match_the_actions() -> None:
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    search = (WEB / "search.js").read_text(encoding="utf-8")
+    people = (WEB / "persons.html").read_text(encoding="utf-8")
+    places = (WEB / "places-albums.js").read_text(encoding="utf-8")
+    assert "切换浏览模式、来源或筛选范围会清空选择" in app
+    assert "更改排序或用日期条跳转会清空选择" in app
+    assert "重新搜索、切换排序或更改筛选范围会清空选择" in search
+    assert "未命名人物已分好组" in people and "未识别人脸还没归到具体人物" in people
+    assert "可切换地点层级，或查看“整理地点”" in places
+    assert "模型文件已准备不代表已启用" in html and "此处不验证模型运行环境" in html
+    assert 'id="library-retention-cleanup">清理失效记录' in html
+    assert "合集成员关系、人物和地点关联" in app and "此操作不可撤销" in app
+    assert 'id="storage-backup-create">备份图库数据库' in html
+    assert "包含人工整理数据" in html and "人脸外部文件或模型" in html
+    assert "不含原图、外部向量库、人脸外部文件或模型" in app

@@ -238,7 +238,8 @@
       }).filter(function (item) { return item.dataset && item.dataset.assetId; });
     }
     function sync() {
-      currentItems().forEach(function (item) {
+      var items = currentItems();
+      items.forEach(function (item) {
         var id = String(item.dataset.assetId), box = item.querySelector(".photo-select-checkbox");
         if (!box) {
           box = document.createElement("input"); box.type = "checkbox"; box.className = "photo-select-checkbox";
@@ -258,7 +259,13 @@
       controls.toggle.setAttribute("aria-pressed", String(state.active));
       controls.toggle.textContent = state.active ? "完成选择" : "选择照片";
       controls.toolbar.hidden = !state.active;
-      controls.count.textContent = state.message || ("已选 " + state.ids.size + " / 500 项");
+      var scope = "当前 " + items.length + " 项";
+      controls.all.textContent = "全选" + scope;
+      controls.invert.textContent = "反选" + scope;
+      controls.all.title = controls.invert.title = "仅作用于当前列表中的卡片，列表外的已选项保持不变。";
+      controls.toggle.title = state.active ? "完成选择会清空已选项" : "选择照片或视频";
+      var hint = state.ids.size && options && options.selectionHint ? options.selectionHint() : "";
+      controls.count.textContent = state.message || ("已选 " + state.ids.size + " / 500 项" + (hint ? " · " + hint : ""));
       [controls.all, controls.invert, controls.clear, controls.add, controls.remove].forEach(function (button) {
         button.disabled = state.busy || ((button === controls.add || button === controls.remove) && state.ids.size === 0);
       });

@@ -222,8 +222,10 @@ window.PhotoWindow={create(value){options=value;return {reset:async()=>{let body
  assert.equal(options.validate({collection:{...collection,build_id:"other"},freshness:"CURRENT"}),false,"another ranked build cannot enter the window");
  ui.resetPhotoSmartView("results","effective_desc");assert(disposed);
  const dynamic={...collection,execution_kind:"FILTER",build_id:null};ui.state.photoSmart.collection=dynamic;
- window.__request=path=>{calls.push(path);return Promise.resolve({body:{collection:dynamic,assets:[{asset_id:9}],next_cursor:null,has_more:false,start_cursor:"a",end_cursor:"a",freshness:"CURRENT",coverage:"DYNAMIC"}});};
+ window.__request=path=>{calls.push(path);return Promise.resolve({body:{collection:dynamic,navigation_scope:"filter-scope",assets:[{asset_id:9}],next_cursor:null,has_more:false,start_cursor:"a",end_cursor:"a",freshness:"CURRENT",coverage:"DYNAMIC"}});};
  assert.equal(await ui.loadPhotoSmartAssets(false),true);assert(calls.at(-1).includes("order=effective_desc"),"dynamic filter keeps effective ordering");
+ assert.equal(options.validate({collection:dynamic,freshness:"CURRENT",navigation_scope:"other"}),false,"changed filter scope must invalidate the page");
+ assert.equal(options.validate({collection:dynamic,freshness:"CURRENT"}),false,"missing filter scope must invalidate the page");
 })().catch(e=>{console.error(e);process.exitCode=1;});
 '''
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
@@ -609,23 +611,20 @@ vm.runInContext(source.slice(source.indexOf("  function openAsset("),source.inde
 def test_map_cluster_window_bidirectional_keeps_snapshot_order() -> None:
     node = shutil.which("node")
     assert node is not None
-    script = r'''
-const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
-const state={version:4,total:130,items:Array.from({length:130},(_,i)=>({asset_id:1000-i}))};
-const ctx={PAGE:48,MAP_CYCLE_MS:20000,captureRevision:2,captureRules:3,requestClusterPage:async(s,start,limit)=>({start,rows:s.items.slice(start,start+limit)})};
-const source=fs.readFileSync("src/photo_search/web/map.js","utf8");vm.createContext(ctx);
-vm.runInContext(source.slice(source.indexOf("  function requestClusterWindow("),source.indexOf("  function applyClusterPage(")),ctx);
-(async()=>{const a=await ctx.requestClusterWindow(state,{limit:48,anchor:"c0"});assert.equal(a.assets.length,48);assert.equal(a.next_cursor,"c47");
- const b=await ctx.requestClusterWindow(state,{limit:48,cursor:a.end_cursor});assert.equal(b.assets[0].asset_id,952);
- const c=await ctx.requestClusterWindow(state,{limit:48,before_cursor:b.start_cursor});assert.equal(c.start_cursor,"c0");assert.equal(c.end_cursor,"c47");
- const d=await ctx.requestClusterWindow(state,{limit:7,before_anchor:b.end_cursor});assert.equal(d.end_cursor,b.end_cursor);assert.equal(d.assets.length,7);
- await assert.rejects(()=>ctx.requestClusterWindow(state,{limit:1,anchor:"c130"}));
- ctx.requestClusterPage=async()=>({start:0,rows:state.items.slice(0,7)});
- await assert.rejects(()=>ctx.requestClusterWindow(state,{limit:7,anchor:"c50"}),/聚合范围/);
-})().catch(e=>{console.error(e);process.exitCode=1});
-'''
-    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
-                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    result = subprocess.run(
+        [node, "tests/unit/fixtures/map_cells_window_probe.js", "window"],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_map_cluster_recovers_short_head_and_tail_with_bound_page_size() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    result = subprocess.run(
+        [node, "tests/unit/fixtures/map_cells_window_probe.js", "edges"],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=10,
+    )
     assert result.returncode == 0, result.stderr
 
 
@@ -936,23 +935,10 @@ vm.runInContext(source.slice(source.indexOf("    function fetchNext("),source.in
 def test_map_cluster_page_different_requests_do_not_reuse_inflight_response() -> None:
     node = shutil.which("node")
     assert node is not None
-    script = r'''
-const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");let pending=[],max=0,inflight=0;
-const state={version:2,offset:0,cycle:{deadline:Date.now()+20000},items:Array.from({length:6},(_,i)=>({asset_id:i+1}))};
-const ctx={PAGE:48,bbox:null,captureRevision:null,captureRules:null,viewportController:{signal:{}},API:"/api/v1/map",csrfToken:()=>"x",isTimeOrder:()=>false,
- fetch:(path,options)=>new Promise((resolve,reject)=>{inflight++;max=Math.max(max,inflight);pending.push({options,resolve(body){inflight--;resolve({ok:true,json:async()=>body})}})})};
-ctx.mapJson=(url,options)=>ctx.fetch(url,options).then(r=>r.json());
-ctx.boundedMapOperation=(promise)=>promise;
-const source=fs.readFileSync("src/photo_search/web/map.js","utf8");vm.createContext(ctx);
-vm.runInContext(source.slice(source.indexOf("  function requestClusterPage("),source.indexOf("  function requestClusterWindow(")),ctx);
-(async()=>{const c1=new AbortController(),c2=new AbortController();let a=ctx.requestClusterPage(state,0,2,c1.signal);let b=ctx.requestClusterPage(state,2,2,c2.signal);
- assert.equal(pending.length,1);assert.equal(pending[0].options.signal,c1.signal);pending.shift().resolve({member_version:2,assets:[{asset_id:1},{asset_id:2}]});
- assert.equal((await a).start,0);await new Promise(setImmediate);assert.equal(pending.length,1);assert.equal(pending[0].options.signal,c2.signal);
- pending.shift().resolve({member_version:2,assets:[{asset_id:3},{asset_id:4}]});assert.equal((await b).start,2);assert.equal(max,1);
-})().catch(e=>{console.error(e);process.exitCode=1});
-'''
-    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
-                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    result = subprocess.run(
+        [node, "tests/unit/fixtures/map_cells_window_probe.js", "flight"],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=10,
+    )
     assert result.returncode == 0, result.stderr
 
 

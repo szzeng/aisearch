@@ -561,7 +561,7 @@
     invalidateSourceDetails(new Set([...Object.keys(state.sourceDetails), ...Object.keys(state.sourceDetailRequests)]));
     state.sourcePathsLoaded = false;
     state.sourceStatisticsRestoreReady = false;
-    setStatus(els.sourcesStatus, "正在读取图库入口…");
+    setStatus(els.sourcesStatus, "正在读取照片来源…");
     return request("/sources/summary")
       .then(function (result) {
         if (requestVersion !== state.sourcesRequestVersion) {
@@ -603,7 +603,7 @@
         if (state.browse.timelineEmptyParams) showTimelineEmptyMessage(state.browse.timelineEmptyParams);
         els.browseSource.value = state.browse.sourceId;
         if (!state.browse.dateDraftDirty) syncBrowseDateControls();
-        setStatus(els.sourcesStatus, "已登记 " + state.sources.length + " 个图库来源。");
+        setStatus(els.sourcesStatus, "已登记 " + state.sources.length + " 个照片来源。");
       })
       .catch(function (failure) {
         if (requestVersion !== state.sourcesRequestVersion) {
@@ -611,10 +611,11 @@
         }
         state.sourcesLoading = false;
         state.sourceStatisticsRestoreReady = true;
-        setStatus(els.sourcesStatus, "读取来源失败：" + describe(failure), "error");
-        if (!els.views.sources.hidden) renderSources();
+        setStatus(els.sourcesStatus, "读取来源失败：" + describe(failure) + "。请点“检查建库状态”重试。", "error");
         state.sourcesLoaded = true;
         state.sourcesLoadFailed = true;
+        if (!els.views.sources.hidden) renderSources();
+        if (state.currentView === "browse" && state.browse.mode === "folder" && !state.browse.sourceId) renderFolders(false);
         updateFirstUseGuide();
         if (state.browse.timelineEmptyParams) showTimelineEmptyMessage(state.browse.timelineEmptyParams);
         updateGlobalRefreshActions();
@@ -652,7 +653,7 @@
         state.sourcePathsError = true;
         if (state.sourcesLoaded) renderSources();
         if (!els.views.sources.hidden) {
-          setStatus(els.sourcesStatus, "读取图库路径失败：" + describe(failure), "error");
+          setStatus(els.sourcesStatus, "读取来源路径失败：" + describe(failure), "error");
         }
       })
       .then(function () {
@@ -1011,7 +1012,7 @@
     if (overview.unresolved_source_anomalies) lines.push("有 " + overview.unresolved_source_anomalies + " 个来源扫描异常待核查，相关记录受保护；详情见高级诊断。");
     if (overview.unknown_reference_schema) lines.push("数据库兼容性异常，请检查应用版本；清理已保护停止。");
     var states = overview.retention_counts || {}, zero = overview.zero_location_preview || {};
-    lines.push("观察中记录（已有保留状态）：" + countText(states.OBSERVING) + "；数字与其他分类可能重叠，缺少可信证据时请同步相关图库。");
+    lines.push("观察中记录（已有保留状态）：" + countText(states.OBSERVING) + "；数字与其他分类可能重叠，缺少可信证据时请同步相关来源。");
     lines.push("已加载记录：可手动清理 " + model.items.filter(function (item) { return item.manual_candidate; }).length + "，暂不可清理 " + model.items.filter(function (item) { return !item.manual_candidate; }).length + "；观察期内 " + model.items.filter(function (item) { return item.retention_state === "OBSERVING"; }).length + "（可与手动清理重叠）。数量仅供参考，执行时重新核验。自动清理" + ((overview.automatic || {}).automatic_enabled ? "已开启" : "未开启") + "。");
     if (overview.latest_run && overview.latest_run.run) lines.push(renderRetentionRunLine(overview.latest_run));
     text(els.libraryRetentionStatus, lines.join("\n"));
@@ -1031,7 +1032,7 @@
       if (item.manual_candidate) {
         var button = document.createElement("button"); button.type = "button"; button.dataset.retentionAsset = String(item.asset_id); button.textContent = "清理此失效记录"; row.appendChild(button);
       } else if (!overview.unknown_reference_schema && !item.has_present_copy && !item.has_human_or_protected_references && (item.source_ids || []).length) {
-        var sync = document.createElement("button"); sync.type = "button"; sync.dataset.retentionSync = item.source_ids.join(","); sync.textContent = "同步相关图库"; row.appendChild(sync);
+        var sync = document.createElement("button"); sync.type = "button"; sync.dataset.retentionSync = item.source_ids.join(","); sync.textContent = "同步相关来源"; row.appendChild(sync);
       }
       list.appendChild(row);
     });
@@ -1074,7 +1075,7 @@
 
   function startLibraryRetentionCleanup(assetId) {
     var single = Number.isSafeInteger(assetId) && assetId > 0;
-    var message = "将永久清理已确认失效的照片和视频记录，包括对应的收藏、人工分类、识别结果及搜索索引。不会删除原始文件，也不会删除其他正常照片。此操作不可撤销。" + (single ? "\n仅清理当前记录。" : "\n也会清理本次授权范围内符合条件的零位置记录。");
+    var message = "将永久清理已确认失效的照片和视频记录，包括对应的收藏、人工分类、合集成员关系、人物和地点关联、识别结果及搜索索引。不会删除原始文件，也不会删除其他正常照片。此操作不可撤销。" + (single ? "\n仅清理当前记录。" : "\n也会清理本次授权范围内符合条件的零位置记录。");
     if (!window.confirm(message)) return;
     els.libraryRetentionCleanup.disabled = true;
     setStatus(els.libraryRetentionStatus, "正在创建清理任务…");
@@ -1144,11 +1145,11 @@
   }
 
   function createManualStorageBackup() {
-    setStatus(els.storageBackupStatus, "正在后台创建并校验 SQLite catalog 快照…");
+    setStatus(els.storageBackupStatus, "正在后台备份并校验图库数据库…");
     return request("/storage/backup", { method: "POST", body: {} }).then(function (result) {
       var body = result.body || {};
       if (body.status !== "ok") throw { code: "BACKUP_FAILED", message: body.message || "快照创建失败" };
-      setStatus(els.storageBackupStatus, "手动快照已完成：" + body.created_at + "\n文件：" + body.path + "\n大小：" + formatBytes(body.bytes || 0) + "。不含原图、向量外部产物或模型。");
+      setStatus(els.storageBackupStatus, "图库数据库备份已完成：" + body.created_at + "\n文件：" + body.path + "\n大小：" + formatBytes(body.bytes || 0) + "。包含人工整理数据，不含原图、外部向量库、人脸外部文件或模型。");
     }).catch(function (failure) { setStatus(els.storageBackupStatus, "手动备份失败：" + (failure.message || describe(failure)), "error"); });
   }
 
@@ -1206,7 +1207,9 @@
     if (!state.sources.length) {
       updateGlobalRefreshActions();
       els.sourcesList.appendChild(
-        element("li", "hint", "还没有添加图库。请打开“图库管理”，展开“添加图库”，填写照片文件夹路径后开始建库。")
+        element("li", "hint", state.sourcesLoadFailed ? "暂时无法确认已登记的照片来源。" :
+          !state.sourcesLoaded || state.sourcesLoading ? "正在读取照片来源…" :
+          "还没有照片来源。展开“添加照片文件夹”，填写来源名称和文件夹路径。")
       );
       return;
     }
@@ -1217,12 +1220,12 @@
       var title = element("h3", null, source.display_name);
       title.setAttribute("data-source-title", String(source.source_id));
       identityBlock.appendChild(title);
-      identityBlock.appendChild(element("span", "source-id", "图库 #" + source.source_id));
+      identityBlock.appendChild(element("span", "source-id", "来源 #" + source.source_id));
       heading.appendChild(identityBlock);
       heading.appendChild(element("span", "source-record-status", SOURCE_STATUS_TEXT[source.status] || source.status || "已登记"));
       card.appendChild(heading);
       var rootPath = state.sourcePathsById[String(source.source_id)];
-      var pathNode = element("code", "source-path", rootPath || (state.sourcePathsError || state.sourcePathsLoaded ? "图库路径暂不可用" : "正在读取图库路径…"));
+      var pathNode = element("code", "source-path", rootPath || (state.sourcePathsError || state.sourcePathsLoaded ? "来源路径暂不可用" : "正在读取来源路径…"));
       if (rootPath) pathNode.title = rootPath;
       card.appendChild(pathNode);
       var key = String(source.source_id);
@@ -1358,7 +1361,7 @@
     form.sourceRenameOwner = source;
     form.sourceRenameEdit = edit;
     form.hidden = true;
-    var label = element("label", null, "图库名称 ");
+    var label = element("label", null, "来源名称 ");
     var input = element("input");
     input.type = "text";
     input.maxLength = 200;
@@ -1396,7 +1399,7 @@
       }
       var name = input.value.trim();
       if (!name || name.length > 200) {
-        text(feedback, "图库名称不能为空，最多200个字。");
+        text(feedback, "来源名称不能为空，最多200个字。");
         input.focus();
         return;
       }
@@ -1429,7 +1432,7 @@
           form.hidden = true;
           edit.hidden = false;
           edit.focus();
-          setStatus(els.sourcesStatus, "图库名称已修改。");
+          setStatus(els.sourcesStatus, "来源名称已修改。");
         })
         .catch(function (failure) {
           text(feedback, "保存失败：" + describe(failure));
@@ -1526,7 +1529,7 @@
     }
     entry.consumers.set(container, { source: source, generation: generation, actionsOnly: actionsOnly });
     if (!actionsOnly) container.textContent = state.sourceDetailActive === entry ?
-      "正在读取这个图库的统计与任务状态…" : "明细正在排队…";
+      "正在读取这个来源的统计与任务状态…" : "明细正在排队…";
     if (!rendering) startNextSourceDetail();
   }
 
@@ -1536,7 +1539,7 @@
     state.sourceDetailActive = entry;
     if (typeof window.AbortController === "function") entry.controller = new window.AbortController();
     entry.consumers.forEach(function (_consumer, container) {
-      if (!_consumer.actionsOnly) container.textContent = "正在读取这个图库的统计与任务状态…";
+      if (!_consumer.actionsOnly) container.textContent = "正在读取这个来源的统计与任务状态…";
     });
     request("/source-statistics/" + encodeURIComponent(entry.key), {method: "POST", body: {}, signal: entry.controller && entry.controller.signal })
       .then(function (result) {
@@ -1710,16 +1713,16 @@
   function updateManagementOverview() {
     var target = typeof document.getElementById === "function" ? document.getElementById("management-overview-status") : null;
     if (!target) return;
-    var sources = !state.sourcesLoaded || state.sourcesLoadFailed ? "图库数量：无法确定" : "图库：" + state.sources.length;
+    var sources = !state.sourcesLoaded || state.sourcesLoadFailed ? "照片来源数量：无法确定" : "照片来源：" + state.sources.length;
     var job = "建库任务状态：未核验";
     if (state.refreshStatusReadFailed) job = "建库任务状态读取失败";
     else if (state.sourceStatisticsStatusKnown) {
       var status = state.refreshStatus || {};
       job = "最近任务：" + (REFRESH_STATE_TEXT[status.state] || "未知");
-      if (Number((status.counters || {}).sources_failed) > 0) job += "（部分图库失败）";
+      if (Number((status.counters || {}).sources_failed) > 0) job += "（部分来源失败）";
       if ((status.failed_stages || []).length) job += "（存在失败或未完成阶段）";
     }
-    target.textContent = sources + "；照片及视频总数：无法确定（图库可能有重叠）。整体运行状态未全面核验；" + job + "。";
+    target.textContent = sources + "；照片及视频总数：无法确定（不同来源可能包含相同内容）。整体运行状态未全面核验；" + job + "。";
   }
 
   function updateGlobalRefreshActions() {
@@ -1730,11 +1733,11 @@
     var known = state.sourcesLoaded && !state.sourcesLoading && !state.sourcesLoadFailed && state.sourceStatisticsStatusKnown && !state.refreshStatusReadFailed && !state.refreshRunning && !state.sourceStatisticsActive && !state.sourceStatisticsStartPending && !state.sourceBuildStatusBatch && !state.refreshPollInFlight;
     var statusUsable = state.sourcesLoaded && !state.sourcesLoading && !state.sourcesLoadFailed && state.sourceStatisticsStatusKnown && !state.refreshStatusReadFailed;
     var unknownReasons = [];
-    if (state.sourcesLoading || !state.sourcesLoaded) unknownReasons.push("正在读取图库列表");
-    else if (state.sourcesLoadFailed) unknownReasons.push("图库列表读取失败");
-    if (state.sourcePathsError) unknownReasons.push("图库路径信息读取失败");
-    if (state.sourceBuildStatusBatch) unknownReasons.push("正在读取图库建库进度，请稍候");
-    else if (state.sourceBuildStatusError) unknownReasons.push("图库建库进度读取失败：" + state.sourceBuildStatusError);
+    if (state.sourcesLoading || !state.sourcesLoaded) unknownReasons.push("正在读取来源列表");
+    else if (state.sourcesLoadFailed) unknownReasons.push("来源列表读取失败");
+    if (state.sourcePathsError) unknownReasons.push("来源路径信息读取失败");
+    if (state.sourceBuildStatusBatch) unknownReasons.push("正在读取各来源的建库进度，请稍候");
+    else if (state.sourceBuildStatusError) unknownReasons.push("来源建库进度读取失败：" + state.sourceBuildStatusError);
     if (state.refreshPollInFlight) unknownReasons.push("正在检查任务状态，请稍候");
     if (state.refreshStatusReadFailed) unknownReasons.push("任务状态读取失败");
     else if (!state.sourceStatisticsStatusKnown) unknownReasons.push("任务状态尚未读取");
@@ -1745,13 +1748,13 @@
     state.sources.forEach(function (source) {
       var progress = progressUsable ? state.sourceBuildProgress[String(source.source_id)] : null;
       var semantic = progress && progress.stages && progress.stages.semantic;
-      var sourceName = source.display_name || "图库 #" + source.source_id;
+      var sourceName = source.display_name || "来源 #" + source.source_id;
       if (!semantic || !semantic.state || semantic.state === "UNAVAILABLE") {
         known = false;
-        if (progressUsable) unknownReasons.push("图库「" + sourceName + "」" + (semantic && semantic.state === "UNAVAILABLE" ? "画面搜索索引不可用" : "建库进度尚未读到"));
+        if (progressUsable) unknownReasons.push("来源「" + sourceName + "」" + (semantic && semantic.state === "UNAVAILABLE" ? "画面搜索索引不可用" : "建库进度尚未读到"));
         return;
       }
-      if (semantic.state === "UNINDEXABLE") { known = false; unknownReasons.push("图库「" + sourceName + "」画面搜索索引无法建立"); }
+      if (semantic.state === "UNINDEXABLE") { known = false; unknownReasons.push("来源「" + sourceName + "」画面搜索索引无法建立"); }
       if (semantic.state === "BUILDING" || (progress.built && Object.keys(progress.stages).some(function (key) {
         var stage = progress.stages[key];
         return stage && (stage.state === "IN_PROGRESS" || stage.state === "PENDING" ||
@@ -1759,7 +1762,7 @@
       }))) {
         var id = Number(source.source_id);
         if (Number.isSafeInteger(id) && id > 0) unfinishedIds.push(id);
-        else { known = false; unknownReasons.push("图库「" + sourceName + "」身份无效，请重新检查"); }
+        else { known = false; unknownReasons.push("来源「" + sourceName + "」身份无效，请重新检查"); }
       }
       if (progress.built) {
         var stageNames = {taken_time:"拍摄时间", gps:"定位信息", place:"地点识别", face:"人物识别", ocr:"文字识别"};
@@ -1770,10 +1773,10 @@
           if (!uncertain) return;
           known = false;
           var reason = stage && stage.state === "UNAVAILABLE" ? "不可用" : stage && stage.state === "BLOCKED" ? "受阻" : stage && stage.state === "NOT_STARTED" ? "尚未开始" : stage && stage.state === "PENDING" ? "尚未完成" : "状态未确认";
-          unknownReasons.push("图库「" + sourceName + "」" + (stageNames[key] || key) + reason);
+          unknownReasons.push("来源「" + sourceName + "」" + (stageNames[key] || key) + reason);
         });
       }
-      if (["UNBUILT", "NO_IMAGES", "UNINDEXABLE", "BUILDING", "SEARCHABLE"].indexOf(semantic.state) < 0) { known = false; unknownReasons.push("图库「" + sourceName + "」索引状态未识别"); }
+      if (["UNBUILT", "NO_IMAGES", "UNINDEXABLE", "BUILDING", "SEARCHABLE"].indexOf(semantic.state) < 0) { known = false; unknownReasons.push("来源「" + sourceName + "」索引状态未识别"); }
     });
     var globalPending = state.globalClassification && ["PARTIAL", "RECHECK_REQUIRED"].indexOf(state.globalClassification.state) >= 0;
     var sourcesRead = state.sources.every(function (source) {
@@ -1798,8 +1801,8 @@
       unknown.hidden = !state.buildStatusCheckRequested || noSources;
       unknown.textContent = unknownReasons.length
         ? "状态尚未确认：" + unknownReasons.slice(0, 5).join("；") + (unknownReasons.length > 5 ? "；另有 " + (unknownReasons.length - 5) + " 项" : "") + "。"
-        : (checked && unfinishedIds.length ? "按最近检查结果，有 " + unfinishedIds.length + " 个图库可继续建库。" :
-          (checked && known ? "已检查，未发现需要继续的建库任务。新图库可在对应卡片开始建库。" : "建库状态尚未确认，请检查后重试。"));
+        : (checked && unfinishedIds.length ? "按最近检查结果，有 " + unfinishedIds.length + " 个来源可继续建库。" :
+          (checked && known ? "已检查，未发现需要继续的建库任务。新来源可在对应卡片点“开始建库”。" : "建库状态尚未确认，请检查后重试。"));
     }
     els.refreshLibrary.disabled = !state.sources.length || state.refreshRunning;
   }
@@ -1815,7 +1818,7 @@
     var version = state.sourcesRequestVersion, epoch = state.sourceBuildRevision;
     var paths = sourcePathsCoverSources() ? Promise.resolve() : loadSourcePaths(true);
     state.sourceBuildStatusBatch = paths.then(function () {
-      if (!sourcePathsCoverSources()) throw new Error("图库路径信息不可用");
+      if (!sourcePathsCoverSources()) throw new Error("来源路径信息不可用");
       return request("/sources");
     }).then(function (result) {
       if (version !== state.sourcesRequestVersion || epoch !== state.sourceBuildRevision) return;
@@ -1823,7 +1826,7 @@
       if (!Array.isArray(rows) || !state.sources.every(function (source) {
         var row = rows.find(function (item) { return String(item.source_id) === String(source.source_id); });
         return row && row.root_path === state.sourcePathsById[String(source.source_id)] && row.progress;
-      })) throw new Error("图库列表或进度已变化");
+      })) throw new Error("来源列表或进度已变化");
       rows.forEach(function (row) { state.sourceBuildProgress[String(row.source_id)] = row.progress; });
       if (els.sourcesList && els.views && els.views.sources && !els.views.sources.hidden) {
         rows.forEach(function (row) { updatePrimarySourceActions(row.source_id, row.progress); });
@@ -1867,7 +1870,7 @@
       if (!remainingValid) {
         state.buildContinueSubmitting = false;
         updateGlobalRefreshActions();
-        var changedMessage = "图库列表已变化，已提交 " + offset + " 个图库；其余图库请重新检查后再继续。";
+        var changedMessage = "来源列表已变化，已提交 " + offset + " 个来源；其余来源请重新检查后再继续。";
         if (feedback) { feedback.textContent = changedMessage; feedback.hidden = false; }
         else setStatus(els.refreshStatus, changedMessage, "error");
         return;
@@ -1877,7 +1880,7 @@
         if (!ok) {
           state.buildContinueSubmitting = false;
           updateGlobalRefreshActions();
-          var failureMessage = "未能确认本批是否提交成功，之前已确认提交 " + offset + " 个图库；请先核对任务状态，避免重复提交。";
+          var failureMessage = "本批提交结果尚未确认，之前已确认提交 " + offset + " 个来源；请先核对任务状态，避免重复提交。";
           if (feedback) { feedback.textContent = failureMessage; feedback.hidden = false; }
           else setStatus(els.refreshStatus, failureMessage, "error");
           return;
@@ -2058,7 +2061,7 @@
   function renderSourceOptions() {
     var current = String(state.browse.sourceId || "");
     els.browseSource.textContent = "";
-    var all = element("option", null, "全部图库");
+    var all = element("option", null, "全部来源");
     all.value = "";
     els.browseSource.appendChild(all);
     state.sources.forEach(function (source) {
@@ -2071,8 +2074,8 @@
       els.browseSource.appendChild(option);
     });
     if (current && state.sourcesLoaded && !state.sourcesLoadFailed && !state.sources.some(function (source) { return String(source.source_id) === current; })) {
-      var missing = element("option", null, "图库不可用 · #" + current); missing.value = current; els.browseSource.appendChild(missing);
-      var folderStatus = document.getElementById("browse-folder-status"); if (folderStatus && state.browse.mode === "folder") folderStatus.textContent = "当前图库不可用，请选择其他图库。";
+      var missing = element("option", null, "来源不可用 · #" + current); missing.value = current; els.browseSource.appendChild(missing);
+      var folderStatus = document.getElementById("browse-folder-status"); if (folderStatus && state.browse.mode === "folder") folderStatus.textContent = "当前来源不可用，请选择其他来源。";
     }
     els.browseSource.value = current;
     updateBrowseScope();
@@ -2100,7 +2103,7 @@
     var source = state.sources.find(function (item) {
       return String(item.source_id) === String(state.browse.sourceId);
     });
-    els.setSearchScopeAction(source ? { kind: "source", source_id: Number(source.source_id), name: String(source.display_name || "图库") } : null, "图库");
+    els.setSearchScopeAction(source ? { kind: "source", source_id: Number(source.source_id), name: String(source.display_name || "来源") } : null, "来源");
   }
 
   function updateBrowseScope() {
@@ -2314,7 +2317,7 @@
         checking_video_poster: "正在检查视频封面。",
         checking_alternate_location: "正在检查照片副本。",
         registering_candidates: "正在登记当前批次的待编码任务。",
-        marking_source_built: "正在记录图库建库状态。",
+        marking_source_built: "正在记录来源的建库状态。",
         counting_backlog: "正在统计待编码任务。",
         resolving_source: "正在确认照片位置。", hashing_source: "正在校验照片内容。",
         decoding_image: "正在解码原图。", loading_model: "正在加载人脸模型。",
@@ -2374,15 +2377,15 @@
     }
     if (activity.phase === "scanning" && activity.source_id != null) {
       var currentSource = state.sources.find(function (source) { return String(source.source_id) === String(activity.source_id); });
-      var currentName = currentSource && currentSource.display_name ? safeText(currentSource.display_name) : "图库 #" + String(activity.source_id);
-      lines.push("当前扫描图库：" + currentName);
+      var currentName = currentSource && currentSource.display_name ? safeText(currentSource.display_name) : "来源 #" + String(activity.source_id);
+      lines.push("当前扫描来源：" + currentName);
     }
     if (cp && activity.source_total > 1 && activity.source_id != null) {
       var currentClassificationSource = state.sources.find(function (source) { return String(source.source_id) === String(activity.source_id); });
-      lines.push("当前分类图库：" + (currentClassificationSource && currentClassificationSource.display_name ? safeText(currentClassificationSource.display_name) : "图库 #" + String(activity.source_id)));
+      lines.push("当前分类来源：" + (currentClassificationSource && currentClassificationSource.display_name ? safeText(currentClassificationSource.display_name) : "来源 #" + String(activity.source_id)));
     }
     if (activity.source_index && activity.source_total) {
-      lines.push("图库进度：" + activity.source_index + " / " + activity.source_total);
+      lines.push("来源进度：" + activity.source_index + " / " + activity.source_total);
     }
     var stageStart = Number(activity.started_at_ms);
     if (isFinite(stageStart) && stageStart > 0) {
@@ -2413,7 +2416,7 @@
 
   function refreshLibrary(sourceIds, mode, onResult) {
     if (!sourceIds && !state.sources.length) {
-      setStatus(els.refreshStatus, "还没有添加图库，暂时无法开始全部建库或同步。请先填写照片文件夹路径。", "error");
+      setStatus(els.refreshStatus, "还没有照片来源。请先展开“添加照片文件夹”登记来源，再建库或同步。", "error");
       updateGlobalRefreshActions();
       if (onResult) onResult(false);
       return;
@@ -2568,13 +2571,13 @@
   }
 
   function refreshBuildScopeText(status) {
-    if (status.source_ids === null) return "建库范围：全部图库";
+    if (status.source_ids === null) return "建库范围：全部来源";
     if (!Array.isArray(status.source_ids) || !status.source_ids.length) return "建库范围：未知";
     var names = status.source_ids.slice(0, 3).map(function (id) {
       var source = state.sources.find(function (item) { return String(item.source_id) === String(id); });
-      return source && source.display_name ? safeText(source.display_name) : "图库 #" + String(id);
+      return source && source.display_name ? safeText(source.display_name) : "来源 #" + String(id);
     });
-    return "建库范围：" + names.join("、") + (status.source_ids.length > 3 ? " 等 " + status.source_ids.length + " 个图库" : "");
+    return "建库范围：" + names.join("、") + (status.source_ids.length > 3 ? " 等 " + status.source_ids.length + " 个来源" : "");
   }
 
   function renderRefresh(status) {
@@ -2638,7 +2641,7 @@
       parts.push("等待建库 " + status.pending_builds.length + " 项");
     }
     if (status.pending_all_build) {
-      parts.push("全部建库已排队（执行时包含当时登记的所有图库）");
+      parts.push("全部建库已排队（执行时包含当时登记的所有来源）");
     }
     var semantic = status.stages && status.stages.semantic ? status.stages.semantic : null;
     if (!activityLines && semantic && semantic.backlog_total !== undefined) {
@@ -2681,7 +2684,7 @@
     }
     if (terminal && sourceRows.length) {
       var details = element("details", "refresh-details");
-      details.appendChild(element("summary", null, "按图库明细"));
+      details.appendChild(element("summary", null, "按来源查看明细"));
       if (counters.scan_ms !== undefined) {
         details.appendChild(element("p", "hint", "本轮扫描累计耗时 " + String(counters.scan_ms) + " ms。"));
       }
@@ -2707,11 +2710,11 @@
     var action = isBuild ? "扫描" : "同步";
     var line = sourcesFailed
       ? (isBuild ? "已扫描 " : "已同步成功 ") + scanned + "/" + requested +
-        " 个图库，另有 " + sourcesFailed + " 个图库" + action + "失败"
-      : "已" + action + " " + scanned + "/" + requested + " 个图库";
+        " 个来源，另有 " + sourcesFailed + " 个来源" + action + "失败"
+      : "已" + action + " " + scanned + "/" + requested + " 个来源";
     if (!changed) {
       line += sourcesFailed
-        ? "；已成功" + action + "的图库未发现文件变化"
+        ? "；已成功" + action + "的来源未发现文件变化"
         : "；未发现文件变化";
       if (counters.enumerated !== undefined) {
         line += "，检查了 " + String(counters.enumerated) + " 个文件位置";
@@ -2733,7 +2736,7 @@
     var identity = state.sources.find(function (item) {
       return Number(item.source_id) === sourceId;
     });
-    var name = identity ? safeText(identity.display_name) : "图库 #" + sourceId;
+    var name = identity ? safeText(identity.display_name) : "来源 #" + sourceId;
     var failed = String(source.state || "").toUpperCase() === "FAILED";
     var row = element("li", failed ? "error" : "");
     row.appendChild(element("strong", null, String(name)));
@@ -2905,11 +2908,11 @@
     var root = els.sourceRoot.value.trim();
     els.sourceFormError.hidden = true;
     if (!name || !root) {
-      text(els.sourceFormError, "显示名和照片文件夹都不能为空。");
+      text(els.sourceFormError, "来源名称和照片文件夹都不能为空。");
       els.sourceFormError.hidden = false;
       return;
     }
-    setStatus(els.sourcesStatus, "正在添加图库…");
+    setStatus(els.sourcesStatus, "正在添加照片文件夹…");
     request("/sources", {
       method: "POST",
       body: { display_name: name, root_path: root },
@@ -2918,7 +2921,7 @@
         els.sourceForm.reset();
         setStatus(
           els.sourcesStatus,
-          "图库已添加。点「开始建库」即可扫描、建立画面搜索索引并进入可搜索状态。"
+          "照片文件夹已添加。请在新来源卡片点“开始建库”或“建库/补齐”。画面搜索需要可用的模型和已发布的索引。"
         );
         return loadSources();
       })
@@ -3011,15 +3014,21 @@
 
   function updateRandomStatus(message, isError) {
     var random = state.browse.random;
-    if (message) random.statusError = isError ? message : "";
-    var status = random.statusError || message || (random.batchIds.length
+    if (message) {
+      random.statusError = isError ? message : "";
+      random.emptyNote = "";
+    }
+    var count = random.batchIds.length;
+    text(els.browseRandomCount, count ? "本批抽取 " + count + " 项" +
+      (random.skippedCount ? "，已跳过 " + random.skippedCount + " 项" : "") : "");
+    var status = random.statusError || message || random.emptyNote || (count
       ? ""
-      : "当前图库范围没有抽取到可浏览的照片。");
+      : "当前范围没有抽取到可浏览的照片或视频。");
     text(els.browseRandomState, status);
     els.browseRandomState.hidden = !status;
     els.browseRandomState.classList.toggle("is-error", Boolean(random.statusError));
     els.browseRandomNext.disabled = random.loading || random.nextInFlight;
-    els.browseRandomNext.textContent = random.pendingBatch ? "重试换一批" : "换一批";
+    els.browseRandomNext.textContent = random.pendingBatch && !random.loading ? "重试加载" : "换一批";
     els.browseRandomSize.disabled = random.loading || random.nextInFlight || Boolean(random.pendingBatch);
   }
 
@@ -3063,6 +3072,7 @@
     random.pendingBatch = null;
     random.restorePagesTarget = 0; random.returnAssetId = null;
     random.statusError = "";
+    random.emptyNote = "";
     random.loading = false;
     random.nextInFlight = false;
     random.scrollY = 0;
@@ -3107,7 +3117,7 @@
         els.assetGrid.textContent = "";
         random.loading = false;
         random.nextInFlight = false;
-        updateRandomStatus("当前图库范围没有抽取到可浏览的照片。");
+        updateRandomStatus("当前范围没有抽取到可浏览的照片或视频。");
         persistRandomBrowse();
         return true;
       }
@@ -3116,7 +3126,7 @@
       if (version !== random.requestVersion || state.browse.mode !== "random") return false;
       random.loading = false;
       random.nextInFlight = false;
-      updateRandomStatus("抽取失败：" + describe(failure) + "。当前批次已保留，可重试。", true);
+      updateRandomStatus("抽取失败：" + describe(failure) + "。点“换一批”重新抽取。", true);
       return false;
     }).finally(function () {
       if (version === random.requestVersion) {
@@ -3202,7 +3212,8 @@
       if (version !== random.requestVersion) return false;
       random.loading = false;
       state.browse.loading = false;
-      updateRandomStatus("读取失败：" + describe(failure) + "。当前批次已保留，可重试。", true);
+      updateRandomStatus("读取失败：" + describe(failure) + (random.pendingBatch
+        ? "。点“重试加载”读取刚抽取的这一批。" : "。当前批次已保留，可重试加载。"), true);
       if (state.browse.pager) state.browse.pager.update();
       return false;
     }).finally(function () {
@@ -3248,7 +3259,7 @@
     random.batchSize = Math.max(1, Math.min(1000, Math.floor(Number(els.browseRandomSize.value) || 300)));
     var requestedCount = random.batchSize;
     var version = ++random.requestVersion;
-    updateRandomStatus("正在抽取下一批…");
+    updateRandomStatus(random.pendingBatch ? "正在重新加载这批照片…" : "正在抽取下一批…");
     var sampled = random.pendingBatch ? Promise.resolve(null) : request("/photo-random-sample", {
       method: "POST", body: {
         source_id: random.sourceId ? Number(random.sourceId) : null,
@@ -3271,7 +3282,8 @@
         random.pendingBatch = null;
         random.nextInFlight = false;
         random.loading = false;
-        updateRandomStatus("当前图库范围没有抽取到可浏览的照片。", true);
+        random.emptyNote = "当前范围没有抽取到新的照片或视频。" + (random.batchIds.length ? "仍显示上一批。" : "");
+        updateRandomStatus();
         return false;
       }
       persistRandomBrowse();
@@ -3280,7 +3292,7 @@
       if (version !== random.requestVersion || state.browse.mode !== "random") return false;
       random.loading = false;
       random.nextInFlight = false;
-      updateRandomStatus("换批失败：" + describe(failure) + "。当前批次已保留，可重试。", true);
+      updateRandomStatus("换批失败：" + describe(failure) + (random.batchIds.length ? "。仍显示上一批。" : "。") + "点“换一批”重新抽取。", true);
       return false;
     }).finally(function () {
       if (version === random.requestVersion) {
@@ -3409,9 +3421,9 @@
     }) : null;
     var message;
     if (state.sourcesLoadFailed) {
-      message = "图库状态读取失败，请在图库管理中重新读取；当前无法判断照片是否已建库。";
+      message = "来源列表读取失败，无法判断照片是否已建库。请在“图库管理”点“检查建库状态”重试。";
     } else if (!state.sources.length) {
-      message = "还没有添加图库。请打开“图库管理”，展开“添加图库”，填写照片文件夹路径后开始建库。";
+      message = "还没有照片来源。请打开“图库管理”，展开“添加照片文件夹”，登记后在来源卡片点“开始建库”或“建库/补齐”。";
     } else if (
       state.refreshRunning &&
       (!sourceId || !Array.isArray(state.refreshStatus.source_ids) ||
@@ -3421,18 +3433,20 @@
         ? "正在为图库建库，完成后即可查看扫描结果。"
         : "图库正在刷新，完成后即可查看最新结果。";
     } else if (source && source.last_successful_scan == null) {
-      message = "这个图库目前没有可浏览的扫描结果。若正在扫描或建库，请等待完成；否则可在图库管理中点击“开始建库”。";
+      message = "这个来源暂无可浏览的扫描结果。若正在建库，请等待完成。否则请在“图库管理”查看该来源的建库状态。";
+    } else if (state.browse.mode === "folder" && !state.browse.folder.recursive) {
+      message = "当前文件夹这一层没有符合条件的照片或视频。若有子文件夹，可进入查看或勾选“包含子文件夹”。";
     } else if (params.capture_from || params.capture_to_exclusive || params.effective_from || params.effective_to_exclusive || params.video_codec ||
         params.duration_min_ms !== undefined || params.duration_max_ms !== undefined || params.resolution) {
       message = "当前高级筛选下没有匹配照片或视频。没有可用时间的媒体不会参与日期范围筛选，可调整或清除条件后查看。";
     } else if (params.year || params.month || params.seek_year || params.seek_month) {
       message = "这个年月在当前图库范围内没有匹配照片。可以清除年月筛选或直接定位其他年月。";
     } else if (params.bucket === "unknown") {
-      message = "当前图库范围没有“日期未知”的照片。";
+      message = "当前范围内没有时间未知的照片。";
     } else if (params.bucket === "pending") {
-      message = "当前图库范围没有“日期待就绪”的照片。";
+      message = "当前范围内没有时间待处理的照片。";
     } else if (params.time_basis === "capture" && params.bucket !== "all") {
-      message = "当前没有可信拍摄日期的照片。可打开“日期未知”“日期待就绪”或切换到加入图库时间浏览。";
+      message = "当前没有明确拍摄时间的照片。可切换到“加入图库时间”浏览。";
     } else {
       message = "当前图库范围还没有可浏览的照片。若来源尚未完成扫描，可在图库管理中建库或同步变化。";
     }
@@ -3484,6 +3498,31 @@
     } catch (_) { return false; }
   }
 
+  function contextBackLabel(path) {
+    // The label never supplies a navigation target. Only validContextBack authorizes back().
+    var fallback = "返回原浏览页面";
+    if (!path) return fallback;
+    try {
+      var url = new URL(path, window.location.origin);
+      if (url.origin !== window.location.origin) return fallback;
+      switch (url.pathname) {
+        case "/search": return "返回搜索结果";
+        case "/persons": return "返回人物相册";
+        case "/places": return "返回地点相册";
+        case "/map": return "返回地图相册";
+        case "/":
+          switch (url.searchParams.get("view")) {
+            case "favorites": return "返回收藏";
+            case "memories-all": return "返回回忆的全部照片";
+            case "memories": return url.searchParams.get("section") === "events" ? "返回精彩事件" : "返回回忆";
+            case "photo-collection": return "返回照片合集";
+            case "photo-smart-collection": return "返回智能合集";
+          }
+      }
+    } catch (_) { return fallback; }
+    return fallback;
+  }
+
   function formatContextTime(value) {
     return String(value || "").replace("T", " ").replace(/\.\d+(?=$)/, "");
   }
@@ -3510,6 +3549,8 @@
     var backAvailable = validContextBack(intent);
     persistContextIntent(intent);
     var returnButton = document.getElementById("context-browse-return");
+    returnButton.textContent = backAvailable ? contextBackLabel(intent.returnUrl) : "返回原浏览页面";
+    returnButton.title = "";
     returnButton.disabled = !backAvailable;
     if (!backAvailable) {
       returnButton.title = "原浏览页面不可安全恢复，请手动返回。";
@@ -3591,7 +3632,7 @@
     if (!append) { host.replaceChildren(); folder.cursor = null; }
     path.replaceChildren();
     var parts = folder.path ? folder.path.split("\\") : [];
-    ["图库根目录"].concat(parts).forEach(function (label, index) {
+    ["来源根目录"].concat(parts).forEach(function (label, index) {
       var button = document.createElement("button"); button.type = "button"; button.textContent = label;
       button.addEventListener("click", function () { folder.path = parts.slice(0, index).join("\\"); showBrowseMode("folder"); });
       path.appendChild(button);
@@ -3599,7 +3640,9 @@
     document.getElementById("browse-folder-up").disabled = !source || !parts.length;
     more.hidden = true;
     if (!source) {
-      status.textContent = "请选择图库";
+      status.textContent = state.sourcesLoadFailed ? "来源列表读取失败，请在“图库管理”点“检查建库状态”重试。" :
+        !state.sourcesLoaded || state.sourcesLoading ? "正在读取照片来源…" :
+        state.sources.length ? "请选择照片来源" : "请先在图库管理中添加照片文件夹。";
       state.sources.forEach(function (item) {
         var button = document.createElement("button"); button.type = "button"; button.textContent = item.display_name;
         button.addEventListener("click", function () { els.browseSource.value = String(item.source_id); els.browseSource.dispatchEvent(new Event("change", {bubbles:true})); });
@@ -3608,7 +3651,7 @@
       return;
     }
     if (state.sourcesLoaded && !state.sourcesLoadFailed && !state.sources.some(function (item) { return String(item.source_id) === String(source); })) {
-      folder.cursor = null; status.textContent = "当前图库不可用，请选择其他图库。"; return;
+      folder.cursor = null; status.textContent = "当前来源不可用，请选择其他来源。"; return;
     }
     status.textContent = "正在读取文件夹…";
     var params = new URLSearchParams({source_id:source, path:folder.path, limit:"50"});
@@ -3695,7 +3738,7 @@
     if (!missingSource && state.browse.missingSourceStatus && els.browseStatus) { setStatus(els.browseStatus, ""); state.browse.missingSourceStatus = false; }
     if ((useFolder && !state.browse.sourceId) || (state.browse.contextIntent && missingSource) || (useFolder && missingSource)) {
       if (state.browse.timelineMount) state.browse.timelineMount.suspend(); els.browseTimeline.hidden = true;
-      if (missingSource && els.browseStatus) { setStatus(els.browseStatus, "当前图库不可用，请选择其他图库。", "error"); state.browse.missingSourceStatus = true; }
+      if (missingSource && els.browseStatus) { setStatus(els.browseStatus, "当前来源不可用，请选择其他来源。", "error"); state.browse.missingSourceStatus = true; }
       return;
     }
     if (!window.PhotoTimeline) {
@@ -3831,7 +3874,7 @@
         state.browse.hasMore = Boolean(body.has_more); state.browse.favoritesRevision = Number(body.favorites_revision);
         state.browse.loaded = true; state.browse.loading = false;
         restoreBrowsePosition();
-        setStatus(els.browseStatus, state.browse.count ? "" : "还没有收藏照片。打开照片后点击“收藏”即可加入。");
+        setStatus(els.browseStatus, state.browse.count ? "" : "还没有收藏照片。点照片卡片或大图上的爱心即可收藏。");
         if (els.favoritesReload) els.favoritesReload.hidden = true;
         els.loadMore.hidden = true; els.gridSentinel.hidden = true;
       },
@@ -5074,6 +5117,10 @@
             provider.space_id === active.space_id && provider.generation &&
             provider.generation.generation_id === active.generation_id;
         });
+        function indexedCount(generation) {
+          if (!generation) return "0";
+          return Number.isSafeInteger(generation.confirmed) && generation.confirmed >= 0 ? String(generation.confirmed) : "未知";
+        }
         if (candidateRefresh !== true) {
         activeEl.textContent = active
           ? "当前搜索模型：" + String(activeProvider ? activeProvider.display_name : active.provider_id)
@@ -5081,7 +5128,7 @@
         if (active && activeProvider) {
           var indexLabels = {CHECK_REQUIRED: "待检查", PARTIAL: "部分完成或待修复", NO_GENERATION: "未建索引", ORPHAN_TABLE: "旧索引残留"};
           activeEl.textContent += "；索引状态：" + (indexLabels[activeProvider.index_state] || "未知") +
-            "；已建立索引的数量：" + Number(activeProvider.generation.confirmed || 0);
+            "；已建立索引的数量：" + indexedCount(activeProvider.generation);
         }
         }
         function renderProviders(target, providers) {
@@ -5100,15 +5147,15 @@
             title.appendChild(trial);
           }
           var state = document.createElement("p");
-          var providerStatus = !provider.installed ? "模型未安装或不可用" :
-            (provider.index_state === "ORPHAN_TABLE" ? "发现旧索引残留，需要处理" :
-              (provider.index_state === "NO_GENERATION" ? "已安装，未建索引" :
-                (provider.index_state === "PARTIAL" ? "索引部分完成或待修复" : "索引待检查")));
-          state.textContent = (provider.is_active ? "正在使用；" : "") + providerStatus;
+          var indexStatus = {ORPHAN_TABLE:"发现旧索引残留，需要处理", NO_GENERATION:"未建索引",
+            PARTIAL:"索引部分完成或待修复", CHECK_REQUIRED:"索引待检查"};
+          state.textContent = (provider.installed ? "模型文件已准备" : "模型未安装或不可用") +
+            (provider.is_active ? " · 当前已启用" : " · 未启用") +
+            " · " + (indexStatus[provider.index_state] || "索引状态未知");
           var detail = document.createElement("p");
           detail.className = "hint";
           var generation = provider.generation;
-          detail.textContent = "已建立索引的数量：" + (generation ? generation.confirmed : 0) +
+          detail.textContent = "已建立索引的数量：" + indexedCount(generation) +
             "；图库覆盖：待检查；切换资格：未核验";
           var checked = embeddingChecks[provider.provider_id];
           if (checked && !embeddingCheckIsCurrent(checked, provider)) {
@@ -5116,7 +5163,7 @@
             checked = checked.state === "checking" ? embeddingChecks[provider.provider_id] : null;
           }
           if (checked && checked.state !== "idle" && checked.state !== "checking") {
-            detail.textContent = "已建立索引的数量：" + (generation ? generation.confirmed : 0) +
+            detail.textContent = "已建立索引的数量：" + indexedCount(generation) +
               (checked.body ? embeddingCoverageText(checked.body.coverage) : "；图库覆盖：待检查");
           }
           var checkStatus = document.createElement("p");
@@ -5399,6 +5446,7 @@
     els.memoriesPreviewTitle.textContent = body.title + " · 精选 " + body.selected_count + " 张" + (body.estimated_count ? " · 推定时间 " + body.estimated_count + " 张" : "");
     els.memoriesStatus.textContent = "";
     els.memoriesViewAll.hidden = false;
+    els.memoriesSave.textContent = "保存精选 " + body.assets.length + " 张";
     els.memoriesSave.hidden = false;
     els.memoriesAssets.replaceChildren();
     body.assets.forEach(function (asset) {
@@ -5457,7 +5505,7 @@
 
   function saveMemoryCollection(preview, current) {
     if (!preview || !preview.assets.length || !window.AIPhotoInfo) return Promise.resolve();
-    return window.AIPhotoInfo.actionDialog({kind:"text", title:"保存为合集", message:"只会保存当前精选的 " + preview.assets.length + " 张照片。", label:"合集名称", value:preview.title})
+    return window.AIPhotoInfo.actionDialog({kind:"text", title:"保存精选为普通合集", message:"只会保存当前精选的 " + preview.assets.length + " 张照片。", label:"合集名称", value:preview.title})
       .then(function (name) {
         if (!name || !current()) return;
         return request("/photo-collections", {method:"POST", body:{name:name, create_request_id:window.crypto.randomUUID(),
@@ -6622,7 +6670,7 @@
         }});
     });
     tile.appendChild(open);
-    var remove = element("button", "collection-asset-remove", "移出合集"); remove.type = "button";
+    var remove = element("button", "collection-asset-remove", "移出此合集"); remove.type = "button";
     remove.addEventListener("click", function () {
       var collection = state.photoCollections.collection;
       request("/photo-collections/" + encodeURIComponent(cid) + "/members/batch", {method:"POST", body:{
@@ -6966,6 +7014,7 @@
       browseRandomControls: document.getElementById("browse-random-controls"),
       browseRandomSize: document.getElementById("browse-random-size"),
       browseRandomNext: document.getElementById("browse-random-next"),
+      browseRandomCount: document.getElementById("browse-random-count"),
       browseRandomState: document.getElementById("browse-random-state"),
       browseTitle: document.getElementById("view-browse-title"),
       browseTimePolicy: document.getElementById("browse-time-policy"),
@@ -7067,6 +7116,10 @@
       els.photoSelectionCount.textContent = (body.is_favorite ? "已加入收藏 " : "已取消收藏 ") + body.changed + " 张，" + body.unchanged + " 张已是目标状态。";
       if (state.browse.scope === "favorites" && !body.is_favorite) loadBrowse(true);
     }, {subtree: true, observeElements: [els.assetGrid, els.browseTimeline], onSelectionChange: trackBrowseSelection,
+      selectionHint: function () {
+        if (state.browse.scope === "favorites") return "更改排序或用日期条跳转会清空选择";
+        return "切换浏览模式、来源或筛选范围会清空选择";
+      },
       invalidateRoots: [els.assetGrid, els.browseTimeline], currentItems: function () {
       if (state.browse.scope !== "favorites" && (state.browse.mode === "timeline" || state.browse.mode === "folder"))
         return Array.from(els.browseTimeline.querySelectorAll(".photo-timeline__item[data-asset-id]"));
@@ -7266,7 +7319,14 @@
       persistRandomBrowse();
     });
     els.browseRandomNext.addEventListener("click", function () { requestNextRandomBatch(); });
+    function describeBrowseSource() {
+      var selected = els.browseSource.selectedOptions[0];
+      els.browseSource.title = selected ? selected.textContent : "";
+    }
+    els.browseSource.addEventListener("pointerenter", describeBrowseSource);
+    els.browseSource.addEventListener("focus", describeBrowseSource);
     els.browseSource.addEventListener("change", function () {
+      describeBrowseSource();
       cancelAdvancedFilterTimer();
       if (state.browse.photoSelection) state.browse.photoSelection.reset();
       state.browse.sourceId = els.browseSource.value;
@@ -7414,7 +7474,7 @@
         if (ids.length) refreshLibrary(ids, "refresh", function (accepted) {
           if (!accepted) { setStatus(els.libraryRetentionStatus, "同步未确认，请检查图库任务后重试。", "error"); return; }
           state.retentionSyncPending = true;
-          setStatus(els.libraryRetentionStatus, "正在同步相关图库；完成后会重新检查，不会自动清理新候选。");
+          setStatus(els.libraryRetentionStatus, "正在同步相关来源；完成后会重新检查，不会自动清理新候选。");
         });
       }
     });

@@ -141,7 +141,7 @@ def test_gallery_management_sections_keep_existing_controls_and_order() -> None:
         "embedding-provider-list", "storage-management-details",
     ):
         assert f'id="{element_id}"' in html
-    assert '已登记 " + state.sources.length + " 个图库来源。' in app
+    assert '已登记 " + state.sources.length + " 个照片来源。' in app
     assert ".management-overview" in styles and ".gallery-sources-panel" in styles
 
 
@@ -312,8 +312,16 @@ const find=(selector)=>host.querySelector(selector);
   assert.equal(mount.snapshot().groupBy,"year");
   assert.equal(JSON.parse(storage.get("photo-timeline.preferences.v1")).groupBy,"year");
   const year=find(".photo-timeline__year"),month=find(".photo-timeline__month");
-  year.value="2022";year.fire("change");await settle();month.value="2";
-  find(".photo-timeline__controls").children.find(b=>b.textContent==="\u7b5b\u9009\u5e74\u6708").fire("click");await settle();
+  const rangeAction=find(".photo-timeline__filter"),seekAction=find(".photo-timeline__jump");
+  assert.equal(rangeAction.textContent,"查看全部年份");
+  assert.match(seekAction.title,/不改变筛选范围/);
+  const pagesBeforeChoice=requests.filter(path=>path.includes("/timeline/assets?")).length;
+  year.value="2022";year.fire("change");await settle();
+  assert.equal(rangeAction.textContent,"只看该年");assert.equal(seekAction.textContent,"跳到该年");
+  month.value="2";month.fire("change");
+  assert.equal(rangeAction.textContent,"只看所选年月");assert.equal(seekAction.textContent,"跳到所选年月");
+  assert.equal(requests.filter(path=>path.includes("/timeline/assets?")).length,pagesBeforeChoice);
+  rangeAction.fire("click");await settle();
   assert.equal(mount.snapshot().year,2022);assert.equal(mount.snapshot().month,2);
   assert.equal(mount.snapshot().bucket,"all");
   const allAnchor=host.querySelectorAll(".photo-timeline__card")[0].dataset.anchor;
@@ -328,7 +336,8 @@ const find=(selector)=>host.querySelector(selector);
   assert.match(restored,/anchor=all-asset/);
   assert.equal(allAnchor,"all-asset");
   year.value="2022";year.fire("change");await settle();month.value="2";
-  find(".photo-timeline__controls").children.find(b=>b.textContent==="\u5b9a\u4f4d\u5230\u5e74\u6708").fire("click");await settle();
+  month.fire("change");assert.equal(seekAction.textContent,"跳到所选年月");
+  seekAction.fire("click");await settle();
   const seek=requests.filter(path=>path.includes("/timeline/assets?")).at(-1);
   assert.match(seek,/seek_year=2022/);assert.match(seek,/seek_month=2/);assert.match(seek,/[?&]year=2022/);assert.match(seek,/[?&]month=2/);
   find(".photo-timeline__bucket").parent.children.find(b=>b.dataset.bucket==="library").fire("click");await settle();
@@ -347,7 +356,8 @@ const find=(selector)=>host.querySelector(selector);
   const restoredYear=restoredHost.querySelectorAll(".photo-timeline__year")[0];
   const restoredMonth=restoredHost.querySelectorAll(".photo-timeline__month")[0];
   restoredYear.value="2022";restoredYear.fire("change");await settle();restoredMonth.value="2";
-  restoredHost.querySelectorAll(".photo-timeline__controls")[0].children.find(b=>b.textContent==="筛选年月").fire("click");await settle();
+  restoredMonth.fire("change");
+  restoredHost.querySelectorAll(".photo-timeline__controls")[0].children.find(b=>b.textContent==="只看所选年月").fire("click");await settle();
   assert.equal(restoredTimeline.snapshot().year,2022,"a later catalog revision does not discard the user's selected year");
   assert.equal(restoredTimeline.snapshot().month,2);
   const userFilterRequest=requests.filter(path=>path.includes("/timeline/assets")&&path.includes("place_key=cn%3A3")).at(-1);
@@ -579,7 +589,8 @@ const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();await new Pro
   assert.equal(summaryRetry.hidden,true,"aligned retry clears the summary retry state");assert.match(all.textContent,/· 1$/,"aligned revision restores trusted counts");
   const year=host.querySelector(".photo-timeline__year"),month=host.querySelector(".photo-timeline__month");
   year.value="2022";month.value="1";
-  host.children[0].children.find(control=>control.textContent==="筛选年月").fire("click");await settle();
+  month.fire("change");
+  host.children[0].children.find(control=>control.textContent==="只看所选年月").fire("click");await settle();
   const beforePages=pageCalls,beforePeriods=periodCalls;
   pageRevision=3;periodRevision=3;total=0;
   await timeline.refresh();await settle();

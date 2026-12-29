@@ -175,7 +175,7 @@ vm.createContext(context);vm.runInContext(code,context);const ui=context.ui;
 ui.state.sources=[{source_id:7,display_name:"旅行"}];
 let s={mode:"build",running:true,worker_alive:true,progress_updated_at_ms:90000,activity:{phase:"semantic",detail:"classifying_images",completed:350,total:null,source_id:7,source_index:2,source_total:5,classification_progress:{resumed:true,recheck_required:false,checked_total:12350,checked_this_run:350,checked_saved:12000,registered_total:8200,excluded_total:4150,pending_registration:230}}};
 let lines=ui.refreshActivityText(s).join(" ");
-for(const text of ["累计已检查：12350","本轮检查：350","已保存进度：12000","已登记候选：8200","待登记候选：230","不支持或异常：4150","已恢复上次建库进度","当前分类图库：旅行","图库进度：2 / 5"]) assert.ok(lines.includes(text),text);
+for(const text of ["累计已检查：12350","本轮检查：350","已保存进度：12000","已登记候选：8200","待登记候选：230","不支持或异常：4150","已恢复上次建库进度","当前分类来源：旅行","来源进度：2 / 5"]) assert.ok(lines.includes(text),text);
 assert.ok(!lines.includes("已检查：350"));
 s.activity.classification_progress.recheck_required=true;lines=ui.refreshActivityText(s).join(" ");assert.match(lines,/重新核对必要范围/);assert.doesNotMatch(lines,/已恢复上次/);
 s.activity.classification_progress={invalidated:true};lines=ui.refreshActivityText(s).join(" ");assert.match(lines,/需要重新确认/);assert.doesNotMatch(lines,/累计已检查/);

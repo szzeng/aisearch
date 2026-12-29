@@ -225,6 +225,9 @@ function assertLiteral(request){
 
   const confirmed=harness();await flush();
   confirmed.get("query-text").value="海边";
+  confirmed.get("search-form").fire("input");
+  assert.match(confirmed.get("search-draft-note").textContent,/回车/);
+  assert.doesNotMatch(confirmed.get("search-draft-note").textContent,/上次|保存/);
   confirmed.setAnswer(body=>ok({...page(body,401,"page-2"),
     photo_collection_source_token:"first-search-token",photo_collection_source_mode:"ranked_candidates",
     channels:{fts:{engaged:true},vector:{engaged:true,strong_match_available:true,strong_match_count:17,
@@ -232,6 +235,11 @@ function assertLiteral(request){
   confirmed.get("search-form").fire("submit");await flush();
   assert.equal(confirmed.get("search-save-smart-collection").hidden,false,
     "a successful eligible first page exposes smart collection save outside photo selection");
+  assert.equal(confirmed.get("search-draft-note").hidden,true);
+  assert.equal(confirmed.get("search-save-ranked-collection").textContent,"保存本次候选（共 3 项）");
+  assert.equal(confirmed.get("search-append-ranked-collection").hidden,false);
+  assert.equal(confirmed.get("search-save-all-filter-collection").hidden,true);
+  assert.equal(confirmed.get("search-save-smart-collection").textContent,"保存搜索规则为智能合集");
   assert.equal(confirmed.get("search-photo-selection-toolbar").children.some(node=>node.id==="search-save-smart-collection"),false);
   assert.match(confirmed.get("query-status").textContent,/约 17 张高度匹配/);
   confirmed.setAnswer(body=>ok(page(body,402,null)));
@@ -289,6 +297,7 @@ function assertLiteral(request){
 
   confirmed.get("query-text").value="新查询";
   confirmed.get("search-form").fire("input");
+  assert.match(confirmed.get("search-draft-note").textContent,/下方仍是上次搜索结果.*保存.*上次提交/);
   assert.equal(confirmed.get("search-save-smart-collection").disabled,false,
     "an unsubmitted keyword does not change the confirmed search or its save token");
   confirmed.get("search-save-smart-collection").fire("click");await flush();
@@ -336,6 +345,16 @@ function assertLiteral(request){
     retrieval_mode:"filter_only",photo_collection_source_token:"old-filter-token",
     photo_collection_source_mode:"all_filter_matches"}));
   filterSnapshotSource.get("search-form").fire("submit");await flush();
+  assert.equal(filterSnapshotSource.get("search-save-all-filter-collection").hidden,false);
+  assert.equal(filterSnapshotSource.get("search-append-all-filter-collection").hidden,false);
+  assert.equal(filterSnapshotSource.get("search-save-ranked-collection").hidden,true);
+  assert.equal(filterSnapshotSource.get("search-append-ranked-collection").hidden,true);
+  filterSnapshotSource.get("query-text").value="只输入，尚未提交";
+  filterSnapshotSource.get("search-form").fire("input");
+  assert.match(filterSnapshotSource.get("search-draft-note").textContent,/保存筛选结果.*上次提交/);
+  filterSnapshotSource.get("query-text").value="";
+  filterSnapshotSource.get("search-form").fire("input");
+  assert.equal(filterSnapshotSource.get("search-draft-note").hidden,true);
   assert.equal(filterSnapshotSource.ui.saveSearchSnapshot(),true);
   const filterSnapshot=JSON.parse(filterSnapshotSource.storage.get("aisearch.search-return.v1"));
   const filterReturn=harness(new Map([["aisearch.search-return.v1",JSON.stringify(filterSnapshot)]]),{
@@ -474,11 +493,14 @@ function assertLiteral(request){
   const truncated=harness();await flush();
   truncated.get("query-text").value="城市";
   truncated.setAnswer(body=>ok({...page(body,410,null),photo_collection_source_token:"token-5000",
-    photo_collection_source_mode:"ranked_candidates",candidates_truncated:true,
+    photo_collection_source_mode:"ranked_candidates",total_candidates:5000,candidates_truncated:true,
     channels:{vector:{engaged:true,strong_match_available:true,strong_match_count:5000,strong_match_more_possible:true}}}));
   truncated.get("search-form").fire("submit");await flush();
   assert.match(truncated.get("query-status").textContent,/5000\+ 张高度匹配/);
   assert.match(truncated.get("query-status").textContent,/候选可能已截断/);
+  for(const id of ["search-save-ranked-collection","search-append-ranked-collection"]){
+    assert.match(truncated.get(id).textContent,/本次候选（共 5,?000 项，可能已截断）/);
+  }
 
   const unknownStats=harness();await flush();
   unknownStats.get("query-text").value="树";
@@ -599,7 +621,7 @@ function assertLiteral(request){
   similarReturn.get("asset-query-image").src="/thumb/101";
   similarReturn.get("asset-query-image").hidden=false;
   similarReturn.get("asset-query-filename").textContent="ref.jpg";
-  similarReturn.get("asset-query-scope").textContent="搜索范围：全部图库";
+  similarReturn.get("asset-query-scope").textContent="搜索范围：当前图库的全部来源";
   similarReturn.setAnswer(body=>new Promise(resolve=>{globalThis.releaseTextSearch=()=>resolve(ok(page(body,303,null)));}));
   similarReturn.get("query-availability").value="any";
   similarReturn.get("search-form").fire("submit");
@@ -665,10 +687,22 @@ function assertLiteral(request){
     unavailable.setAnswer(()=>({ok:false,status:422,headers:{get:()=>"application/json"},
       json:async()=>({code,message:"Model unavailable",details:{reason}})}));
     unavailable.get("search-form").fire("submit");await flush();
-    assert.match(unavailable.get("query-status").textContent,/按文字找/,
+    assert.match(unavailable.get("query-status").textContent,/“文字搜索”/,
       "a missing semantic model must point to an available retrieval method");
     assert.doesNotMatch(unavailable.get("query-status").textContent,/筛选条件.*错误|Model unavailable/);
+    assert.doesNotMatch(unavailable.get("result-notices").textContent,/文字搜索/);
+    assert.match(unavailable.get("result-notices").textContent,/Model unavailable/);
+    assert.equal(unavailable.get("query-text").value,"票据");
+    assert.equal(unavailable.get("query-actions").hidden,false);
   }
+  const beforeTextRetry=unavailable.searchCalls().length;
+  unavailable.setAnswer(body=>ok(page(body,501,null)));
+  unavailable.get("query-retrieval-mode").value="text";
+  unavailable.get("query-retrieval-mode").fire("change");await flush();
+  assert.equal(unavailable.searchCalls().length,beforeTextRetry+1);
+  assert.equal(unavailable.searchCalls().at(-1).body.retrieval_mode,"text");
+  assert.equal(unavailable.searchCalls().at(-1).body.text,"票据");
+  assert.doesNotMatch(unavailable.get("result-notices").textContent,/Model unavailable/);
   const favorites=harness();await flush();
   favorites.get("query-text").value="sunset";
   favorites.get("query-favorites-only").checked=true;
@@ -906,6 +940,8 @@ function assertLiteral(request){
   const emptySource=harness();await flush();emptySource.get("query-text").value="零结果";
   emptySource.setAnswer(body=>ok({...page(body,201,null),hits:[],total_candidates:0}));
   emptySource.get("search-form").fire("submit");await flush();
+  assert.match(emptySource.get("query-status").textContent,/本页没有匹配的照片或视频/);
+  assert.doesNotMatch(emptySource.get("query-status").textContent,/失败|没有成功/);
   const emptyReturn=harness(new Map(emptySource.storage));await flush();
   assert.equal(emptyReturn.get("query-text").value,"零结果");
   assert.equal(emptyReturn.ui.state.search.hits.length,0);

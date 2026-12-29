@@ -1,7 +1,7 @@
 """Folder navigation keeps late directory results out of a newer scope."""
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
 
 def test_folder_late_response_is_discarded():
@@ -45,6 +45,14 @@ const state={browse:{timelineMount:mount,folder:{path:'',recursive:false},mode:'
 const history={state:{},length:2,back(){},replaceState(value){this.state=value;stored=value.contextBrowseIntent}};
 const context={state,els:{browseSource:{}},window:{sessionStorage:storage,history,location:{href:'https://example.test/?context_browse=1&context_token=abc',origin:'https://example.test'},AIPhotoInfo:{contextBounds:(time,kind)=>{assert.equal(time,intent.capture_time);return {capture_from:'2024-02-29T21:50:00',capture_to_exclusive:'2024-03-01T01:50:00'}}}},location:{search:'?context_browse=1&context_token=abc'},document:{referrer:'https://example.test/search',getElementById:id=>nodes[id]},URL,Date,Object,URLSearchParams,JSON,String,Number,Boolean,showView(){state.currentView="browse"}};
 vm.runInNewContext(code,context); context.consumeContextBrowse();
+assert.equal(nodes['context-browse-return'].textContent,'返回搜索结果');
+assert.equal(context.contextBackLabel('/persons?person=3'),'返回人物相册');
+assert.equal(context.contextBackLabel('/places?album_key=123'),'返回地点相册');
+assert.equal(context.contextBackLabel('/?view=memories-all'),'返回回忆的全部照片');
+assert.equal(context.contextBackLabel('/?view=memories&section=events'),'返回精彩事件');
+assert.equal(context.contextBackLabel('/?view=photo-smart-collection'),'返回智能合集');
+assert.equal(context.contextBackLabel('https://external.test/search'),'返回原浏览页面');
+assert.equal(context.contextBackLabel('/unknown'),'返回原浏览页面');
 assert.equal(calls.length,1);assert.equal(calls[0].id,'42');assert.equal(calls[0].scope.kind,'all');
 assert.equal(context.formatContextTime('2026-11-09T00:00:00.000'),'2026-11-09 00:00:00');
 assert.match(nodes['context-browse-range'].textContent,/2024-02-29 23:20:00 至 2024-03-01 00:20:00/);

@@ -64,6 +64,7 @@ const checkBody=(eligible,covered=4,required=4,offline=0)=>({status:"ok",provide
   status.first_run_models={components:{qwen:{state:"missing"}}};
   await ui.load();assert.match(get("first-use-model-status").textContent,/缺失/);
   assert.match(statusText(),/点击检查/);
+  assert.match(card().children[1].textContent,/模型文件已准备 · 未启用 · 索引待检查/);
   assert.doesNotMatch(card().findAll(node=>node.tag==="p")[2].textContent,/可切换/,"status API default false is never presented as a checked result");
 
   nextCheck=deferred();const pending=nextCheck;checkButton().fire("click");
@@ -111,6 +112,7 @@ const checkBody=(eligible,covered=4,required=4,offline=0)=>({status:"ok",provide
   assert.match(statusText(),/点击检查/,"late response from an old generation cannot replace current card state");
 
   status.providers[0]=Object.assign(identity(),{is_active:true});await ui.load();
+  assert.match(card().children[1].textContent,/模型文件已准备 · 当前已启用 · 索引待检查/);
   nextCheck={promise:response(checkBody(true))};checkButton().fire("click");await flush();
   assert.match(statusText(),/当前模型正在使用/);assert.equal(buttons().filter(b=>b.textContent==="安排切换").length,0);
   status.candidate_task={task_id:"task1",provider_id:"qwen",status:"RUNNING"};await ui.load();

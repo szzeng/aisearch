@@ -12,7 +12,10 @@
   }
   function node(tag, cls, text) { var el = document.createElement(tag); if (cls) el.className = cls; if (text != null) el.textContent = text; return el; }
   function alive(version) { return state.active && version === state.version && isCurrent() && !document.hidden; }
-  function scanMessage(message) { return message + (state.result && state.result.updating ? " 上次结果仅供参考。" : "") + (state.restoreNotice ? " " + state.restoreNotice : ""); }
+  function scanMessage(message) {
+    var previous = state.result && state.result.updating && state.result.has_saved_result;
+    return message + (previous ? " 上次结果仅供参考。" : "") + (state.restoreNotice ? " " + state.restoreNotice : "");
+  }
   function viewerValid(eventId) {
     return state.active && state.verified && state.event === eventId && isCurrent() && !document.hidden;
   }
@@ -88,6 +91,12 @@
     }
     return Array.from(prefix).slice(0, budget).join("") + suffix;
   }
+  function showEventTitle(event) {
+    id("detail-title").textContent = event ? detailTitle(event) : "";
+    var count = event && event.count;
+    id("save").textContent = "保存整个事件" + (Number.isSafeInteger(count) && count >= 0
+      ? "（" + count + " 项" + (count > 5000 ? "，超过 5000 项上限" : "") + "）" : "");
+  }
   function detailTitle(event) {
     var location = locationText(event);
     return title(event) + (location ? " · " + location : "") + " · " + event.count + " 项照片和视频";
@@ -158,10 +167,15 @@
     var count;
     if (progress.earlier_unknown) {
       count = progress.checked_assets
-        ? "自更新后检查 " + progress.checked_assets.toLocaleString("zh-CN") + " 个带时间的资产，其中符合条件的照片和视频 " + progress.eligible_photos.toLocaleString("zh-CN") + " 项（此前数量未记录）。"
+        ? "自更新后检查 " + progress.checked_assets.toLocaleString("zh-CN") + " 项有时间记录的内容，其中符合条件的照片和视频 " + progress.eligible_photos.toLocaleString("zh-CN") + " 项（此前数量未记录）。"
         : "此前检查数量未记录。";
     } else {
-      count = "已检查 " + progress.checked_assets.toLocaleString("zh-CN") + " 个带时间的资产，其中符合条件的照片和视频 " + progress.eligible_photos.toLocaleString("zh-CN") + " 项。";
+      count = "已检查 " + progress.checked_assets.toLocaleString("zh-CN") + " 项有时间记录的内容，其中符合条件的照片和视频 " + progress.eligible_photos.toLocaleString("zh-CN") + " 项。";
+    }
+    if (state.result.requires_rebuild) {
+      output.hidden = !state.result.has_saved_result;
+      output.textContent = output.hidden ? "" : "上次整理：" + count;
+      return;
     }
     if (state.result.updating && state.result.simple_mode) {
       var current = state.result.update_progress || {}, currentText = "正在准备整理。";
@@ -216,7 +230,7 @@
         if (titleParts.length > 1) copy.appendChild(node("small", "", titleParts.slice(1).join(" · ")));
         var location = locationText(event);
         if (location) { var label = node("small", "photo-event-location", "📍 " + location); label.title = location + "（代表照片地点，仅供参考）"; copy.appendChild(label); }
-        copy.appendChild(node("small", "", event.count + " 项照片和视频" + (state.result.updating ? "（上次结果）" : "")));
+        copy.appendChild(node("small", "", event.count + " 项照片和视频" + (state.result.updating && state.result.has_saved_result ? "（上次结果）" : "")));
         var frame = node("span", "media-thumbnail-frame");
         var placeholder = node("span", "media-thumbnail-placeholder photo-event-cover-placeholder", "缩略图不可用");
         placeholder.hidden = true;
@@ -248,7 +262,7 @@
         image.src = "/api/v1/assets/" + encodeURIComponent(event.preview[0]) + "/thumbnail?verify_original=0";
         var copy = node("div", "memory-card__copy");
         copy.appendChild(node("strong", "", title(event)));
-        copy.appendChild(node("small", "", event.count + " 项照片和视频" + (state.result.updating ? "（上次结果）" : "") + " · " + (reasonText[event.suppression_reason] || "自动过滤候选")));
+        copy.appendChild(node("small", "", event.count + " 项照片和视频" + (state.result.updating && state.result.has_saved_result ? "（上次结果）" : "") + " · " + (reasonText[event.suppression_reason] || "自动过滤候选")));
         var restore = node("button", "", "恢复为精彩事件"); restore.type = "button"; restore.disabled = Boolean(state.result.updating); restoreButtons.push(restore);
         var restoreFocus = "restore:" + event.event_id;
         restore.setAttribute("data-suppressed-focus", restoreFocus);
@@ -313,15 +327,20 @@
     id("continue").hidden = Boolean(state.result.requires_rebuild) || (state.result.complete && !state.scanning);
     id("older").hidden = Boolean(state.result.requires_rebuild) || !state.result.complete || !state.result.can_scan_older;
     id("status").textContent = state.result.complete
-      ? (state.result.full_history ? (events.length ? "已整理全部历史。" : "全部历史没有发现候选事件。") : (events.length ? "已整理当前范围。" : "当前范围没有发现候选事件。"))
+      ? (state.result.full_history ? (events.length ? "已整理全部历史。" : "已检查全部历史，暂未发现精彩事件。") : (events.length ? "已整理当前范围。" : "当前范围暂未发现精彩事件。"))
       : "正在整理日常拍摄模式，当前事件为临时候选。";
     if (state.result.complete && suppressed.length) id("status").textContent += " 已过滤部分日常拍摄和低可信度候选。";
-    if (state.result.updating) id("status").textContent = state.result.requires_rebuild
-      ? "旧日期的照片发生变化，请确认重新整理全部。上次结果仅供参考。"
-      : "事件正在更新，显示的是上次结果；更新完成后可打开。";
-    if (state.result.home_base_requires_rebuild) id("status").textContent = "常住地设置已保存，需要重新整理全部后生效。";
-    else if (state.result.home_base_pending) id("status").textContent = "正在根据常住地重新整理精彩事件。";
+    if (state.result.updating) id("status").textContent = state.result.has_saved_result
+      ? "事件正在更新，显示的是上次结果；更新完成后可打开。"
+      : "正在整理精彩事件，完成后可查看。";
+    if (state.result.home_base_pending) id("status").textContent = "正在根据常住地重新整理精彩事件。";
     if (state.scanPaused && !state.scanning) id("status").textContent = scanMessage("整理已停止，已保存的进度会保留。");
+    if (state.result.requires_rebuild || state.result.home_base_requires_rebuild) {
+      var reason = state.result.home_base_requires_rebuild
+        ? "常住地设置已保存。请点“重新整理全部”让设置生效。"
+        : "请点“重新整理全部”更新精彩事件。";
+      id("status").textContent = reason + (state.result.has_saved_result ? "上次结果仅供参考。" : "");
+    }
     if (state.restoreNotice) id("status").textContent += " " + state.restoreNotice;
   }
 
@@ -838,7 +857,7 @@
           state.detailEvent.event_id === body.event.event_id && Object.prototype.hasOwnProperty.call(state.detailEvent, "location_summary"))
         body.event.location_summary = state.detailEvent.location_summary;
       state.detailEvent = body.event;
-      state.cursor = body.next_cursor; id("detail-title").textContent = detailTitle(body.event); id("detail-title").hidden = false;
+      state.cursor = body.next_cursor; showEventTitle(body.event); id("detail-title").hidden = false;
       if (wantsPeople) {
         state.peopleLoaded = true;
         state.peopleMap = {}; state.peopleNext = null; state.peoplePending = true;
@@ -864,10 +883,10 @@
   function save(version) {
     var event = state.detailEvent && state.detailEvent.event_id === state.event ? state.detailEvent : null;
     if (!event || !state.verified || state.loading || state.actionPending || !window.AIPhotoInfo) return;
-    if (event.count > 5000) { id("status").textContent = "事件超过 5000 张，暂不支持一次保存。"; return; }
+    if (event.count > 5000) { id("status").textContent = "事件超过 5000 项，暂不支持一次保存。"; return; }
     var eventId = state.event;
     mutationPending(true);
-    window.AIPhotoInfo.actionDialog({kind:"text", title:"保存为照片合集", label:"合集名称", value:collectionName(event),
+    window.AIPhotoInfo.actionDialog({kind:"text", title:"保存整个事件为普通合集", label:"合集名称", value:collectionName(event),
       message:"将保存事件中的全部 " + event.count + " 项照片和视频。"}).then(function (name) {
       if (!name || !alive(version) || state.event !== eventId) return;
       if (!state.requestId || state.requestName !== name) { state.requestId = window.crypto.randomUUID(); state.requestName = name; }
@@ -882,7 +901,7 @@
       if (state.timelineMount) state.timelineMount.dispose(); state.timelineMount = null; state.timelineKey = null;
       state.items = []; state.cursor = null; state.pageCursor = null; state.history = []; state.requestId = null; state.peopleLoaded = false; state.detailEvent = null;
       state.peopleVisible = false; state.peopleMap = {}; state.peopleNext = null; state.peoplePending = false; id("people-status").hidden = id("people-retry").hidden = true; state.autoRemaining = 4; state.lastDay = null; id("people").replaceChildren(); id("people").hidden = true;
-      id("assets").replaceChildren(); id("detail-title").textContent = ""; id("save").disabled = true;
+      id("assets").replaceChildren(); showEventTitle(null); id("save").disabled = true;
       id("more").hidden = id("previous").hidden = id("first").hidden = true;
     }
     if (!eventId && state.suppressedEvent && !new URL(window.location.href).searchParams.get("suppressed_event"))
@@ -940,13 +959,13 @@
       if (!body || !alive(version)) return; if (!eventId) state.result = body;
       state.verified = !eventId || (body.event && body.event.event_id === eventId);
       if (eventId && !state.verified) {
-        state.items = []; state.cursor = null; id("assets").replaceChildren(); id("detail-title").textContent = "";
+        state.items = []; state.cursor = null; id("assets").replaceChildren(); showEventTitle(null);
         id("more").hidden = id("previous").hidden = id("first").hidden = true;
         returnStale(); return;
       }
       if (eventId && sameDetail) {
         var current = body.event; state.detailEvent = current;
-        id("detail-title").textContent = detailTitle(current);
+        showEventTitle(current);
         setViewerVerified(true); id("assets").hidden = false; id("detail-title").hidden = false;
         id("people").hidden = !state.peopleVisible; if (state.peoplePending) loadMorePeople(version);
         id("more").disabled = id("previous").disabled = id("first").disabled = false;
@@ -956,10 +975,10 @@
       }
       else if (eventId) {
         state.items = []; state.cursor = null; state.pageCursor = null; state.history = [];
-        id("assets").replaceChildren(); id("detail-title").textContent = ""; id("save").disabled = true;
+        id("assets").replaceChildren(); showEventTitle(null); id("save").disabled = true;
         id("more").hidden = id("previous").hidden = id("first").hidden = true;
         state.detailEvent = body.event;
-        id("detail-title").textContent = detailTitle(body.event); id("detail-title").hidden = false;
+        showEventTitle(body.event); id("detail-title").hidden = false;
         id("assets").hidden = false; id("save").disabled = id("cover").disabled = id("delete").disabled = false;
         id("status").textContent = "";
         if (!mountEventTimeline(body.event, false)) loadPage(null, version, "first");
@@ -976,7 +995,7 @@
         if ((!body.complete || body.can_scan_older) && !suppressScan && !state.scanPaused && !body.requires_rebuild) beginScan(body.complete, true);
         else {
           id("continue").disabled = id("older").disabled = false;
-          if (!body.complete && (suppressScan || state.scanPaused)) id("status").textContent = scanMessage("整理已暂停，点击继续整理。");
+          if (!body.complete && !body.requires_rebuild && (suppressScan || state.scanPaused)) id("status").textContent = scanMessage("整理已暂停，点击继续整理。");
         }
       }
     }).catch(function (error) { if (alive(version)) {

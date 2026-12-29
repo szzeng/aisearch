@@ -179,7 +179,7 @@
       cards.replaceChildren();
       listLoaded = true;
       loadCnCapability();
-      if (!body.albums || !body.albums.length) { cards.appendChild(el("p", "hint", kind.value === "province" ? "暂无省份索引或暂无照片。旧地名包仍可浏览城市和国家。" : "当前没有可浏览的地点照片。")); return; }
+      if (!body.albums || !body.albums.length) { cards.appendChild(el("p", "hint", kind.value === "province" ? "暂无省份索引或暂无照片。可切换到城市或国家，也可查看“整理地点”。" : "当前分类暂无可浏览照片。可切换地点层级，或查看“整理地点”。")); return; }
       body.albums.forEach(function (album, index) {
         var button = el("button", "album-card"); button.type = "button";
         button.dataset.albumKind = String(album.kind); button.dataset.albumKey = String(album.key);

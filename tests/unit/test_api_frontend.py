@@ -281,7 +281,7 @@ def test_home_loads_rootless_summaries_and_source_scoped_browse() -> None:
     summaries = script.split("function loadSources()", 1)[1].split("function sourcePathsCoverSources", 1)[0]
     assert "root_path" not in summaries
     assert 'loadSources().then(probeCapabilities)' in script
-    assert "全部图库" in shell + script
+    assert "全部来源" in shell and "全部来源" in script
     assert 'element("button", "view-source source-primary", "看照片")' in script
     assert "current_location.source_id" in script
     assert "图库管理" in shell
@@ -638,7 +638,7 @@ def test_the_search_page_states_every_non_success_state_instead_of_downgrading_i
     assert "QUERY_ENCODER_UNAVAILABLE" in script
     assert "IMAGE_ENCODER_UNAVAILABLE" in script
     assert "RUNTIME_CAPABILITY_UNAVAILABLE" in script
-    assert "没有用文本通道或「零命中」冒充结果" in script
+    assert "本次没有改用文字搜索，也不代表没有匹配照片" in script
     # Session/cursor/revision refusals keep the query and offer a re-run.
     for code in (
         "SEARCH_SESSION_EXPIRED",

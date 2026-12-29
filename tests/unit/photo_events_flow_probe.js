@@ -42,6 +42,7 @@ setTimeout(()=>{
       setTimeout(()=>{
         assert.strictEqual(elements['photo-events-assets'].children.length, 4, 'empty tail preserves timeline');
         assert.strictEqual(elements['photo-events-more'].hidden, true);
+        assert.equal(elements['photo-events-save'].textContent,'保存整个事件（101 项）');
         elements['photo-events-save'].listeners.click();
         setTimeout(()=>{
           assert.deepStrictEqual(JSON.parse(JSON.stringify(saved)), {name:'旅程',create_request_id:'test-id'});

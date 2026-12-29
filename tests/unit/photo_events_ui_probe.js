@@ -14,7 +14,7 @@ vm.runInNewContext(fs.readFileSync("src/photo_search/web/photo-events.js", "utf8
 listeners.DOMContentLoaded();
 const flush = () => new Promise(resolve=>setImmediate(resolve));
 let pending=[], requests=[], maxActive=0, active=0, count=0, fullPending=null;
-const response=(complete=false,paused_reason=null,can_older=!complete)=>({body:{events:[], complete, can_scan_older:can_older, paused_reason,
+const response=(complete=false,paused_reason=null,can_older=!complete)=>({body:{events:[], updating:!complete, has_saved_result:false, complete, can_scan_older:can_older, paused_reason,
   progress:{checked_assets:count,eligible_photos:count,position_date:'2024-01-01',range_start_date:'2024-01-01',range_end_date:'2024-05-01'}}});
 function request(path, options){
  if (path.includes('/full?')) return new Promise((resolve,reject)=>{fullPending={resolve,reject}});
@@ -36,7 +36,7 @@ async function finish(complete=false,paused=null,canOlder=!complete){count++;con
  assert(requests.at(-1).includes('older=true'),'continues into an earlier window');
  await finish();assert.equal(timers.size,1);tick();await flush();
  assert(!requests.at(-1).includes('older=true'),'continues current earlier window');
- const interrupted=pending.shift();button().listeners.click();await flush();assert(interrupted.aborted);assert.equal(button().textContent,'继续整理');assert.equal(elements['photo-events-rebuild'].disabled,false);assert(elements['photo-events-status'].textContent.includes('停止'));
+ const interrupted=pending.shift();button().listeners.click();await flush();assert(interrupted.aborted);assert.equal(button().textContent,'继续整理');assert.equal(elements['photo-events-rebuild'].disabled,false);assert(elements['photo-events-status'].textContent.includes('停止'));assert(!elements['photo-events-status'].textContent.includes('上次结果'));
  // A transport may still resolve an already aborted request: it must not schedule another batch.
  interrupted.resolve=()=>{};await flush();assert.equal(timers.size,0);
  button().listeners.click();await flush();await finish();assert.equal(timers.size,1);button().listeners.click();assert.equal(timers.size,0);assert.equal(button().textContent,'继续整理');

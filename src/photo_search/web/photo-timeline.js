@@ -129,11 +129,13 @@
       var opt = element("option", "", pair[1]); opt.value = pair[0]; basis.append(opt);
     });
     basis.value = state.basis;
+    basis.setAttribute("aria-label", "时间依据");
     var grouping = element("select", "photo-timeline__group");
     [["day", "按日"], ["month", "按月"], ["year", "按年"]].forEach(function (pair) {
       var opt = element("option", "", pair[1]); opt.value = pair[0]; grouping.append(opt);
     });
     grouping.value = state.group;
+    grouping.setAttribute("aria-label", "时间分组");
     var bucketGroup = element("div", "photo-timeline__buckets");
     bucketGroup.setAttribute("role", "group");
     bucketGroup.setAttribute("aria-label", "日期范围快捷入口");
@@ -148,8 +150,16 @@
     });
     var year = element("select", "photo-timeline__year"); year.setAttribute("aria-label", "筛选年份");
     var month = element("select", "photo-timeline__month"); month.setAttribute("aria-label", "筛选月份");
-    var filter = element("button", "", "筛选年月"); filter.type = "button";
-    var jump = element("button", "", "定位到年月"); jump.type = "button";
+    var filter = element("button", "photo-timeline__filter"); filter.type = "button";
+    var jump = element("button", "photo-timeline__jump"); jump.type = "button";
+    filter.title = "按所选年份或月份筛选，选择全部年份可清除日期范围";
+    jump.title = "在当前结果中定位，不改变筛选范围";
+    function updatePeriodActions() {
+      var yearOnly = year.value && !month.value;
+      filter.textContent = !year.value ? "查看全部年份" : yearOnly ? "只看该年" : "只看所选年月";
+      jump.textContent = yearOnly ? "跳到该年" : "跳到所选年月";
+    }
+    updatePeriodActions();
     var summaryRetry = element("button", "photo-timeline__summary-retry", "重试日期摘要");
     summaryRetry.type = "button"; summaryRetry.hidden = true;
     var summaryStatus = element("p", "photo-timeline__summary-status");
@@ -416,6 +426,7 @@
       basis.value = state.basis;
       year.value = "";
       month.replaceChildren();
+      updatePeriodActions();
       writePreferences(state);
       updateBucketButtons();
       reset();
@@ -458,6 +469,7 @@
         option.value = String(item.month); month.append(option);
       });
       month.value = selected;
+      updatePeriodActions();
     }
 
     function loadPeriods(selectedYear) {
@@ -903,6 +915,7 @@
           state.bucket = "all"; state.year = null; state.month = null;
           state.seekYear = null; state.seekMonth = null; state.restoredAssetId = null;
           year.value = ""; month.value = "";
+          updatePeriodActions();
           updateBucketButtons();
           state.restoreMessage = "当前地点相册已更新，已重新读取最新照片范围。";
           loadPeriods(null);
@@ -1020,8 +1033,8 @@
       loadPeriods(null);
     });
     grouping.addEventListener("change", function () { leaveIssues(); state.group = grouping.value; if (!state.scope.context_time) writePreferences(state); reset(); });
-    year.addEventListener("change", function () { month.value = ""; loadPeriods(selectedYear()); });
-    month.addEventListener("change", function () {});
+    year.addEventListener("change", function () { month.value = ""; updatePeriodActions(); loadPeriods(selectedYear()); });
+    month.addEventListener("change", updatePeriodActions);
     filter.addEventListener("click", reloadForFilters);
     jump.addEventListener("click", function () {
       var targetYear = selectedYear();
@@ -1592,6 +1605,7 @@
         deferPeriodSummary(); updateContextControls();
         if (state.year !== null) { var savedYear = element("option", "", String(state.year)); savedYear.value = String(state.year); year.append(savedYear); year.value = savedYear.value; }
         if (state.month !== null) { var savedMonth = element("option", "", String(state.month)); savedMonth.value = String(state.month); month.append(savedMonth); month.value = savedMonth.value; }
+        updatePeriodActions();
         var params = scopeParams(); params.set("target_asset_id", String(assetId));
         return reset(null, params.toString());
       },
@@ -1631,6 +1645,7 @@
         state.seekMonth = sameBasis ? saved.seekMonth : null;
         year.value = state.year === null ? "" : String(state.year);
         month.value = state.month === null ? "" : String(state.month);
+        updatePeriodActions();
         state.restoredAssetId = assetId || (sameBasis && saved.assetId ? saved.assetId : null);
         updateBucketButtons();
         var page = reset(anchor || (sameBasis ? saved.anchor : null));

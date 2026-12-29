@@ -29,14 +29,14 @@
   <p id="error" class="error" role="alert"></p><section id="list" aria-label="已有图库">正在读取图库…</section>
   <section><h2>创建新图库</h2><form id="create">
     <label for="name">图库名称</label><input id="name" required maxlength="100">
-    <label for="root">新数据目录的完整路径</label><input id="root" required autocomplete="off">
-    <small>请指定尚不存在的专用目录；原照片不会被移动或复制。</small>
+    <label for="root">新图库的数据目录（完整路径）</label><input id="root" required autocomplete="off">
+    <small>请填写尚未创建的专用目录。进入图库后再添加照片文件夹，原照片不会被移动或复制。</small>
     <button class="primary" type="submit">创建图库</button>
   </form></section>
   <section><h2>添加已有图库</h2><form id="register">
     <label for="existing-name">图库名称</label><input id="existing-name" required maxlength="100">
-    <label for="existing-root">已有图库数据目录的完整路径</label><input id="existing-root" required autocomplete="off">
-    <small>只登记现有目录，不移动、复制或重建图库。</small>
+    <label for="existing-root">已有图库的数据目录（完整路径）</label><input id="existing-root" required autocomplete="off">
+    <small>请填写已有的图库数据目录，勿填原照片文件夹。这里只登记目录，不移动、复制或重建图库。</small>
     <button type="submit">添加到列表</button>
   </form></section>
 </main><script>

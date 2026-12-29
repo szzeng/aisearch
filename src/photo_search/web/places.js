@@ -1250,7 +1250,7 @@
     var frozen = state.suggested.frozen;
     var line = "已选择 " + ids.length + " 张照片";
     if (frozen) {
-      line += "（冻结快照 " + frozen.length + " 个）";
+      line += "（已固定 " + frozen.length + " 条建议，不含之后新增的建议）";
     }
     text(els.selectionSummary, line);
   }
@@ -1362,7 +1362,7 @@
         return ids;
       });
     }
-    setStatus(els.suggestedStatus, "正在固定当前全部建议清单…");
+    setStatus(els.suggestedStatus, "正在跨页固定待确认建议…");
     step(null)
       .then(function (frozen) {
         state.suggested.frozen = frozen;
@@ -1375,10 +1375,10 @@
           els.suggestedStatus,
           "已固定 " +
             frozen.length +
-            " 条待确认建议。提交时会按这份清单操作，不会重新查询。" +
+            " 条待确认建议。提交范围以当前选择为准。" +
             (frozen.length >= SNAPSHOT_CAP ? "（已达清单上限 " + SNAPSHOT_CAP + " 条）" : "")
         );
-        updateSelectionSummary();
+        syncSuggestionSelection();
       })
       .catch(function (failure) {
         setStatus(
@@ -1395,7 +1395,7 @@
     setError(els.batchError, "");
     var ids = selectedIds();
     if (!ids.length) {
-      setError(els.batchError, "请先勾选照片（或用“全选已加载”/“固定全部待确认建议”）。");
+      setError(els.batchError, "请先勾选照片（或用“全选已加载”/“跨页固定建议”）。");
       return;
     }
     var target = null;

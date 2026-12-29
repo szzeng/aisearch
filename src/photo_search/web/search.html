@@ -14,16 +14,16 @@
     <link rel="stylesheet" href="/web/search.css?v=p4-search-card-time-path-a-1-responsive-layout-a-1-personal-album-b-3-p4-ui-flat-icon-theme-a-1-search-ux-f1-2" />
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1-baidu-only-a-1-context-menu-f1-4" />
     <script src="/web/map-config.js?v=p4-dual-engine-b-baidu-only-a-1" defer></script>
-    <script src="/web/photo-export.js?v=p4-photo-batch-export-native-a-1" defer></script>
-    <script src="/web/favorites-ui.js?v=p4-photo-batch-export-native-a-1-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-personal-album-b-1-p4-ui-flat-icon-theme-a-1-favorite-retry-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1-viewer-map-interaction-a-1-coordinate-fix-a-1-address-a-2-reverse-lite-a-2-baidu-only-a-1-context-menu-f1-3-effective-time-a-1-viewer-return-unify-a1-video-time-b-1-home-base-1" defer></script>
-<link rel="stylesheet" href="/web/photo-date-navigation.css?v=p4-date-navigation-a-5" />
+    <script src="/web/photo-export.js?v=p4-photo-batch-export-native-a-1-scope-c1" defer></script>
+    <script src="/web/favorites-ui.js?v=p4-photo-batch-export-native-a-1-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-personal-album-b-1-p4-ui-flat-icon-theme-a-1-favorite-retry-1-scope-c1" defer></script>
+    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1-viewer-map-interaction-a-1-coordinate-fix-a-1-address-a-2-reverse-lite-a-2-baidu-only-a-1-context-menu-f1-3-effective-time-a-1-viewer-return-unify-a1-video-time-b-1-home-base-1-scope-c1" defer></script>
+<link rel="stylesheet" href="/web/photo-date-navigation.css?v=p4-date-navigation-a-5-desktop-d1" />
     <script src="/web/photo-date-navigation.js?v=p4-date-navigation-a-7-position-a1" defer></script>
-<script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-context-folder-a-1-effective-time-a-1-date-nav-a-1-viewer-return-unify-a1-position-a1-last-position-f2-continuous-a1" defer></script>
+<script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-context-folder-a-1-effective-time-a-1-date-nav-a-1-viewer-return-unify-a1-position-a1-last-position-f2-desktop-d1-continuous-a1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
-    <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1-effective-time-a-1-date-nav-a-1-position-a1-last-position-f2" defer></script>
-    <script src="/web/search.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-b-4-search-ux-f1-4-session-resume-a-1-effective-time-a-1-date-nav-a-1-position-a1-scope-notice-1" defer></script>
+    <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1-effective-time-a-1-date-nav-a-1-position-a1-last-position-f2-finish-e1" defer></script>
+    <script src="/web/search.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-b-4-search-ux-f1-4-session-resume-a-1-effective-time-a-1-date-nav-a-1-position-a1-scope-notice-1-ui-copy-b1-scope-c1-finish-e1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1-page-title-13" defer></script>
   </head>
   <body class="app-shell search-page">
@@ -62,7 +62,7 @@
       <details class="search-explainer">
         <summary>搜索帮助</summary>
         <p>描述照片里的内容、人物、地点或时间；已识别的条件会列在下方，可继续调整筛选。</p>
-        <p>综合搜索可以描述画面，例如“2023年张三在济南拍的日落”。识别到的时间、人物和地点会显示为可取消条件。按文字找适合文件名、票据文字和编号，查询中的姓名、地名和年份会保留为文字；引号可限定完整短语，尚未识别的图片文字暂时无法命中。</p>
+        <p>综合搜索可以描述画面，例如“2023年张三在济南拍的日落”。识别到的时间、人物和地点会显示为可取消条件。文字搜索适合文件名、票据文字和编号，查询中的姓名、地名和年份会保留为文字；引号可限定完整短语，尚未识别的图片文字暂时无法命中。</p>
         <p>两种方式都支持手动筛选。搜索最多保留5000条候选，达到上限时可缩小范围；只使用筛选、不输入文字时可以继续翻页到末尾。结果会说明匹配原因，排序分数不代表准确率。</p>
       </details>
 
@@ -84,7 +84,7 @@
               <span>搜索方式</span>
               <select id="query-retrieval-mode" class="sr-only" tabindex="-1" aria-hidden="true">
                 <option value="combined">综合搜索</option>
-                <option value="text">按文字找</option>
+                <option value="text">文字搜索</option>
               </select>
               <span class="search-mode-buttons" role="group" aria-label="搜索方式"><button id="mode-combined" type="button" aria-pressed="true">综合搜索</button><button id="mode-text" type="button" aria-pressed="false">文字搜索</button></span>
             </p>
@@ -155,7 +155,7 @@
               <ul id="place-picker-options"></ul><button id="place-picker-more" type="button" hidden>加载更多地点</button>
             </div>
           </details>
-          <details id="library-picker"><summary id="library-picker-summary">图库范围</summary><div class="filter-picker-panel">
+          <details id="library-picker"><summary id="library-picker-summary">来源与可用性</summary><div class="filter-picker-panel">
             <p>
               <label for="query-availability">文件状态</label>
               <select id="query-availability">
@@ -213,7 +213,7 @@
           <div>
             <strong id="asset-query-title">相似照片搜索</strong>
             <p id="asset-query-filename" class="hint"></p>
-            <p id="asset-query-scope" class="hint">搜索范围：全部图库</p>
+            <p id="asset-query-scope" class="hint">搜索范围：当前图库的全部来源</p>
           </div>
         </div>
         <div id="result-notices" class="notices" role="status" aria-live="polite"></div>
@@ -236,13 +236,13 @@
           <button type="button" id="search-photo-save-collection" hidden>新建普通合集（已选照片）</button>
           <button type="button" id="search-photo-append-collection" hidden>已选照片加入已有合集</button>
           <div id="search-result-operations" hidden>
-          <button type="button" id="search-save-smart-collection" hidden>保存为智能合集</button>
+          <button type="button" id="search-save-smart-collection" hidden>保存搜索规则为智能合集</button>
           <div id="search-more-result-operations" class="search-more-result-operations" hidden>
             <div class="search-more-result-buttons">
-              <button type="button" id="search-save-ranked-collection" hidden>保存本次排名候选</button>
-              <button type="button" id="search-save-all-filter-collection" hidden>保存全部筛选结果</button>
-              <button type="button" id="search-append-ranked-collection" hidden>排名候选加入已有合集</button>
-              <button type="button" id="search-append-all-filter-collection" hidden>全部筛选结果加入已有合集</button>
+              <button type="button" id="search-save-ranked-collection" hidden>保存本次候选</button>
+              <button type="button" id="search-save-all-filter-collection" hidden>保存全部筛选结果（上限 5000 项）</button>
+              <button type="button" id="search-append-ranked-collection" hidden>将本次候选加入已有合集</button>
+              <button type="button" id="search-append-all-filter-collection" hidden>将全部筛选结果加入已有合集（上限 5000 项）</button>
             </div>
           </div>
           <p id="search-result-operation-hint" class="hint" hidden></p>

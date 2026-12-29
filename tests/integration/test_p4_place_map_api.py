@@ -660,6 +660,33 @@ def test_baidu_combined_cells_keep_members_and_cursor_versions(api_env):
         previous = await client.post("/api/v1/map/assets/cells", headers=headers, json=reverse_body)
         assert previous.status_code == 200, previous.text
         assert [x["asset_id"] for x in previous.json()["assets"]] == [x["asset_id"] for x in first["assets"]]
+        assert previous.json()["start_cursor"] == first["start_cursor"]
+        assert previous.json()["end_cursor"] == first["end_cursor"]
+        # Inclusive anchors now belong to the multi-cell endpoint, not a client-side slice.
+        scope = {key: value for key, value in body.items() if key != "cursor"}
+        changed_limit = await client.post("/api/v1/map/assets/cells", headers=headers,
+                                          json={**scope, "limit": 7, "anchor": first["start_cursor"]})
+        assert changed_limit.status_code == 422
+        # Opening at a photo inside the first page leaves a short leading segment.
+        head = await client.post("/api/v1/map/assets/cells", headers=headers,
+                                 json={**scope, "before_cursor": focused.json()["start_cursor"]})
+        assert head.status_code == 200
+        assert head.json()["assets"] == first["assets"][:35]
+        short = await client.post("/api/v1/map/assets/cells", headers=headers, json={**scope, "limit": 7})
+        assert short.status_code == 200
+        for key, cursor, limit, expected in (
+            ("before_anchor", head.json()["end_cursor"], 48, head.json()["assets"]),
+            ("anchor", first["start_cursor"], 48, first["assets"]),
+            ("anchor", second["start_cursor"], 48, second["assets"]),
+            ("before_anchor", second["end_cursor"], 48, (first["assets"] + second["assets"])[-48:]),
+            ("before_anchor", short.json()["end_cursor"], 7, first["assets"][:7]),
+        ):
+            page = await client.post("/api/v1/map/assets/cells", headers=headers,
+                                     json={**scope, "limit": limit, key: cursor})
+            assert page.status_code == 200, page.text
+            assert [row["asset_id"] for row in page.json()["assets"]] == [row["asset_id"] for row in expected]
+        bad = await client.post("/api/v1/map/assets/cells", headers=headers, json={**scope, "anchor": "invalid"})
+        assert bad.status_code == 422
         assert (await client.post("/api/v1/map/assets/cells", headers=headers,
                 json={**body, "cell_ids": [body["cell_ids"][0]] * 2})).status_code == 422
         assert (await client.post("/api/v1/map/assets/cells", headers=headers,

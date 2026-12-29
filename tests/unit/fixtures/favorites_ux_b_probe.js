@@ -115,7 +115,11 @@ async function timelineSelectionProbe() {
   controls.toggle.handlers.click[0]();
   root.handlers.click[0]({target:items[0], shiftKey:false, preventDefault(){}, stopPropagation(){}, stopImmediatePropagation(){}});
   assert.deepEqual([...selection.selected], ["1"]);
+  assert.equal(controls.all.textContent,"全选当前 " + items.length + " 项");
   items = [items[1]]; controls.all.handlers.click[0]();
+  assert.equal(controls.all.textContent,"全选当前 1 项");
+  assert.equal(controls.invert.textContent,"反选当前 1 项");
+  assert.match(controls.count.textContent,/已选 2 \/ 500 项/);
   assert.deepEqual([...selection.selected].sort(), ["1","2"], "only visible items are added without losing recycled IDs");
   controls.invert.handlers.click[0](); assert.deepEqual([...selection.selected], ["1"]);
   selection.reset(); assert.equal(selection.selected.size, 0, "scope reset clears selection");

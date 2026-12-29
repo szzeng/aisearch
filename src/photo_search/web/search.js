@@ -1042,21 +1042,20 @@
     var lines = [];
     var reason = (failure.details || {}).reason;
     if (failure.code === "VALIDATION_ERROR" && reason === "SEARCH_PROFILE_REQUIRED") {
-      lines.push({ kind: "", text: "尚未启用画面搜索模型。请切换“按文字找”查询文件名或图片文字，也可以只用筛选条件浏览照片。" });
+      lines.push({ kind: "", text: "画面搜索尚未启用。查文件名或图片文字，请点“文字搜索”。也可以只用筛选条件浏览。" });
     } else if (failure.code === "RUNTIME_CAPABILITY_UNAVAILABLE") {
       if (reason === "IMAGE_ENCODER_UNAVAILABLE") {
         lines.push({
           kind: "",
           text:
-            "本进程没有图像编码器，无法用上传图做语义检索" +
-            "（RUNTIME_CAPABILITY_UNAVAILABLE / IMAGE_ENCODER_UNAVAILABLE）；" +
-            "服务端没有用文本通道或「零命中」冒充结果。",
+            "以图搜图暂不可用，请在“图库管理”检查画面搜索模型。本次没有改用文字搜索，也不代表没有匹配照片。" +
+            "（RUNTIME_CAPABILITY_UNAVAILABLE / IMAGE_ENCODER_UNAVAILABLE）",
         });
       } else if (reason === "QUERY_ENCODER_UNAVAILABLE") {
         lines.push({
           kind: "",
           text:
-            "当前画面搜索模型不可用。可切换“按文字找”查询文件名或图片文字，" +
+            "当前画面搜索模型不可用。可切换“文字搜索”查询文件名或图片文字，" +
             "也可以只用筛选条件浏览照片；本次尚未完成画面搜索。",
         });
       } else {
@@ -1557,7 +1556,7 @@
     if (els.assetQuerySummary) {
       text(els.assetQueryTitle, "相似照片搜索");
       text(els.assetQueryFilename, "正在读取参考照片…");
-      text(els.assetQueryScope, "搜索范围：全部图库");
+      text(els.assetQueryScope, "搜索范围：当前图库的全部来源");
       els.assetQueryImage.removeAttribute("src");
       els.assetQueryImage.hidden = true;
       els.assetQuerySummary.hidden = false;
@@ -2380,9 +2379,7 @@
           var uploadFailureLines = failureLines(failure);
           setStatus(
             els.queryStatus,
-            "本次图片搜索没有成功：" + uploadFailureLines.map(function (line) {
-              return line.text;
-            }).join(" "),
+            "本次图片搜索未完成。",
             "error"
           );
           renderNotices(els.resultNotices, uploadFailureLines);
@@ -2743,7 +2740,7 @@
       var scopeLabel = selected.kind === "person" ? "固定相册：" + String(selected.name || "人物")
         : selected.kind === "photo_collection" ? "照片合集：" + String(selected.name || "合集")
         : selected.kind === "collection" ? "固定人物合集：" + String(selected.name || "合集")
-          : selected.kind === "source" ? "固定图库：" + String(selected.name || ("#" + selected.source_id))
+          : selected.kind === "source" ? "固定来源：" + String(selected.name || ("#" + selected.source_id))
             : "固定地点：" + String(selected.name || selected.place_key || "地点") +
               (selected.parent ? " · " + String(selected.parent) : "");
       add(scopeLabel, function () {
@@ -3047,9 +3044,10 @@
     }
     var failureNotices = failureLines(failure);
     var failureReason = (failure.details || {}).reason;
-    var modelUnavailable = failureReason === "SEARCH_PROFILE_REQUIRED" || failureReason === "QUERY_ENCODER_UNAVAILABLE";
+    var modelUnavailable = (failure.code === "VALIDATION_ERROR" && failureReason === "SEARCH_PROFILE_REQUIRED") ||
+      (failure.code === "RUNTIME_CAPABILITY_UNAVAILABLE" && failureReason === "QUERY_ENCODER_UNAVAILABLE");
     setStatus(els.queryStatus, modelUnavailable ? failureNotices[0].text : "本次查询没有成功：" + describe(failure), "error");
-    renderNotices(els.resultNotices, failureNotices);
+    renderNotices(els.resultNotices, modelUnavailable ? failureNotices.slice(1) : failureNotices);
     // A failed request is not a statement about the capture-time state; the previous echo
     // and block belong to a different query, so they are cleared instead of left standing.
     text(els.captureEcho, "");
@@ -3071,7 +3069,7 @@
       if (els.assetQuerySummary) {
         text(els.assetQueryTitle, "相似照片搜索");
         text(els.assetQueryFilename, body.asset_query.filename || ("资产 #" + body.asset_query.asset_id));
-        text(els.assetQueryScope, "搜索范围：全部图库");
+        text(els.assetQueryScope, "搜索范围：当前图库的全部来源");
         if (body.asset_query.thumbnail_url) {
           var queryThumb = body.asset_query.thumbnail_url;
           els.assetQueryImage.src = queryThumb + (queryThumb.indexOf("?") < 0 ? "?" : "&") + "verify_original=0";
@@ -3219,23 +3217,42 @@
     return false;
   }
 
+  function rankedScopeText(confirmed) {
+    var total = confirmed.total;
+    var known = Number.isSafeInteger(total) && total >= 0 && total <= confirmed.candidateLimit;
+    var count = known ? "共 " + number(total) + " 项" : "";
+    if (confirmed.truncated) count += (count ? "，" : "") + "可能已截断";
+    return "本次候选" + (count ? "（" + count + "）" : "");
+  }
+
   function renderResultOperations() {
     var confirmed = state.search.confirmedSearch;
     var valid = confirmedSearchCanSave(confirmed);
     var selectedCount = photoSelection ? photoSelection.selected.size : 0;
     var entry = document.getElementById("search-save-entry");
     if (entry) entry.hidden = !state.search.hits.length && !confirmed && !selectedCount && !state.search.saveReconfirmRequired;
-    if (els.photoSaveCollection) els.photoSaveCollection.hidden = !selectedCount;
-    if (els.photoAppendCollection) els.photoAppendCollection.hidden = !selectedCount;
+    if (els.photoSaveCollection) {
+      els.photoSaveCollection.hidden = !selectedCount;
+      if (selectedCount) text(els.photoSaveCollection, "保存已选 " + selectedCount + " 项为普通合集");
+    }
+    if (els.photoAppendCollection) {
+      els.photoAppendCollection.hidden = !selectedCount;
+      if (selectedCount) text(els.photoAppendCollection, "将已选 " + selectedCount + " 项加入已有合集");
+    }
     var needsReconfirm = Boolean(state.search.saveReconfirmRequired);
     if (els.resultOperations) els.resultOperations.hidden = !needsReconfirm && (!confirmed || !confirmed.sourceToken);
     if (els.saveSmartCollection) {
       els.saveSmartCollection.hidden = !needsReconfirm && (!confirmed || !confirmed.sourceToken);
       els.saveSmartCollection.disabled = needsReconfirm || Boolean(confirmed && confirmed.sourceToken && !valid);
-      els.saveSmartCollection.textContent = smartReplaceTarget ? "用本次搜索替换智能规则" : "保存为智能合集";
+      els.saveSmartCollection.textContent = smartReplaceTarget ? "用本次搜索替换智能规则" : "保存搜索规则为智能合集";
     }
     var ranked = valid && confirmed.sourceMode === "ranked_candidates";
     var filtered = valid && confirmed.sourceMode === "all_filter_matches";
+    if (ranked) {
+      var scopeText = rankedScopeText(confirmed);
+      if (els.saveRankedCollection) text(els.saveRankedCollection, "保存" + scopeText);
+      if (els.appendRankedCollection) text(els.appendRankedCollection, "将" + scopeText + "加入已有合集");
+    }
     if (els.saveRankedCollection) els.saveRankedCollection.hidden = !ranked;
     if (els.saveAllFilterCollection) els.saveAllFilterCollection.hidden = !filtered;
     if (els.appendRankedCollection) els.appendRankedCollection.hidden = !ranked;
@@ -3299,7 +3316,7 @@
       if (confirmed && confirmed.truncated) parts.push("候选可能已截断（最多 " + number(confirmed.candidateLimit) + " 个）");
     }
     if (state.search.recycledCount) parts.push("为保持浏览流畅，较早的 " + state.search.recycledCount + " 张照片已从当前页面暂时移除，原照片没有删除");
-    if (state.search.statusEmpty) parts.push("这一页没有命中的行");
+    if (state.search.statusEmpty) parts.push("本页没有匹配的照片或视频");
     if (state.search.statusEmptyNote) parts.push(state.search.statusEmptyNote);
     setStatus(els.queryStatus, parts.join(" · "));
     renderResultOperations();
@@ -4592,7 +4609,7 @@
     var lines = [];
     if (!search || !search.active_profile_id) {
       lines.push(
-        "尚未启用画面搜索模型。可使用“按文字找”查询已索引文字，或使用筛选条件浏览照片。"
+        "画面搜索尚未启用。可用“文字搜索”查文件名或已识别的图片文字，也可只用筛选条件。"
       );
     }
     if (search && search.active_profile_id && search.query_encoder_available !== true) {
@@ -4603,7 +4620,7 @@
           : search.query_encoder_state === "DAMAGED"
             ? "当前搜索模型加载失败（" + safeText(search.query_encoder_failure || "UNKNOWN") + "）；请检查模型状态。"
             : "当前画面搜索模型不可用。";
-      lines.push(unavailableHint + "“按文字找”和条件筛选仍可使用。");
+      lines.push(unavailableHint + "“文字搜索”和条件筛选仍可使用。");
     }
     text(els.bindingHint, lines.join(" "));
   }
@@ -4967,11 +4984,20 @@
     var active = advanced || inferred || Boolean(state.search.favoritesOnly || els.querySource.value ||
       get("query-capture-status") || els.queryAvailability.value !== "present" || (get("query-media-type") && get("query-media-type") !== "all"));
     var librarySummary = document.getElementById("library-picker-summary");
-    if (librarySummary) text(librarySummary, "图库范围" + (els.querySource.value || plan.source_id != null || els.queryAvailability.value !== "present" ? " · 已筛选" : ""));
+    if (librarySummary) text(librarySummary, "来源与可用性" + (els.querySource.value || plan.source_id != null || els.queryAvailability.value !== "present" ? " · 已筛选" : ""));
     if (reset) reset.hidden = !active;
     if (draft) {
       draft.hidden = els.queryText.value.trim() === committedQuery.trim();
-      draft.textContent = draft.hidden ? "" : "输入的关键词尚未搜索；当前结果与保存依据上次提交的搜索内容。";
+      var confirmed = state.search.confirmedSearch;
+      var draftNote = "";
+      if (!draft.hidden) {
+        draftNote = state.search.hits.length ? "关键词已修改，尚未搜索。下方仍是上次搜索结果。" : "关键词已修改，按回车提交搜索。";
+        if (state.search.hits.length && confirmedSearchCanSave(confirmed)) {
+          draftNote += confirmed.sourceMode === "all_filter_matches"
+            ? "保存筛选结果或搜索规则仍以上次提交为准。" : "保存候选或搜索规则仍以上次提交为准。";
+        }
+      }
+      draft.textContent = draftNote;
     }
   }
 
@@ -5293,7 +5319,8 @@
       if (state.search.favoritesOnly && Number(body.changed || 0) > 0) {
         invalidateSearchForScopeChange("收藏已变化，请点击搜索重新搜索；旧收藏结果和分页已失效。");
       }
-    }, {onSelectionChange:function () { renderResultOperations(); }});
+    }, {selectionHint:function () { return "重新搜索、切换排序或更改筛选范围会清空选择"; },
+      onSelectionChange:function () { renderResultOperations(); }});
     function selectionIsCurrent(generation, ids) {
       if (generation !== state.search.requestGeneration || !photoSelection) return false;
       var current = Array.from(photoSelection.selected, Number).sort(function (a,b) { return a-b; });
@@ -5309,7 +5336,7 @@
       var query = confirmed && confirmed.query;
       var keyword = query && typeof query === "object" ? query.text : query;
       var suggestedName = Array.from(String(keyword || "").trim()).slice(0, 80).join("");
-      window.AIPhotoInfo.actionDialog({kind:"text", title:"保存为照片合集", message:"为已选的 " + selected.length + " 张照片创建合集。", label:"合集名称", value:suggestedName})
+      window.AIPhotoInfo.actionDialog({kind:"text", title:"保存为照片合集", message:"只保存已选的 " + selected.length + " 项照片和视频。", label:"合集名称", value:suggestedName})
         .then(function (name) {
           if (name === null || !name.trim()) return null;
           if (!selectionIsCurrent(generation, selected)) {
@@ -5365,7 +5392,7 @@
       if (!confirmedSearchIsCurrent(confirmed) || confirmed.sourceMode !== mode) return;
       button.disabled = true;
       window.AIPhotoInfo.actionDialog({kind:"text", title:"保存搜索结果为照片合集",
-        message:mode === "ranked_candidates" ? "按本次服务端排名候选保存；若候选可能被截断，会再次确认。" : "保存全部符合筛选条件的照片，上限 5000 张。",
+        message:mode === "ranked_candidates" ? "保存" + rankedScopeText(confirmed) + "，包括尚未翻到的候选。若排名候选可能被截断，会再次确认。" : "保存全部符合筛选条件的照片和视频，最多 5000 项。",
         label:"合集名称"}).then(function (name) {
         if (name === null || !name.trim()) return null;
         if (!confirmedSearchIsCurrent(confirmed)) return null;
@@ -5430,7 +5457,7 @@
       var keyword = query && typeof query === "object" ? query.text : query;
       var suggestedName = replace ? String(replace.name || "")
         : Array.from(String(keyword || "").trim()).slice(0, 80).join("");
-      window.AIPhotoInfo.actionDialog({kind:"text", title:replace ? "替换智能合集规则" : "保存为智能合集",
+      window.AIPhotoInfo.actionDialog({kind:"text", title:replace ? "替换智能合集规则" : "保存搜索规则为智能合集",
         message:message, label:"智能合集名称", value:suggestedName})
         .then(function (name) {
           if (name === null || !name.trim()) return null;

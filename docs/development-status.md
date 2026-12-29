@@ -1,23 +1,23 @@
 # 开发状态（当前摘要）
 
 ## 1. 当前项目基线
-
 - 复核路由：自 2026-12-19 起默认使用**独立子代理 Sol / low（Sol L）复核**，取代旧的 DS-H 等复核模型指定；风险范围和验收要求不变，历史及待完成证据不追认。详见[执行策略 V3.1](../个人图片搜索系统_V3.1_Codex_DeepSeek_开发执行策略.md)。
-
 - 源码发布准备：应用和包版本已改为 **0.8.5**，发布准备已提交并推送、尚未发布；Catalog Schema **54（本任务工作区迁移，待验）**，API **v1**。此前完整回归基线为 `c05228b`；多项改动已合入主分支，契约修订已于 `48f0708` 提交并推送，最新代码完整回归已按用户要求中止，最终验证由用户自行执行。
 - 发布状态：CHANGELOG 已准备 0.8.5 个人源码测试版，源码预发布尚未创建；用户反馈已测试脚本可以生成 Windows 发布包；产物对应提交、版本及冒烟覆盖尚未确认。0.8.0 发布报告记载 GitHub Release 页面待确认，详见[报告](reports/P4-RELEASE-080.md)。
 - 完整回归：2026-12-18 首轮 **4443 passed、102 failed、52 skipped**；后续基线加增量已复测关闭所有首轮失败，契约修订已有独立受影响面审查，聚焦复核已完成，指定模型审查仍待完成，详见[发布报告](reports/P4-RELEASE-085.md)。
 - 最近交接证据：时间轴定向组合 105/105，后续增量 5/5 和 6/6；更宽组合仍有 6 项未修改搜索测试桩失败，详见[时间轴报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 - 主要验收边界：未验证真实图库、30 万容量、真实 GPU/最低配置或干净 Windows 主机；按任务范围验收，不视为发布资格。
 - **P4-TIMELINE-CONTINUOUS-A — IMPLEMENTED / VALIDATION PENDING**。公共时间轴同组跨页连排，修复上翻重复标题及回收后续页缺标题。CLI 330 项通过，独立复核完成，用户反馈浏览器简单测试可以，覆盖未逐项说明。[任务卡](tasks/P4-TIMELINE-CONTINUOUS-A.md) · [报告](reports/P4-TIMELINE-CONTINUOUS-A.md)
-- **P4-SEARCH-BROWSE-RETURN-C — IMPLEMENTED / VALIDATION PENDING**：普通时间轴从搜索后退可恢复筛选、位置与临时选择。CLI 164 项通过，3 项地图及智能合集旧失败基线复现。独立复核完成，浏览器由用户验收。[任务卡](tasks/P4-SEARCH-BROWSE-RETURN-C.md) · [报告](reports/P4-SEARCH-BROWSE-RETURN-C.md)
+- **P4-UI-EXPERIENCE-E — IMPLEMENTED / VALIDATION PENDING**。第四批八项已处理，修复地图首尾短页恢复。CLI 定向 375 项通过，三项旧地图失败已关闭。独立复核完成，桌面由用户验收。[任务卡](tasks/P4-UI-EXPERIENCE-E.md) · [报告](reports/P4-UI-EXPERIENCE-E.md)
+- **P4-UI-EXPERIENCE-D — IMPLEMENTED / VALIDATION PENDING**。第三批优化桌面工具栏、年月动作与日期条占位。CLI 276 项通过，独立复核完成，1920×1080 起由用户验收。[任务卡](tasks/P4-UI-EXPERIENCE-D.md) · [报告](reports/P4-UI-EXPERIENCE-D.md)
+- **P4-UI-EXPERIENCE-C — IMPLEMENTED / VALIDATION PENDING**。第二批明确选择、保存和返回范围，修复地点跨页固定后勾选不同步。CLI 组合 436 通过，当时两项地图失败已在第四批关闭。独立复核完成，桌面由用户验收。[任务卡](tasks/P4-UI-EXPERIENCE-C.md) · [报告](reports/P4-UI-EXPERIENCE-C.md)
+- **P4-UI-EXPERIENCE-B — IMPLEMENTED / VALIDATION PENDING**：第一批来源、搜索、事件与地图提示已调整。CLI 329 项通过，独立复核完成，1920×1080 起由用户验收。[任务卡](tasks/P4-UI-EXPERIENCE-B.md) · [报告](reports/P4-UI-EXPERIENCE-B.md)
+- **P4-SEARCH-BROWSE-RETURN-C — IMPLEMENTED / VALIDATION PENDING**：普通时间轴从搜索后退可恢复筛选、位置与临时选择。CLI 164 项通过，当时三项旧失败已在 UI 第二、四批复测关闭。独立复核完成，浏览器由用户验收。[任务卡](tasks/P4-SEARCH-BROWSE-RETURN-C.md) · [报告](reports/P4-SEARCH-BROWSE-RETURN-C.md)
 - **P4-FOREGROUND-IO-B — IMPLEMENTED / VALIDATION PENDING**：ab1f852 已推送。原盘核验移出主事件循环，搜索与目录读取分开调度，实况照片复用已校验句柄。搜索 354 项、媒体并发 220 项、延迟对照 5 项通过，独立复核完成。浏览器由用户验收。[任务卡](tasks/P4-FOREGROUND-IO-B.md) · [报告](reports/P4-FOREGROUND-IO-B.md)
 - **P4-TIMELINE-PERF-A — IMPLEMENTED / VALIDATION PENDING**：默认时间轴首页改用索引，日期统计与导航复用月份汇总，按日期定位减少重复计数。CLI 210 项、补强后 11 项及合成对照通过，独立复核完成。浏览器由用户验收。[任务卡](tasks/P4-TIMELINE-PERF-A.md) · [报告](reports/P4-TIMELINE-PERF-A.md)
 - **P4-REVIEW-FIXES-B — IMPLEMENTED / VALIDATION PENDING**：排名搜索省去范围 ID 读取，修正上限提示，断开后停止后续计算，视频人脸按组取帧。CLI 514 项通过，独立复核完成。补充资源 15 通过、1 项旧首页断言基线复现。浏览器由用户验收。[任务卡](tasks/P4-REVIEW-FIXES-B.md) · [报告](reports/P4-REVIEW-FIXES-B.md)。
 - **P4-PHOTO-DATE-NAVIGATION-POSITION-A — IMPLEMENTED / VALIDATION PENDING**：时间轴、精彩事件、收藏、人物窗口、时间搜索和稳定智能合集已接入；受影响组合及增量验证、合成性能和独立复核已完成；导航条首尾消失经用户复验已改善；末页滑块问题修复后用户反馈简单测试可以。首屏及连续分页位置回归补强 37 项及本地恢复测试通过，用户反馈浏览器简单测试可以（覆盖未逐项说明）；其他浏览器场景及真实图库性能待验。[任务卡](tasks/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md) · [报告](reports/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md)。
-
 - **P2-PHOTO-EVENTS-HOME-BASE-IDEMPOTENCY-A — IMPLEMENTED / VALIDATION PENDING**：常住地无变化时不写入或增加版本，避免无谓重放；定向 108 项及重放相关 46 项通过，独立 Sol / low 复核完成；用户浏览器和真实图库待验。[任务卡](tasks/P2-PHOTO-EVENTS-HOME-BASE-IDEMPOTENCY-A.md) · [报告](reports/P2-PHOTO-EVENTS-HOME-BASE-IDEMPOTENCY-A.md)。
-
 - **P4-PHOTO-EVENTS-HOME-BASE-A — IMPLEMENTED / VALIDATION PENDING**：常住地设置与旅行首尾裁剪已接入，原分组判断旅行；合成摘要重放、成员、人工决定和旧基线测试及独立 Sol / low 复核完成。用户浏览器、真实图库、部分恢复场景和重放 75ms/400 条预算待验。[任务卡](tasks/P4-PHOTO-EVENTS-HOME-BASE-A.md) · [报告](reports/P4-PHOTO-EVENTS-HOME-BASE-A.md)。
 
 - **P4-VIDEO-BEIJING-TIME-C — IMPLEMENTED / VALIDATION PENDING**：迁移期视频时间的共享发布、排序及完成通知已实施；独立复核问题已修并复看；完整回归 5505 通过、30 失败、51 跳过，30 项均复现于基线，其中 1 项夹具已修并重跑通过；剩余 29 项未关闭。迁移期间合成查询变慢，真实图库和用户浏览器待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-C.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-C.md)。
@@ -137,11 +137,11 @@
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务
+- 2026-12-29 | P4-UI-EXPERIENCE-A | [个人相册逐页检查与优化设计](reports/P4-UI-EXPERIENCE-A.md) · [布局图](plans/P4-UI-EXPERIENCE-A.html)。113 张合成照片抽查。桌面基线 1920×1080 起，优先改提示与操作范围。仅设计。
 - 2026-12-29 | P4-PERF-UI-AUDIT-A | [性能与交互检查](reports/P4-PERF-UI-AUDIT-A.md)完成。时间轴、并发和搜索返回见上方三批。窄屏遮挡待修。
 - 2026-12-29 | P4-REVIEW-FIXES-C | 精彩事件发布复用与取消回滚、扫描暂停续租、清理引用盘点和备份内存优化完成。CLI 596 项、合成对照 3 项通过，独立复核完成，未测真实图库。[任务卡](tasks/P4-REVIEW-FIXES-C.md) · [报告](reports/P4-REVIEW-FIXES-C.md)
 - 2026-12-28 | P4-REVIEW-FIXES-A | 备份复制校验、原图异步核验、收藏重试和随机空批恢复已实施。CLI 237 + 15 项通过，独立复核完成，浏览器由用户验收。[报告](reports/P4-REVIEW-FIXES-A.md)
 - 2026-12-28 | P4-QWEN-QUERY-INSTRUCTION-A | Qwen 默认增加相册查询指令，保留原有索引。定向 157 项通过，扩大组合 179 通过、1 项 CLIP 恢复用例在基线同样失败。用户试用未感到明显改善。[报告](reports/P4-QWEN-QUERY-INSTRUCTION-A.md)
-- 2026-12-28 | P4-PHOTO-DATE-NAVIGATION-POSITION-REGRESSION-A | 首屏与连续分页位置回归补强 | USER CHECKED（浏览器简单测试，覆盖未逐项说明） | [报告](reports/P4-PHOTO-DATE-NAVIGATION-POSITION-A.md)
 
 ## 6. 文档与历史入口
 - 入口规则：[AGENTS.md](../AGENTS.md)；新会话按 `AGENTS.md → docs/development-status.md → 当前任务卡` 阅读。

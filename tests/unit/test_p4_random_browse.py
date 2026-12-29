@@ -287,7 +287,7 @@ const state={browse:{mode:"random",sourceId:"",loading:false,requestVersion:0,re
     requestVersion:0,nextInFlight:false,pendingBatch:null,assets:[{asset_id:1},{asset_id:2}],skippedCount:0,
     scrollY:0,statusError:"",restorePagesTarget:0}}};
 const el=()=>({value:"2",textContent:"",disabled:false,hidden:false,classList:{toggle(){}}});
-const els={browseRandomState:el(),browseRandomNext:el(),browseRandomSize:el(),assetGrid:el(),loadMore:el(),gridSentinel:el()};
+const els={browseRandomCount:el(),browseRandomState:el(),browseRandomNext:el(),browseRandomSize:el(),assetGrid:el(),loadMore:el(),gridSentinel:el()};
 let failSummary=false,sampleCalls=0,emptySample=false;
 const request=async(path,{body}={})=>{
   if(path==="/photo-random-sample"){sampleCalls++;return{body:{asset_ids:emptySample?[]:[3,4],underfilled:emptySample}};}
@@ -323,8 +323,12 @@ vm.runInContext([
   assert.equal(JSON.stringify(random.assets.map(x=>x.asset_id)),"[1,2]");
   assert.equal(JSON.stringify(random.pendingBatch.assetIds),"[3,4]");
   assert.ok(els.browseRandomState.textContent.includes("synthetic summary failure"));
+  assert.equal(els.browseRandomNext.textContent,"重试加载");
+  assert.equal(els.browseRandomCount.textContent,"本批抽取 2 项");
   assert.equal(els.browseRandomSize.disabled,true);
-  await context.requestNextRandomBatch();
+  const retry=context.requestNextRandomBatch();
+  assert.match(els.browseRandomState.textContent,/重新加载/);
+  await retry;
   assert.equal(JSON.stringify(random.batchIds),"[3,4]");assert.equal(JSON.stringify(random.assets.map(x=>x.asset_id)),"[3,4]");
   assert.equal(sampleCalls,1,"retry reuses the exact pending IDs instead of sampling again");
   emptySample=true;
@@ -333,9 +337,16 @@ vm.runInContext([
   assert.equal(els.browseRandomSize.disabled,false);
   assert.equal(JSON.stringify(random.assets.map(x=>x.asset_id)),"[3,4]");
   assert.ok(els.browseRandomState.textContent.includes("没有抽取到"));
+  assert.equal(random.statusError,"");
+  assert.match(els.browseRandomState.textContent,/仍显示上一批/);
+  assert.equal(els.browseRandomNext.textContent,"换一批");
+  els.browseRandomSize.value="300";random.skippedCount=1;context.updateRandomStatus();
+  assert.equal(els.browseRandomCount.textContent,"本批抽取 2 项，已跳过 1 项");
   emptySample=false;
   await context.requestNextRandomBatch();
   assert.equal(sampleCalls,3,"empty samples must allow another draw");
+  assert.equal(els.browseRandomState.hidden,true);
+  assert.equal(els.browseRandomCount.textContent,"本批抽取 2 项");
   assert.equal(random.statusError,"");
   assert.ok(context.restoreRandomSnapshot({batchIds:[3,4],recentIds:[],pendingBatch:{assetIds:[0,-1]}}));
   assert.equal(random.pendingBatch,null,"empty saved candidates must not pin retries");

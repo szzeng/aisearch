@@ -32,7 +32,7 @@ class Element {
 }
 const context={URLSearchParams,Date,document:{readyState:'loading',addEventListener(){},createElement:t=>new Element(t)},fetch:async()=>{throw Error('selection must not call an API');}};
 let source=fs.readFileSync('src/photo_search/web/places.js','utf8');
-source=source.replace('  if (document.readyState === "loading") {','  globalThis.__probe={state,buildSuggestionRow,selectPage,invertLoadedSuggestions,clearSuggestionSelection,selectedIds,init(root,summary){els.suggestedList=root;els.selectionSummary=summary;}};\n  if (document.readyState === "loading") {');
+source=source.replace('  if (document.readyState === "loading") {','  globalThis.__probe={state,updateSelectionSummary,buildSuggestionRow,selectPage,invertLoadedSuggestions,clearSuggestionSelection,selectedIds,freezeAll,setRequest(fn,status){request=fn;els.suggestedStatus=status;},init(root,summary){els.suggestedList=root;els.selectionSummary=summary;}};\n  if (document.readyState === "loading") {');
 vm.createContext(context);vm.runInContext(source,context);
 const root=new Element('ul'),summary=new Element('span'),ui=context.__probe;ui.init(root,summary);
 for(let id=1;id<=10;id++)root.appendChild(ui.buildSuggestionRow({asset_id:id,created_at:1,location_count:1,availability:'present'}));
@@ -44,12 +44,40 @@ assert.deepEqual(root.children.slice(1,6).map(row=>row.querySelectorAll('input[t
 box(4).fire('click');box(4).checked=false;box(4).fire('change');
 assert.deepEqual(Array.from(ui.selectedIds()),[2,3,5,6]);
 assert.match(summary.textContent,/已选择 4 张照片/);
+ui.state.suggested.frozen=[2,3,5,6];ui.updateSelectionSummary();
+assert.match(summary.textContent,/已固定 4 条建议，不含之后新增/);
 ui.state.selection['99']=true;ui.selectPage();assert.equal(ui.selectedIds().length,11);
 ui.invertLoadedSuggestions();assert.deepEqual(Array.from(ui.selectedIds()),[99]);
 assert.equal(root.children[0].getAttribute('data-selected'),'false');
 ui.clearSuggestionSelection();assert.deepEqual(Array.from(ui.selectedIds()),[]);
 assert.equal(summary.textContent,'已选择 0 张照片');
 assert.equal(ui.state.selectionAnchor,null);
+
+// A cross-page snapshot replaces prior selections, including visible rows outside the cap.
+root.appendChild(ui.buildSuggestionRow({asset_id:2001,created_at:1,location_count:1,availability:'present'}));
+box(11).checked=true;box(11).fire('change');
+const status=new Element('p');let pages=0;
+ui.setRequest(async path=>{
+  const params=new URLSearchParams(path.split('?')[1]);
+  const start=Number(params.get('cursor')||0),limit=Number(params.get('limit'));
+  assert.equal(start,pages*200);assert.equal(limit,200);assert.ok(++pages<=10);
+  return {body:{assets:Array.from({length:limit},(_,i)=>({asset_id:start+i+1})),has_more:true,next_cursor:String(start+limit)}};
+},status);
+ui.freezeAll();
+setImmediate(()=>{
+  assert.equal(pages,10);
+  assert.deepEqual(Array.from(ui.selectedIds()),Array.from({length:2000},(_,i)=>i+1));
+  assert.match(summary.textContent,/已固定 2000 条建议/);
+  assert.match(status.textContent,/已达清单上限 2000 条/);
+  assert.equal(box(1).checked,true);
+  assert.equal(root.children[0].getAttribute('data-selected'),'true');
+  assert.equal(box(11).checked,false);
+  assert.equal(root.children[10].getAttribute('data-selected'),'false');
+  ui.invertLoadedSuggestions();
+  assert.doesNotMatch(summary.textContent,/已固定/);
+  assert.equal(ui.selectedIds().length,1991);
+  assert.equal(pages,10);
+});
 """)
 
 

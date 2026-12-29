@@ -24,7 +24,7 @@
     button.addEventListener("click", function () { onOpen(item); });
     card.appendChild(button);
     var actions = element("div", "memory-card__actions");
-    var all = element("button", "", "查看全部照片"), save = element("button", "", "保存为合集");
+    var all = element("button", "", "查看全部照片"), save = element("button", "", "保存精选 " + item.selected_count + " 张");
     all.type = save.type = "button";
     all.addEventListener("click", function () { onViewAll(item, all); });
     save.addEventListener("click", function () { onSave(item, save); });

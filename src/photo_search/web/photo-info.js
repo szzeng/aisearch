@@ -1167,7 +1167,7 @@
     headingActions.append(favoriteButton);
     headingActions.append(photoCollectionButton);
     headingActions.append(fullDetails);
-    var close = node("button", null, "photo-viewer-close"); close.type = "button"; close.appendChild(svgIcon("close", "photo-viewer-control-icon")); close.title = "关闭";
+    var close = node("button", null, "photo-viewer-close"); close.type = "button"; close.appendChild(svgIcon("close", "photo-viewer-control-icon")); close.title = "关闭照片预览";
     close.setAttribute("aria-label", "关闭照片预览"); headingActions.append(close); heading.append(headingActions);
     var layout = node("div", undefined, "photo-viewer-layout");
     var figure = node("figure", undefined, "photo-viewer-figure");
@@ -1406,7 +1406,7 @@
       function isOriginalOffline() { return previewOriginalAvailable === null ? originalOffline : !previewOriginalAvailable; }
       function previewStatus() {
         var low = thumbnailTried || displayKind === "thumbnail";
-        return (isOriginalOffline() ? "原文件离线。" : "") + (low ? "当前只能显示低清缩略图。" : isOriginalOffline() ? "当前显示缓存预览。" : "");
+        return (isOriginalOffline() ? "原文件离线，暂时无法打开原文件。" : "") + (low ? "当前只能显示低清缩略图。" : isOriginalOffline() ? "当前显示缓存预览。" : "");
       }
       var mediaType = nextOptions ? nextOptions.mediaType : undefined, knownVideo = mediaType === "video", videoPrepared = false, photoPrepared = false;
       function prepareVideo() {

@@ -18,6 +18,12 @@ def _run_node(source: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_map_preserves_places_sidebar_without_duplicate_return_link() -> None:
+    page = (ROOT / "src/photo_search/web/map.html").read_text(encoding="utf-8")
+    assert 'data-shell-page="places" href="/places"' in page
+    assert "返回地点相册" not in page
+
+
 def test_places_page_versions_assets_and_scopes_hidden_views() -> None:
     web = ROOT / "src" / "photo_search" / "web"
     page = (web / "places.html").read_text(encoding="utf-8")

@@ -62,7 +62,7 @@ def test_similar_asset_route_and_reference_summary_are_visible_in_search_page() 
     script = (ROOT / "src/photo_search/web/search.js").read_text(encoding="utf-8")
     viewer = (ROOT / "src/photo_search/web/photo-info.js").read_text(encoding="utf-8")
     assert "id=\"asset-query-summary\"" in shell
-    assert "搜索范围：全部图库" in shell
+    assert "搜索范围：当前图库的全部来源" in shell
     assert '"/search/by-asset?include_locations=true"' in script
     assert "similar_asset=" in script
     assert 'body.asset_query && state.search.mode === "asset_image"' in script

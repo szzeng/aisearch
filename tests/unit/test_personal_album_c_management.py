@@ -22,7 +22,7 @@ const u = context.ui;
 u.updateManagementOverview(); assert.match(target.textContent, /无法确定/); assert.match(target.textContent, /未核验/);
 u.state.sourcesLoaded=true; u.state.sources=[{},{}]; u.state.sourceStatisticsStatusKnown=true;
 u.state.refreshStatus={state:"PARTIAL_FAILED", counters:{sources_failed:1}}; u.updateManagementOverview();
-assert.match(target.textContent,/图库：2/); assert.match(target.textContent,/失败/); assert.match(target.textContent,/无法确定/);
+assert.match(target.textContent,/照片来源：2/); assert.match(target.textContent,/失败/); assert.match(target.textContent,/无法确定/);
 u.state.refreshStatusReadFailed=true; u.updateManagementOverview(); assert.match(target.textContent,/读取失败/);
 u.setup(build,sync,storage); u.updateGlobalRefreshActions(); assert.equal(build.hidden,true); assert.equal(retry.hidden,false);assert.equal(unknown.hidden,true);
 u.state.buildStatusCheckRequested=true;u.state.sourcePathsLoaded=true;u.state.sourcePathsById={"1":"path"};
@@ -31,11 +31,11 @@ u.state.sources=[{source_id:1}]; u.state.sourceBuildProgress={"1":{built:true, s
 u.updateGlobalRefreshActions(); assert.equal(build.hidden,true); assert.equal(retry.hidden,false);assert.match(unknown.textContent,/未发现需要继续/);
 u.state.sourceBuildProgress["1"].stages.gps={state:"NOT_STARTED",total:0};u.updateGlobalRefreshActions();assert.equal(retry.hidden,false);
 u.state.sourceBuildProgress["1"].stages.gps.total=1;u.updateGlobalRefreshActions();assert.equal(retry.hidden,false);assert.match(unknown.textContent,/可继续建库/);
-u.state.sources[0].display_name="旅行";u.state.sourceBuildProgress["1"].stages.gps={state:"UNAVAILABLE",total:5};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/图库「旅行」定位信息不可用/);
+u.state.sources[0].display_name="旅行";u.state.sourceBuildProgress["1"].stages.gps={state:"UNAVAILABLE",total:5};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/来源「旅行」定位信息不可用/);
 u.state.sourceBuildProgress["1"].stages.gps={state:"BLOCKED",total:5};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/定位信息受阻/);delete u.state.sourceBuildProgress["1"].stages.gps;
 u.state.sourceBuildProgress["1"].stages.face={state:"PENDING",total:5,pending:0};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/可继续建库/);delete u.state.sourceBuildProgress["1"].stages.face;
-u.state.sourceBuildStatusBatch={};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/正在读取图库建库进度/);assert.doesNotMatch(unknown.textContent,/建库进度尚未读到/);
-u.state.sourceBuildStatusBatch=null;u.state.sourceBuildStatusError="[NETWORK_ERROR] 读取失败";u.updateGlobalRefreshActions();assert.match(unknown.textContent,/图库建库进度读取失败/);u.state.sourceBuildStatusError=null;
+u.state.sourceBuildStatusBatch={};u.updateGlobalRefreshActions();assert.match(unknown.textContent,/正在读取各来源的建库进度/);assert.doesNotMatch(unknown.textContent,/建库进度尚未读到/);
+u.state.sourceBuildStatusBatch=null;u.state.sourceBuildStatusError="[NETWORK_ERROR] 读取失败";u.updateGlobalRefreshActions();assert.match(unknown.textContent,/来源建库进度读取失败/);u.state.sourceBuildStatusError=null;
 u.state.sourceStatisticsBatchError="缓存保存失败";u.state.sourceStatisticsBatch={};u.state.sourceBuildProgress["1"].stages.semantic.state="BUILDING";u.updateGlobalRefreshActions();assert.equal(build.hidden,false);u.state.sourceStatisticsBatchError=null;u.state.sourceStatisticsBatch=null;
 u.state.sourceBuildProgress["1"].stages.semantic.state="BUILDING";u.updateGlobalRefreshActions(); assert.equal(build.hidden,false);
 u.state.refreshStatusReadFailed=true; u.updateGlobalRefreshActions(); assert.equal(build.hidden,true);assert.equal(retry.hidden,false);assert.match(unknown.textContent,/任务状态读取失败/);
@@ -170,10 +170,60 @@ function sources(n,pending){u.state.sources=[];u.state.sourcePathsById={};u.stat
  sources(3,[1,3]);u.state.sourceBuildProgress[2].stages.face={state:"PENDING",total:3,pending:0,attempted:2,handled:1};u.updateGlobalRefreshActions();u.continueCheckedBuild();assert.equal(calls.length,1);assert.deepEqual(Array.from(calls[0].ids),[1,2,3]);assert.equal(calls[0].mode,"build");calls[0].done(true);await Promise.resolve();
  calls.length=0;sources(3,[1,3]);u.updateGlobalRefreshActions();u.continueCheckedBuild();assert.deepEqual(Array.from(calls[0].ids),[1,3]);calls[0].done(true);await Promise.resolve();
  calls.length=0;sources(2,[]);u.continueCheckedBuild();assert.equal(calls.length,0);assert.match(msg.textContent,/范围尚未确认/);
- sources(65,Array.from({length:65},(_,i)=>i+1));u.continueCheckedBuild();assert.equal(calls.length,1);assert.equal(calls[0].ids.length,64);calls[0].done(true);await Promise.resolve();assert.equal(calls.length,2);assert.deepEqual(Array.from(calls[1].ids),[65]);calls[1].done(false);assert.match(feedback.textContent,/已确认提交 64 个图库/);msg.textContent="后续任务进度";u.updateGlobalRefreshActions();assert.match(feedback.textContent,/已确认提交 64 个图库/);
- calls.length=0;sources(65,Array.from({length:65},(_,i)=>i+1));u.continueCheckedBuild();calls[0].done(true);u.state.sourcePathsById[65]="replaced";await Promise.resolve();assert.equal(calls.length,1);assert.match(feedback.textContent,/图库列表已变化/);
+ sources(65,Array.from({length:65},(_,i)=>i+1));u.continueCheckedBuild();assert.equal(calls.length,1);assert.equal(calls[0].ids.length,64);calls[0].done(true);await Promise.resolve();assert.equal(calls.length,2);assert.deepEqual(Array.from(calls[1].ids),[65]);calls[1].done(false);assert.match(feedback.textContent,/已确认提交 64 个来源/);msg.textContent="后续任务进度";u.updateGlobalRefreshActions();assert.match(feedback.textContent,/已确认提交 64 个来源/);
+ calls.length=0;sources(65,Array.from({length:65},(_,i)=>i+1));u.continueCheckedBuild();calls[0].done(true);u.state.sourcePathsById[65]="replaced";await Promise.resolve();assert.equal(calls.length,1);assert.match(feedback.textContent,/来源列表已变化/);
  calls.length=0;sources(3,[1]);u.state.sourceStatisticsBatch={};u.continueCheckedBuild();assert.equal(calls.length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''
     result = subprocess.run([node, "-e", script], text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_source_read_failure_is_not_empty_and_folder_stops_loading():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for the JavaScript probe")
+    script = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const elements={},calls=[];
+function el(){return {children:[],querySelectorAll(){return [];},replaceChildren(){this.children=[];},
+  appendChild(child){this.children.push(child);},addEventListener(){}};}
+const document={readyState:"loading",addEventListener(){},createElement:el,
+  getElementById(id){return elements[id] || (elements[id]=el());}};
+const code=fs.readFileSync("src/photo_search/web/app.js","utf8").replace(
+  '  if (document.readyState === "loading")', `
+  globalThis.ui={state,loadSources,retryBuildStatus,renderSources,renderFolders,showTimelineEmptyMessage,
+    setup(nodes,fail){els=nodes;request=fail;}};
+  if (document.readyState === "loading")`);
+const context={document,window:{},setTimeout,clearTimeout};
+vm.runInNewContext(code,context);
+const u=context.ui, folder=document.getElementById("browse-folder-status");
+const timeline={classList:{contains(){return false;}}};
+const nodes={sourcesList:el(),sourcesStatus:el(),views:{sources:{hidden:true}},
+  browseTimeline:{querySelector(){return timeline;}}};
+u.setup(nodes,async path=>{calls.push(path);throw {code:"NETWORK_ERROR",message:"offline"};});
+u.state.currentView="browse";u.state.browse.mode="folder";u.state.browse.sourceId="";
+(async()=>{
+  const loading=u.loadSources();
+  u.renderFolders(false);assert.match(folder.textContent,/正在读取/);
+  await loading;
+  assert.equal(u.state.sourcesLoadFailed,true);
+  assert.match(folder.textContent,/读取失败.*检查建库状态/);
+  assert.deepEqual(calls,["/sources/summary"]);
+  u.renderSources();
+  assert.match(nodes.sourcesStatus.textContent,/检查建库状态/);
+  assert.match(nodes.sourcesList.children.at(-1).textContent,/无法确认/);
+  assert.doesNotMatch(nodes.sourcesList.children.at(-1).textContent,/还没有照片来源/);
+  u.retryBuildStatus();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,["/sources/summary","/sources/summary"]);
+  u.state.sourcesLoadFailed=false;u.renderSources();
+  assert.match(nodes.sourcesList.children.at(-1).textContent,/还没有照片来源.*添加照片文件夹/);
+  u.state.sources=[{source_id:1,last_successful_scan:1}];u.state.browse.timelineMount={};
+  u.state.browse.folder.recursive=false;u.showTimelineEmptyMessage({source_id:1});
+  assert.match(timeline.textContent,/这一层.*包含子文件夹/);
+  u.state.browse.folder.recursive=true;u.showTimelineEmptyMessage({source_id:1});
+  assert.doesNotMatch(timeline.textContent,/这一层/);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr

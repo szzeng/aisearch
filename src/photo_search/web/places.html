@@ -12,17 +12,17 @@
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
     <link rel="stylesheet" href="/web/styles.css?v=p4-album-media-time-ux-a-2-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1-global-consistency-4-global-header-2-page-title-13-timeline-spacing-1" />
     <link rel="stylesheet" href="/web/places.css?v=p4-location-summary-a-2-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1-global-consistency-4-row-1" />
-    <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1-timeline-spacing-1-date-nav-a-1-continuous-a1" />
+    <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1-timeline-spacing-1-date-nav-a-1-desktop-d1-continuous-a1" />
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1-baidu-only-a-1-context-menu-f1-4" />
     <script src="/web/map-config.js?v=p4-dual-engine-b-baidu-only-a-1" defer></script>
-    <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1-favorite-retry-1" defer></script>
-    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1-viewer-map-interaction-a-1-coordinate-fix-a-1-address-a-2-reverse-lite-a-2-baidu-only-a-1-context-menu-f1-3-effective-time-a-1-viewer-return-unify-a1-video-time-b-1-home-base-1" defer></script>
-<link rel="stylesheet" href="/web/photo-date-navigation.css?v=p4-date-navigation-a-5" />
+    <script src="/web/favorites-ui.js?v=p4-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1-favorite-retry-1-scope-c1" defer></script>
+    <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1-viewer-map-interaction-a-1-coordinate-fix-a-1-address-a-2-reverse-lite-a-2-baidu-only-a-1-context-menu-f1-3-effective-time-a-1-viewer-return-unify-a1-video-time-b-1-home-base-1-scope-c1" defer></script>
+<link rel="stylesheet" href="/web/photo-date-navigation.css?v=p4-date-navigation-a-5-desktop-d1" />
     <script src="/web/photo-date-navigation.js?v=p4-date-navigation-a-7-position-a1" defer></script>
-    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-context-folder-a-1-effective-time-a-1-date-nav-a-1-viewer-return-unify-a1-position-a1-last-position-f2-continuous-a1" defer></script>
+    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-context-folder-a-1-effective-time-a-1-date-nav-a-1-viewer-return-unify-a1-position-a1-last-position-f2-desktop-d1-continuous-a1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
-    <script src="/web/places-albums.js?v=p4-place-region-album-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-a-1-personal-album-b-1-effective-time-a-1-viewer-return-unify-a1" defer></script>
-    <script src="/web/places.js?v=p4-album-media-time-ux-a-2-personal-album-b-1" defer></script>
+    <script src="/web/places-albums.js?v=p4-place-region-album-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-a-1-personal-album-b-1-effective-time-a-1-viewer-return-unify-a1-finish-e1" defer></script>
+    <script src="/web/places.js?v=p4-album-media-time-ux-a-2-personal-album-b-1-scope-c2" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1-page-title-13" defer></script>
   </head>
   <body class="app-shell browse-directory-page">
@@ -281,7 +281,7 @@
           <p class="filter-actions">
             <button type="button" id="suggested-load">加载 / 重新加载建议</button>
             <button type="button" id="suggested-more" disabled>加载更多建议</button>
-            <button type="button" id="suggested-freeze">固定全部待确认建议</button>
+            <button type="button" id="suggested-freeze">跨页固定建议（最多 2000 条）</button>
             <button type="button" id="suggested-select-page">全选已加载</button>
             <button type="button" id="suggested-invert-loaded">反选已加载</button>
             <button type="button" id="suggested-clear">清空选择</button>
@@ -289,7 +289,7 @@
           </p>
         </div>
         <div id="suggested-status" class="state-block" role="status" aria-live="polite"></div>
-        <p class="hint">按住 Shift 连选，仅限已加载的建议；固定全部待确认建议会保留当前完整清单，提交时不会重新查询。</p>
+        <p class="hint">按住 Shift 连选、全选或反选都只作用于已加载的建议。跨页固定会替换当前选择。超过 2000 条时只取前 2000 条，提交时不会重新查询清单。</p>
         <ul id="suggested-list" class="place-list" aria-label="待确认建议"></ul>
 
         <h3>批量操作</h3>
@@ -312,6 +312,7 @@
             <button type="button" id="batch-restore">恢复所选照片的自动判断</button>
           </p>
           <p class="hint">
+            确认后归入目标地点。取消归属后保持无地点，恢复自动判断会清除人工指定的地点并允许重新识别。
             每批最多处理 500 张照片，单批保存；某一批失败时会停止后续批次。批量确认按人工操作记录，
             单条确认会保留“来自识别建议”的记录来源。
           </p>

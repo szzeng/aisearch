@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>个人相册 · 布局与操作提案</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--paper:#f6f8f7;--panel:#fff;--ink:#253a38;--quiet:#536960;--line:#dce6e0;--green:#247967;--wash:#eaf3ed;--warn:#90511d;--sand:#fff4df}
+@media(prefers-color-scheme:dark){:root{--paper:#182320;--panel:#22312b;--ink:#e3ece4;--quiet:#b2c7b8;--line:#425449;--green:#9ac8ac;--wash:#2d4436;--warn:#ffd29b;--sand:#42372a}}
+body{margin:0;background:var(--paper);color:var(--ink);font:1rem/1.65 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(1560px,94%);margin:auto;padding:48px 0 80px}
+h1,h2,h3,p,figure{margin:0}h1{font-size:clamp(1.8rem,4vw,2.8rem);letter-spacing:-.04em;line-height:1.3;margin:12px 0}
+h2{font-size:1.42rem;line-height:1.4;margin-bottom:8px}h3{font-size:1rem}
+p,small,figcaption,.dim{color:var(--quiet)}small,figcaption{font-size:.83rem}
+a,.accent,.number{color:var(--green)}a{text-underline-offset:4px}nav{display:flex;gap:12px 24px;flex-wrap:wrap;margin-top:20px;font-size:.92rem}
+section{margin-top:40px;border-top:1px solid var(--line);padding-top:28px}
+.number{font-weight:650;font-size:.85rem;letter-spacing:.08em;margin-right:.9rem}
+figure{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;margin-top:18px}
+figcaption{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.row,.line,.chips,.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.line{justify-content:space-between}.row+.row,.chips,.actions,.gap{margin-top:10px}
+.row,.chips,.actions,.mock{font-size:.875rem}
+.row span,.actions span,.chips span,.query,.pill{padding:5px 10px;border-radius:8px;border:1px solid var(--line);line-height:1.55}
+.row .free,.actions .free{border-color:transparent;padding-inline:0;color:var(--quiet)}
+.on,.chips .on{color:var(--green);background:var(--wash);font-weight:650;border-color:var(--green)}
+.strong{background:var(--green);color:var(--panel);font-weight:650}
+.query{flex:1;min-width:130px;background:var(--paper)}
+.chips span{border-radius:20px;padding:3px 8px;font-size:.81rem}
+.legend,.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.legend{margin-top:16px;font-size:.87rem;color:var(--quiet)}
+input[type=radio]{accent-color:var(--green);margin:0 5px 0 12px}input:first-of-type{margin-left:0}
+label{cursor:pointer;display:inline-block;padding:4px 0;font-size:.89rem}
+.measure{display:none}#w1:checked~.one,#w2:checked~.two,#w3:checked~.three{display:grid}
+.album{display:grid;grid-template-columns:minmax(0,1fr) 52px;gap:14px;margin-top:16px}
+aside{color:var(--quiet);display:flex;justify-content:space-between;align-items:center;flex-direction:column;font-size:.74rem;border-left:1px solid var(--line);background:linear-gradient(var(--line),var(--line)) center/2px 100% no-repeat}
+aside b{padding:3px;background:var(--panel);font-variant-numeric:tabular-nums}aside b:first-child{background:var(--wash);color:var(--green);border-radius:6px}
+.tools{border-block:1px solid var(--line);padding-block:10px;margin:10px 0}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:10px}
+.tile{aspect-ratio:1.5;border-radius:9px;overflow:hidden;position:relative;background:radial-gradient(circle at 70% 32%,#fff1be 0 7%,transparent 7.5%),linear-gradient(165deg,transparent 62%,#344f4d 62.4%),linear-gradient(205deg,transparent 58%,#668883 58.4%),linear-gradient(#96baba,#ffe2ae)}
+.tile:nth-child(2){background:linear-gradient(65deg,#294b46 12%,transparent 12.4% 45%,#526e63 46% 54%,transparent 55%),linear-gradient(130deg,#526e63 35%,#c6cea6 36% 75%,#8b9f74 76%)}
+.tile:nth-child(3){background:radial-gradient(ellipse at 47% 60%,#fff4cf 0 3%,transparent 3.6%),linear-gradient(170deg,transparent 69%,#bb8462 69.5%),linear-gradient(#d7a58c,#f7ddad 52%,#819e9b 53%,#4f7572)}
+.tile:nth-child(4){background:linear-gradient(140deg,transparent 62%,#385257 62.4%),linear-gradient(215deg,transparent 48%,#708782 48.5%),linear-gradient(#b1c2cb,#e6eee9)}
+.note{padding:12px 14px;border-radius:10px;background:var(--wash);margin-top:14px;overflow-wrap:anywhere}.warning{color:var(--warn);background:var(--sand)}
+.pair figure{display:flex;flex-direction:column;gap:8px}.pair .actions{margin-top:auto;padding-top:12px}
+.caption{font-size:.82rem;color:var(--quiet);margin:7px 0}
+footer{margin-top:28px;font-size:.88rem;color:var(--quiet)}
+.density{display:grid;gap:8px;grid-template-columns:repeat(var(--n),minmax(0,1fr));margin-top:18px}
+#w1:checked~.density{--n:8}
+#w2:checked~.density{--n:11}
+#w3:checked~.density{--n:17}
+#w1:checked~.density .tile:nth-child(n+9),#w2:checked~.density .tile:nth-child(n+12){display:none}
+.density .tile:nth-child(3n){filter:hue-rotate(35deg)}
+.density .tile:nth-child(4n){filter:hue-rotate(-45deg)}
+.density .tile:nth-child(5n){transform:scaleX(-1)}
+.grid{grid-template-columns:repeat(8,minmax(0,1fr))}
+#album .query{max-width:36rem}
+#album .mock>.row{display:grid;grid-template-columns:1fr 36rem 1fr}
+#album .mock>.row .strong{justify-self:start}
+</style>
+<main>
+<header>
+<small class="accent">PHOTO SEARCH　/　个人相册　 ·　设计审阅稿</small>
+<h1>先看到照片，再决定怎么整理</h1>
+<p>沿用现有操作习惯。下面可切换桌面尺寸对比照片密度，其余为静态局部示意，按钮不执行实际操作。</p>
+<nav><a href="#space">桌面密度</a><a href="#album">相册工具</a><a href="#find">搜索与返回</a><a href="#save">保存范围</a><a href="#library">图库与来源</a></nav>
+</header>
+<section id="space"><h2><span class="number">01</span>桌面越宽，一行能看多少张？</h2>
+<p>以 1920 × 1080 为起点。选一个尺寸，对比同一天的照片排布。下方为等宽缩略示意，数字按桌面可用空间估算。</p>
+<figure>
+<input type="radio" name="width" id="w1" checked><label for="w1">1920 × 1080</label>
+<input type="radio" name="width" id="w2"><label for="w2">2560 × 1440</label>
+<input type="radio" name="width" id="w3"><label for="w3">3840 × 2160</label>
+<div class="legend measure one"><b>一行 8 张 · 每张约 186 px 宽</b><span>保留独立的批量操作行，反选和导出始终可见。</span></div>
+<div class="legend measure two"><b>一行 11 张 · 每张约 189 px 宽</b><span>给照片更多空间，常用操作仍集中在一起。</span></div>
+<div class="legend measure three"><b>一行 17 张 · 每张约 193 px 宽</b><span>时间轴充分利用横向空间，说明和表单保持易读的行宽。</span></div>
+<div class="density" aria-hidden="true"><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div></div>
+<figcaption>设计推演，非实测。假设侧栏、日期条与页边等共占 336 px，列间距 14 px。实际按可用空间自动排布。下方工具区以全高清为例。</figcaption>
+</figure></section>
+<section id="album"><h2><span class="number">02</span>想看某年，还是跳到那一年？</h2>
+<p>保留日期筛选和跳转两种动作。批量工具仍在原处，日期刻度单独占一列，随页头高度调整起点。</p>
+<figure class="mock">
+<div class="row"><h3>全部照片</h3><div class="query dim">描述你想找的照片，例如海边日落</div><span class="strong">全库搜索</span></div>
+<div class="album"><div>
+<div class="row"><span class="on">时间轴</span><span>随机浏览</span><span>文件夹</span><span class="free">来源</span><span>全部来源 ⌄</span><span class="free">媒体</span><span>全部 ⌄</span><span>高级筛选 ›</span><span>选择照片</span></div>
+<div class="actions"><span class="free">已选 0 / 500 项</span><span>全选当前项</span><span>反选当前项</span><span>清空选择</span><span>加入收藏</span><span>取消收藏</span><span>导出原文件</span><span>恢复未完成导出</span></div>
+<div class="tools">
+<div class="row"><span>时间 ⌄</span><span class="free">时间字段说明 ›</span><span>按日 ⌄</span><span>2025 年 ⌄</span><span>全部月份 ⌄</span><span>只看该年</span><span>跳到该年</span></div>
+<div class="chips"><span class="on">全部照片 113</span><span>明确拍摄时间 113</span><span>推定时间 0</span><span>未知时间 0</span><span>时间待处理 0</span><span>按加入图库时间浏览 113</span><span>无法浏览</span></div>
+<div class="caption">当前范围 113 张 · 拍摄时间 113 · 推定时间 0 · 未知时间 0 · 时间待处理 0</div>
+</div>
+<h3>2025 年 12 月 29 日</h3>
+<div class="grid" aria-label="照片占位示意"><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div></div>
+</div><aside aria-label="独立日期刻度"><b>2026</b><b>2025</b><b>2024</b><b>2023</b><b>2022</b></aside></div>
+<figcaption>内容区示意，省略既有侧栏与照片下方资料。图中年份已选，尚未筛选。跳转只移位置，筛选才改变结果范围。保留现有默认展开与所有状态计数。</figcaption>
+</figure></section>
+<section id="find"><h2><span class="number">03</span>搜不到时，下一步就在眼前</h2>
+<p>提示直接使用页面上能找到的按钮名。用户自己决定搜索方式，输入内容留在原处。</p>
+<div class="pair">
+<figure class="mock"><small>第一步　·　综合搜索未能执行</small>
+<div class="row"><div class="query">sunset</div><span class="strong">全库搜索</span></div>
+<div class="row"><span class="on">综合搜索</span><span>文字搜索</span></div>
+<div class="note warning">画面搜索尚未启用。查文件名或图片文字，请点“文字搜索”。</div>
+<p class="caption">当前模型未选择。错误详情与请求编号保留在原来的诊断位置。</p></figure>
+<figure class="mock"><small>第二步　·　用户点了文字搜索</small>
+<div class="row"><div class="query">sunset</div><span class="strong">全库搜索</span></div>
+<div class="row"><span>综合搜索</span><span class="on">文字搜索</span></div>
+<div class="note"><b>找到 2 张候选照片</b><br>beach sunset.jpg　·　文字匹配<br>西湖 sunset.jpg　·　文字匹配</div>
+<p class="caption">结果摘录。回到原相册时，原来的勾选和位置仍应保留。</p></figure>
+</div></section>
+<section id="save"><h2><span class="number">04</span>点保存之前，就知道会留下什么</h2>
+<p>沿用现有保存入口和确认步骤，按钮直接说清保存对象。以下为示例数量。</p>
+<div class="pair">
+<figure class="mock"><small>回忆　/　往年今日</small><h3>一年前的今天</h3><p>精选 7 张</p><div class="actions"><span>查看全部照片</span><span class="on">保存精选 7 张</span></div></figure>
+<figure class="mock"><small>回忆　/　精彩事件</small><h3>杭州之行</h3><p>共 36 项，包含照片和视频</p><div class="actions"><span class="on">保存整个事件（36 项）</span><span>设置封面</span><span>忽略事件</span></div></figure>
+<figure class="mock"><small>搜索　/　普通合集</small><h3>保留这次选中的内容</h3><p>这里展示排名搜索。纯筛选时改为“保存全部筛选结果”，一次最多 5000 张，保留追加到已有合集的操作。</p><div class="actions"><span>保存已选 3 项</span><span>保存本次候选（共 18 项）</span></div></figure>
+<figure class="mock"><small>搜索　/　智能合集</small><h3>以后按同一条件再找</h3><p>保存条件，更新时重新匹配。手动排除项仍能查看和恢复。</p><div class="actions"><span class="on">保存搜索规则为智能合集</span></div></figure>
+</div></section>
+<section id="library"><h2><span class="number">05</span>一套图库，可以有多个照片来源</h2>
+<div class="pair">
+<figure class="mock"><small>启动时　/　选择图库</small><h3>默认图库</h3><p>数据目录用于存放图库数据库等资料。要切换图库，请先退出应用。</p><div class="actions"><span class="strong">进入图库</span><span>改名</span><span>从列表移除</span></div></figure>
+<figure class="mock"><small>进入后　/　图库管理</small><h3>已登记 2 个照片来源</h3><p>来源是原照片所在的文件夹。新来源登记后，在对应来源卡片开始建库。</p><div class="actions"><span class="on">添加照片文件夹</span><span>同步所有来源</span></div></figure>
+</div></section>
+<footer>静态布局稿 · 仅演示局部层级和文案。主导航、路径、统计、确认、操作资格和分页沿用实际产品。页面不连接图库或网络。</footer>
+</main>
+</html>
