@@ -113,8 +113,8 @@ def test_photos_default_to_timeline_and_keep_filters_and_management_actions() ->
     assert 'request("/library/refresh"' in app
     assert 'request("/sources/" + encodeURIComponent(sourceId) + "/scan", { method: "POST" })' in app
     assert 'item.filename || "文件信息不可用"' not in app
-    assert 'var directory = window.PhotoTimeline.locationLabel(item)' in app
-    assert 'card.title = directory' not in app  # The shared tooltip appears only on overflow.
+    assert 'window.PhotoTimeline.locationNode(item, "photo-timeline__directory", folder)' in app
+    assert 'card.title = directory' not in app  # Full relative path belongs on the location line only.
     assert '.photo-timeline__directory' in (WEB / 'photo-info.js').read_text(encoding='utf-8')
     assert 'item.directory_path' not in app.split('function timelineRenderAsset', 1)[1].split('function ', 1)[0]
     assert ".photo-timeline__filename" in timeline_styles and "text-overflow: ellipsis" in timeline_styles

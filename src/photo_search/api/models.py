@@ -389,8 +389,20 @@ class SearchProjectionSummary(BaseModel):
     state: Literal["SYNCED", "LAGGING"]
 
 
+class PlaceSuggestionPreview(BaseModel):
+    rank: int
+    display_name: str
+    ancestor_names: list[str]
+    target_place_id: int | None
+    target_name: str | None
+    parent_name: str | None
+    expected_revision: int
+    suggestion_token: str
+
+
 class AssetListResponse(BaseModel):
     assets: list[AssetSummary]
+    suggestion_previews: dict[int, PlaceSuggestionPreview] | None = None
     limit: int
     next_cursor: str | None = None
     start_cursor: str | None = None
@@ -863,6 +875,7 @@ class PlaceAssignmentRequest(BaseModel):
     expected_revision: int = Field(ge=0)
     #: P2-03B: an ASSIGN that confirms a machine suggestion may record that origin.
     origin: Literal["CONFIRMED_SUGGESTION"] | None = None
+    suggestion_token: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
 
 
 class PlaceDatasetCompability(BaseModel):

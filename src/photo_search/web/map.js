@@ -659,12 +659,9 @@
     date.textContent = dateValue ? window.AIPhotoTime.format(dateValue, true) +
       (["creation", "mtime"].includes(a.display_time_source) ? " · 推定" : "") : a.display_time_source === "pending" ? "时间待处理" : "时间未知";
     if (date.textContent) tile.appendChild(date);
-    if (window.PhotoTimeline && window.PhotoTimeline.locationLabel && Object.prototype.hasOwnProperty.call(a, "current_location")) {
-      var position = document.createElement("small");
-      position.className = "location-label";
-      position.textContent = window.PhotoTimeline.locationLabel(a);
-      tile.appendChild(position);
-    }
+    if (window.PhotoTimeline && window.PhotoTimeline.appendPlace) window.PhotoTimeline.appendPlace(tile, a, true);
+    if (window.PhotoTimeline && window.PhotoTimeline.locationNode && Object.prototype.hasOwnProperty.call(a, "current_location"))
+      tile.appendChild(window.PhotoTimeline.locationNode(a, "location-label"));
     return tile;
   }
   function renderGrid() {
@@ -674,7 +671,7 @@
     var style = window.getComputedStyle(box), columns = style.gridTemplateColumns.split(" ").filter(Boolean).length || 1;
     var gap = parseFloat(style.rowGap) || 0, width = (box.clientWidth - gap * (columns - 1)) / columns;
     if (!(width > 0)) return;
-    // All tiles reserve the same date line; measure a real tile rather than guessing font metrics.
+    // All tiles reserve the same date and place lines; measure a real tile rather than guessing font metrics.
     var sample = gridNodes.values().next().value;
     if (!sample) { sample = makeGridTile(gridAssets[0]); sample.__mapGridIndex = 0; box.appendChild(sample); gridNodes.set(0, sample); }
     var height = sample.getBoundingClientRect().height, stride = height + gap;
@@ -770,7 +767,7 @@
     (data.assets || []).forEach(function (a) {
       gridAssets.push({ asset_id: a.asset_id, longitude: a.longitude, latitude: a.latitude, thumbnail: a.thumbnail,
         media_type: a.media_type, duration_ms: a.duration_ms,
-        current_location: a.current_location, location_count: a.location_count, admin_names: a.admin_names,
+        current_location: a.current_location, location_count: a.location_count, admin_names: a.admin_names, admin_source: a.admin_source, card_place: a.card_place,
         capture_time: a.capture_time && a.capture_time.taken_at ? { taken_at: a.capture_time.taken_at, label:a.capture_time.label } : null,
         display_time: a.display_time || "", display_time_source: a.display_time_source || "" });
     });

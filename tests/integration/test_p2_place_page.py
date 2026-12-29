@@ -497,6 +497,112 @@ def test_the_suggested_page_binds_the_suggestion_revision(api_env) -> None:
     assert len(remaining.json()["assets"]) == 1
 
 
+def test_card_preview_binds_confirmation_and_preserves_replay(api_env) -> None:
+    from photo_search.places.suggestions import suggestion_previews
+
+    async def scenario(client: AsyncClient) -> None:
+        await api_env.authenticate(client)
+        install_package(api_env)
+        ids = prepare_gps_assets(api_env, {"a.jpg": HANGZHOU_POSITION, "b.jpg": BETWEEN_POSITION})
+        params = {"place_state": "suggested", "limit": 2}
+        plain = (await client.get("/api/v1/assets", params=params)).json()
+        assert "suggestion_previews" not in plain
+        response = await client.get("/api/v1/assets", params={**params, "include_suggestion_previews": True})
+        assert response.status_code == 200, response.text
+        page = response.json()
+        previews = page.pop("suggestion_previews")
+        assert page == plain
+        assert_no_coordinates(previews)
+        conn = api_env.service.catalog.connection
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            direct = suggestion_previews(conn, ids)
+        finally:
+            conn.set_trace_callback(None)
+        assert len(statements) == 1
+        plan = [r["detail"] for r in conn.execute("EXPLAIN QUERY PLAN " + statements[0])]
+        assert not any(p.startswith("SCAN ") for p in plan), plan
+        assert {str(k): v for k, v in direct.items()} == previews
+        for asset_id in ids:
+            assert direct[asset_id]["target_place_id"] == await first_local_candidate(client, asset_id)
+            assert direct[asset_id]["target_name"]
+        asset_id = ids[0]
+        card = direct[asset_id]
+        url = f"/api/v1/assets/{asset_id}/place-assignment"
+        data = {"action": "assign", "target_place_id": card["target_place_id"],
+                "expected_revision": card["expected_revision"], "origin": "CONFIRMED_SUGGESTION",
+                "suggestion_token": card["suggestion_token"], "request_id": "card-confirm"}
+
+        async def put(**overrides):
+            return await client.put(url, json={**data, **overrides}, headers=api_env.post_headers(api_env.csrf_token))
+
+        before = revision_snapshot(api_env)
+        for override in ({"suggestion_token": direct[ids[1]]["suggestion_token"]},
+                         {"target_place_id": card["target_place_id"] + 1}, {"expected_revision": 1}):
+            failed = await put(**override)
+            assert failed.status_code == 409, failed.text
+            assert revision_snapshot(api_env) == before
+            assert await current_assignment(client, asset_id) == (0, None)
+        saved = await put()
+        assert saved.status_code == 200, saved.text
+        assert await current_assignment(client, asset_id) == (1, "MANUAL_ASSIGNED")
+        assigned = (await client.get(f"/api/v1/assets/{asset_id}/place")).json()
+        assert assigned["assignment"]["origin"] == "CONFIRMED_SUGGESTION"
+        assert assigned["place"]["place_id"] == card["target_place_id"]
+        assert not suggestion_previews(conn, [asset_id])
+        after = revision_snapshot(api_env)
+        replay = await put()
+        assert replay.json() == {**saved.json(), "replayed": True}
+        assert (await put(suggestion_token="0" * 64)).status_code == 409
+        assert (await put(request_id="stale-confirm")).status_code == 409
+        assert revision_snapshot(api_env) == after
+
+        # Change the actual mapping between render and click without changing the
+        # assignment row. Neither a newly promoted second choice nor an empty list
+        # may receive the first candidate's confirmation.
+        other = ids[1]
+        original = direct[other]
+        with api_env.service.catalog.write() as db:
+            resolution = db.execute("SELECT resolution_id FROM place_resolutions WHERE asset_id=?", (other,)).fetchone()[0]
+            db.execute(
+                """INSERT INTO place_resolutions
+                   SELECT 'revised', asset_id, geo_fact_id, input_revision, control_revision_seen,
+                          'new-processor', dataset_id, dataset_version, config_hash, status,
+                          suggestion_revision, created_at+1 FROM place_resolutions WHERE resolution_id=?""",
+                (resolution,),
+            )
+            db.execute(
+                """INSERT INTO place_resolution_candidates
+                   SELECT 'revised', 1, 'unmapped', 'unmapped', NULL, kind, '未映射', '[]',
+                          0, match_basis, confidence_basis, disposition, created_at+1
+                     FROM place_resolution_candidates WHERE resolution_id=? AND rank=1""", (resolution,),
+            )
+            db.execute(
+                """INSERT INTO place_resolution_candidates
+                   SELECT 'revised', rank+1, candidate_id, dataset_place_id, local_place_id, kind,
+                          display_name, ancestor_names_json, distance_m, match_basis, confidence_basis,
+                          disposition, created_at+1 FROM place_resolution_candidates WHERE resolution_id=?""",
+                (resolution,),
+            )
+        promoted = suggestion_previews(conn, [other])[other]
+        assert promoted["rank"] > original["rank"] and promoted["target_place_id"]
+        changed = await client.put(f"/api/v1/assets/{other}/place-assignment", json={
+            **data, "target_place_id": original["target_place_id"],
+            "suggestion_token": original["suggestion_token"], "request_id": "changed-mapping",
+        }, headers=api_env.post_headers(api_env.csrf_token))
+        assert changed.status_code == 409 and changed.json()["code"] == "PLACE_SUGGESTION_REVISION_STALE"
+        assert revision_snapshot(api_env) == after
+        assert await current_assignment(client, other) == (0, None)
+        with api_env.service.catalog.write() as db:
+            db.execute("DELETE FROM geo_dataset_place_refs")
+        assert suggestion_previews(conn, [other])[other]["target_place_id"] is None
+        old_ids = {row[0] for row in conn.execute("SELECT external_id FROM place_external_refs")}
+        assert suggestion_previews(conn, [other], legacy_ids=lambda: old_ids)[other] == promoted
+
+    api_env.scenario(scenario)
+
+
 def test_batch_confirm_is_atomic_bounded_and_replay_safe(api_env) -> None:
     async def scenario(client: AsyncClient) -> dict:
         await api_env.authenticate(client)

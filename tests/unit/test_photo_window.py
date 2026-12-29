@@ -152,9 +152,10 @@ def test_search_card_shows_time_and_path_without_frame_caption() -> None:
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
 function element(tag,cls,text){return {tag,className:cls,textContent:text||"",children:[],dataset:{},
  appendChild(x){this.children.push(x)},setAttribute(){},addEventListener(){}}}
-const window={AIPhotoTime:{format:value=>value},PhotoTimeline:{locationLabel:hit=>hit.current_location.relative_path}};
-const ctx={element,window,observeThumbnail(){},openSearchPreview(){},number:x=>String(x),HIT_REASON_TEXT:{},perfDiag:{active:null}};
+const window={AIPhotoTime:{format:value=>value},PhotoTimeline:{locationNode:(hit,cls)=>element("small",cls,hit.current_location.relative_path)}};
+const ctx={element,window,observeThumbnail(){},openSearchPreview(){},number:x=>String(x),state:{search:{mode:"text",timeBrowse:{active:false}}},perfDiag:{active:null}};
 const source=fs.readFileSync("src/photo_search/web/search.js","utf8");vm.createContext(ctx);
+vm.runInContext(source.slice(source.indexOf("  var HIT_REASON_TEXT"),source.indexOf("  var PROJECTION_STATE_TEXT")),ctx);
 vm.runInContext(source.slice(source.indexOf("  function buildHit(hit)"),source.indexOf("  function invalidateSearchPreview()")),ctx);
 for(const [display,label] of [[{source:"capture",value:"2024-01-01"},"2024-01-01"],
  [{source:"creation",value:"2023-02-01"},"2023-02-01 · 推定"],[{source:"unknown",value:null},"时间未知"]]){
@@ -164,9 +165,23 @@ for(const [display,label] of [[{source:"capture",value:"2024-01-01"},"2024-01-01
  assert(text.includes(label));assert(text.includes("照片/样本.jpg"));assert(!text.includes("代表帧位置"));assert(!text.includes("匹配位置"));
 }
 const filter=ctx.buildHit({asset_id:2,rank:1,hit_reason:"FILTER_ONLY",display_time:{source:"unknown"}});
-assert.equal(filter.children.at(-1).children.find(x=>x.className==="hit-head").children.some(x=>x.className.includes("rank")),false,"filter-only cards do not invent a rank");
-const ranked=ctx.buildHit({asset_id:3,rank:42,hit_reason:"TEXT",display_time:{source:"unknown"}});
-assert.equal(ranked.children.at(-1).children.find(x=>x.className==="hit-head").children[0].textContent,"第 42 名","ranked search retains its original rank for hover and focus");
+const rankInThumb = card=>card.children[0].children.find(n=>n.className==="rank photo-rank");
+assert(!rankInThumb(filter));
+assert(!filter.children.at(-1).children.some(x=>["hit-head","hit-reason"].includes(x.className)));
+assert.equal(ctx.hitReason({hit_reason:"TEXT",matched_text:["filename_text","place_text","ocr_text","filename_text","bogus"]}),"文件名、地点、图片文字匹配");
+assert.equal(ctx.hitReason({hit_reason:"TEXT+SEMANTIC",matched_text:["place_text"]}),"地点、画面内容匹配");
+assert.equal(ctx.hitReason({hit_reason:"SEMANTIC",matched_text:["place_text"]}),"画面内容匹配");
+assert.equal(ctx.hitReason({hit_reason:"TEXT",matched_text:["bogus"]}),"文字匹配");
+const ranked=ctx.buildHit({asset_id:3,rank:42,hit_reason:"TEXT",display_time:{source:"unknown"},current_location:{relative_path:"图.jpg"}});
+assert.deepEqual(ranked.children.at(-1).children.map(x=>x.className),["hit-evidence card-time","hit-reason","hit-evidence location-label"]);
+assert.equal(rankInThumb(ranked).textContent,"相关度第 42 名","ranked search retains its original rank for hover and focus");
+ctx.state.search.timeBrowse.active=true;
+for(const mode of ["image","asset_image"]){
+ ctx.state.search.mode=mode;
+ const imageCard=ctx.buildHit({asset_id:1,rank:12,hit_reason:"SEMANTIC"});
+ assert.equal(imageCard.children.at(-1).children.at(-1).textContent,"画面相似");
+ assert.equal(rankInThumb(imageCard).textContent,"原相似度第 12 名");
+}
 '''
     result = subprocess.run([node, "-",], input=script, cwd=Path(__file__).resolve().parents[2],
                             capture_output=True, text=True, encoding="utf-8", timeout=10)
@@ -308,7 +323,7 @@ const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
 class Element{constructor(){this.children=[];this.dataset={};this.classList={add(){},remove(){}};}append(...nodes){this.children.push(...nodes)}setAttribute(){}addEventListener(){} }
 const elements={},document={readyState:"loading",addEventListener(){},getElementById:id=>elements[id] ||= new Element(),createElement:()=>new Element()};
 let options,disposed=false,paths=[];const person={person_id:7,revision:2};
-const window={addEventListener(){},PhotoTimeline:{locationLabel:()=>"库 · a.jpg"},PhotoWindow:{create(value){options=value;return {tiles:()=>[],schedule(){},dispose(){disposed=true},snapshot:()=>({blocked:false}),reset:async()=>{let data=await value.fetchPage({limit:50});assert(value.validate(data));let card=value.renderAsset(data.assets[0]);assert(card.children.some(n=>String(n.className).includes("pa-photo-person")),"cover cards retain face badges");value.onChanged();value.onUpdate(data);return true;}};}},
+const window={addEventListener(){},PhotoTimeline:{locationNode:()=>({textContent:"库 · a.jpg"})},PhotoWindow:{create(value){options=value;return {tiles:()=>[],schedule(){},dispose(){disposed=true},snapshot:()=>({blocked:false}),reset:async()=>{let data=await value.fetchPage({limit:50});assert(value.validate(data));let card=value.renderAsset(data.assets[0]);assert(card.children.some(n=>String(n.className).includes("pa-photo-person")),"cover cards retain face badges");value.onChanged();value.onUpdate(data);return true;}};}},
  __api:path=>{paths.push(path);return Promise.resolve({person,catalog_filter_revision:4,assets:[{asset_id:9,person_faces:[{thumbnail_url:"/api/v1/faces/"+"a".repeat(64)+"/thumbnail"}],current_location:{},location_count:1}],has_more:false});}};
 let source=fs.readFileSync("src/photo_search/web/persons-albums.js","utf8");source=source.replace("async function api(path, body, method, signal) {","async function api(path, body, method, signal) { return window.__api(path);");
 source=source.replace('  if (document.readyState === "loading")','  globalThis.ui={state,loadPhotos}; albumHeading=()=>{};syncDirectoryPagers=()=>{};updatePreviewNavigation=()=>{};\n  if (document.readyState === "loading")');

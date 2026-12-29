@@ -452,8 +452,6 @@ body.search-page #result-grid .photo-window-items {
 
 body.search-page .card-tile {
   min-width: 0;
-  gap: 0.55rem;
-  padding: 0.55rem;
   border-radius: var(--radius);
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
@@ -487,23 +485,6 @@ body.search-page .thumb-frame img {
 
 body.search-page .thumb-frame:focus-visible { outline: 3px solid var(--accent); }
 
-body.search-page .tile-caption {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  min-width: 0;
-  font-size: 0.82rem;
-  overflow-wrap: anywhere;
-}
-
-body.search-page .hit-head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-  align-items: center;
-  margin: 0;
-}
-
 body.search-page .rank { font-weight: 650; }
 
 body.search-page .chip {
@@ -518,8 +499,6 @@ body.search-page .chip {
 }
 
 body.search-page .chip-semantic { color: var(--accent); }
-body.search-page .hit-reason { color: var(--fg); }
-body.search-page .hit-evidence { color: var(--fg-muted); font-size: 0.75rem; }
 body.search-page .tile-link { align-self: flex-start; padding: 0.2rem 0; }
 
 body.search-page .coverage {

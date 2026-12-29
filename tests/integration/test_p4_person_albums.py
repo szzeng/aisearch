@@ -1558,6 +1558,19 @@ def test_missing_avatars_use_own_effective_face_and_shared_photo_identifies_each
     plan = catalog.connection.execute("EXPLAIN QUERY PLAN " + page_queries[0]).fetchall()
     print("one-photo page query plan: " + " | ".join(str(tuple(row)) for row in plan))
     assert raw["avatar_face_id"] is None
+    from photo_search.api.timeline import timeline_page
+
+    for person, target in ((left_person, "left"), (right_person, "right")):
+        timeline, _, statements = select_count(
+            lambda: timeline_page(catalog, kind="person", person_id=person, time_basis="library")
+        )
+        assert [f["face_id"] for f in timeline["assets"][0]["person_faces"]] == [data[target]]
+        queries = [q for q in statements if "other.face_id<>f.face_id" in q]
+        assert len(queries) == 1
+        plan = [row[-1] for row in catalog.connection.execute("EXPLAIN QUERY PLAN " + queries[0])]
+        for alias in ("f", "other", "l"):
+            assert any(line.startswith("SEARCH " + alias + " ") for line in plan), plan
+        assert any("SEARCH l " in line and "face_id=?" in line for line in plan), plan
     assert one_photo["person"]["thumbnail_url"] == f"/api/v1/faces/{data['left']}/thumbnail"
     assert len(one_photo["assets"]) == 1
 

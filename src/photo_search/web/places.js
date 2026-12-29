@@ -77,6 +77,7 @@
       loading: false,
       count: 0,
       revision: null,
+      reloadPending: false,
       frozen: null,
     },
     selection: {},
@@ -900,6 +901,8 @@
   function suggestedParams(useSnapshotRevision) {
     var params = new URLSearchParams();
     params.set("place_state", "suggested");
+    params.set("include_suggestion_previews", "true");
+    params.set("include_taken_time", "true");
     params.set("order", "asset_id");
     params.set("limit", String(state.suggested.limit));
     if (state.suggested.cursor) {
@@ -913,6 +916,7 @@
 
   function loadSuggested(reset, useSnapshotRevision) {
     if (state.suggested.loading) {
+      if (reset) state.suggested.reloadPending = true;
       return;
     }
     state.suggested.loading = true;
@@ -929,15 +933,15 @@
     setStatus(els.suggestedStatus, reset ? "正在读取待确认建议…" : "正在读取下一页建议…");
     request("/assets?" + suggestedParams(Boolean(useSnapshotRevision)).toString())
       .then(function (result) {
+        if (state.suggested.reloadPending) return;
         var body = result.body || {};
         (body.assets || []).forEach(function (asset) {
-          els.suggestedList.appendChild(buildSuggestionRow(asset));
+          els.suggestedList.appendChild(buildSuggestionRow(asset, (body.suggestion_previews || {})[asset.asset_id]));
         });
         state.suggested.count += (body.assets || []).length;
         state.suggested.cursor = body.next_cursor || null;
         state.suggested.hasMore = Boolean(body.has_more);
         state.suggested.revision = body.suggestion_revision;
-        state.suggested.loading = false;
         els.suggestedMore.disabled = !state.suggested.hasMore;
         setStatus(
           els.suggestedStatus,
@@ -951,7 +955,7 @@
         updateSelectionSummary();
       })
       .catch(function (failure) {
-        state.suggested.loading = false;
+        if (state.suggested.reloadPending) return;
         els.suggestedMore.disabled = true;
         if (failure.code === "PLACE_SUGGESTION_REVISION_STALE") {
           state.selection = {};
@@ -964,10 +968,16 @@
             ? "建议集合已变化，需重新加载："
             : "读取建议失败：";
         setStatus(els.suggestedStatus, prefix + describe(failure), "error");
+      }).finally(function () {
+        state.suggested.loading = false;
+        if (state.suggested.reloadPending) {
+          state.suggested.reloadPending = false;
+          loadSuggested(true, false);
+        }
       });
   }
 
-  function buildSuggestionRow(asset) {
+  function buildSuggestionRow(asset, preview) {
     var assetId = String(asset.asset_id);
     var item = element("li", "card place-row");
     item.setAttribute("data-asset-id", assetId);
@@ -1008,7 +1018,40 @@
     head.appendChild(
       element("span", "chip", asset.availability === "missing" ? "原文件不可用" : "在库")
     );
-    head.appendChild(element("span", "chip chip-suggest", "SUGGESTION_ONLY"));
+    head.appendChild(element("span", "chip chip-suggest", "机器建议 · 待确认"));
+    var summary = element("div", "suggestion-preview");
+    var thumb = element("div", "suggestion-thumb");
+    if (asset.thumbnail_ready) {
+      var image = element("img");
+      image.alt = "待确认地点的" + (asset.media_type === "video" ? "视频" : "照片") + " #" + assetId;
+      image.loading = "lazy";
+      image.decoding = "async";
+      image.addEventListener("error", function () { text(thumb, "缩略图不可用"); });
+      image.src = API + "/assets/" + encodeURIComponent(assetId) + "/thumbnail?verify_original=0";
+      thumb.appendChild(image);
+    } else {
+      text(thumb, "缩略图不可用");
+    }
+    summary.appendChild(thumb);
+    var info = element("div");
+    var canConfirm = preview && Number.isSafeInteger(preview.target_place_id) && preview.target_place_id > 0 &&
+      preview.target_name && Number.isSafeInteger(preview.expected_revision) && /^[a-f0-9]{64}$/.test(preview.suggestion_token);
+    var targetLabel = canConfirm ? [preview.parent_name, preview.target_name].filter(Boolean).join(" › ") : "";
+    if (preview) {
+      var suggestion = (preview.ancestor_names || []).concat(preview.display_name).join(" › ");
+      info.appendChild(element("strong", null, "候选 " + preview.rank + " · " + suggestion));
+      info.appendChild(element("div", null, "当前手动归属：无"));
+      info.appendChild(element("div", "hint", canConfirm
+        ? "确认后归属：" + targetLabel + "（#" + preview.target_place_id + "）"
+        : "当前地名包中没有可确认的对应地点。"));
+    } else {
+      info.appendChild(element("span", "hint", "建议暂不可用，请重新加载。"));
+    }
+    var time = asset.taken_time;
+    if (time && time.taken_at) info.appendChild(element("div", "hint",
+      (time.label === "capture" ? "拍摄时间 " : "文件时间 ") + window.AIPhotoTime.format(time.taken_at, true)));
+    summary.appendChild(info);
+    item.appendChild(summary);
     item.appendChild(head);
 
     var facts = element("dl", "media-list");
@@ -1029,10 +1072,15 @@
       showAssetPlace(holder, assetId);
     });
     actions.appendChild(expand);
-    var confirmOne = element("button", null, "确认第一条地点建议");
+    var confirmOne = element("button", null, canConfirm ? "确认归属「" + targetLabel + "」" : "暂无可确认地点");
     confirmOne.type = "button";
+    confirmOne.disabled = !canConfirm;
+    var requestId;
     confirmOne.addEventListener("click", function () {
-      confirmSingleSuggestion(assetId, holder);
+      if (!canConfirm || confirmOne.disabled || !item.isConnected) return;
+      confirmOne.disabled = true;
+      requestId = requestId || newRequestId("ui-confirm");
+      confirmSingleSuggestion(assetId, holder, preview, requestId, confirmOne);
     });
     actions.appendChild(confirmOne);
     item.appendChild(actions);
@@ -1176,49 +1224,26 @@
       });
   }
 
-  function confirmSingleSuggestion(assetId, holder) {
-    request("/assets/" + encodeURIComponent(assetId) + "/place")
-      .then(function (result) {
-        var body = result.body || {};
-        var candidates = (body.suggested || {}).candidates || [];
-        var target = null;
-        for (var index = 0; index < candidates.length; index += 1) {
-          var local = candidates[index].local_place_id;
-          if (local !== null && local !== undefined) {
-            target = Number(local);
-            break;
-          }
-        }
-        if (target === null) {
-          throw {
-            code: "NO_LOCAL_CANDIDATE",
-            message: "可见候选里没有已映射到本地地点的条目，无法确认归属",
-            request_id: "",
-          };
-        }
-        var assignment = body.assignment;
-        var expected = assignment ? Number(assignment.revision) : 0;
-        return request("/assets/" + encodeURIComponent(assetId) + "/place-assignment", {
-          method: "PUT",
-          body: {
-            action: "assign",
-            target_place_id: target,
-            request_id: newRequestId("ui-confirm"),
-            expected_revision: expected,
-            origin: "CONFIRMED_SUGGESTION",
-          },
-        }).then(function (assigned) {
-          return { target: target, result: assigned.body || {} };
-        });
+  function confirmSingleSuggestion(assetId, holder, preview, requestId, button) {
+    request("/assets/" + encodeURIComponent(assetId) + "/place-assignment", {
+        method: "PUT",
+        body: {
+          action: "assign",
+          target_place_id: preview.target_place_id,
+          request_id: requestId,
+          expected_revision: preview.expected_revision,
+          suggestion_token: preview.suggestion_token,
+          origin: "CONFIRMED_SUGGESTION",
+        },
       })
-      .then(function (outcome) {
+      .then(function (assigned) {
         var message =
           "已确认照片 #" +
           assetId +
-          " 的地点归属（地点编号 #" +
-          outcome.target +
+          " 的地点归属「" + preview.target_name + "」（地点编号 #" +
+          preview.target_place_id +
           "）；操作记录 #" +
-          String(outcome.result.operation_id) +
+          String(assigned.body.operation_id) +
           " 已保存，该照片已从待确认建议中移除。";
         clear(holder);
         holder.appendChild(element("p", "state-block", message));
@@ -1230,16 +1255,13 @@
         loadDirectory(true);
       })
       .catch(function (failure) {
+        button.disabled = ["PLACE_ASSIGNMENT_CONFLICT", "PLACE_SUGGESTION_REVISION_STALE", "PLACE_NOT_FOUND"].includes(failure.code);
         clear(holder);
         holder.appendChild(
           element(
             "p",
             "error",
-            "确认失败：" +
-              describe(failure) +
-              (failure.code === "PLACE_ASSIGNMENT_CONFLICT"
-                ? "\n该资产的控制行 revision 已变化，请刷新后重试。"
-                : "")
+            "确认失败：" + describe(failure)
           )
         );
       });

@@ -505,6 +505,7 @@ def _asset_page(
     collection_id: int | None = None,
     include_locations: bool = False,
     include_taken_time: bool = False,
+    include_suggestion_previews: bool = False,
     windowed: bool = False,
     before_cursor: str | None = None,
     anchor: str | None = None,
@@ -754,6 +755,14 @@ def _asset_page(
         # accompanies a page that really carried a time condition.
         **time_contract.capture_echo(capture),
     }
+    if include_suggestion_previews and place_state == "suggested":
+        from photo_search.places.choices import verified_geo_source_ids
+        from photo_search.places.suggestions import suggestion_previews
+
+        payload["suggestion_previews"] = suggestion_previews(
+            catalog.connection, (item["asset_id"] for item in matched),
+            legacy_ids=lambda: verified_geo_source_ids(catalog, catalog.data_root),
+        )
     if windowed:
         def token_for(position: Any) -> str:
             return _window_token(_encode_position(position, order, revision=filter_revision),

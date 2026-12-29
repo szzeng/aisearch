@@ -42,9 +42,9 @@
 
   var HIT_REASON_TEXT = {
     TEXT: "文字匹配",
-    SEMANTIC: "图文向量命中",
-    "TEXT+SEMANTIC": "文本 + 图文向量命中",
-    FILTER_ONLY: "按筛选条件匹配（本次没有搜索词，不按相关性排序）",
+    SEMANTIC: "画面内容匹配",
+    "TEXT+SEMANTIC": "文字与画面内容匹配",
+    FILTER_ONLY: "仅按筛选条件匹配，不按相关度排序",
   };
   var PROJECTION_STATE_TEXT = { SYNCED: "已同步", LAGGING: "仍在追赶" };
   //: P4-00B: the honest reading of the capture-time block (ADR-0011 §8.1). A capture search
@@ -3302,7 +3302,7 @@
     var parts = [];
     if (state.search.timeBrowse.active) {
       var timeTotal = state.search.timeBrowse.total;
-      parts.push("按拍摄时间查看当前候选 · 已显示 " + number(state.search.count) + "/" + number(timeTotal) + " 张");
+      parts.push("按时间（含推定）查看当前候选 · 已显示 " + number(state.search.count) + "/" + number(timeTotal) + " 张");
       if (confirmed && confirmed.strongMatch && confirmed.strongMatch.available && Number.isSafeInteger(confirmed.strongMatch.count) && confirmed.strongMatch.count >= 0) {
         parts.push((confirmed.strongMatch.more ? "高度匹配统计来自原始语义搜索（5000+ 张）" :
           "高度匹配统计来自原始语义搜索（约 " + number(confirmed.strongMatch.count) + " 张）"));
@@ -3315,6 +3315,7 @@
       parts.push("候选照片 " + number(confirmed ? confirmed.total : state.search.total) + " 张");
       if (confirmed && confirmed.truncated) parts.push("候选可能已截断（最多 " + number(confirmed.candidateLimit) + " 个）");
     }
+    if (state.search.statusFilterOnly) parts.push(HIT_REASON_TEXT.FILTER_ONLY);
     if (state.search.recycledCount) parts.push("为保持浏览流畅，较早的 " + state.search.recycledCount + " 张照片已从当前页面暂时移除，原照片没有删除");
     if (state.search.statusEmpty) parts.push("本页没有匹配的照片或视频");
     if (state.search.statusEmptyNote) parts.push(state.search.statusEmptyNote);
@@ -4058,8 +4059,11 @@
     tile.dataset.assetId = String(hit.asset_id); tile.dataset.mediaType = hit.media_type || "";
     var frame = element("button", "thumb-frame");
     frame.type = "button";
-    var ranked = hit.hit_reason !== "FILTER_ONLY";
-    frame.setAttribute("aria-label", ranked ? "查看照片，搜索结果第 " + number(hit.rank) + " 名" : "查看照片");
+    var imageSearch = state.search.mode === "image" || state.search.mode === "asset_image";
+    var ranked = hit.hit_reason !== "FILTER_ONLY" && Number.isSafeInteger(hit.rank) && hit.rank > 0;
+    var rank = ranked ? (state.search.timeBrowse.active ? "原" : "") +
+      (imageSearch ? "相似度" : "相关度") + "第 " + number(hit.rank) + " 名" : "";
+    frame.setAttribute("aria-label", rank ? "查看照片，" + rank : "查看照片");
     frame.addEventListener("click", function () { openSearchPreview(hit.asset_id, frame); });
     frame.dataset.assetId = String(hit.asset_id);
     if (perfDiag.active) frame.dataset.perfRequestId = perfDiag.active.request_id;
@@ -4072,20 +4076,31 @@
     var display = hit.display_time || {};
     var timeLabel = display.value ? window.AIPhotoTime.format(display.value, true) + (display.source === "capture" ? "" : " · 推定") :
       (display.source === "pending" ? "时间待处理" : "时间未知");
-    caption.appendChild(element("span", "hit-evidence", timeLabel));
-    if (window.PhotoTimeline && window.PhotoTimeline.locationLabel && Object.prototype.hasOwnProperty.call(hit, "current_location")) {
-      var locationText = window.PhotoTimeline.locationLabel(hit);
-      var locationNode = element("span", "hit-evidence location-label", locationText);
-      locationNode.title = locationText;
-      caption.appendChild(locationNode);
-    }
-    var head = element("p", "hit-head");
-    if (ranked) head.appendChild(element("span", "rank photo-rank", "第 " + number(hit.rank) + " 名"));
-    caption.appendChild(head);
-    caption.appendChild(element("span", "hit-reason", HIT_REASON_TEXT[hit.hit_reason] || String(hit.hit_reason)));
+    if (ranked) thumbWrap.appendChild(element("span", "rank photo-rank", rank));
+    caption.appendChild(element("span", "hit-evidence card-time", timeLabel));
+    var reason = hitReason(hit, imageSearch);
+    if (reason) caption.appendChild(element("span", "hit-reason", reason));
+    if (window.PhotoTimeline && window.PhotoTimeline.locationNode && Object.prototype.hasOwnProperty.call(hit, "current_location"))
+      caption.appendChild(window.PhotoTimeline.locationNode(hit, "hit-evidence location-label"));
     tile.appendChild(caption);
     if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(tile, frame);
     return tile;
+  }
+
+  function hitReason(hit, imageSearch) {
+    if (hit.hit_reason === "FILTER_ONLY") return "";
+    if (imageSearch) return "画面相似";
+    if (hit.hit_reason === "SEMANTIC") return HIT_REASON_TEXT.SEMANTIC;
+    if (hit.hit_reason !== "TEXT" && hit.hit_reason !== "TEXT+SEMANTIC") return "";
+    var fields = {filename_text:"文件名", place_text:"地点", ocr_text:"图片文字",
+      user_text:"备注", caption_text:"描述", tag_text:"标签"};
+    var labels = [];
+    (hit.matched_text || []).forEach(function (key) {
+      if (Object.prototype.hasOwnProperty.call(fields, key) && !labels.includes(fields[key])) labels.push(fields[key]);
+    });
+    if (!labels.length) return HIT_REASON_TEXT[hit.hit_reason];
+    if (hit.hit_reason === "TEXT+SEMANTIC") labels.push("画面内容");
+    return labels.join("、") + "匹配";
   }
 
   function invalidateSearchPreview() {

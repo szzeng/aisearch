@@ -62,6 +62,18 @@ def test_home_base_replays_summaries_without_rescanning(api_env, monkeypatch):
                 assert cache.execute('SELECT revision FROM simple_home_applied').fetchone()[0] == 1
         event = next(event for event in response.json()['events'] if event['kind'] == 'travel')
         assert event['count'] == 4
+        place = {"label": "杭州市", "source": "GPS_ADMIN"}
+        target_id = seeded['home-1-0.jpg']['asset_id']
+        with monkeypatch.context() as patch:
+            from photo_search.places import event_locations
+
+            patch.setattr(event_locations, "card_labels",
+                          lambda db, root, ids, **kw: {target_id: place} if target_id in ids else {})
+            for suffix in ("timeline", "assets"):
+                page = await client.get(f"/api/v1/memories/events/{event['event_id']}/{suffix}")
+                assert page.status_code == 200, page.text
+                assert {a["asset_id"]: a["card_place"] for a in page.json()["assets"]
+                        if "card_place" in a} == {target_id: place}
         members = await client.get(f"/api/v1/memories/events/{event['event_id']}/assets")
         assert members.status_code == 200, members.text
         assert {a['asset_id'] for a in members.json()['assets']} == {v['asset_id'] for k, v in seeded.items() if k.startswith('home-1-')}
@@ -217,7 +229,6 @@ def test_event_discover_members_and_save_idempotently(api_env, monkeypatch):
 
 
 def test_api_rejects_suppressed_cached_event_and_saves_retained_event(api_env, monkeypatch):
-    from photo_search.api.photo_events_cache import snapshot_binding
     from photo_search.places import event_locations
 
     seeded = seed_library(api_env, {f'dedup-{i}.jpg': [] for i in range(25)})

@@ -2348,6 +2348,28 @@
     $("back").focus();
     if (window.AIPersonTools && window.location.hash === "#panel-faces") window.AIPersonTools.openFaces(person);
   }
+  function appendTimelineFaces(card, item) {
+    const members = item.person_faces || [];
+    const archived = state.collection && item.archived_faces || [];
+    if (!members.length && !archived.length) return;
+    const line = node("span", undefined, "pa-photo-person pa-timeline-faces");
+    function group(faces, label, limit, more) {
+      if (!faces.length) return;
+      if (label) line.append(node("span", label));
+      let pending = false;
+      faces.slice(0, limit).forEach(face => {
+        if (face.thumbnail_url) line.append(picture(face.thumbnail_url, label || "本相册人物的人脸", "pa-choice-avatar"));
+        else pending = true;
+      });
+      if (pending) line.append(node("span", "待重新关联", "hint"));
+      if (more || faces.length > limit) line.append(node("span", "更多", "hint"));
+    }
+    const limit = archived.length ? 2 : 3;
+    group(members, state.collection ? "成员" : "", limit, item.person_faces_has_more);
+    group(archived, "单独收录", 3 - Math.min(members.length, limit), item.archived_faces_has_more);
+    card.append(line);
+  }
+
   function buildPersonPhotoCard(item, windowed) {
       const id = photoId(item);
       const card = button("", event => preview(id, event.currentTarget, null, windowed ? item : null, item.media_type), "pa-photo-card");
@@ -2357,6 +2379,10 @@
       card.append(photo);
       if (window.AIPhotoInfo && window.AIPhotoInfo.decorateThumbnail)
         window.AIPhotoInfo.decorateThumbnail(photo, photo.querySelector ? photo.querySelector("img") : null, Object.assign({}, item, {asset_id:id}), true);
+      const time = item.taken_time;
+      const effective = item.effective_time;
+      if (effective && effective.value) card.append(node("span", window.AIPhotoTime.format(effective.value, true) + (effective.source === "CAPTURE" ? "" : " · 推定"), "pa-photo-date"));
+      else if (!effective && time && time.taken_at) card.append(node("span", (time.label === "capture" ? "" : "文件时间 ") + window.AIPhotoTime.format(time.taken_at, true), "pa-photo-date"));
       if (item.person_faces && item.person_faces.length) {
         const faces = node("span", undefined, "pa-photo-person");
         if (state.collection) faces.append(node("span", "这张照片包含合集成员"));
@@ -2374,12 +2400,8 @@
         if (item.archived_faces_has_more) faces.append(node("span", "另有更多单独收录的人脸，请在人物页查看"));
         card.append(faces);
       }
-      const time = item.taken_time;
-      const effective = item.effective_time;
-      if (effective && effective.value) card.append(node("span", window.AIPhotoTime.format(effective.value, true) + (effective.source === "CAPTURE" ? "" : " · 推定"), "pa-photo-date"));
-      else if (!effective && time && time.taken_at) card.append(node("span", (time.label === "capture" ? "" : "文件时间 ") + window.AIPhotoTime.format(time.taken_at, true), "pa-photo-date"));
-      if (Object.prototype.hasOwnProperty.call(item, "current_location") && window.PhotoTimeline && window.PhotoTimeline.locationLabel)
-        card.append(node("small", window.PhotoTimeline.locationLabel(item), "pa-photo-source pa-photo-location"));
+      if (Object.prototype.hasOwnProperty.call(item, "current_location") && window.PhotoTimeline && window.PhotoTimeline.locationNode)
+        card.append(window.PhotoTimeline.locationNode(item, "pa-photo-source pa-photo-location"));
       return card;
   }
   function personPhotoWithFavorite(item, windowed) {
@@ -2493,9 +2515,9 @@
           const dateLabel = window.AIPhotoTime.format(item.display_time || (item.date_state === "unknown"
             ? "时间未知" : item.date_state === "pending"
               ? "时间待处理" : item.time_label || "查看照片"), true) + (item.display_time && item.date_state === "estimated" ? " · 推定" : "");
-          card.append(node("span", dateLabel, "pa-photo-date"));
-          if (item.display_time && sourceLabel) card.append(node("small", sourceLabel, "pa-photo-source"));
-          card.append(node("small", window.PhotoTimeline.locationLabel(item), "pa-photo-source pa-photo-location"));
+          card.append(node("span", item.display_time && sourceLabel ? sourceLabel + " " + dateLabel : dateLabel, "pa-photo-date"));
+          appendTimelineFaces(card, item);
+          card.append(window.PhotoTimeline.locationNode(item, "pa-photo-source pa-photo-location"));
           return card;
         },
         onPage(body, page, values) {

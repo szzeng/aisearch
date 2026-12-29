@@ -184,6 +184,7 @@ function make(scrollTop=600){
   const context={document,window};vm.createContext(context);vm.runInContext(source,context);
   const ui=context.ui;
   ui.els.photoSmartRefresh={disabled:false};
+  ui.els.photoSmartOrder={options:[{value:"rank"},{value:"effective_desc"},{value:"excluded_desc"}]};
   ui.els.photoSmartReloadResults={hidden:true};
   ui.els.photoSmartDetailStatus={textContent:""};
   ui.els.photoSmartAssets={children:[],replaceChildren(){this.children=[];},appendChild(node){this.children.push(node);}};
@@ -302,7 +303,9 @@ const collection={smart_id:5,instance_token:"instance-5",rule_revision:3,build_i
   const sameVisitKey=sameVisit.ui.photoSmartAuthorityKey(collection);
   sameVisit.ui.observePhotoSmartRefresh(collection,sameVisitKey,0);
   const activeTimer=sameVisit.ui.state.photoSmart.refreshTimer;
-  sameVisit.ui.resetPhotoSmartView("excluded","capture_desc");
+  sameVisit.ui.resetPhotoSmartView("excluded","effective_desc");
+  assert.equal(sameVisit.ui.els.photoSmartOrder.disabled,true);
+  assert.equal(sameVisit.ui.els.photoSmartOrder.value,"excluded_desc");
   assert.equal(sameVisit.ui.state.photoSmart.refreshObserverKey,sameVisitKey,
     "sorting or switching result/exclusion tabs must preserve the active collection refresh observer");
   assert.equal(sameVisit.ui.state.photoSmart.refreshTimer,activeTimer);
@@ -313,6 +316,8 @@ const collection={smart_id:5,instance_token:"instance-5",rule_revision:3,build_i
   switched.ui.observePhotoSmartRefresh(collection,key,0);
   switched.ui.state.photoSmart.autoRefreshKeys.old=true;
   switched.ui.enterPhotoSmartCollection("6");
+  assert.equal(switched.ui.els.photoSmartOrder.disabled,false);
+  assert.equal(switched.ui.els.photoSmartOrder.value,"rank");
   assert.equal(switched.ui.state.photoSmart.refreshObserverKey,null,"entering another collection cancels the old observer");
   assert.equal(switched.ui.state.photoSmart.refreshTimer,null);
   assert.equal(switched.ui.els.photoSmartRefresh.disabled,false);

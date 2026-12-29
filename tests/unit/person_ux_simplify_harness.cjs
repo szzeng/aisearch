@@ -25,9 +25,17 @@ const f=id=>({face_id:String(id).padStart(64,'0'),asset_id:id,control_revision:3
 const people=Array.from({length:45},(_,i)=>({person_id:i+1,name:'人物'+(i+1),revision:7,asset_count:1,thumbnail_url:null}));
 const old='a'.repeat(64), group={old_face_id:old,asset_id:3,control_mode:'MANUAL_ASSIGNED',revision:6,has_active_exclusions:true};
 const response=(data,status=200)=>({ok:status<400,status,json:async()=>data});
-const windowEvents={};
+const windowEvents={}, windowListeners=new Map();
+function addWindowListener(type,handler){
+  if(!windowListeners.has(type)){
+    const listeners=new Set();
+    windowListeners.set(type,listeners);
+    windowEvents[type]=event=>{for(const fn of listeners)fn(event);};
+  }
+  windowListeners.get(type).add(handler);
+}
 const context={URL,URLSearchParams,Date,Map,Set,crypto:{randomUUID:()=>String(requests.length)},setTimeout:fn=>{deferred.push(fn);return deferred.length;},clearTimeout(){},
- window:{location:{search:'',hash:'',href:'http://local/persons'},scrollY:0,addEventListener(k,fn){windowEvents[k]=fn;},confirm:()=>true},
+ window:{location:{search:'',hash:'',href:'http://local/persons'},scrollY:0,addEventListener:addWindowListener,confirm:()=>true},
  document:{readyState:'loading',cookie:'ps_csrf=synthetic',addEventListener(k,fn){this.ready=fn;},getElementById:get,createElement:tag=>new Element(tag),querySelector(selector){return selector==='dialog[open]'?[...elements.values()].find(e=>e.tag==='dialog'&&e.open)||null:null;}},
  fetch:async(url,options={})=>{
   requests.push({url,options});

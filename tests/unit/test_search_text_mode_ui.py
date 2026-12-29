@@ -253,7 +253,7 @@ function assertLiteral(request){
   assert.equal(confirmed.calls.filter(call=>call.url.endsWith("/photo-smart-collections/from-search"))[0].body.source_token,
     "first-search-token","automatic paging does not replace the first-page save credential");
   confirmed.ui.toggleCandidateTimeBrowse();await flush();
-  assert.match(confirmed.get("query-status").textContent,/按拍摄时间查看当前候选/);
+  assert.match(confirmed.get("query-status").textContent,/按时间（含推定）查看当前候选/);
   assert.match(confirmed.get("query-status").textContent,/原始语义搜索/);
   confirmed.get("search-save-smart-collection").fire("click");await flush();
   assert.equal(confirmed.calls.filter(call=>call.url.endsWith("/photo-smart-collections/from-search"))[0].body.source_token,
@@ -345,6 +345,8 @@ function assertLiteral(request){
     retrieval_mode:"filter_only",photo_collection_source_token:"old-filter-token",
     photo_collection_source_mode:"all_filter_matches"}));
   filterSnapshotSource.get("search-form").fire("submit");await flush();
+  assert.equal((filterSnapshotSource.get("query-status").textContent.match(/仅按筛选条件匹配，不按相关度排序/g)||[]).length,1);
+  assert.doesNotMatch(filterSnapshotSource.get("result-grid").textContent,/仅按筛选条件匹配/);
   assert.equal(filterSnapshotSource.get("search-save-all-filter-collection").hidden,false);
   assert.equal(filterSnapshotSource.get("search-append-all-filter-collection").hidden,false);
   assert.equal(filterSnapshotSource.get("search-save-ranked-collection").hidden,true);
@@ -518,7 +520,7 @@ function assertLiteral(request){
   assert.doesNotMatch(unavailableStats.get("query-status").textContent,/统计不可用|0 张高度匹配/,
     "an uncalibrated space does not show an error or fabricate a count");
   unavailableStats.ui.toggleCandidateTimeBrowse();await flush();
-  assert.match(unavailableStats.get("query-status").textContent,/按拍摄时间查看当前候选/);
+  assert.match(unavailableStats.get("query-status").textContent,/按时间（含推定）查看当前候选/);
   assert.doesNotMatch(unavailableStats.get("query-status").textContent,/高度匹配/,
     "time-browse also omits unavailable high-match statistics");
   assert.doesNotMatch(unavailableStats.get("query-status").textContent,/统计不可用|0 张高度匹配/);

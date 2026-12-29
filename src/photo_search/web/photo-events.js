@@ -699,7 +699,9 @@
         var image = node("img"); image.alt = ""; image.loading = "lazy";
         image.src = asset.thumbnail_url + "?verify_original=0";
         card.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, asset) : image);
-        card.appendChild(node("span", "photo-timeline__date", asset.display_time.value)); return card;
+        card.appendChild(node("span", "photo-timeline__date", window.AIPhotoTime.format(asset.display_time.value, true)));
+        if (asset.card_place) window.PhotoTimeline.appendPlace(card, asset);
+        return card;
       },
       onOpen:function (asset) {
         if (!ignoredMode && state.coverMode) { setCover(asset); return; }

@@ -299,6 +299,7 @@ def test_search_append_write_lock_conflict_retries_atomically(catalog):
 
 def test_collection_video_facts_are_bounded_and_revision_bound(catalog):
     from photo_search.photo_collections import assets_page
+    from photo_search.taken_time import contract, effective_catalog
 
     class Cache:
         def artifact_path(self, **kwargs):
@@ -309,6 +310,12 @@ def test_collection_video_facts_are_bounded_and_revision_bound(catalog):
 
     collection = create_collection(catalog, "Media", "media-facts", asset_ids=[1, 2, 3])["collection"]
     with catalog.write() as connection:
+        effective_catalog.initialize_state(connection, offset_minutes=480)
+        connection.execute("UPDATE effective_time_backfill SET complete=1")
+        connection.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES(?,?)",
+                           (contract.RULES_VERSION_KEY, str(contract.RULES_VERSION)))
+        connection.execute("INSERT OR REPLACE INTO asset_effective_times VALUES(3,?,'FILE_MTIME')",
+                           (contract.parse_bound("2019-05-01T13:02:10.000"),))
         digest = connection.execute("SELECT sha256 FROM assets WHERE asset_id=1").fetchone()[0]
         for asset_id, revision, duration in ((1, digest, 12500), (2, "f" * 64, 99000)):
             connection.execute(
@@ -318,7 +325,7 @@ def test_collection_video_facts_are_bounded_and_revision_bound(catalog):
                 (asset_id, revision, duration, "a" * 64, f"video-{asset_id}"),
             )
     statements = []
-    catalog.connection.set_trace_callback(lambda sql: statements.append(sql) if "FROM photo_collection_members m " in sql else None)
+    catalog.connection.set_trace_callback(statements.append)
     try:
         first = assets_page(catalog, Cache(), collection["collection_id"], instance_token=collection["instance_token"], limit=1)
         second = assets_page(catalog, Cache(), collection["collection_id"], instance_token=collection["instance_token"], limit=2, cursor=first["next_cursor"])
@@ -328,6 +335,10 @@ def test_collection_video_facts_are_bounded_and_revision_bound(catalog):
     assert [row["asset_id"] for row in rows] == [1, 2, 3]
     assert (rows[0]["media_type"], rows[0]["duration_ms"]) == ("video", 12500)
     assert (rows[1]["media_type"], rows[1]["duration_ms"]) == ("photo", None)
+    assert rows[2]["effective_time"]["value"] == "2019-05-01T13:02:10.000"
+    assert rows[2]["effective_time"]["source"] == "FILE_MTIME"
+    assert len([sql for sql in statements if "FROM asset_effective_times e WHERE e.asset_id IN" in sql]) == 2
+    statements = [sql for sql in statements if "FROM photo_collection_members m " in sql]
     assert statements
     plan = [row["detail"] for row in catalog.read_all("EXPLAIN QUERY PLAN " + statements[0])]
     assert any("INTEGER PRIMARY KEY" in part and "v" in part for part in plan)

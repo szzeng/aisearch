@@ -233,15 +233,16 @@ def test_random_time_ignores_stale_rules_and_uses_registered_creation() -> None:
     assert card["display_time"]["source"] == "creation"
 
 
-def test_random_tile_time_does_not_change_regular_added_time() -> None:
+def test_random_tile_time_is_independent_of_favorite_order() -> None:
     app = (WEB / "app.js").read_text(encoding="utf-8")
     tile = app.split("function buildTile(asset)", 1)[1].split("// --------------------------------------------------------------------- detail", 1)[0]
-    random_part, regular_part = tile.split('var meta = element("span", "meta", state.browse.mode === "random"', 1)[1].split(' : "加入图库时间 "', 1)
+    random_part, regular_part = tile.split('var meta = element("span", "meta card-time", state.browse.mode === "random"', 1)[1].split(' : cardPhotoTime(asset)', 1)
     assert "加入时间" not in random_part
     assert 'asset.display_time.source === "capture" ? "" : " · 推定"' in random_part
     assert 'asset.display_time.source === "pending" ? "时间待处理" : "时间未知"' in random_part
     assert "时间未知" in random_part and "asset.display_time.value, true" in random_part
-    assert "formatMoment(asset.created_at)" in regular_part
+    assert "location_count" not in random_part and "asset.created_at" not in tile
+    assert "formatMoment(asset.favorited_at_ms)" in regular_part
 
 
 def test_random_id_validation_rejects_invalid_and_oversized_payloads() -> None:

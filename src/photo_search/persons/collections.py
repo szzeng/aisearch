@@ -628,7 +628,7 @@ def _collection_photo_faces(connection: Any, collection_id: int, asset_ids: list
         _canonical_cte(collection_count=1)
         + ", current_members AS (SELECT DISTINCT collection_id, person_id FROM canonical_members), "
         "eligible_faces AS (SELECT DISTINCT f.asset_id, f.face_id, f.face_pixels "
-        "FROM faces AS f JOIN face_person_links AS l ON l.face_id = f.face_id "
+        "FROM faces AS f CROSS JOIN face_person_links AS l ON l.face_id = f.face_id "
         "JOIN current_members AS cm ON cm.person_id = l.person_id "
         "WHERE cm.collection_id = ? AND f.asset_id IN (" + placeholders + ") AND " + MEMBER_PREDICATE + "), "
         "ranked_faces AS (SELECT asset_id, face_id, ROW_NUMBER() OVER "

@@ -216,12 +216,15 @@ class PlaceService:
         expected_revision: int,
         batch: bool = False,
         origin: str | None = None,
+        suggestion_token: str | None = None,
     ) -> dict[str, Any]:
         now_ms = int(self.clock())
         verified_geo_ids = choice_module.verified_geo_source_ids(
             self.catalog, self.catalog.data_root
         )
         with self.catalog.write() as connection:
+            if suggestion_token is not None and (origin != "CONFIRMED_SUGGESTION" or target_place_ref is not None):
+                raise fail("VALIDATION_ERROR", "a suggestion preview requires a confirmed local target")
             if target_place_ref is not None:
                 if target_place_id is not None or action != "ASSIGN":
                     raise fail("VALIDATION_ERROR", "target_place_ref is only valid for ASSIGN")
@@ -246,6 +249,7 @@ class PlaceService:
                 refresh=self.refresh,
                 batch=batch,
                 verified_geo_ids=verified_geo_ids,
+                suggestion_token=suggestion_token,
             )
 
     def write_batch(

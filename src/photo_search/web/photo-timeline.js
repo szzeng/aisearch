@@ -35,6 +35,67 @@
     return label;
   }
 
+  function locationNode(item, className, folder) {
+    var node = document.createElement("small");
+    node.className = className + " card-path";
+    var full = locationLabel(item);
+    node.title = full;
+    node.setAttribute("aria-label", full);
+    if (full === "位置不可用") { node.textContent = full; return node; }
+    var loc = item.current_location, path = loc.relative_path;
+    var source = String(loc.source_display_name || "图库") + " · ";
+    var suffix = full.slice(source.length + path.length);
+    if (folder && String(folder.sourceId) === String(loc.source_id)) {
+      var prefix = folder.path ? folder.path.split(/[\\/]/) : [];
+      var segments = path.split(/[\\/]/);
+      if (prefix.length < segments.length && prefix.every(function (part, i) {
+        return part.toLowerCase() === segments[i].toLowerCase();
+      })) {
+        source = "";
+        path = path.slice(segments.slice(0, prefix.length).reduce(function (n, part) { return n + part.length + 1; }, 0));
+      }
+    }
+    // Let the directory shrink first, then the stem. Keep the filename ending visible.
+    function part(text, kind) {
+      if (!text) return;
+      var span = document.createElement("span");
+      span.className = "card-path__" + kind;
+      span.textContent = text;
+      node.appendChild(span);
+    }
+    var start = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) + 1;
+    part(source + path.slice(0, start), "prefix");
+    var name = Array.from(path.slice(start));
+    part(name.slice(0, -8).join(""), "stem");
+    part(name.slice(-8).join(""), "end");
+    part(suffix, "status");
+    return node;
+  }
+
+  function appendPlace(card, item, reserveLine) {
+    var place = item.card_place;
+    var names = place ? place.label : (item.admin_names || []).join(" · ");
+    var source = place ? place.source : item.admin_source;
+    var origin = { MANUAL:"手动", GPS_ADMIN:"GPS 行政区", GPS_NEARBY_CITY:"附近城市候选" }[source];
+    if (!names && !reserveLine) return;
+    var line = document.createElement("small");
+    line.className = "card-place";
+    if (names) {
+      var parts = names.split(" · ");
+      line.title = names + (origin ? "（" + origin + "）" : "");
+      line.setAttribute("aria-label", line.title);
+      var name = document.createElement("span");
+      name.textContent = parts.slice(-2).join(" · ");
+      line.appendChild(name);
+      if (origin) {
+        var badge = document.createElement("span");
+        badge.textContent = "（" + origin + "）";
+        line.appendChild(badge);
+      }
+    }
+    card.appendChild(line);
+  }
+
   function filenameLabel(item) {
     var location = item && item.current_location;
     var path = item && item.filename || location && location.relative_path || "";
@@ -1902,6 +1963,6 @@
     }, cancel);
   }
 
-  root.PhotoTimeline = { mount: create, locationLabel: locationLabel, filenameLabel: filenameLabel, recheckReturn: recheckReturn, PAGE_SIZE: PAGE_SIZE,
+  root.PhotoTimeline = { mount: create, locationLabel: locationLabel, locationNode: locationNode, appendPlace: appendPlace, filenameLabel: filenameLabel, recheckReturn: recheckReturn, PAGE_SIZE: PAGE_SIZE,
     limits: { activePages: ACTIVE_PAGES, detailPages: DETAIL_PAGES, anchorPages: ANCHOR_PAGES } };
 })(window);

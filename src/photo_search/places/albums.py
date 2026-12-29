@@ -38,7 +38,8 @@ def _index_facts(catalog: Any) -> dict[str, Any] | None:
             "provider": str(active["provider"]), "pointer_revision": pointer_revision, "gps_revision": gps_revision}
 
 
-def _index_from_facts(facts: dict[str, Any] | None, data_root: Any) -> tuple[dict[str, Any], str | None, str | None, bool]:
+def _index_from_facts(facts: dict[str, Any] | None, data_root: Any, *,
+                      cached_only: bool = False) -> tuple[dict[str, Any], str | None, str | None, bool]:
     global _INDEX_CACHE
     if facts is None:
         return {}, None, None, False
@@ -50,6 +51,8 @@ def _index_from_facts(facts: dict[str, Any] | None, data_root: Any) -> tuple[dic
         with _INDEX_CACHE_LOCK:
             initial_cache = _INDEX_CACHE
             cached = initial_cache.get(cache_key)
+        if cached is None and cached_only:
+            return {}, stamp, facts["provider"], False
         if cached is None:
             # The immutable package was fully validated at registration. Verify its
             # declared files before accepting the existing province index.
@@ -76,8 +79,10 @@ def _index(catalog: Any, data_root: Any) -> tuple[dict[str, Any], str | None, st
 
 def _album_rows(catalog: Any, data_root: Any, *, suppress_cn: bool = True,
                 selected_kind: str | None = None, selected_key: str | None = None,
-                asset_ids: list[int] | None = None) -> tuple[list[dict[str, Any]], str | None]:
-    province_index, package_revision, provider, package_available = _index(catalog, data_root)
+                asset_ids: list[int] | None = None,
+                index_snapshot: tuple[dict[str, Any], str | None, str | None, bool] | None = None,
+                ) -> tuple[list[dict[str, Any]], str | None]:
+    province_index, package_revision, provider, package_available = index_snapshot or _index(catalog, data_root)
     city_regions = province_index.get("city_to_admin1", {})
     photo_sql, photo_parameters = media_asset_sql()
     selected_sql = ""

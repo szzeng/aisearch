@@ -21,6 +21,7 @@ from photo_search.catalog.errors import (
     PLACE_IDEMPOTENCY_CONFLICT,
     PLACE_NOT_FOUND,
     PLACE_REFERENCED,
+    PLACE_SUGGESTION_REVISION_STALE,
 )
 from photo_search.places import revision as revision_module
 from photo_search.places import suggestions as suggestion_module
@@ -473,11 +474,16 @@ def apply_request(
     refresh: revision_module.ProjectionRefresh | None = None,
     batch: bool = False,
     verified_geo_ids: set[str] | None = None,
+    suggestion_token: str | None = None,
 ) -> dict[str, Any]:
     """One ASSIGN/UNASSIGN/RESTORE_AUTO request (single item or one atomic batch)."""
     request_id = check_request_id(request_id)
     normalized = _check_batch_size(items)
     payload = _request_payload(normalized)
+    if suggestion_token is not None:
+        if batch or len(normalized) != 1 or normalized[0]["origin"] != "CONFIRMED_SUGGESTION":
+            raise fail("VALIDATION_ERROR", "a suggestion preview requires one confirmation")
+        payload["suggestion_token"] = suggestion_token
     digest = payload_sha256(payload)
     existing = _existing_operation(connection, request_id)
     if existing is not None:
@@ -512,6 +518,13 @@ def apply_request(
                 current_revision=current_revision,
             )
         target = item["target_place_id"]
+        if suggestion_token is not None:
+            preview = suggestion_module.suggestion_previews(
+                connection, [asset_id], legacy_ids=lambda: verified_geo_ids or set()
+            ).get(asset_id)
+            if (not preview or preview["suggestion_token"] != suggestion_token
+                    or preview["target_place_id"] != target):
+                raise fail(PLACE_SUGGESTION_REVISION_STALE, "the displayed suggestion has changed")
         if action == "ASSIGN":
             _require_active_place(connection, int(target))
             if not is_source_backed_place(

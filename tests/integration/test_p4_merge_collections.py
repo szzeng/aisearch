@@ -9,6 +9,7 @@ import pytest
 from p3_person_fixtures import PersonHarness
 
 from photo_search.api.errors import ApiError
+from photo_search.api.timeline import timeline_page
 from photo_search.catalog.db import Catalog
 from photo_search.catalog.sqlite_io import connect_rw
 from photo_search.catalog.video import photo_asset_sql
@@ -124,7 +125,30 @@ def test_mixed_collection_counts_union_overlap_and_exclude_stale_sources(library
     )
     expected = {assets[name] for name in ("overlap", "dynamic", "static", "legacy")}
     assert {row["asset_id"] for row in matched} == expected
-    projected = collections._collection_photo_faces(catalog.connection, selected_id, sorted(expected))
+    old_poster = _face(harness, assets["dynamic"], ordinal=1)
+    with catalog.write() as connection:
+        connection.execute("UPDATE faces SET artifact_id='old-poster' WHERE face_id=?", (old_poster,))
+    person_page = timeline_page(catalog, kind="person", person_id=person, time_basis="library")
+    singles = {row["asset_id"]: row for row in person_page["assets"]}
+    assert "person_faces" not in singles[assets["dynamic"]]
+    assert [f["face_id"] for f in singles[assets["overlap"]]["person_faces"]] == [faces["overlap"]]
+    timeline = timeline_page(catalog, kind="collection", collection_id=selected_id, time_basis="library")
+    cards = {row["asset_id"]: row for row in timeline["assets"]}
+    assert assets["changed"] not in cards and assets["other"] not in cards
+    statements = []
+    catalog.connection.set_trace_callback(statements.append)
+    try:
+        projected = collections._collection_photo_faces(catalog.connection, selected_id, sorted(expected))
+    finally:
+        catalog.connection.set_trace_callback(None)
+    assert len(statements) == 2
+    plans = [[row[-1] for row in catalog.connection.execute("EXPLAIN QUERY PLAN " + sql)] for sql in statements]
+    assert any("SEARCH f " in line and "asset_id=?" in line for line in plans[0]), plans[0]
+    assert any("SEARCH l " in line and "face_id=?" in line for line in plans[0]), plans[0]
+    assert any("SEARCH fm " in line and "asset_id=?" in line for line in plans[1]), plans[1]
+    for asset_id in expected:
+        for field in ("person_faces", "archived_faces"):
+            assert cards[asset_id][field] == projected[asset_id][field]
     assert [item["face_id"] for item in projected[assets["overlap"]]["person_faces"]] == [faces["overlap"]]
     assert [item["face_id"] for item in projected[assets["overlap"]]["archived_faces"]] == [second_overlap]
     assert [item["face_id"] for item in projected[assets["static"]]["archived_faces"]] == [faces["static"]]

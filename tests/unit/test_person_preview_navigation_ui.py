@@ -102,13 +102,13 @@ if(process.argv[1].startsWith("shared_write")) context.window.AIPhotoInfo={open(
   return sharedHandle;
 }};
 function emitTimeline(){timelineOptions.adapter.onPage({assets:(removedFromAlbum?[]:[30,10]).map(asset_id=>({asset_id})),next_cursor:null},null,{kind:"person",person_id:7});}
-if(["shared_write_timeline","shared_write_avatar","shared_write_context"].includes(process.argv[1])) context.window.PhotoTimeline={locationLabel(){return "位置不可用";},mount(options){
+if(["shared_write_timeline","shared_write_avatar","shared_write_context"].includes(process.argv[1])) context.window.PhotoTimeline={locationNode(){return new Element("small");},mount(options){
   timelineOptions=options; Promise.resolve().then(emitTimeline);
   return {reset(){timelineResets++;},refresh(){timelineRefreshes++;return Promise.resolve({});},setScope(){},append:async()=>null,
     viewerNavigation(item){timelineNavCalls.push(item);return {bind(){},refresh(){},dispose(){},valid(){return false;},current(){return item;},previous(){},next(){}};}};
 }};
 let deepTimelineOptions;
-if(deepLink) context.window.PhotoTimeline={locationLabel(){return "位置不可用";},mount(options){deepTimelineOptions=options;return {reset(){},refresh(){},setScope(){},append:async()=>null};}};
+if(deepLink) context.window.PhotoTimeline={locationNode(){return new Element("small");},mount(options){deepTimelineOptions=options;return {reset(){},refresh(){},setScope(){},append:async()=>null};}};
 const viewerDom=require("./tests/unit/fixtures/shared_photo_viewer_dom.js");
 viewerDom.install(context,Element);
 Element.prototype.appendChild=function(child){this.append(child);return child;};

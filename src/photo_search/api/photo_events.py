@@ -35,6 +35,14 @@ from photo_search.taken_time import contract
 WINDOW_DAYS = 90
 
 
+def _travel_places(catalog: Any, data_root: Any, event: dict[str, Any], rows: Any) -> dict[int, dict[str, str]]:
+    if event["kind"] != "travel" or not rows:
+        return {}
+    from photo_search.places.event_locations import card_labels
+
+    return card_labels(catalog, data_root, [item[0] for item in rows])
+
+
 @contextmanager
 def _member_read_budget(connection: sqlite3.Connection):
     previous = int(connection.execute('PRAGMA busy_timeout').fetchone()[0])
@@ -692,6 +700,7 @@ class EventDiscovery:
                     video_ids = classify_video_ids(connection, [item[0] for item in result_rows], cancelled=cancelled)
                 except EventScanBudgetExceeded as error:
                     raise ApiError('PHOTO_EVENTS_BUSY', '读取媒体类型超时，请重试', status=503) from error
+            places = _travel_places(catalog, self.data_root, event, result_rows) if include_media_types else {}
             if include_people:
                 try:
                     details = read_people_page(connection, [item[0] for item in result_rows], cancelled=cancelled)
@@ -713,6 +722,7 @@ class EventDiscovery:
             self.lock.release()
         return {'event': event, 'assets': [
             {'asset_id': asset_id, 'media_type': 'video' if asset_id in video_ids else 'photo',
+             **({'card_place': places[asset_id]} if asset_id in places else {}),
              'display_time': {'source': 'capture', 'value': contract.normalize_bound(sort_key)}}
             for asset_id, sort_key, _lat, _lon in result_rows], 'next_cursor': next_cursor}
 
@@ -821,6 +831,7 @@ class EventDiscovery:
                 videos = classify_video_ids(connection, [item[0] for item in eligible], cancelled=cancelled)
             except EventScanBudgetExceeded as error:
                 raise ApiError('PHOTO_EVENTS_BUSY', '读取媒体类型超时，请重试', status=503) from error
+            places = _travel_places(catalog, self.data_root, event, eligible)
         if not self.lock.acquire(blocking=False):
             raise ApiError('PHOTO_EVENTS_BUSY', '精彩事件正在整理，请稍后重试', status=503)
         try:
@@ -832,6 +843,7 @@ class EventDiscovery:
         for asset_id, sort_key, _lat, _lon in eligible:
             value = contract.normalize_bound(sort_key)
             assets.append({'asset_id': asset_id, 'media_type': 'video' if asset_id in videos else 'photo',
+                           **({'card_place': places[asset_id]} if asset_id in places else {}),
                            'display_time': {'source': 'capture', 'value': value}, 'group_key': value[:10],
                            'anchor': encode((sort_key, asset_id)), 'thumbnail_url': f'/api/v1/assets/{asset_id}/thumbnail'})
         continuation = fallback_cursor or (encode(batch.cursor) if batch.cursor and not batch.exhausted else None)

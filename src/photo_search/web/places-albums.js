@@ -290,7 +290,8 @@
           if (item.display_time && item.time_basis === "library") dateLabel = "加入图库时间 " + dateLabel;
           if (item.display_time && item.date_state === "estimated") dateLabel += " · 推定";
           card.appendChild(el("small", "album-photo__date", dateLabel));
-          card.appendChild(el("small", "album-photo__location", window.PhotoTimeline.locationLabel(item)));
+          if (item.card_place) window.PhotoTimeline.appendPlace(card, item);
+          card.appendChild(window.PhotoTimeline.locationNode(item, "album-photo__location"));
           return card;
         }
       }

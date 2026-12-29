@@ -129,21 +129,27 @@
   color: var(--fg);
 }
 
+/* The virtual grid measures one sample. Every tile reserves the same caption
+   space, including when an asset has no place or its time is estimated. */
 .tile > small {
   box-sizing: border-box;
-  height: 2.4rem;
-  overflow: hidden;
-  overflow-wrap: anywhere;
   display: block;
-  padding: 0.15rem 0.45rem;
-  color: var(--fg-muted);
-}
-
-.tile > .map-photo-date {
-  height: 1.5rem;
-  white-space: nowrap;
+  height: var(--photo-caption-line);
+  padding-inline: var(--photo-caption-pad);
+  overflow: hidden;
   text-overflow: ellipsis;
 }
+.tile > .map-photo-date {
+  margin-top: var(--photo-caption-pad);
+  height: calc(2 * var(--photo-caption-line));
+}
+.tile > .card-place {
+  flex-wrap: wrap;
+  align-content: flex-start;
+  height: calc(2 * var(--photo-caption-line));
+  margin-block: var(--photo-caption-gap);
+}
+.tile > .card-path { margin-bottom: var(--photo-caption-pad); }
 
 .map-page-main > section::-webkit-scrollbar {
   width: 0.65rem;
@@ -204,6 +210,8 @@
   object-fit: cover;
 }
 
+.tile .media-thumbnail-placeholder { aspect-ratio: 1; min-height: 0; }
+
 .tile > .map-photo-action,
 .tile > .map-photo-open {
   width: 100%;
@@ -215,6 +223,7 @@
 }
 
 .tile > .map-photo-open {
+  display: block;
   padding: 0;
 }
 

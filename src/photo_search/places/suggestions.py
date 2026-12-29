@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from photo_search.places import datasets as dataset_module_registry
 from photo_search.places import revision as revision_module
+from photo_search.places.contracts import payload_sha256
 
 MANUAL_LOCK_SQL = (
     "SELECT 1 FROM asset_place_assignments WHERE asset_id = ? AND mode = 'MANUAL_ASSIGNED'"
@@ -72,6 +73,69 @@ def latest_resolution_row(
         "ORDER BY pr.created_at DESC, pr.resolution_id DESC LIMIT 1",
         (int(asset_id),),
     ).fetchone()
+
+
+def suggestion_previews(
+    connection: sqlite3.Connection, asset_ids: Iterable[int], *,
+    legacy_ids: Callable[[], set[str]] | None = None,
+) -> dict[int, dict[str, Any]]:
+    """Read one bounded page, preferring the first visible, locally mapped candidate."""
+    ids = list(dict.fromkeys(asset_ids))
+    if not ids:
+        return {}
+    rows = connection.execute(
+        f"""SELECT a.asset_id, COALESCE(ap.revision, 0) AS revision,
+                   pr.resolution_id, c.candidate_id, c.rank, c.display_name,
+                   c.ancestor_names_json, p.place_id, p.canonical_name, parent.canonical_name,
+                   g.external_id, ext.external_id
+              FROM assets a
+              LEFT JOIN asset_place_assignments ap ON ap.asset_id=a.asset_id
+              JOIN place_resolutions pr ON pr.resolution_id=(
+                  SELECT r.resolution_id FROM place_resolutions r
+                   WHERE r.asset_id=a.asset_id
+                     AND r.dataset_id=(SELECT dataset_id FROM active_geo_dataset WHERE singleton=1)
+                     AND {_current_video_resolution_sql('r')}
+                   ORDER BY r.created_at DESC, r.resolution_id DESC LIMIT 1)
+              JOIN place_resolution_candidates c ON c.resolution_id=pr.resolution_id
+              JOIN geo_datasets d ON d.dataset_id=pr.dataset_id
+              LEFT JOIN place_external_refs ext ON ext.provider=d.provider
+                   AND ext.external_id=c.dataset_place_id AND ext.place_id=c.local_place_id
+              LEFT JOIN geo_dataset_place_refs g ON g.dataset_id=pr.dataset_id AND g.provider=d.provider
+                   AND g.external_id=c.dataset_place_id AND g.place_id=c.local_place_id
+              LEFT JOIN places p ON p.place_id=COALESCE(g.place_id, ext.place_id) AND p.lifecycle='ACTIVE'
+              LEFT JOIN places parent ON parent.place_id=p.parent_place_id
+             WHERE a.asset_id IN ({','.join('?' for _ in ids)})
+               AND (ap.mode IS NULL OR ap.mode!='MANUAL_ASSIGNED') AND pr.status='CANDIDATES'
+               AND NOT EXISTS (SELECT 1 FROM asset_place_exclusions x WHERE x.asset_id=a.asset_id
+                               AND x.place_id=c.local_place_id AND x.active=1)
+             ORDER BY a.asset_id, c.rank""",
+        ids,
+    )
+    previews: dict[int, dict[str, Any]] = {}
+    verified = None
+    for asset_id, revision, resolution, candidate, rank, name, ancestors, target, local, parent, ref, old in rows:
+        if asset_id in previews and previews[asset_id]["target_place_id"] is not None:
+            continue
+        # Older packages predate dataset-specific mappings. Check the active index
+        # at most once, and only when an otherwise eligible legacy mapping needs it.
+        if target is not None and ref is None:
+            if verified is None:
+                verified = legacy_ids() if legacy_ids else set()
+            if old not in verified:
+                target = local = parent = None
+        if asset_id in previews and target is None:
+            continue
+        preview = {
+            "rank": rank, "display_name": name, "ancestor_names": json.loads(ancestors),
+            "target_place_id": target, "target_name": local, "parent_name": parent,
+            "expected_revision": revision,
+        }
+        # Bind the label too. A directory rename after rendering must not silently change it.
+        preview["suggestion_token"] = payload_sha256({
+            "asset_id": asset_id, "resolution": resolution, "candidate": candidate, **preview,
+        })
+        previews[asset_id] = preview
+    return previews
 
 
 def has_manual_assignment(connection: sqlite3.Connection, asset_id: int) -> bool:

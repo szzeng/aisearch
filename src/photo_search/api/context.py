@@ -74,6 +74,7 @@ class ApiContext:
         self.source_detail_reads = SourceDetailReads()
         self._photo_export_manager: Any | None = None
         self.place_index_read_lock = asyncio.Lock()
+        self.map_index_retry: tuple[tuple[str, str, int], float] | None = None
         self._photo_collection_sources: dict[str, dict[str, Any]] = {}
         self._photo_collection_sources_lock = threading.RLock()
         self._encoder_factory = encoder_factory

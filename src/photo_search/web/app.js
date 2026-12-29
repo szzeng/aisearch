@@ -3312,7 +3312,8 @@
     image.loading = "lazy";
     image.decoding = "async";
     if (item.thumbnail_url) image.src = item.thumbnail_url + (item.thumbnail_url.indexOf("?") < 0 ? "?" : "&") + "verify_original=0";
-    var directory = window.PhotoTimeline.locationLabel(item);
+    var folder = state.currentView === "browse" && state.browse.mode === "folder"
+      ? { sourceId:state.browse.sourceId, path:state.browse.folder.path } : null;
     var imageFrame;
     if (item.display_issue) {
       imageFrame = element("span", "media-thumbnail-frame");
@@ -3324,7 +3325,7 @@
     var dateText = item.display_time ? (item.time_basis === "library" ? "加入图库时间 " : "") + window.AIPhotoTime.format(item.display_time, true) + (item.date_state === "estimated" ? " · 推定" : "") : (item.time_label || "时间未知");
     card.append(element("span", "photo-timeline__date", dateText));
     card.dataset.assetId = String(item.asset_id);
-    if (directory) card.append(element("small", "photo-timeline__directory", directory));
+    card.append(window.PhotoTimeline.locationNode(item, "photo-timeline__directory", folder));
     return card;
   }
 
@@ -3910,6 +3911,19 @@
     return "（" + sign + pad(hours) + ":" + pad(rest) + "）";
   }
 
+  function cardPhotoTime(asset) {
+    var time = asset.effective_time;
+    if (time) {
+      if (time.state === "PENDING") return "时间待处理";
+      if (!time.value) return "时间未知";
+      return window.AIPhotoTime.format(time.value, true) + (time.source === "CAPTURE" ? "" : " · 推定");
+    }
+    if (asset.time_pending) return "时间待处理";
+    var taken = asset.taken_time;
+    if (taken && taken.label === "capture" && taken.taken_at) return window.AIPhotoTime.format(taken.taken_at, true);
+    return asset.time_pending === false ? "时间未知" : "时间待处理";
+  }
+
   function buildTile(asset) {
     var tile = element("li", "card-tile");
     tile.dataset.assetId = String(asset.asset_id); tile.dataset.mediaType = asset.media_type || "";
@@ -3933,22 +3947,19 @@
           return String(source.source_id) === String(asset.current_location.source_id);
         })
       : null;
-    var locationLine = currentSource
-      ? currentSource.display_name + " · " + relativeLabel(asset)
-      : relativeLabel(asset);
-    if (asset.current_location && Number(asset.location_count) > 1) {
-      locationLine += " · 另有 " + String(Number(asset.location_count) - 1) + " 个位置";
-    }
-    if (state.browse.mode !== "random" && window.PhotoTimeline && window.PhotoTimeline.locationLabel) {
-      locationLine = window.PhotoTimeline.locationLabel(asset);
-    }
-    var meta = element("span", "meta", state.browse.mode === "random"
+    var located = currentSource && !asset.current_location.source_display_name
+      ? Object.assign({}, asset, {current_location:Object.assign({}, asset.current_location, {source_display_name:currentSource.display_name})})
+      : asset;
+    var meta = element("span", "meta card-time", state.browse.mode === "random"
       ? (asset.display_time && asset.display_time.value
         ? window.AIPhotoTime.format(asset.display_time.value, true) + (asset.display_time.source === "capture" ? "" : " · 推定")
-        : (asset.display_time && asset.display_time.source === "pending" ? "时间待处理" : "时间未知")) + " · " + asset.location_count + " 个位置"
-      : "加入图库时间 " + formatMoment(asset.created_at));
+        : (asset.display_time && asset.display_time.source === "pending" ? "时间待处理" : "时间未知"))
+      : cardPhotoTime(asset));
     caption.appendChild(meta);
-    caption.appendChild(element("span", "location-label", locationLine));
+    if (state.browse.mode !== "random" && state.browse.favoritesOrder === "recent") {
+      caption.appendChild(element("span", "meta", "收藏于 " + formatMoment(asset.favorited_at_ms)));
+    }
+    if (window.PhotoTimeline) caption.appendChild(window.PhotoTimeline.locationNode(located, "location-label"));
     tile.appendChild(caption);
     if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(tile, frame);
     return tile;
@@ -5826,7 +5837,7 @@
           cover.alt = "";
           row.appendChild(cover);
         }
-        var open = element("a", null, item.name + " · " + item.member_count + " 张");
+        var open = element("a", null, item.name + " · " + item.member_count + " 项");
         open.href = "/?view=photo-collection&id=" + encodeURIComponent(item.collection_id);
         if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(row, open);
         row.appendChild(open);
@@ -6013,6 +6024,7 @@
     smart.pageNeedsReload = false;
     smart.view = "results";
     smart.order = "rank";
+    syncSmartOrder();
     els.photoSmartAssets.replaceChildren();
     els.photoSmartMore.hidden = true;
     els.photoSmartReloadResults.hidden = true;
@@ -6053,6 +6065,17 @@
     state.photoSmart.pager.update();
   }
 
+  function syncSmartOrder(collection) {
+    var smart = state.photoSmart, excluded = smart.view === "excluded";
+    collection = collection || smart.collection;
+    els.photoSmartOrder.disabled = excluded;
+    Array.prototype.forEach.call(els.photoSmartOrder.options, function (option) {
+      option.hidden = option.value === "excluded_desc" ? !excluded :
+        excluded || (option.value === "rank" && Boolean(collection && collection.execution_kind === "FILTER"));
+    });
+    els.photoSmartOrder.value = excluded ? "excluded_desc" : smart.order;
+  }
+
   function resetPhotoSmartView(view, order) {
     var smart = state.photoSmart;
     if (smart.windowMount) smart.windowMount.dispose();
@@ -6065,6 +6088,7 @@
     smart.pendingReload = false;
     smart.view = view || smart.view;
     if (order) smart.order = order;
+    syncSmartOrder();
     smart.assetCursor = null;
     smart.assetHasMore = false;
     smart.exclusionCursor = null;
@@ -6123,10 +6147,11 @@
     }
     if (window.AIPhotoInfo && window.AIPhotoInfo.decorateThumbnail) window.AIPhotoInfo.decorateThumbnail(frame, thumb || null, asset, true);
     open.appendChild(frame);
+    open.appendChild(element("span", "tile-label card-time", excluded
+      ? "排除于 " + formatMoment(asset.created_at_ms) : cardPhotoTime(asset)));
     if (!excluded && state.photoSmart.order === "rank" && asset.smart_rank)
-      open.appendChild(element("span", "tile-label photo-rank", "相关度第 " + asset.smart_rank + " 位"));
-    if (window.PhotoTimeline && window.PhotoTimeline.locationLabel)
-      open.appendChild(element("small", "collection-location", window.PhotoTimeline.locationLabel(asset)));
+      frame.appendChild(element("span", "photo-rank", "相关度第 " + asset.smart_rank + " 位"));
+    if (window.PhotoTimeline) open.appendChild(window.PhotoTimeline.locationNode(asset, "collection-location"));
     open.addEventListener("click", function () {
       if (photoSmartPageKey(state.photoSmart.collection, state.photoSmart.viewEpoch, state.photoSmart.view, state.photoSmart.order) !== pageKey) return;
       if (window.AIPhotoInfo) {
@@ -6419,10 +6444,9 @@
         " · " + freshnessLabel + (detail.body.indexing || collection.indexing ? " · 索引处理中" : "") +
         (collection.truncated ? " · 候选已截断（最多 5000 个候选）" : "");
       var isFilter = collection.execution_kind === "FILTER";
-      Array.prototype.forEach.call(els.photoSmartOrder.options, function (option) { if (option.value === "rank") option.hidden = isFilter; });
       if (isFilter && smart.order !== "effective_desc") { smart.order = "effective_desc"; order = "effective_desc"; }
       if (!isFilter && smart.order !== "rank" && smart.order !== "effective_desc") { smart.order = "rank"; order = "rank"; }
-      els.photoSmartOrder.value = smart.order;
+      syncSmartOrder(collection);
       pageKey = photoSmartPageKey(collection, epoch, view, order);
       if (!append && view === "results" && collection.execution_kind !== "FILTER") {
         if (collection.refresh_status === "QUEUED" || collection.refresh_status === "RUNNING" || collection.freshness === "REFRESHING") {
@@ -6647,9 +6671,9 @@
     var thumb = element("img", "thumbnail"); thumb.src = API + "/assets/" + encodeURIComponent(asset.asset_id) + "/thumbnail?verify_original=0";
     thumb.alt = "照片 #" + asset.asset_id; thumb.loading = "lazy";
     open.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(thumb, asset) : thumb);
-    open.appendChild(element("span", "tile-label", "第 " + asset.collection_position + " 张"));
-    open.appendChild(element("small", "collection-location", window.PhotoTimeline && window.PhotoTimeline.locationLabel
-      ? window.PhotoTimeline.locationLabel(asset) : "位置不可用"));
+    open.appendChild(element("span", "tile-label card-time", cardPhotoTime(asset)));
+    open.appendChild(element("small", "tile-label", "收录编号 " + asset.collection_position));
+    if (window.PhotoTimeline) open.appendChild(window.PhotoTimeline.locationNode(asset, "collection-location"));
     open.addEventListener("click", function () {
       if (!window.AIPhotoInfo) return;
       var valid = function () { var current = state.photoCollections.collection; return state.currentView === "photoCollection" &&
@@ -6699,7 +6723,7 @@
       if (version !== state.photoCollections.requestVersion || state.currentView !== "photoCollection") return false;
       var collection = detailResult.body.collection; state.photoCollections.collection = collection;
       var bindingInstance = collection.instance_token, bindingRevision = Number(collection.revision), owner = null;
-      els.photoCollectionTitle.textContent = collection.name + " · " + collection.member_count + " 张";
+      els.photoCollectionTitle.textContent = collection.name + " · " + collection.member_count + " 项";
       updateSearchScopeAction();
       if (!window.PhotoWindow) throw new Error("照片浏览组件未加载，请刷新页面。");
       owner = window.PhotoWindow.create({host:els.photoCollectionAssets,
@@ -7225,6 +7249,7 @@
       loadPhotoSmartAssets(false);
     });
     els.photoSmartOrder.addEventListener("change", function () {
+      if (state.photoSmart.view === "excluded") { syncSmartOrder(); return; }
       if (state.photoSmart.collection && state.photoSmart.collection.execution_kind === "FILTER") {
         state.photoSmart.order = "effective_desc"; els.photoSmartOrder.value = "effective_desc"; return;
       }

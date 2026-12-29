@@ -273,12 +273,27 @@ def _photo_page_facts(
                 "label": taken_time_contract.label_for(source),
                 "camera": None if row["camera"] is None else str(row["camera"]),
             }
+    return time_views, photo_page_faces(connection, asset_ids=asset_ids, person_id=person_id)
+
+
+def photo_page_faces(
+    connection: Any, *, asset_ids: list[int], person_id: int, groups_only: bool = False
+) -> dict[int, dict[str, Any]]:
+    """Restrict face lookups to this page even for a person with many photos."""
+    if not asset_ids:
+        return {}
+    placeholders = ", ".join("?" for _ in asset_ids)
+    group = (
+        "AND EXISTS (SELECT 1 FROM faces other WHERE other.asset_id=f.asset_id "
+        "AND other.spec_revision=f.spec_revision AND other.input_revision=f.input_revision "
+        "AND other.artifact_id=f.artifact_id AND other.face_id<>f.face_id) " if groups_only else ""
+    )
     face_rows = connection.execute(
         "SELECT asset_id, face_id, position FROM (SELECT f.asset_id, f.face_id, "
         "ROW_NUMBER() OVER (PARTITION BY f.asset_id ORDER BY "
         "(f.spec_revision = ?) DESC, f.face_pixels DESC, f.face_id) AS position "
-        "FROM faces AS f JOIN face_person_links AS l ON l.face_id = f.face_id "
-        f"WHERE f.asset_id IN ({placeholders}) AND l.person_id = ? AND "
+        "FROM faces AS f CROSS JOIN face_person_links AS l ON l.face_id = f.face_id "
+        f"WHERE f.asset_id IN ({placeholders}) {group}AND l.person_id = ? AND "
         + MEMBER_PREDICATE
         + ") WHERE position <= 9 ORDER BY asset_id, position",
         (FACE_SPEC_REVISION, *asset_ids, int(person_id)),
@@ -296,7 +311,7 @@ def _photo_page_facts(
         }
         for asset_id, face_ids in grouped.items()
     }
-    return time_views, faces
+    return faces
 
 
 def people_page(

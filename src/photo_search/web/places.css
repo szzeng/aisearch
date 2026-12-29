@@ -161,6 +161,26 @@ textarea {
   margin-top: 0.35rem;
 }
 
+.suggestion-preview {
+  display: grid;
+  grid-template-columns: min(32%, 8rem) minmax(0, 1fr);
+  align-items: center;
+  gap: .75rem;
+  margin-bottom: .65rem;
+}
+.suggestion-thumb {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--tint);
+  font-size: .8rem;
+}
+.suggestion-thumb img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+#suggested-list .row-actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+
 .dataset-headline {
   font-weight: 600;
   margin: 0 0 0.35rem;
@@ -203,9 +223,7 @@ textarea {
 .album-detail-view { min-width:0; }
 #album-list-view[hidden],#album-detail-view[hidden],#album-cards[hidden],#album-current-title[hidden],#album-photos[hidden],#panel-albums[hidden],#place-management[hidden],#place-advanced-tools[hidden] { display:none !important; }
 #panel-datasets[hidden],#panel-directory[hidden],#panel-create[hidden],#panel-edit[hidden],#panel-suggestions[hidden],#panel-limits[hidden],#place-intro[hidden] { display:none !important; }
-.album-photo { position:relative; display:flex; flex-direction:column; gap:.35rem; min-width:0; padding:.4rem; border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--panel); }
-.album-photo__date { min-height:1.25em; color:var(--fg-muted); font-size:.78rem; }
-.album-photo__location { display:block; min-width:0; overflow:hidden; color:var(--fg-muted); font-size:.78rem; white-space:nowrap; text-overflow:ellipsis; }
+.album-photo { position:relative; display:flex; flex-direction:column; gap:var(--photo-caption-gap); min-width:0; padding:var(--photo-caption-pad); border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--panel); }
 .place-choice-list { display:grid; gap:.35rem; }
 .album-manage-entry { margin:1.25rem 0 0; }
 .album-manage-entry button,.place-management__header button,.place-management__nav button { min-height:2.5rem; padding:.5rem .8rem; }

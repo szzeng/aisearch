@@ -62,6 +62,8 @@ def test_cn_current_members_manual_exclusion_and_cursor(api_env):
     )
     timeline_ids = [a["asset_id"] for a in timeline_first["assets"] + timeline_second["assets"]]
     assert sorted(timeline_ids) == sorted(ids)
+    for item in timeline_first["assets"] + timeline_second["assets"]:
+        assert item["card_place"] == {"label": "浙江省 · 杭州市 · 西湖区", "source": "GPS_ADMIN"}
     assert len(timeline_ids) == len(set(timeline_ids)) == len(ids)
 
     async def scenario(client):
@@ -131,10 +133,12 @@ def test_cn_current_members_manual_exclusion_and_cursor(api_env):
         for asset_id in ids:
             expected = list(dict.fromkeys(f["name"] for f in cn_facets.asset_projection(catalog, asset_id)["facets"]))
             assert rows[asset_id]["admin_names"] == expected
+        assert [rows[i]["admin_source"] for i in ids] == [None, "MANUAL", None, "GPS_ADMIN"]
         batch = await client.post("/api/v1/map/assets/location-summaries", json={
             "asset_ids": ids, "member_version": page.json()["member_version"]
         }, headers=api_env.post_headers(csrf))
         assert batch.status_code == 200, batch.text
+        assert all(row["admin_source"] == rows[row["asset_id"]]["admin_source"] for row in batch.json()["assets"])
         assert {row["asset_id"]: row["admin_names"] for row in batch.json()["assets"]} == {
             asset_id: rows[asset_id]["admin_names"] for asset_id in ids
         }

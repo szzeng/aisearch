@@ -18,8 +18,14 @@ from fastapi.responses import JSONResponse, Response
 
 from photo_search.api.catalog_reads import map_count_cache, run_catalog_read
 from photo_search.api.queries import location_summaries_by_asset
-from photo_search.api.routes import _read_bounded_body, service_of
+from photo_search.api.routes import (
+    _read_bounded_body,
+    context_of,
+    read_place_index_files,
+    service_of,
+)
 from photo_search.places import cn_facets
+from photo_search.places.event_locations import nearby_cards
 from photo_search.taken_time import contract as time_contract
 from photo_search.taken_time import effective_catalog
 from photo_search.taken_time import read as time_read
@@ -32,16 +38,17 @@ _LOG = logging.getLogger(__name__)
 _MAP_SLOW_SECONDS = 1.0
 
 
-def _admin_labels(conn: Any, asset_ids: list[int]) -> dict[int, list[str]]:
+def _admin_labels(conn: Any, asset_ids: list[int], *,
+                  origins: dict[int, str] | None = None) -> dict[int, list[str]]:
     """Read current, authoritative administrative membership for one map page."""
     labels: dict[int, list[str]] = {asset_id: [] for asset_id in asset_ids}
     if not asset_ids:
         return labels
     marks = ",".join("?" for _ in asset_ids)
     for kind in cn_facets.COLS:
-        membership, params = cn_facets.members_sql(kind)
+        membership, params = cn_facets.members_sql(kind, asset_ids=asset_ids)
         rows = conn.execute(
-            f"SELECT m.asset_id,r.name FROM ({membership}) m "
+            f"SELECT m.asset_id,r.name,m.origin FROM ({membership}) m "
             "JOIN active_geo_dataset active ON active.singleton=1 "
             "JOIN cn_dataset_regions r ON r.dataset_id=active.dataset_id AND r.admin_id=m.admin_id "
             f"WHERE m.asset_id IN ({marks}) ORDER BY m.asset_id,r.name",
@@ -51,6 +58,8 @@ def _admin_labels(conn: Any, asset_ids: list[int]) -> dict[int, list[str]]:
             names = labels[int(row[0])]
             if row[1] and row[1] not in names:
                 names.append(str(row[1]))
+                if origins is not None:
+                    origins[int(row[0])] = str(row[2])
     # Only explicit manual city/country membership is authoritative here.
     # Nearby-city suggestions must never be presented as exact GPS facets.
     rows = conn.execute(
@@ -69,6 +78,8 @@ def _admin_labels(conn: Any, asset_ids: list[int]) -> dict[int, list[str]]:
         for name in ((row[3], row[2]) if row[1] == "city" else (row[2],)):
             if name and name not in names:
                 names.append(str(name))
+                if origins is not None:
+                    origins[int(row[0])] = "MANUAL"
     return labels
 
 
@@ -130,7 +141,31 @@ async def _disconnectable_read(request: Request, query: Any, **kwargs: Any) -> A
                 _LOG.warning("map_read operation=%s queue_ms=%.1f execution_ms=%.1f outcome=%s",
                              query.__name__, queue_ms, execute_ms, outcome)
 
-    work = asyncio.create_task(run_catalog_read(_read(request), measured, **kwargs))
+    async def load() -> Any:
+        db = _read(request)
+        if query not in (_map_assets, _map_location_summaries):
+            return await run_catalog_read(db, measured, **kwargs)
+
+        cold_indexes: list[dict[str, Any]] = []
+        page = await run_catalog_read(db, measured, cold_indexes=cold_indexes, **kwargs)
+        if not cold_indexes:
+            return page
+        facts = cold_indexes[0]
+        # Only a cold, potentially useful package reaches the file worker. A
+        # fresh page after verification rechecks the map cursor and active dataset.
+        context = context_of(request)
+        key = (facts["dataset_id"], facts["content_sha256"], facts["pointer_revision"])
+        async with context.place_index_read_lock:
+            retry = context.map_index_retry
+            if retry and retry[0] == key and time.monotonic() < retry[1]:
+                return page
+            if not (await read_place_index_files(facts, db.data_root))[3]:
+                context.map_index_retry = (key, time.monotonic() + 60)
+                return page
+            context.map_index_retry = None
+        return await run_catalog_read(db, measured, **kwargs)
+
+    work = asyncio.create_task(load())
     disconnected = asyncio.create_task(wait_for_disconnect())
     try:
         await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
@@ -647,6 +682,7 @@ async def map_asset_location_summaries(request: Request) -> dict[str, Any]:
 
 
 def _map_location_summaries(db: Any, *, asset_ids: list[int], member_version: int,
+                            cold_indexes: list[dict[str, Any]] | None = None,
                             west: float | None = None, south: float | None = None,
                             east: float | None = None, north: float | None = None,
                             catalog_filter_revision: int | None = None,
@@ -672,9 +708,13 @@ def _map_location_summaries(db: Any, *, asset_ids: list[int], member_version: in
             raise HTTPException(status_code=422, detail="cluster member changed")
         durations = {int(row[0]): row[1] for row in rows}
         summaries = location_summaries_by_asset(db, asset_ids)
-        admin = _admin_labels(conn, asset_ids)
+        origins: dict[int, str] = {}
+        admin = _admin_labels(conn, asset_ids, origins=origins)
+        nearby = nearby_cards(db, [i for i in asset_ids if not admin[i]], cold_indexes)
         return {"member_version": member_version,
-                "assets": [{"asset_id": asset_id, **summaries[asset_id], "admin_names": admin[asset_id], "duration_ms": durations[asset_id]}
+                "assets": [{"asset_id": asset_id, **summaries[asset_id], "admin_names": admin[asset_id],
+                            **({"card_place": nearby[asset_id]} if asset_id in nearby else {}),
+                            "admin_source": origins.get(asset_id), "duration_ms": durations[asset_id]}
                            for asset_id in asset_ids]}
 
 
@@ -717,7 +757,8 @@ async def map_assets_cells(request: Request) -> dict[str, Any]:
 
 
 def _map_assets(
-    db: Any, *, west: float | None = None, south: float | None = None,
+    db: Any, *, cold_indexes: list[dict[str, Any]] | None = None,
+    west: float | None = None, south: float | None = None,
     east: float | None = None, north: float | None = None, limit: int = 48,
     cursor: str | None = None, asset_id: int | None = None, cell_id: str | None = None,
     before_cursor: str | None = None, anchor: str | None = None, before_anchor: str | None = None,
@@ -1005,12 +1046,16 @@ def _map_assets(
                     display_times[current_id] = view["value"]
                     display_time_sources[current_id] = {"CAPTURE": "capture", "FILE_CREATION": "creation", "FILE_MTIME": "mtime"}[view["source"]]
         location_summaries = location_summaries_by_asset(db, page_ids)
-        admin = _admin_labels(conn, page_ids)
+        origins: dict[int, str] = {}
+        admin = _admin_labels(conn, page_ids, origins=origins)
+        nearby = nearby_cards(db, [i for i in page_ids if not admin[i]], cold_indexes)
         assets = [
             {
                 "asset_id": int(r[0]),
                 **location_summaries[int(r[0])],
                 "admin_names": admin[int(r[0])],
+                "admin_source": origins.get(int(r[0])),
+                **({"card_place": nearby[int(r[0])]} if int(r[0]) in nearby else {}),
                 "thumbnail": f"/api/v1/assets/{int(r[0])}/thumbnail",
                 "media_type": "video" if int(r[0]) in video_assets else "photo",
                 "duration_ms": videos.get(int(r[0])),

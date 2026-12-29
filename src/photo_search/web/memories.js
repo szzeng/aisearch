@@ -43,10 +43,11 @@
     image.alt = ""; image.loading = "lazy"; image.decoding = "async";
     image.addEventListener("error", function () { image.alt = "缩略图不可用"; });
     button.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, asset) : image);
-    button.appendChild(element("span", "tile-label", window.AIPhotoTime && asset.display_time && asset.display_time.value
+    button.appendChild(element("span", "tile-label card-time", window.AIPhotoTime && asset.display_time && asset.display_time.value
       ? window.AIPhotoTime.format(asset.display_time.value, true) + (asset.display_time.source === "capture" ? "" : " · 推定") : "时间未知"));
-    if (!(options && options.hideLocation) && window.PhotoTimeline && window.PhotoTimeline.locationLabel)
-      button.appendChild(element("small", "location-label", window.PhotoTimeline.locationLabel(asset)));
+    if (asset.card_place && window.PhotoTimeline) window.PhotoTimeline.appendPlace(button, asset);
+    if (!(options && options.hideLocation) && window.PhotoTimeline)
+      button.appendChild(window.PhotoTimeline.locationNode(asset, "location-label"));
     button.addEventListener("click", function () { onOpen(asset); });
     card.appendChild(button);
     if (window.PhotoFavorites) card.appendChild(window.PhotoFavorites.button(asset.asset_id));

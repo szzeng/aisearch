@@ -47,11 +47,12 @@ button.pa-person-card[aria-pressed="true"] { outline: 2px solid var(--accent); b
 .pa-avatar { width: 6.5rem; height: 6.5rem; border-radius: 50%; }
 .pa-face-button { border: none; background: transparent; padding: 0; border-radius: 50%; }
 .pa-photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); gap: 0.6rem; margin: 1rem 0; }
-.pa-photo-card { min-width: 0; padding: 0; border: none; border-radius: 0.7rem; overflow: hidden; cursor:pointer; transition:background-color 120ms ease-out,box-shadow 120ms ease-out; }
+.pa-photo-card { display: flex; flex-direction: column; gap: var(--photo-caption-gap); min-width: 0; padding: 0 0 var(--photo-caption-pad); border: none; border-radius: 0.7rem; overflow: hidden; cursor:pointer; transition:background-color 120ms ease-out,box-shadow 120ms ease-out; }
 .pa-photo-card:hover { background:var(--tint); box-shadow:0 0 0 1px var(--accent),0 8px 22px rgb(24 45 36 / 12%); }
 @media (prefers-reduced-motion: reduce) { .pa-photo-card { transition:none; } }
 .pa-photo { width: 100%; aspect-ratio: 4 / 3; border: none; }
-.pa-photo-date { display: block; padding: 0.3rem 0.5rem; font-size: 0.75rem; color: var(--fg-muted); text-align: left; }
+.pa-photo-card > :is(.pa-photo-date, .pa-photo-source) { padding-inline: var(--photo-caption-pad); }
+.pa-photo-card > .pa-photo-date { padding-top: calc(var(--photo-caption-pad) - var(--photo-caption-gap)); }
 .pa-dialog { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 1rem; width: min(35rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); padding: 1.5rem; overflow: auto; }
 .pa-dialog::backdrop { background: rgb(0 0 0 / 60%); }
 .pa-dialog form { display: grid; gap: 0.75rem; }
@@ -131,11 +132,8 @@ button.pa-person-card[aria-pressed="true"] { border-color: var(--accent); outlin
 .pa-timeline .photo-timeline__controls { padding: 0.75rem; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); }
 .pa-timeline .photo-timeline__groups, .pa-timeline .photo-timeline__page { grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); gap: 0.65rem; }
 .pa-timeline .photo-timeline__heading { grid-column: 1 / -1; }
-.pa-timeline .pa-photo-card { display: grid; grid-template-rows: minmax(0, 1fr) auto; border: 1px solid var(--line); background: var(--panel); }
+.pa-timeline .pa-photo-card { border: 1px solid var(--line); background: var(--panel); }
 .pa-timeline .pa-photo-card .pa-photo { aspect-ratio: 4 / 3; }
-.pa-timeline .pa-photo-card .pa-photo-date { min-height: 2rem; }
-.pa-timeline .pa-photo-source { display: block; padding: 0 0.5rem 0.45rem; color: var(--fg-muted); text-align: left; }
-.pa-timeline .pa-photo-location { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #pa-timeline[data-collection-expired="true"] .photo-timeline__retry,
 #pa-timeline[data-collection-gone="true"] .photo-timeline__retry { display: none; }
 @media (max-width: 640px) {
@@ -412,8 +410,11 @@ button.pa-person-card[aria-pressed="true"] { border-color: var(--accent); outlin
 .pa-album-identity { display: flex; gap: 1rem; align-items: center; }
 .pa-face-photo-open { width: max-content; }
 .pa-preview .photo-info-panel { max-width: none; margin: .75rem 0; }
-.pa-photo-person { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; padding: .5rem; font-size: .8rem; }
+.pa-photo-person { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; padding-inline: var(--photo-caption-pad); font-size: var(--font-size-meta); line-height: var(--photo-caption-line); }
 .pa-photo-person .pa-choice-avatar { width: 3rem; height: 3rem; }
+.pa-timeline-faces { gap: .25rem; }
+.pa-timeline-faces .pa-choice-avatar { width: 1.8rem; height: 1.8rem; }
+.pa-timeline-faces .pa-image-fallback { font-size: .62rem; line-height: 1.1; }
 .pa-selected-person { outline: 2px solid var(--accent); background: var(--tint); }
 
 .pt-dialog { width: min(900px, 94vw); max-height: 90vh; overflow: auto; }
@@ -478,6 +479,6 @@ button.pa-person-card[aria-pressed="true"] { border-color: var(--accent); outlin
 #pa-photos > .photo-window-page.pa-photo-grid { margin: 0; padding-bottom: 0.6rem; }
 #pa-photos > .photo-window-spacer { width: 100%; pointer-events: none; }
 
-.pa-photo-cell { position:relative; min-width:0; }
-.pa-photo-cell > .pa-photo-card { width:100%; }
+.pa-photo-cell { position:relative; min-width:0; display:flex; flex-direction:column; }
+.pa-photo-cell > .pa-photo-card { width:100%; flex:1 0 auto; }
 .pa-inline-icon { width:1rem; height:1rem; margin-right:.3rem; vertical-align:middle; flex:none; }

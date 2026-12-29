@@ -2591,6 +2591,7 @@ async def list_assets(
     cursor: str | None = None,
     include_locations: bool = False,
     include_taken_time: bool = False,
+    include_suggestion_previews: bool = False,
     windowed: bool = False,
     before_cursor: str | None = Query(default=None, max_length=2048),
     anchor: str | None = Query(default=None, max_length=2048),
@@ -2615,6 +2616,7 @@ async def list_assets(
         duration_max_ms=duration_max_ms, resolution=resolution,
         include_locations=include_locations,
         include_taken_time=include_taken_time,
+        include_suggestion_previews=include_suggestion_previews,
         windowed=windowed, before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
     )
     projection = None
@@ -3823,6 +3825,19 @@ def _place_choices_from_index(
                 "package_revision": cn_facets.revisions(catalog)[2]}
 
 
+async def read_place_index_files(facts: dict[str, Any], data_root: Any) -> tuple[dict[str, Any], str | None, str | None, bool]:
+    """Call under place_index_read_lock, without holding a Catalog worker or snapshot."""
+    async with _OCR_ARTIFACT_READ_SLOTS:
+        future = asyncio.get_running_loop().run_in_executor(
+            None, place_albums._index_from_facts, facts, data_root,
+        )
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            await _drain_cancelled_task(future)
+            raise
+
+
 async def _disconnectable_place_choices(request: Request, catalog: Any, data_root: Any, name: str) -> Any:
     """Bound optional lookups and keep package file I/O off the Catalog workers."""
     global _place_choices_pending
@@ -3837,19 +3852,8 @@ async def _disconnectable_place_choices(request: Request, catalog: Any, data_roo
             if facts is None:
                 index = ({}, None, None, False)
             else:
-                # Reuse the existing controlled file-read slots, without holding a DB connection.
-                # Serialize this optional cold verification before taking an OCR slot.
-                # Other OCR work never acquires this lock, so there is no lock cycle.
                 async with context_of(request).place_index_read_lock:
-                    async with _OCR_ARTIFACT_READ_SLOTS:
-                        future = asyncio.get_running_loop().run_in_executor(
-                            None, place_albums._index_from_facts, facts, data_root,
-                        )
-                        try:
-                            index = await asyncio.shield(future)
-                        except asyncio.CancelledError:
-                            await _drain_cancelled_task(future)
-                            raise
+                    index = await read_place_index_files(facts, data_root)
             result = await run_catalog_read(catalog, _place_choices_from_index, data_root, name, facts, index)
             if result is not None:
                 return result
@@ -4066,6 +4070,7 @@ async def put_place_assignment(
         request_id=payload.request_id,
         expected_revision=int(payload.expected_revision),
         origin=payload.origin,
+        suggestion_token=payload.suggestion_token,
     )
 
 

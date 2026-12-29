@@ -1225,7 +1225,24 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
         # fallback. Validate only the bounded video page, preserving photo rules.
         video_ids = [int(row["asset_id"]) for row in page if row["media_type"] == "video"] if time_basis == "capture" else []
         capture_videos = effective_catalog.video_display_context(connection, video_ids) if video_ids else {}
-        location_summaries = location_summaries_by_asset(catalog, [int(row["asset_id"]) for row in page])
+        page_ids = [int(row["asset_id"]) for row in page]
+        location_summaries = location_summaries_by_asset(catalog, page_ids)
+        card_facts: dict[int, dict[str, Any]] = {}
+        if kind == "person":
+            from photo_search.persons.albums import photo_page_faces
+
+            card_facts = photo_page_faces(
+                connection, asset_ids=page_ids, person_id=scope["person_id"], groups_only=True
+            )
+        elif kind == "collection":
+            from photo_search.persons.collections import _collection_photo_faces
+
+            card_facts = _collection_photo_faces(connection, scope["collection_id"], page_ids)
+        elif kind == "place" and page_ids:
+            from photo_search.places.event_locations import card_labels
+
+            card_facts = {key: {"card_place": label}
+                          for key, label in card_labels(catalog, data_root, page_ids).items()}
         if folder_scope is not None and page:
             marks = ",".join("?" for _ in page)
             predicate, values = location_predicate("l", *folder_scope)
@@ -1299,6 +1316,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
             assets.append({
                 "asset_id": asset_id,
                 **location_summaries[asset_id],
+                **card_facts.get(asset_id, {}),
                 "media_type": "photo" if memory_type is not None or memory_range else row["media_type"],
                 "duration_ms": None if memory_type is not None or memory_range else row["duration_ms"],
                 "thumbnail_url": f"/api/v1/assets/{asset_id}/thumbnail",

@@ -498,6 +498,7 @@ def assets_page(catalog: Any, cache: Any, collection_id: int, *, instance_token:
         summarize_asset,
         summarize_registered_locations,
     )
+    from photo_search.taken_time import effective_catalog
 
     limit = max(1, min(int(limit), 50))
     with catalog.read_snapshot():
@@ -537,7 +538,9 @@ def assets_page(catalog: Any, cache: Any, collection_id: int, *, instance_token:
                   byte_size=int(r["byte_size"]), created_at=int(r["created_at"]),
                   locations=locations.get(int(r["asset_id"]), []),
                   video=r if r["video_asset_id"] is not None else None) for r in rows]
+        effective = effective_catalog.published_views(catalog.connection, ids)
         for asset, row in zip(assets, rows, strict=True):
+            asset["effective_time"] = effective.get(int(row["asset_id"]))
             asset.update(summarize_registered_locations(locations.get(int(row["asset_id"]), [])))
             asset["collection_position"] = int(row["position"])
         first = rows[0] if rows else None
