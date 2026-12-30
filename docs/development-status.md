@@ -1,5 +1,6 @@
 # 开发状态（当前摘要）
 ## 1. 当前项目基线
+- **P4-HDD-GPU-RESPONSIVENESS-A — IMPLEMENTED / VALIDATION PENDING**。限制前台 GPU 等待并响应取消，隔离浏览媒体磁盘访问。CLI 组合 839 通过，4 项无权重跳过，1 项扩展失败在基线复现。独立 Sol / low 复看完成，浏览器由用户验收。[任务卡](tasks/P4-HDD-GPU-RESPONSIVENESS-A.md) · [报告](reports/P4-HDD-GPU-RESPONSIVENESS-A.md)
 - 复核路由：自 2026-12-19 起默认使用**独立子代理 Sol / low（Sol L）复核**，取代旧的 DS-H 等复核模型指定；风险范围和验收要求不变，历史及待完成证据不追认。详见[执行策略 V3.1](../个人图片搜索系统_V3.1_Codex_DeepSeek_开发执行策略.md)。
 - 源码发布准备：应用和包版本已改为 **0.8.5**，发布准备已提交并推送、尚未发布；Catalog Schema **54（本任务工作区迁移，待验）**，API **v1**。此前完整回归基线为 `c05228b`；多项改动已合入主分支，契约修订已于 `48f0708` 提交并推送，最新代码完整回归已按用户要求中止，最终验证由用户自行执行。
 - 发布状态：CHANGELOG 已准备 0.8.5 个人源码测试版，源码预发布尚未创建；用户反馈已测试脚本可以生成 Windows 发布包；产物对应提交、版本及冒烟覆盖尚未确认。0.8.0 发布报告记载 GitHub Release 页面待确认，详见[报告](reports/P4-RELEASE-080.md)。

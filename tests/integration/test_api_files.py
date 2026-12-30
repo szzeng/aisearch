@@ -788,6 +788,91 @@ def test_cold_thumbnail_generation_does_not_block_other_async_requests(api_env, 
     api_env.scenario(scenario)
 
 
+def test_slow_original_probes_leave_cached_thumbnails_and_health_available(api_env, monkeypatch) -> None:
+    from photo_search.api import routes
+
+    slow_sources = {
+        api_env.add_photo("slow-one.jpg", color=(40, 50, 60)): threading.Event(),
+        api_env.add_photo("slow-two.jpg", color=(80, 90, 100)): threading.Event(),
+    }
+    cached_source = api_env.add_photo("cached.jpg", color=(120, 130, 140))
+    api_env.scan(api_env.register_source()["source_id"])
+    ids = _asset_ids_by_name(api_env)
+    cached_id = ids[cached_source.name]
+    api_env.service.generate_thumbnail(asset_ids=[cached_id])
+    publish_check = MediaCache.is_published
+    is_file = Path.is_file
+    release = threading.Event()
+    event_loop_thread = threading.get_ident()
+    monkeypatch.setattr(routes, "_MEDIA_CLASSIFY_SLOTS", asyncio.Semaphore(2))
+    monkeypatch.setattr(routes, "_MEDIA_CACHE_IO_SLOTS", asyncio.Semaphore(2))
+
+    def stalled_probe(path):
+        if path in slow_sources:
+            assert threading.get_ident() != event_loop_thread
+            slow_sources[path].set()
+            assert release.wait(5)
+        return is_file(path)
+
+    def check_cache(cache, path):
+        assert threading.get_ident() != event_loop_thread
+        return publish_check(cache, path)
+
+    monkeypatch.setattr(Path, "is_file", stalled_probe)
+    monkeypatch.setattr(MediaCache, "is_published", check_cache)
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+
+        async def thumbnail(asset_id):
+            return await client.get(f"/api/v1/assets/{asset_id}/thumbnail?verify_original=0")
+
+        tasks = [asyncio.create_task(thumbnail(ids[path.name])) for path in slow_sources]
+        try:
+            for entered in slow_sources.values():
+                assert await asyncio.to_thread(entered.wait, 2)
+            cached = await asyncio.wait_for(thumbnail(cached_id), 2)
+            health = await asyncio.wait_for(client.get("/api/v1/health"), 2)
+            assert cached.status_code == health.status_code == 200
+            assert all(not task.done() for task in tasks)
+        finally:
+            release.set()
+            responses = await asyncio.gather(*tasks)
+        assert all(response.status_code == 200 for response in responses)
+
+    api_env.scenario(scenario)
+
+
+def test_slow_viewer_details_leave_health_available(api_env, monkeypatch) -> None:
+    api_env.add_photo("slow-details.jpg")
+    api_env.scan(api_env.register_source()["source_id"])
+    entered, release = threading.Event(), threading.Event()
+    original_check = MediaCache.is_published
+    event_loop_thread = threading.get_ident()
+
+    def stalled_check(cache, path):
+        assert threading.get_ident() != event_loop_thread
+        entered.set()
+        assert release.wait(5)
+        return original_check(cache, path)
+
+    monkeypatch.setattr(MediaCache, "is_published", stalled_check)
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        viewer = asyncio.create_task(client.get(f"/api/v1/assets/{api_env.first_asset_id()}"))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            assert (await asyncio.wait_for(client.get("/api/v1/health"), 2)).status_code == 200
+            assert not viewer.done()
+        finally:
+            release.set()
+            detail = await viewer
+        assert detail.status_code == 200, detail.text
+
+    api_env.scenario(scenario)
+
+
 def test_place_cover_warmer_generates_and_reuses_the_existing_thumbnail_cache(
     api_env, monkeypatch
 ) -> None:

@@ -14,6 +14,7 @@ from photo_search.api.errors import ApiError
 from photo_search.catalog.db import Catalog
 from photo_search.catalog.errors import CATALOG_UNREADABLE, CatalogError
 from photo_search.catalog.sqlite_io import connect_rw, open_readonly
+from photo_search.runtime.background_slot import cancel_foreground_waits_when
 from photo_search.search import perf_diagnostics
 
 _CACHE_INIT_LOCK = threading.Lock()
@@ -216,7 +217,8 @@ class _CatalogWorkers:
                 perf_diagnostics.add_duration(
                     metrics, "catalog_open_ms", (time.perf_counter() - open_started) * 1000,
                 )
-            return query(worker, *args, **kwargs)
+            with cancel_foreground_waits_when(request.cancelled.is_set):
+                return query(worker, *args, **kwargs)
         finally:
             if isinstance(metrics, dict):
                 if connection is not None:

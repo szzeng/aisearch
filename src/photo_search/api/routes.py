@@ -19,7 +19,7 @@ import sqlite3
 import sys
 import threading
 from bisect import bisect_right
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import date
@@ -317,6 +317,7 @@ _FACE_CROP_DECODE_SLOTS = asyncio.Semaphore(2)
 _RAW_FOREGROUND_SLOTS = asyncio.Semaphore(2)
 _MEDIA_FOREGROUND_SLOTS = asyncio.Semaphore(2)
 _MEDIA_CLASSIFY_SLOTS = asyncio.Semaphore(2)
+_MEDIA_CACHE_IO_SLOTS = asyncio.Semaphore(2)
 _ORIGINAL_IO_SLOTS = asyncio.Semaphore(2)
 # Dimension probes share the existing decode slots; cap their admitted waiters.
 _DETAIL_DIMENSION_MAX_PENDING = 16
@@ -437,6 +438,13 @@ async def _media_source_check(request: Request, check: Any, *args: Any, **kwargs
     return await _request_media_call(
         request, _MEDIA_CLASSIFY_SLOTS, check_media_source, service_of(request).catalog.db_path,
         check, *args, worker_stop=_MediaStop(context_of(request).shutdown_requested), **kwargs,
+    )
+
+
+async def _media_io(request: Request, call: Any, *args: Any, **kwargs: Any) -> Any:
+    return await _request_media_call(
+        request, _MEDIA_CACHE_IO_SLOTS, call, *args,
+        worker_stop=_MediaStop(context_of(request).shutdown_requested), **kwargs,
     )
 
 
@@ -562,11 +570,23 @@ def page_capabilities(request: Request) -> dict[str, Any]:
     response_model=CapabilitiesResponse,
     summary="Build facts, media contract and access boundary (no user data)",
 )
-async def capabilities(request: Request) -> dict[str, Any]:
+async def capabilities(request: Request) -> dict[str, Any] | Response:
     """Read-only build facts. Opens the catalog read-only, so it never writes anything."""
     # Capabilities use independent read-only probes even for an absent/old catalog;
     # opening the application's mutable Catalog here would change that contract.
-    return await asyncio.to_thread(_capabilities_read, context_of(request))
+    from photo_search.runtime.background_slot import cancel_foreground_waits_when
+
+    context = context_of(request)
+    cancelled = threading.Event()
+
+    def read() -> dict[str, Any]:
+        with cancel_foreground_waits_when(lambda: cancelled.is_set() or context.shutdown_requested.is_set()):
+            return _capabilities_read(context)
+
+    try:
+        return await _disconnectable_work(request, asyncio.to_thread(read))
+    finally:
+        cancelled.set()
 
 
 def _capabilities_read(context: ApiContext) -> dict[str, Any]:
@@ -830,9 +850,9 @@ async def storage_library_retention_cached_thumbnail(request: Request, asset_id:
     cache = service.media_cache()
     for spec in (POSTER_SPEC, spec_for(THUMBNAIL)):
         path = cache.artifact_path(spec=spec, sha256=str(row["sha256"]))
-        if cache.is_published(path):
+        if await _media_io(request, cache.is_published, path):
             try:
-                payload = await asyncio.to_thread(path.read_bytes)
+                payload = await _media_io(request, path.read_bytes)
             except OSError:
                 continue
             return Response(content=payload, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
@@ -1489,13 +1509,13 @@ async def _memory_disconnectable_read(request: Request, query: Any, *args: Any, 
         await asyncio.gather(disconnected, work, return_exceptions=True)
 
 
-async def _disconnectable_search(request: Request, query: Any, *args: Any, **kwargs: Any) -> Any:
+async def _disconnectable_work(request: Request, operation: Coroutine[Any, Any, Any]) -> Any:
     stopping = asyncio.Event()
     async def wait_for_disconnect() -> None:
         while not stopping.is_set() and not await request.is_disconnected():
             await asyncio.sleep(0.1)
 
-    work = asyncio.create_task(run_catalog_search(service_of(request).catalog, query, *args, **kwargs))
+    work = asyncio.create_task(operation)
     disconnected = asyncio.create_task(wait_for_disconnect())
     try:
         await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
@@ -1507,6 +1527,12 @@ async def _disconnectable_search(request: Request, query: Any, *args: Any, **kwa
         disconnected.cancel()
         work.cancel()
         await asyncio.gather(disconnected, work, return_exceptions=True)
+
+
+async def _disconnectable_search(request: Request, query: Any, *args: Any, **kwargs: Any) -> Any:
+    return await _disconnectable_work(
+        request, run_catalog_search(service_of(request).catalog, query, *args, **kwargs),
+    )
 
 
 @router.get("/memories/cards", summary="Discover a bounded page of photo memories")
@@ -2916,8 +2942,8 @@ def _validated_live_badges(rows: list[Any], parser_version: int) -> list[int]:
 async def get_asset(request: Request, asset_id: int) -> dict[str, Any]:
     context = context_of(request)
     service = context.service()
-    detail = asset_detail(
-        service.catalog, service.media_cache(), int(asset_id), redactor=context.redactor()
+    detail = await _media_source_check(
+        request, asset_detail, service.media_cache(), int(asset_id), redactor=context.redactor(),
     )
     if detail["media_type"] != "video" and (detail["width"] is None or detail["height"] is None):
         dimensions = await _disconnectable_dimension_probe(
@@ -3461,7 +3487,7 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
             "SELECT 1 FROM asset_video_metadata WHERE asset_id=? AND input_revision=? "
             "AND processor_id=? AND poster_time_ms IS NOT NULL", (asset_id, digest, POSTER_SPEC.processor_id),
         )
-        if current is None or not cache.is_published(poster):
+        if current is None or not await _media_io(request, cache.is_published, poster):
             svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" '
                    'viewBox="0 0 320 180"><rect width="320" height="180" fill="#30343b"/>'
                    '<path d="M135 55v70l60-35z" fill="#fff"/></svg>')
@@ -3472,19 +3498,15 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
         if _not_modified(request, etag):
             return Response(status_code=304, headers=headers)
         if request.method.upper() == "HEAD":
-            headers["Content-Length"] = str((await asyncio.to_thread(poster.stat)).st_size)
+            headers["Content-Length"] = str((await _media_io(request, poster.stat)).st_size)
             return Response(content=b"", headers=headers, media_type="image/jpeg")
-        payload = await asyncio.to_thread(poster.read_bytes)
+        payload = await _media_io(request, poster.read_bytes)
         headers["Content-Length"] = str(len(payload))
         return Response(content=payload, headers=headers, media_type="image/jpeg")
     if kind == PREVIEW:
         return await _photo_preview_response(request, asset_id)
     spec = spec_for(kind)
-    row = service.catalog.read_one("SELECT sha256 FROM assets WHERE asset_id = ?", (asset_id,))
-    if row is None:
-        raise ApiError("ASSET_NOT_FOUND", f"asset {asset_id} does not exist", details={"asset_id": asset_id})
-    sha256 = str(row["sha256"])
-    state = media_state(service.catalog, cache, asset_id, kind, sha256=sha256, is_video=False)
+    sha256, state = await _media_io(request, check_media_source, service.catalog.db_path, _thumbnail_state, cache, asset_id)
     etag = artifact_etag(spec.processor_id, sha256)
     if state["state"] in (MEDIA_STATE_FAILED, MEDIA_STATE_UNSUPPORTED):
         # The recorded failure is a deterministic property of the content bytes; report it
@@ -3517,7 +3539,11 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
                 request, _RAW_FOREGROUND_SLOTS, _generate_one_in_worker, service, asset_id, kind, stop, True,
                 worker_stop=stop,
             )
-        state = media_state(service.catalog, cache, asset_id, kind)
+        current_sha256, state = await _media_io(
+            request, check_media_source, service.catalog.db_path, _thumbnail_state, cache, asset_id,
+        )
+        if current_sha256 != sha256:
+            raise ApiError("INPUT_UNSTABLE", "photo changed during thumbnail generation", status=409)
     if state["state"] != MEDIA_STATE_READY:
         raise ApiError(
             str(state["code"] or MEDIA_NOT_READY),
@@ -3537,11 +3563,26 @@ async def _media_response(request: Request, asset_id: int, kind: str) -> Respons
     if _not_modified(request, etag):
         return Response(status_code=304, headers=headers)
     if request.method.upper() == "HEAD":
-        headers["Content-Length"] = str((await asyncio.to_thread(path.stat)).st_size)
+        headers["Content-Length"] = str((await _media_io(request, path.stat)).st_size)
         return Response(status_code=200, headers=headers, media_type="image/jpeg")
-    payload = await asyncio.to_thread(path.read_bytes)
+    payload = await _media_io(request, path.read_bytes)
     headers["Content-Length"] = str(len(payload))
     return Response(content=payload, status_code=200, headers=headers, media_type="image/jpeg")
+
+
+def _thumbnail_state(catalog: Any, cache: MediaCache, asset_id: int) -> tuple[str, dict[str, Any]]:
+    from photo_search.media.status import asset_media_states
+
+    row = catalog.read_one("SELECT sha256 FROM assets WHERE asset_id = ?", (asset_id,))
+    if row is None:
+        raise ApiError("ASSET_NOT_FOUND", f"asset {asset_id} does not exist", details={"asset_id": asset_id})
+    digest = str(row["sha256"])
+    # The async route uses the guarded source resolver if generation is needed.
+    # Cache inspection need not probe the original or share its I/O lane.
+    states = asset_media_states(
+        catalog, cache, asset_id=asset_id, sha256=digest, kinds=(THUMBNAIL,), is_video=False, check_source=False,
+    )
+    return digest, states[THUMBNAIL]
 
 
 def _photo_preview_work(location: Any, *, force: bool, stop: Any = None, cached_raw: Any = None,
@@ -3663,8 +3704,11 @@ async def _photo_preview_response(request: Request, asset_id: int) -> Response:
     force = request.query_params.get("converted") == "1"
     cached = None
     conversion_error = None
-    if not force and (raw_location or cache.is_published(raw_path)):
-        cached = raw_path if cache.is_published(raw_path) else old_path if cache.is_published(old_path) else None
+    if not force:
+        if await _media_io(request, cache.is_published, raw_path):
+            cached = raw_path
+        elif raw_location and await _media_io(request, cache.is_published, old_path):
+            cached = old_path
     if location is not None and cached is None:
         try:
             def published_raw_preview() -> tuple[str, Path] | None:
@@ -3689,7 +3733,7 @@ async def _photo_preview_response(request: Request, asset_id: int) -> Response:
                 return prepared
             if display == "cached":
                 try:
-                    payload = await asyncio.to_thread(payload.read_bytes)
+                    payload = await _media_io(request, payload.read_bytes)
                 except FileNotFoundError:
                     display, source_format, payload = await _request_media_call(
                         request, slot, _photo_preview_work, location, force=force, stop=media_stop,
@@ -3713,14 +3757,17 @@ async def _photo_preview_response(request: Request, asset_id: int) -> Response:
                 raise
             conversion_error = error
     if cached is None:
-        cached = old_path if cache.is_published(old_path) else thumb_path if cache.is_published(thumb_path) else None
+        if await _media_io(request, cache.is_published, old_path):
+            cached = old_path
+        elif await _media_io(request, cache.is_published, thumb_path):
+            cached = thumb_path
     if cached is None:
         if isinstance(conversion_error, (ApiError, CatalogError)):
             raise ApiError(conversion_error.code, "photo preview cannot be decoded", status=409) from conversion_error
         if conversion_error is not None:
             raise ApiError("DECODE_FAILED", "photo preview cannot be decoded", status=409) from conversion_error
         raise ApiError(MEDIA_NOT_READY, "no usable photo or cached preview is available", status=404)
-    payload = await asyncio.to_thread(cached.read_bytes)
+    payload = await _media_io(request, cached.read_bytes)
     display = "thumbnail" if cached == thumb_path else "cached"
     headers = {"Cache-Control": "no-store", "X-Original-Available": "true" if location else "false",
                "X-Photo-Display": display, "Content-Length": str(len(payload))}
@@ -5001,7 +5048,9 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
             (asset_id, sha256, POSTER_SPEC.processor_id),
         )
         preview = cache.artifact_path(spec=POSTER_SPEC, sha256=sha256)
-        if (poster_fact is None or not cache.is_published(preview)) and not cache.is_published(path):
+        if (poster_fact is None or not await _media_io(request, cache.is_published, preview)) and not await _media_io(
+            request, cache.is_published, path,
+        ):
             raise ApiError("SOURCE_FILE_MISSING", "视频封面尚未就绪", status=404)
         artifact = catalog.read_one("SELECT * FROM artifacts WHERE artifact_id = ?", (str(row["artifact_id"]),))
         face_poster_time = None if poster_fact is None else int(poster_fact["poster_time_ms"])
@@ -5011,28 +5060,28 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
                 face_poster_time = int(str(artifact["artifact_revision"]).rsplit(":", 1)[1])
             except ValueError as error:
                 raise ApiError("FACE_STATE_CONFLICT", "视频人脸帧身份不可验证", status=409) from error
-        source_size = await asyncio.to_thread(
-            recorded_face_frame, catalog.data_root, dict(row),
+        source_size = await _media_io(
+            request, recorded_face_frame, catalog.data_root, dict(row),
             None if artifact is None else dict(artifact), box=box, sha256=sha256,
             poster_time_ms=face_poster_time,
         )
         if source_size is None:
             raise ApiError("FACE_STATE_CONFLICT", "视频人脸坐标不可验证", status=409)
-    if not cache.is_published(path):
+    if not await _media_io(request, cache.is_published, path):
         if video and (poster_fact is None or face_poster_time != int(poster_fact["poster_time_ms"])):
             raise ApiError("FACE_STATE_CONFLICT", "旧视频头像缓存不可用", status=409)
         if not video:
             preview = cache.artifact_path(spec=PREVIEW_SPEC, sha256=sha256)
             raw_preview = cache.artifact_path(spec=RAW_PREVIEW_SPEC, sha256=sha256)
-            if cache.is_published(raw_preview):
+            if await _media_io(request, cache.is_published, raw_preview):
                 preview = raw_preview
             artifact = catalog.read_one("SELECT * FROM artifacts WHERE artifact_id = ?", (str(row["artifact_id"]),))
-            source_size = await asyncio.to_thread(
-                recorded_face_frame, catalog.data_root, dict(row),
+            source_size = await _media_io(
+                request, recorded_face_frame, catalog.data_root, dict(row),
                 None if artifact is None else dict(artifact), box=box, sha256=sha256,
             )
             location = None
-            if not cache.is_published(preview) or source_size is None:
+            if not await _media_io(request, cache.is_published, preview) or source_size is None:
                 location = await _media_source_check(request, resolve_present_location, asset_id)
             media_stop = _MediaStop(context_of(request).shutdown_requested)
             raw_lane = (await _classify_raw(request, _raw_location, location.absolute_path)) if location else False
@@ -5041,7 +5090,7 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
                 source_size = await _request_media_call(
                     request, slot, _probe_face_original, location.absolute_path, media_stop, worker_stop=media_stop,
                 )
-            if not cache.is_published(preview):
+            if not await _media_io(request, cache.is_published, preview):
                 payload = await _request_media_call(
                     request, slot, _crop_from_original, location, box=box, source_size=source_size,
                     stop=media_stop, worker_stop=media_stop,
@@ -5050,7 +5099,9 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
                 if current != location:
                     raise ApiError("INPUT_UNSTABLE", "source location changed during face crop")
             else:
-                payload = await asyncio.to_thread(render_crop, preview, box=box, source_size=source_size)
+                payload = await _request_media_call(
+                    request, slot, render_crop, preview, box=box, source_size=source_size, worker_stop=media_stop,
+                )
         elif artifact is not None and str(artifact["artifact_revision"]).startswith("face-document.video-poster-1.v2:"):
             async with _FACE_CROP_DECODE_SLOTS:
                 operation = asyncio.create_task(asyncio.to_thread(
@@ -5065,14 +5116,17 @@ async def _face_crop_response(request: Request, face_id: str) -> Response:
                     finally:
                         raise
         else:
-            payload = await asyncio.to_thread(render_crop, preview, box=box, source_size=source_size)
-        cache.publish(path, payload)
+            payload = await _request_media_call(
+                request, _FACE_CROP_DECODE_SLOTS, render_crop, preview, box=box, source_size=source_size,
+                worker_stop=_MediaStop(context_of(request).shutdown_requested),
+            )
+        await _media_io(request, cache.publish, path, payload)
     if _not_modified(request, etag):
         return Response(status_code=304, headers=headers)
     if request.method.upper() == "HEAD":
-        headers["Content-Length"] = str((await asyncio.to_thread(path.stat)).st_size)
+        headers["Content-Length"] = str((await _media_io(request, path.stat)).st_size)
         return Response(status_code=200, headers=headers, media_type="image/jpeg")
-    payload = await asyncio.to_thread(path.read_bytes)
+    payload = await _media_io(request, path.read_bytes)
     headers["Content-Length"] = str(len(payload))
     return Response(content=payload, status_code=200, headers=headers, media_type="image/jpeg")
 

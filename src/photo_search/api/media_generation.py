@@ -5,11 +5,11 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
-from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable
 
 from photo_search.api.errors import ApiError
+from photo_search.catalog.db import Catalog
 from photo_search.catalog.errors import CatalogError
 from photo_search.catalog.sqlite_io import open_readonly
 from photo_search.ingestion.service import CatalogService
@@ -54,9 +54,15 @@ class _MediaCatalogReader:
 
 
 def check_media_source(db_path: Path, check: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Run source guards that need catalog lookups on the media I/O thread."""
-    with closing(open_readonly(db_path, immutable=False)) as connection:
-        return check(_MediaCatalogReader(connection), *args, **kwargs)
+    """Run media checks on a worker-owned read-only catalog, including snapshots."""
+    connection = open_readonly(db_path, immutable=False)
+    try:
+        catalog = Catalog(connection, db_path=db_path)
+    except BaseException:
+        connection.close()
+        raise
+    with catalog:
+        return check(catalog, *args, **kwargs)
 
 
 def generate_one(service: Any, asset_id: int, kind: str) -> bool:

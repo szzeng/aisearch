@@ -1,10 +1,13 @@
 """Deterministic probes of the existing model slot, without real models or photos."""
 
 import threading
+from types import SimpleNamespace
 
 import pytest
 
+from photo_search.catalog.errors import CatalogError
 from photo_search.face import service as face_service
+from photo_search.runtime import background_slot
 from photo_search.runtime.background_slot import (
     BackgroundSlotBusy,
     BackgroundSlotCancelled,
@@ -21,6 +24,32 @@ def test_shared_slot_reentrant_and_released_on_exception(monkeypatch):
                 raise ValueError("injected")
     assert lock.acquire(blocking=False)
     lock.release()
+
+
+def test_model_admission_uses_one_deadline_across_adapter_and_gpu(monkeypatch):
+    now = 0.0
+    waits = []
+
+    class BusySlot:
+        def acquire(self, *, timeout):
+            nonlocal now
+            waits.append(timeout)
+            now += timeout
+            return False
+
+    monkeypatch.setattr(background_slot, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(background_slot, "MODEL_SLOT_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", BusySlot())
+    with background_slot.cancel_foreground_waits_when(lambda: False):
+        with background_slot.foreground_adapter_lock(threading.RLock()):
+            now = 0.95
+        with background_slot.foreground_model_intent():
+            with pytest.raises(CatalogError) as raised:
+                with background_slot.foreground_model_slot():
+                    pytest.fail("busy GPU unexpectedly admitted search")
+    assert raised.value.details["reason"] == "MODEL_RESOURCE_BUSY"
+    assert sum(waits) == pytest.approx(0.05)
+    assert not background_slot.foreground_model_waiting()
 
 
 def test_shared_slot_wait_cancel_and_timeout_do_not_release_holder(monkeypatch):

@@ -3,12 +3,17 @@ import asyncio
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
-from photo_search.api import catalog_reads
+from photo_search.api import catalog_reads, routes
 from photo_search.api.catalog_reads import run_catalog_read
 from photo_search.catalog.db import Catalog
+from photo_search.catalog.errors import RUNTIME_CAPABILITY_UNAVAILABLE, CatalogError
+from photo_search.face import service as face_service
+from photo_search.runtime import background_slot
+from photo_search.runtime.machine_model_slot import MachineModelSlot
 
 
 @pytest.fixture
@@ -55,6 +60,80 @@ def test_worker_closes_its_connection_when_query_raises(api_env, worker_closures
         asyncio.run(run_catalog_read(api_env.service.catalog, fail))
     assert len(worker_closures) == 1
     assert worker_closures[0] != threading.get_ident()
+
+
+@pytest.mark.parametrize("held_resource", ["marker", "slot", "adapter"])
+def test_foreground_wait_times_out_and_recovers(api_env, monkeypatch, held_resource):
+    slot = MachineModelSlot(r"Local\PhotoSearch.Test.ForegroundTimeout." + str(id(api_env)))
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", slot)
+    monkeypatch.setattr(background_slot, "MODEL_SLOT_WAIT_SECONDS", 0.05)
+    context = api_env.context
+    held = {"marker": slot.priority_marker(), "slot": slot, "adapter": context._adapter_lock}[held_resource]
+
+    def foreground(reader):
+        with context.search_model_intent():
+            with background_slot.foreground_model_intent(), background_slot.foreground_model_slot(consume_intent=True):
+                return reader.read_one("SELECT 1")[0]
+
+    async def scenario():
+        catalog = api_env.service.catalog
+        with held:
+            with pytest.raises(CatalogError) as raised:
+                await asyncio.wait_for(catalog_reads.run_catalog_search(catalog, foreground), 2)
+            assert raised.value.code == RUNTIME_CAPABILITY_UNAVAILABLE
+            assert raised.value.details == {"reason": "MODEL_RESOURCE_BUSY", "retryable": True}
+        assert not background_slot.foreground_model_waiting()
+        assert await catalog_reads.run_catalog_search(catalog, foreground) == 1
+
+    asyncio.run(scenario())
+
+
+def test_disconnected_gpu_waiters_free_both_search_workers(api_env, monkeypatch):
+    slot = MachineModelSlot(r"Local\PhotoSearch.Test.ForegroundCancel." + str(id(api_env)))
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", slot)
+    entered = [threading.Event(), threading.Event()]
+    available = [threading.Event(), threading.Event()]
+    finish = threading.Event()
+
+    def foreground(reader, index):
+        entered[index].set()
+        with background_slot.foreground_model_intent(), background_slot.foreground_model_slot(consume_intent=True):
+            pytest.fail("obsolete search acquired the model slot")
+
+    def next_search(reader, index):
+        available[index].set()
+        assert finish.wait(3)
+        return index
+
+    async def scenario():
+        catalog = api_env.context.service().catalog
+        disconnected = asyncio.Event()
+
+        async def is_disconnected():
+            return disconnected.is_set()
+
+        request = SimpleNamespace(app=api_env.app, is_disconnected=is_disconnected)
+        with slot:
+            tasks = [asyncio.create_task(routes._disconnectable_search(request, foreground, n)) for n in range(2)]
+            try:
+                for event in entered:
+                    assert await asyncio.to_thread(event.wait, 2)
+                assert await run_catalog_read(catalog, lambda worker: 1) == 1
+            finally:
+                disconnected.set()
+                results = await asyncio.wait_for(asyncio.gather(*tasks), 2)
+            assert all(result.status_code == 499 for result in results)
+            following = [asyncio.create_task(catalog_reads.run_catalog_search(catalog, next_search, n))
+                         for n in range(2)]
+            try:
+                for event in available:
+                    assert await asyncio.to_thread(event.wait, 2)
+                assert not background_slot.foreground_model_waiting()
+            finally:
+                finish.set()
+                assert await asyncio.gather(*following) == [0, 1]
+
+    asyncio.run(scenario())
 
 
 def test_worker_snapshot_remains_consistent_during_owner_commit(api_env, worker_closures):

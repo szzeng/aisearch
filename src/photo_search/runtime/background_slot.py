@@ -5,7 +5,14 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import CancelledError
 from contextlib import contextmanager
+from typing import Any
+
+from photo_search.catalog.errors import RUNTIME_CAPABILITY_UNAVAILABLE, CatalogError
+
+MODEL_SLOT_WAIT_SECONDS = 60.0
+_WAIT_POLL_SECONDS = 0.1
 
 
 class BackgroundSlotBusy(TimeoutError):
@@ -18,7 +25,7 @@ class BackgroundSlotCancelled(InterruptedError):
 
 @contextmanager
 def background_model_slot(
-    *, cancel_check: Callable[[], bool] | None = None, timeout: float = 60.0,
+    *, cancel_check: Callable[[], bool] | None = None, timeout: float = MODEL_SLOT_WAIT_SECONDS,
 ) -> Iterator[None]:
     """Acquire the same reentrant lock as face work; never acquire a database lock here."""
     from photo_search.face.service import BACKGROUND_MODEL_SLOT
@@ -80,6 +87,65 @@ _foreground_waiters = 0
 _foreground_intent_local = threading.local()
 
 
+class _ForegroundWait:
+    def __init__(self, cancel_check: Callable[[], bool]) -> None:
+        self.cancel_check = cancel_check
+        self.deadline: float | None = None
+
+
+@contextmanager
+def cancel_foreground_waits_when(cancel_check: Callable[[], bool]) -> Iterator[None]:
+    """Share a lazy admission deadline and cancellation across a request."""
+    previous = getattr(_foreground_intent_local, "wait", None)
+    _foreground_intent_local.wait = _ForegroundWait(cancel_check)
+    try:
+        yield
+    finally:
+        _foreground_intent_local.wait = previous
+
+
+def _acquire_foreground(lock: Any, deadline: float) -> None:
+    wait = getattr(_foreground_intent_local, "wait", None)
+    cancel_check = None if wait is None else wait.cancel_check
+    while True:
+        if cancel_check is not None and cancel_check():
+            raise CancelledError()
+        remaining = max(0.0, deadline - time.monotonic())
+        if lock.acquire(timeout=min(_WAIT_POLL_SECONDS, remaining)):
+            if cancel_check is not None and cancel_check():
+                lock.release()
+                raise CancelledError()
+            return
+        if remaining <= 0:
+            raise CatalogError(
+                RUNTIME_CAPABILITY_UNAVAILABLE,
+                "timed out waiting for the semantic model resources",
+                details={"reason": "MODEL_RESOURCE_BUSY", "retryable": True},
+            )
+
+
+def _foreground_deadline() -> float:
+    wait = getattr(_foreground_intent_local, "wait", None)
+    if wait is not None:
+        if wait.deadline is None:
+            wait.deadline = time.monotonic() + MODEL_SLOT_WAIT_SECONDS
+        return wait.deadline
+    intent = getattr(_foreground_intent_local, "active", None)
+    if intent is not None and intent.active:
+        return intent.deadline
+    return time.monotonic() + MODEL_SLOT_WAIT_SECONDS
+
+
+@contextmanager
+def foreground_adapter_lock(lock: Any) -> Iterator[None]:
+    """Bound access to adapter state while another thread loads the encoder."""
+    _acquire_foreground(lock, _foreground_deadline())
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def foreground_intent_active() -> bool:
     """Whether this thread still reserves priority for its first model call."""
     intent = getattr(_foreground_intent_local, "active", None)
@@ -121,12 +187,13 @@ def foreground_model_slot(*, consume_intent: bool = False) -> Iterator[None]:
         _foreground_condition.notify_all()
     acquired = False
     marker_acquired = False
+    deadline = _foreground_deadline()
     try:
         if marker is not None:
-            while not marker_acquired:
-                marker_acquired = marker.acquire(timeout=0.1)
-        while not acquired:
-            acquired = BACKGROUND_MODEL_SLOT.acquire(timeout=0.1)
+            _acquire_foreground(marker, deadline)
+            marker_acquired = True
+        _acquire_foreground(BACKGROUND_MODEL_SLOT, deadline)
+        acquired = True
         with _foreground_condition:
             if not nested:
                 _foreground_waiters -= 1
@@ -149,8 +216,9 @@ def foreground_model_slot(*, consume_intent: bool = False) -> Iterator[None]:
 
 
 class _ForegroundIntent:
-    def __init__(self, marker: object | None) -> None:
+    def __init__(self, marker: Any, deadline: float) -> None:
         self.marker = marker
+        self.deadline = deadline
         self.active = True
 
     def release(self) -> None:
@@ -178,17 +246,18 @@ def foreground_model_intent() -> Iterator[None]:
         yield
         return
     marker_factory = getattr(BACKGROUND_MODEL_SLOT, "priority_marker", None)
-    marker = marker_factory() if marker_factory is not None else None
+    marker = marker_factory() if marker_factory is not None and not background_slot_owned_by_current_thread() else None
     with _foreground_condition:
         _foreground_waiters += 1
         _foreground_condition.notify_all()
     acquired = False
     intent = None
+    deadline = _foreground_deadline()
     try:
         if marker is not None:
-            while not acquired:
-                acquired = marker.acquire(timeout=0.1)
-        intent = _ForegroundIntent(marker)
+            _acquire_foreground(marker, deadline)
+            acquired = True
+        intent = _ForegroundIntent(marker, deadline)
         _foreground_intent_local.active = intent
         yield
     finally:

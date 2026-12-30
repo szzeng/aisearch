@@ -63,6 +63,30 @@ async def post_search(client: Any, payload: dict[str, Any], csrf: str) -> Any:
     return await client.post("/api/v1/search", json=payload, headers=SearchEnv.post_headers(csrf))
 
 
+def test_search_gpu_wait_returns_retryable_busy_then_search_recovers(search_env, monkeypatch):
+    import threading
+
+    from photo_search.face import service as face_service
+    from photo_search.runtime import background_slot
+
+    slot = threading.RLock()
+    monkeypatch.setattr(face_service, "BACKGROUND_MODEL_SLOT", slot)
+    monkeypatch.setattr(background_slot, "MODEL_SLOT_WAIT_SECONDS", 0.05)
+
+    async def scenario(client):
+        csrf = await search_env.authenticate(client)
+        with slot:
+            busy = await asyncio.wait_for(post_search(client, search_body(search_env), csrf), 2)
+        assert busy.status_code == 409, busy.text
+        error = busy.json()
+        assert error["code"] == RUNTIME_CAPABILITY_UNAVAILABLE
+        assert error["details"] == {"reason": "MODEL_RESOURCE_BUSY", "retryable": True}
+        healthy = await post_search(client, search_body(search_env), csrf)
+        assert healthy.status_code == 200, healthy.text
+
+    search_env.scenario(scenario)
+
+
 def run_on(app: Any, func: Any) -> Any:
     """Run one async scenario against another application instance (a restarted process)."""
 

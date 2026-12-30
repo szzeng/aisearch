@@ -591,9 +591,12 @@ class ApiContext:
 
     def search_model_intent(self) -> Any:
         """Advertise a real search until its first GPU encode, without holding the GPU."""
-        from photo_search.runtime.background_slot import foreground_model_intent
+        from photo_search.runtime.background_slot import (
+            foreground_adapter_lock,
+            foreground_model_intent,
+        )
 
-        with self._adapter_lock:
+        with foreground_adapter_lock(self._adapter_lock):
             subject = self._encoder if self._encoder_resolved else self._encoder_factory
             needs_slot = subject is not None and bool(getattr(subject, "requires_gpu_slot", True))
         return foreground_model_intent() if needs_slot else nullcontext()
@@ -626,6 +629,7 @@ class ApiContext:
             )
         from photo_search.runtime.background_slot import (
             background_model_slot,
+            foreground_adapter_lock,
             foreground_intent_active,
             foreground_model_slot,
         )
@@ -634,7 +638,8 @@ class ApiContext:
         # proxy under the permit so a model-family switch cannot invalidate handoff;
         # read-only capability calls keep the existing nonblocking cached fast path.
         # Never wait for a model permit while holding the adapter lock.
-        with self._adapter_lock:
+        adapter_access = self._adapter_lock if background else foreground_adapter_lock(self._adapter_lock)
+        with adapter_access:
             if self._closed:
                 return None
             needs_slot = bool(getattr(
@@ -658,7 +663,8 @@ class ApiContext:
                 self._encoder_resolved = True
                 return None
         resource = (background_model_slot() if background else foreground_model_slot()) if needs_slot else nullcontext()
-        with resource, self._adapter_lock:
+        adapter_access = self._adapter_lock if background else foreground_adapter_lock(self._adapter_lock)
+        with resource, adapter_access:
             if self.model_resource_gate.reserved:
                 from photo_search.catalog.errors import RUNTIME_CAPABILITY_UNAVAILABLE, CatalogError
 
@@ -692,12 +698,15 @@ class ApiContext:
             self._encoder_resolved = True
             if self._encoder is not None:
                 encoder = self._encoder
-                def is_current() -> bool:
-                    with self._adapter_lock:
+
+                def is_current(*, background: bool) -> bool:
+                    access = self._adapter_lock if background else foreground_adapter_lock(self._adapter_lock)
+                    with access:
                         return not self._closed and self._encoder is encoder
-                self._gated_encoder = GatedEncoder(encoder, self.model_resource_gate, is_current)
+
+                self._gated_encoder = GatedEncoder(encoder, self.model_resource_gate, lambda: is_current(background=False))
                 self._background_gated_encoder = GatedEncoder(
-                    encoder, self.model_resource_gate, is_current, background=True,
+                    encoder, self.model_resource_gate, lambda: is_current(background=True), background=True,
                 )
             return self._background_gated_encoder if background else self._gated_encoder
 
@@ -708,7 +717,9 @@ class ApiContext:
         framework, a deployment supplies the adapter, and an absent or broken adapter is
         reported honestly (``rerank_state=UNAVAILABLE``) rather than faked.
         """
-        with self._adapter_lock:
+        from photo_search.runtime.background_slot import foreground_adapter_lock
+
+        with foreground_adapter_lock(self._adapter_lock):
             if self._closed:
                 return None
             if self._reranker_resolved:

@@ -51,6 +51,7 @@ def asset_media_states(
     sha256: str,
     kinds: tuple[str, ...] = KINDS,
     is_video: bool | None = None,
+    check_source: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """Per-kind artifact state of one asset, using the same rule as ``media_status``.
 
@@ -97,9 +98,10 @@ def asset_media_states(
             )
             states[spec.kind] = state
             continue
-        if reachable is None:
-            reachable = _any_location_reachable(catalog, int(asset_id))
-        state["state"] = MEDIA_STATE_PENDING if reachable else MEDIA_STATE_SOURCE_MISSING
+        if check_source:
+            if reachable is None:
+                reachable = _any_location_reachable(catalog, int(asset_id))
+            state["state"] = MEDIA_STATE_PENDING if reachable else MEDIA_STATE_SOURCE_MISSING
         states[spec.kind] = state
     return states
 
