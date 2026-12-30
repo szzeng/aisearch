@@ -137,11 +137,11 @@
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务
+- 2026-12-30 | P4-MEMORIES-AUTO-A | 按年回忆自动续载、进度复用及日月精选优化完成。定向 172 项、独立复核和合成库浏览器检查通过。精彩事件只读评估见[报告](reports/P4-MEMORIES-AUTO-A.md) · [任务卡](tasks/P4-MEMORIES-AUTO-A.md)。
 - 2026-12-29 | P4-UI-EXPERIENCE-A | [个人相册逐页检查与优化设计](reports/P4-UI-EXPERIENCE-A.md) · [布局图](plans/P4-UI-EXPERIENCE-A.html)。113 张合成照片抽查。桌面基线 1920×1080 起，优先改提示与操作范围。仅设计。
 - 2026-12-29 | P4-PERF-UI-AUDIT-A | [性能与交互检查](reports/P4-PERF-UI-AUDIT-A.md)完成。时间轴、并发和搜索返回见上方三批。窄屏遮挡待修。
 - 2026-12-29 | P4-REVIEW-FIXES-C | 精彩事件发布复用与取消回滚、扫描暂停续租、清理引用盘点和备份内存优化完成。CLI 596 项、合成对照 3 项通过，独立复核完成，未测真实图库。[任务卡](tasks/P4-REVIEW-FIXES-C.md) · [报告](reports/P4-REVIEW-FIXES-C.md)
 - 2026-12-28 | P4-REVIEW-FIXES-A | 备份复制校验、原图异步核验、收藏重试和随机空批恢复已实施。CLI 237 + 15 项通过，独立复核完成，浏览器由用户验收。[报告](reports/P4-REVIEW-FIXES-A.md)
-- 2026-12-28 | P4-QWEN-QUERY-INSTRUCTION-A | Qwen 默认增加相册查询指令，保留原有索引。定向 157 项通过，扩大组合 179 通过、1 项 CLIP 恢复用例在基线同样失败。用户试用未感到明显改善。[报告](reports/P4-QWEN-QUERY-INSTRUCTION-A.md)
 
 ## 6. 文档与历史入口
 - 入口规则：[AGENTS.md](../AGENTS.md)；新会话按 `AGENTS.md → docs/development-status.md → 当前任务卡` 阅读。

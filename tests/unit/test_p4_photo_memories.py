@@ -396,7 +396,8 @@ def test_memories_frontend_has_no_background_polling_or_false_empty_state():
     text = (Path(__file__).resolve().parents[2] / "src/photo_search/web/app.js").read_text(encoding="utf-8")
     assert '后台任务繁忙，回忆将在空闲时生成' not in text
     assert '/memories/jobs' not in text
-    assert '当前批次没有回忆，可以继续查看更早年份' in text
+    assert '正在查找更早年份…' in text
+    assert '当前批次没有回忆，可以继续查看更早年份' not in text
     assert 'memory.cardController.abort()' in text or 'state.memories.cardController.abort()' in text
 
 
@@ -844,3 +845,110 @@ def test_memory_cursor_rejects_malformed_json_object(catalog):
     with pytest.raises(ApiError) as error:
         MemoriesRunner(catalog).card_state(catalog, memory_type="day", now=dt.date(2026, 10, 23), cursor=token)
     assert error.value.status == 409 and error.value.code == "MEMORIES_CURSOR_STALE"
+
+
+@pytest.mark.parametrize("effective", [False, True])
+def test_month_and_day_choose_diverse_minutes_favorites_and_refresh_persistent_cache(catalog, effective):
+    from photo_search.favorites import set_favorite
+    from photo_search.taken_time.effective_catalog import backfill_batch, initialize_state
+
+    today = dt.date(2026, 10, 23)
+    morning = dt.datetime(2025, 10, 23, 8)
+    burst = {_asset(catalog, f"burst-{i}", morning) for i in range(75)}
+    later = [_asset(catalog, f"later-{i}", morning + dt.timedelta(minutes=5 * i)) for i in range(1, 31)]
+    star = _asset(catalog, "evening", morning.replace(hour=21))
+    if effective:
+        with catalog.write() as connection:
+            initialize_state(connection, offset_minutes=0)
+            while not backfill_batch(connection, now_ms=1)["complete"]:
+                pass
+    cache = MemoriesRunner(catalog)
+
+    def selected(runner, kind):
+        card = runner.card_state(catalog, memory_type=kind, now=today)["cards"][kind][0]
+        preview = runner.preview_state(catalog, memory_type=kind, year=2025, now=today)
+        ids = [item["asset_id"] for item in preview["assets"]]
+        assert len(set(ids)) == len(ids) == card["selected_count"] == 24
+        assert ids[0] == card["cover_asset_id"]
+        assert len(burst.intersection(ids)) <= 1
+        assert later[-1] in ids and star in ids
+        return ids
+
+    for kind in ("day", "month"):
+        assert selected(cache, kind)[0] != star
+    set_favorite(catalog, star, favorite=True)
+    restarted = MemoriesRunner(catalog)
+    for kind in ("day", "month"):
+        ids = selected(restarted, kind)
+        assert ids[0] == star
+        assert selected(cache, kind) == ids
+    set_favorite(catalog, star, favorite=False)
+    assert selected(cache, "month")[0] != star
+
+
+def test_month_sampling_covers_days_then_fills_slots_with_bounded_candidates(catalog):
+    for day in range(1, 32):
+        for hour in (7, 12, 18):
+            _asset(catalog, f"multi-{day}-{hour}", dt.datetime(2025, 10, day, hour))
+    queries = []
+    catalog.connection.set_trace_callback(queries.append)
+    try:
+        rows = memories_module._month_samples(catalog.connection, 2025, 10, None)
+    finally:
+        catalog.connection.set_trace_callback(None)
+    seeks = [sql for sql in queries if sql.startswith("WITH s0")]
+    assert 1 <= len(seeks) <= 4 * len(contract.CAPTURE_SOURCES)
+    assert len(queries) <= 4 * (1 + len(contract.CAPTURE_SOURCES))
+    for sql in seeks:
+        plan = catalog.connection.execute("EXPLAIN QUERY PLAN " + sql)
+        assert any("SEARCH m USING" in row["detail"] and "idx_asset_metadata_capture" in row["detail"]
+                   for row in plan)
+    assert len(rows) <= 240
+    days = {row["asset_id"]: row["taken_at_sort"] // 86_400_000 for row in rows}
+    star = rows[4]["asset_id"]
+    chosen = _spread(rows, favorites={star})
+    assert chosen[0] == star
+    assert len({days[item] for item in chosen}) == 24
+    subset = rows[:15]
+    assert len(_spread(subset)) == 15
+    assert len({days[item] for item in _spread(subset, limit=5)}) == 5
+
+
+def test_memory_persisted_older_years_and_negative_results_survive_restart(catalog, monkeypatch):
+    today = dt.date(2026, 10, 23)
+    for year in range(1990, 2015):
+        _asset(catalog, f"old-{year}", dt.datetime(year, 10, 22 if year % 2 else 23))
+
+    def read():
+        cache, cursor, years = MemoriesRunner(catalog), None, []
+        while True:
+            body = cache.card_state(catalog, memory_type="day", cursor=cursor, now=today)
+            years.extend(row["year"] for row in body["cards"]["day"])
+            cursor = body["next_cursor"]
+            if not cursor:
+                return years
+
+    assert read() == list(range(2014, 1989, -2))
+    monkeypatch.setattr(memories_module, "_day_candidates", lambda *a, **kw: pytest.fail("cache missed"))
+    assert read() == list(range(2014, 1989, -2))
+
+def test_memory_sampling_between_bursts_and_stars_do_not_displace_time_slots(catalog):
+    day = dt.datetime(2025, 10, 23)
+    for count in range(40):
+        for minute in (360, 539):
+            _asset(catalog, f"burst-{count}-{minute}", day + dt.timedelta(minutes=minute))
+    stars = {_asset(catalog, f"star-{n}", day + dt.timedelta(minutes=420 + n)) for n in range(30)}
+    afternoon = _asset(catalog, "afternoon", day.replace(hour=14))
+    evening = _asset(catalog, "evening", day.replace(hour=19))
+    rows = _day_candidates(catalog.connection, 2025, 10, 23)
+    minutes = {row["taken_at_sort"] // 60_000 % 1440 for row in rows}
+    assert {360, 539}.issubset(minutes)
+    selected = _spread(rows, favorites=stars)
+    assert len(set(selected)) == 24
+    assert selected[0] in stars
+    assert {afternoon, evening}.issubset(selected)
+    assert len(stars.intersection(selected)) == 22
+    cancelled = threading.Event()
+    cancelled.set()
+    with pytest.raises(MemoriesCancelled):
+        memories_module._month_samples(catalog.connection, 2025, 10, cancelled)

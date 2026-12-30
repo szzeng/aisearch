@@ -24,13 +24,12 @@ from photo_search.taken_time import read as taken_time_read
 
 logger = logging.getLogger("photo_search.api.memories")
 
-ALGORITHM_VERSION = "memories-v2-effective"
+ALGORITHM_VERSION = "memories-v3-spread"
 MAX_CACHE_ENTRIES = 32
 PERSIST_LIMIT_BYTES = 65536
 MAX_PREVIEW = 24
 DAY_CANDIDATE_LIMIT = 240
-DAY_TIME_BUCKETS = 4
-DAY_TIME_BUCKET_LIMIT = DAY_CANDIDATE_LIMIT // DAY_TIME_BUCKETS
+DAY_MS = 86_400_000
 CURSOR_PREFIX = "mem1"
 
 
@@ -104,214 +103,163 @@ def _cursor_decode(value: str | None, day: dt.date, revision: tuple[int, ...], k
         raise ApiError("MEMORIES_CURSOR_STALE", "图库或本地日期已变化，请刷新回忆", status=409) from error
 
 
-def _range_rows(connection: sqlite3.Connection, low: int, high: int, limit: int, *,
-                cancelled: threading.Event | None = None) -> list[sqlite3.Row]:
+def _range_batches(connection: sqlite3.Connection, ranges: list[tuple[int, int]], limit: int, *,
+                   cancelled: threading.Event | None, newest: bool = False) -> list[list[sqlite3.Row]]:
+    """Batch independent index seeks. Merge trusted sources before applying each slot limit."""
+    if cancelled is not None and cancelled.is_set():
+        raise MemoriesCancelled()
+    effective = effective_catalog.is_ready(connection)
+    direction = "DESC" if newest else "ASC"
     photo_sql, photo_params = photo_asset_sql(asset_alias="a")
-    if effective_catalog.is_ready(connection):
-        deadline = time.perf_counter() + 0.075
-        timed_out = threading.Event()
-
-        def stop_effective_range() -> int:
-            if cancelled is not None and cancelled.is_set():
-                return 1
-            if time.perf_counter() >= deadline:
-                timed_out.set()
-                return 1
-            return 0
-
-        connection.set_progress_handler(stop_effective_range, 1000)
-        try:
-            return connection.execute(
-                "SELECT e.asset_id,e.effective_time_sort AS taken_at_sort FROM asset_effective_times e "
-                "INDEXED BY idx_effective_time_sort CROSS JOIN assets a ON a.asset_id=e.asset_id "
-                "WHERE e.effective_time_sort>=? AND e.effective_time_sort<? AND a.state='ACTIVE' "
-                "AND EXISTS (SELECT 1 FROM file_locations p INDEXED BY idx_file_locations_present_asset "
-                "WHERE p.asset_id=a.asset_id AND p.availability='PRESENT' AND " + image_location_sql("p") + ") AND "
-                + photo_sql + " ORDER BY e.effective_time_sort,e.asset_id LIMIT ?",
-                (low, high, *photo_params, int(limit)),
-            ).fetchall()
-        except sqlite3.OperationalError as error:
-            if cancelled is not None and cancelled.is_set():
-                raise MemoriesCancelled() from error
-            if timed_out.is_set():
-                raise MemoriesBudgetExceeded() from error
-            raise
-        finally:
-            connection.set_progress_handler(None, 0)
-    rows: list[sqlite3.Row] = []
-    for source in contract.CAPTURE_SOURCES:
+    table, column, index = (("asset_effective_times", "effective_time_sort", "idx_effective_time_sort")
+                            if effective else ("asset_metadata", "taken_at_sort", "idx_asset_metadata_capture"))
+    source_filter = "" if effective else "m.time_source=? AND "
+    scope = (f"FROM {table} AS m INDEXED BY {index} CROSS JOIN assets a ON a.asset_id=m.asset_id "
+             f"WHERE {source_filter}m.{column}>=? AND m.{column}<? AND a.state='ACTIVE' "
+             "AND EXISTS (SELECT 1 FROM file_locations p INDEXED BY idx_file_locations_present_asset "
+             "WHERE p.asset_id=a.asset_id AND p.availability='PRESENT' AND " + image_location_sql("p") + ") AND "
+             + photo_sql + f" ORDER BY m.{column} {direction},m.asset_id {direction} LIMIT ?")
+    batches: list[list[sqlite3.Row]] = [[] for _ in ranges]
+    for source in ([None] if effective else contract.CAPTURE_SOURCES):
         if cancelled is not None and cancelled.is_set():
             raise MemoriesCancelled()
+        ctes, params = [], []
+        for slot, (low, high) in enumerate(ranges):
+            ctes.append(f"s{slot} AS (SELECT {slot} AS slot,m.asset_id,m.{column} AS taken_at_sort {scope})")
+            if not effective:
+                params.append(source)
+            params.extend((low, high, *photo_params, limit))
+        union = " UNION ALL ".join(f"SELECT * FROM s{i}" for i in range(len(ctes)))
         deadline = time.perf_counter() + 0.075
-        budget_exceeded = threading.Event()
+        timed_out = False
 
-        def stop_after_batch_budget() -> int:
-            if cancelled is not None and cancelled.is_set():
-                return 1
-            if time.perf_counter() >= deadline:
-                budget_exceeded.set()
-                return 1
-            return 0
+        def stop() -> int:
+            nonlocal timed_out
+            timed_out = time.perf_counter() >= deadline
+            return int(timed_out or (cancelled is not None and cancelled.is_set()))
 
-        connection.set_progress_handler(stop_after_batch_budget, 1000)
-        sql = (
-            "SELECT m.asset_id,m.taken_at_sort FROM asset_metadata AS m "
-            "INDEXED BY idx_asset_metadata_capture CROSS JOIN assets AS a ON a.asset_id=m.asset_id "
-            "WHERE m.time_source=? AND m.taken_at_sort>=? AND m.taken_at_sort<? "
-            "AND a.state='ACTIVE' AND EXISTS (SELECT 1 FROM file_locations AS p "
-            "INDEXED BY idx_file_locations_present_asset WHERE p.asset_id=a.asset_id "
-            "AND p.availability='PRESENT' AND " + image_location_sql("p") + ") AND " + photo_sql +
-            " ORDER BY m.taken_at_sort,m.asset_id LIMIT ?"
-        )
+        connection.set_progress_handler(stop, 1000)
         try:
-            rows.extend(connection.execute(sql, (source, low, high, *photo_params, int(limit))).fetchall())
+            for row in connection.execute(f"WITH {','.join(ctes)} {union}", params):
+                batches[row["slot"]].append(row)
         except sqlite3.OperationalError as error:
             if cancelled is not None and cancelled.is_set():
                 raise MemoriesCancelled() from error
-            if budget_exceeded.is_set():
+            if timed_out:
                 raise MemoriesBudgetExceeded() from error
             raise
         finally:
             connection.set_progress_handler(None, 0)
-    rows.sort(key=lambda r: (int(r["taken_at_sort"]), int(r["asset_id"])))
-    # Keep the candidate work fixed across both trusted EXIF streams.
-    return rows[: int(limit)]
+    return [sorted(batch, key=lambda r: (r["taken_at_sort"], r["asset_id"]), reverse=newest)[:limit]
+            for batch in batches]
+
+
+def _range_rows(connection: sqlite3.Connection, low: int, high: int, limit: int, *,
+                cancelled: threading.Event | None = None) -> list[sqlite3.Row]:
+    return _range_batches(connection, [(low, high)], limit, cancelled=cancelled)[0]
 
 
 def _month_candidates(connection: sqlite3.Connection, year: int, month: int, *,
                       cancelled: threading.Event | None = None) -> list[sqlite3.Row]:
     low, high = _month_range(year, month)
-    days = (dt.date(year + (month == 12), 1 if month == 12 else month + 1, 1) - dt.date(year, month, 1)).days
-    photo_sql, photo_params = photo_asset_sql(asset_alias="a")
-    rows: dict[int, sqlite3.Row] = {}
-    if effective_catalog.is_ready(connection):
-        ctes, params = [], []
-        for day in range(1, days + 1):
-            start = contract.civil_key(year, month, day)
-            end = high if day == days else contract.civil_key(year, month, day + 1)
-            ctes.append(
-                f"d{day} AS (SELECT e.asset_id,e.effective_time_sort AS taken_at_sort FROM asset_effective_times e "
-                "INDEXED BY idx_effective_time_sort CROSS JOIN assets a ON a.asset_id=e.asset_id "
-                "WHERE e.effective_time_sort>=? AND e.effective_time_sort<? AND a.state='ACTIVE' "
-                "AND EXISTS (SELECT 1 FROM file_locations p INDEXED BY idx_file_locations_present_asset "
-                "WHERE p.asset_id=a.asset_id AND p.availability='PRESENT' AND " + image_location_sql("p") + ") AND "
-                + photo_sql + " ORDER BY e.effective_time_sort,e.asset_id LIMIT 1)"
-            )
-            params.extend((start, end, *photo_params))
-        union = " UNION ALL ".join(f"SELECT * FROM d{day}" for day in range(1, days + 1))
-        deadline = time.perf_counter() + 0.075
-        timed_out = threading.Event()
+    ranges = [(start, start + DAY_MS) for start in range(low, high, DAY_MS)]
+    return [row for batch in _range_batches(connection, ranges, 1, cancelled=cancelled) for row in batch]
 
-        def stop_effective_month() -> int:
-            if cancelled is not None and cancelled.is_set():
-                return 1
-            if time.perf_counter() >= deadline:
-                timed_out.set()
-                return 1
-            return 0
 
-        connection.set_progress_handler(stop_effective_month, 1000)
-        try:
-            return connection.execute(f"WITH {','.join(ctes)} {union} ORDER BY taken_at_sort,asset_id", params).fetchall()
-        except sqlite3.OperationalError as error:
-            if cancelled is not None and cancelled.is_set():
-                raise MemoriesCancelled() from error
-            if timed_out.is_set():
-                raise MemoriesBudgetExceeded() from error
-            raise
-        finally:
-            connection.set_progress_handler(None, 0)
-    # One indexed, limited range seek per civil day and trusted source. This keeps
-    # a burst on one date from consuming the month's candidate budget.
-    for source in contract.CAPTURE_SOURCES:
-        if cancelled is not None and cancelled.is_set():
-            raise MemoriesCancelled()
-        ctes: list[str] = []
-        params: list[Any] = []
-        for day in range(1, days + 1):
-            start = contract.civil_key(year, month, day)
-            end = high if day == days else contract.civil_key(year, month, day + 1)
-            ctes.append(
-                f"d{day} AS (SELECT m.asset_id,m.taken_at_sort FROM asset_metadata AS m "
-                "INDEXED BY idx_asset_metadata_capture CROSS JOIN assets AS a ON a.asset_id=m.asset_id "
-                "WHERE m.time_source=? AND m.taken_at_sort>=? AND m.taken_at_sort<? "
-                "AND a.state='ACTIVE' AND EXISTS (SELECT 1 FROM file_locations AS p "
-                "INDEXED BY idx_file_locations_present_asset WHERE p.asset_id=a.asset_id "
-                "AND p.availability='PRESENT' AND " + image_location_sql("p") + ") AND " + photo_sql +
-                " ORDER BY m.taken_at_sort,m.asset_id LIMIT 1)"
-            )
-            params.extend((source, max(low, start), min(high, end), *photo_params))
-        union = " UNION ALL ".join(f"SELECT * FROM d{day}" for day in range(1, days + 1))
-        deadline = time.perf_counter() + 0.075
-        budget_exceeded = threading.Event()
-
-        def stop_after_batch_budget() -> int:
-            if cancelled is not None and cancelled.is_set():
-                return 1
-            if time.perf_counter() >= deadline:
-                budget_exceeded.set()
-                return 1
-            return 0
-
-        connection.set_progress_handler(stop_after_batch_budget, 1000)
-        try:
-            for row in connection.execute(f"WITH {','.join(ctes)} {union} ORDER BY taken_at_sort,asset_id", params):
-                rows[int(row["asset_id"])] = row
-        except sqlite3.OperationalError as error:
-            if cancelled is not None and cancelled.is_set():
-                raise MemoriesCancelled() from error
-            if budget_exceeded.is_set():
-                raise MemoriesBudgetExceeded() from error
-            raise
-        finally:
-            connection.set_progress_handler(None, 0)
-    return sorted(rows.values(), key=lambda r: (int(r["taken_at_sort"]), int(r["asset_id"])))
+def _sample_days(connection: sqlite3.Connection, starts: list[int],
+                 cancelled: threading.Event | None) -> list[sqlite3.Row]:
+    """Use at most 62 indexed slots and 240 candidates, even for a 31-day month."""
+    if not starts:
+        return []
+    buckets = 8 if len(starts) <= 7 else 4 if len(starts) <= 15 else 2
+    width = DAY_MS // buckets
+    ranges = [(low, low + width) for start in starts for low in range(start, start + DAY_MS, width)]
+    limit = DAY_CANDIDATE_LIMIT // len(ranges)
+    head = (limit + 1) // 2
+    batches = _range_batches(connection, ranges, head, cancelled=cancelled)
+    # Seek backwards only where the forward seek filled its quota.
+    full = [i for i, batch in enumerate(batches) if len(batch) == head]
+    if full:
+        tails = _range_batches(connection, [ranges[i] for i in full], limit - head,
+                               newest=True, cancelled=cancelled)
+        gaps = {}
+        for i, tail in zip(full, tails):
+            left = batches[i][-1]["taken_at_sort"] // 60_000 + 1
+            right = tail[-1]["taken_at_sort"] // 60_000
+            batches[i].extend(tail)
+            if left < right and len({r["taken_at_sort"] // 60_000 for r in batches[i]}) <= 2:
+                # Two bursts can otherwise hide every minute between them.
+                gaps[i] = (left * 60_000, right * 60_000)
+        if gaps:
+            middle = _range_batches(connection, list(gaps.values()), limit - 2, cancelled=cancelled)
+            for i, extra in zip(gaps, middle):
+                if extra:
+                    # Preserve both ends even when the gap fills every spare slot.
+                    batch = batches[i]
+                    keep = limit - len(extra)
+                    batches[i] = batch[:(keep + 1) // 2] + extra + batch[head:head + keep // 2]
+    rows = {row["asset_id"]: row for batch in batches for row in batch}
+    return sorted(rows.values(), key=lambda row: (row["taken_at_sort"], row["asset_id"]))
 
 
 def _day_candidates(connection: sqlite3.Connection, year: int, month: int, day: int, *,
                     cancelled: threading.Event | None = None) -> list[sqlite3.Row]:
     span = _day_range(year, month, day)
-    if span is None:
+    return _sample_days(connection, [span[0]] if span else [], cancelled)
+
+
+def _month_samples(connection: sqlite3.Connection, year: int, month: int,
+                   cancelled: threading.Event | None) -> list[sqlite3.Row]:
+    # The first-per-day index seeks discover dates only, not representatives.
+    seeds = _month_candidates(connection, year, month, cancelled=cancelled)
+    starts = sorted({int(row["taken_at_sort"]) // DAY_MS * DAY_MS for row in seeds})
+    return _sample_days(connection, starts, cancelled)
+
+
+def _spread(rows: list[sqlite3.Row], limit: int = MAX_PREVIEW, *,
+            favorites: set[int] | None = None) -> list[int]:
+    """Cover dates first. Across rounds prefer new minutes, stars and time slots."""
+    if limit <= 0:
         return []
-    low, high = span
-    rows: dict[int, sqlite3.Row] = {}
-    bucket_width = 86_400_000 // DAY_TIME_BUCKETS
-    for bucket in range(DAY_TIME_BUCKETS):
-        start = low + bucket * bucket_width
-        end = high if bucket + 1 == DAY_TIME_BUCKETS else low + (bucket + 1) * bucket_width
-        for row in _range_rows(connection, start, end, DAY_TIME_BUCKET_LIMIT,
-                               cancelled=cancelled):
-            rows[int(row["asset_id"])] = row
-    return sorted(rows.values(), key=lambda row: (int(row["taken_at_sort"]), int(row["asset_id"])))
-
-
-def _spread(rows: list[sqlite3.Row], limit: int = MAX_PREVIEW) -> list[int]:
-    if len(rows) <= limit:
-        return [int(row["asset_id"]) for row in rows]
-    # Month memories first cover distinct civil dates, then fill with stable time samples.
-    chosen: list[sqlite3.Row] = []
-    by_day: OrderedDict[int, list[sqlite3.Row]] = OrderedDict()
+    favorites = favorites or set()
+    by_day: dict[int, list[tuple[int, int]]] = {}
     for row in rows:
-        by_day.setdefault(int(row["taken_at_sort"]) // 86_400_000, []).append(row)
-    day_groups = list(by_day.values())
-    if len(day_groups) > 1:
-        day_count = min(limit, len(day_groups))
-        slots = ([len(day_groups) // 2] if day_count == 1 else
-                 [round(index * (len(day_groups) - 1) / (day_count - 1)) for index in range(day_count)])
-        for day_index in slots:
-            group = day_groups[day_index]
-            chosen.append(group[len(group) // 2])
-    chosen_ids = {int(item["asset_id"]) for item in chosen}
-    for index in range(limit):
-        slot = rows[round(index * (len(rows) - 1) / (limit - 1))]
-        minute = int(slot["taken_at_sort"]) // 60_000
-        if (int(slot["asset_id"]) not in chosen_ids and
-                not any(int(item["taken_at_sort"]) // 60_000 == minute for item in chosen)):
-            chosen.append(slot)
-            chosen_ids.add(int(slot["asset_id"]))
-    if len(chosen) < limit:
-        chosen.extend(row for row in rows if int(row["asset_id"]) not in chosen_ids)
-    return [int(row["asset_id"]) for row in chosen[:limit]]
+        stamp = int(row["taken_at_sort"])
+        by_day.setdefault(stamp // DAY_MS, []).append((stamp // 60_000, int(row["asset_id"])))
+    if len(by_day) > limit:
+        starred = [day for day, items in by_day.items() if any(asset in favorites for _, asset in items)]
+        pool = starred if len(starred) >= limit else [day for day in by_day if day not in starred]
+        kept = set() if len(starred) >= limit else set(starred)
+        count = limit - len(kept)
+        kept.update(pool[round(i * (len(pool) - 1) / max(1, count - 1))] for i in range(count))
+        by_day = {day: items for day, items in by_day.items() if day in kept}
+
+    chosen: list[tuple[int, int]] = []
+    minutes: set[int] = set()
+    slots: set[int] = set()
+    counts = dict.fromkeys(by_day, 0)
+    distances: dict[int, int] = {}
+    remaining = [item for items in by_day.values() for item in items]
+
+    def priority(item: tuple[int, int]) -> tuple[int, ...]:
+        minute, asset = item
+        day = minute // 1440
+        return (minute in minutes, counts[day], minute // 360 in slots, asset not in favorites,
+                -distances.get(minute, 0), abs(minute % 1440 - 720), minute, asset)
+
+    while remaining and len(chosen) < limit:
+        item = min(remaining, key=priority)
+        remaining.remove(item)
+        chosen.append(item)
+        minute = item[0]
+        counts[minute // 1440] += 1
+        slots.add(minute // 360)
+        minutes.add(minute)
+        for other, _ in remaining:
+            if other // 1440 == minute // 1440:
+                distances[other] = min(distances.get(other, 1440), abs(other - minute))
+    # Use a favorite for the cover when available, then show the rest in time order.
+    return [asset for _, asset in chosen[:1] + sorted(chosen[1:])]
 
 
 class MemoriesCache:
@@ -353,7 +301,7 @@ class MemoriesCache:
     @staticmethod
     def _card_key(today: dt.date, kind: str, year: int, revision: tuple[int, ...]) -> tuple[Any, ...]:
         identity = today.isoformat() if kind == "day" else today.strftime("%Y-%m")
-        return (identity, kind, year, revision[0], 0, revision[2], ALGORITHM_VERSION)
+        return (identity, kind, year, *revision[:3], ALGORITHM_VERSION)
 
     def _database_identity(self) -> list[Any] | None:
         try:
@@ -376,10 +324,10 @@ class MemoriesCache:
                 return
             data = json.loads(raw)
             if (data.get("version") != ALGORITHM_VERSION or data.get("database") != identity
-                    or data.get("revision") != [revision[0], revision[2]]):
+                    or data.get("revision") != list(revision[:3])):
                 return
             entries = data.get("entries")
-            if not isinstance(entries, list) or len(entries) > 20:
+            if not isinstance(entries, list) or len(entries) > MAX_CACHE_ENTRIES:
                 return
             valid = []
             for entry in entries:
@@ -388,7 +336,7 @@ class MemoriesCache:
                 kind, year, date = entry.get("kind"), entry.get("year"), entry.get("date")
                 ids = entry.get("ids")
                 if (kind not in {"day", "month"} or type(year) is not int
-                        or year not in range(max(1, today.year - 10), today.year)
+                        or not 1 <= year < today.year
                         or date != (today.isoformat() if kind == "day" else today.strftime("%Y-%m"))
                         or not isinstance(ids, list) or len(ids) > MAX_PREVIEW
                         or any(type(item) is not int or item <= 0 for item in ids)):
@@ -416,14 +364,13 @@ class MemoriesCache:
             if self._today != today or self._revision != revision or not self._dirty:
                 return
             entries = []
-            for year in range(today.year - 1, max(0, today.year - 11), -1):
-                for kind in ("day", "month"):
-                    key = self._card_key(today, kind, year, revision)
-                    item = self._cache.get(key)
-                    if item is not None and "_ids" in item:
-                        entries.append({"date": key[0], "kind": kind, "year": year, "ids": item["_ids"]})
+            # Keep the same bounded working set across restarts, including sparse
+            # older years and negative results. Never persist favorite previews.
+            for key, item in self._cache.items():
+                if len(key) == 7 and "_ids" in item:
+                    entries.append({"date": key[0], "kind": key[1], "year": key[2], "ids": item["_ids"]})
         raw = json.dumps({"version": ALGORITHM_VERSION, "database": identity,
-                          "revision": [revision[0], revision[2]], "entries": entries},
+                          "revision": list(revision[:3]), "entries": entries},
                          separators=(",", ":")).encode("utf-8")
         if len(raw) > PERSIST_LIMIT_BYTES:
             return
@@ -450,7 +397,7 @@ class MemoriesCache:
             previous_revision, previous_day = self._revision, self._today
             self._today, self._revision = today, revision
             self._dirty = False
-            if previous_revision is None or (previous_revision[0], previous_revision[2:]) != (revision[0], revision[2:]):
+            if previous_revision != revision:
                 self._cache.clear()
             else:
                 self._cache = OrderedDict((k, v) for k, v in self._cache.items()
@@ -467,12 +414,20 @@ class MemoriesCache:
         if item is None:
             try:
                 rows = (_day_candidates(connection, year, today.month, today.day, cancelled=cancelled) if kind == "day"
-                        else _month_candidates(connection, year, today.month, cancelled=cancelled))
+                        else _month_samples(connection, year, today.month, cancelled))
             except MemoriesBudgetExceeded as error:
                 raise ApiError("MEMORIES_QUERY_BUDGET", "查询繁忙或达到工作预算，请重试", status=503) from error
             if cancelled is not None and cancelled.is_set():
                 raise MemoriesCancelled()
-            item = self._card_item(today, kind, year, _spread(rows))
+            ids = [int(row["asset_id"]) for row in rows]
+            favorites = set()
+            if ids:
+                marks = ",".join("?" for _ in ids)
+                favorites = {int(row[0]) for row in connection.execute(
+                    f"SELECT asset_id FROM asset_favorites WHERE asset_id IN ({marks})", ids)}
+            item = self._card_item(today, kind, year, _spread(rows, favorites=favorites))
+            if cancelled is not None and cancelled.is_set():
+                raise MemoriesCancelled()
             with self._condition:
                 if self._today == today and self._revision == revision:
                     self._remember(key, item)

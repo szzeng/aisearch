@@ -97,7 +97,7 @@ const a=src.indexOf("  function memoryCardPreview("),b=src.indexOf("  function n
 const memory={revision:"r",previewRequestVersion:0,section:"day",previewTarget:null};
 const state={memories:memory,currentView:"memories"}, els={memoriesStatus:{},memoriesList:{children:[{dataset:{memoryKey:"day-2025"}},{dataset:{memoryKey:"day-2024"}}]}};
 let pending=[],actions=[];
-const ctx={state,els,AbortController,Array,Promise,encodeURIComponent,request(path,options){return new Promise((resolve,reject)=>pending.push({path,options,resolve,reject}));}};
+const ctx={state,els,AbortController,Array,Promise,encodeURIComponent,renderMemorySection(){},request(path,options){return new Promise((resolve,reject)=>pending.push({path,options,resolve,reject}));}};
 vm.createContext(ctx);vm.runInContext(src.slice(a,b),ctx);
 (async()=>{
  const b1={},b2={}, one=ctx.memoryCardPreview({memory_type:"day",year:2025},b1,p=>actions.push(p.year));
@@ -123,6 +123,49 @@ const a=source.indexOf("    function clearCaptureRange()"),b=source.indexOf("   
 let calls=0;const state={scope:{memory_range:true,capture_from:"2025-10-23",capture_to_exclusive:"2025-10-24"}};
 const ctx={state,adapter:{onCaptureRangeCleared(){calls++}}};vm.createContext(ctx);vm.runInContext(source.slice(a,b),ctx);ctx.clearCaptureRange();
 assert.equal(state.scope.memory_range,undefined);assert.equal(state.scope.capture_from,undefined);assert.equal(state.scope.capture_to_exclusive,undefined);assert.equal(calls,1);
+'''
+    result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_memory_cards_automatic_empty_pages_resume_revision_and_retry_bounds():
+    node = shutil.which("node")
+    assert node
+    script = r'''
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+const src=fs.readFileSync("src/photo_search/web/app.js","utf8");
+const memory={section:"day",requestVersion:0,activeMode:"cards"};
+const state={memories:memory,currentView:"memories"}, timers=[], calls=[], responses=[];
+const el=()=>({setAttribute(){}}), list={children:[],replaceChildren(){this.children=[]},appendChild(c){this.children.push(c)}};
+const els={memoriesRetry:el(),memoriesStatus:el(),memoriesSectionDay:el(),memoriesSectionMonth:el(),
+ memoriesSectionDescription:el(),memoriesBack:el(),memoriesList:Object.assign(list,el())};
+const ctx={state,els,AbortController,openMemoryPreview(){},memoryCardViewAll(){},memoryCardSave(){},
+ window:{PhotoMemoriesUI:{card(item){return {dataset:{memoryKey:item.memory_type+"-"+item.year}}}}},
+ setTimeout(fn){timers.push(fn);return timers.length},
+ request(path){calls.push(path); const body=responses.shift();assert(body);return body.fail?Promise.reject({status:body.fail}):Promise.resolve({body})}};
+vm.createContext(ctx);
+vm.runInContext(src.slice(src.indexOf("  function renderMemorySection()"),src.indexOf("  function renderMemoryPreview(body)")),ctx);
+const page=(year,next,revision=1)=>({today:"2026-10-23",catalog_filter_revision:1,favorites_revision:revision,taken_time_rules_version:1,
+ cards:{[memory.section]:year?[{memory_type:memory.section,year}]:[]},next_cursor:next});
+const tick=async()=>{assert.equal(timers.length,1);timers.shift()();await new Promise(setImmediate)};
+(async()=>{
+ responses.push(page(null,"a"),page(2015,"b"),page(2005,null));
+ await ctx.loadMemoryCards(false);assert.match(els.memoriesStatus.textContent,/正在查找更早年份/);
+ await tick();assert.match(calls.at(-1),/cursor=a/);await tick();assert.match(calls.at(-1),/cursor=b/);
+ assert.equal(timers.length,0);assert.equal(list.children.length,2);
+ memory.section="month";responses.push(page(2022,null));await ctx.loadMemoryCards(false);assert.equal(list.children.length,1);
+ memory.section="day";responses.push(page(null,"a"));await ctx.loadMemoryCards(false);
+ assert.equal(timers.length,0);assert.equal(list.children.length,2);assert.equal(calls.length,5);
+ responses.push(page(2021,"fresh",2));await ctx.loadMemoryCards(false);
+ assert.equal(list.children.length,1);assert.equal(list.children[0].dataset.memoryKey,"day-2021");
+ memory.requestVersion++;await tick();assert.equal(calls.length,6);
+ responses.push(page(2021,"fresh",2),{fail:409},page(2020,"new",3),{fail:409});
+ await ctx.loadMemoryCards(false);await tick();assert(!calls.at(-1).includes("cursor="));await tick();
+ assert.equal(memory.status,"ERROR");assert.equal(els.memoriesRetry.hidden,false);assert.equal(timers.length,0);
+ responses.push(page(2020,"x",3),page(2010,"x",3));await ctx.loadMemoryCards(false);await tick();
+ assert.equal(memory.status,"ERROR");assert.equal(timers.length,0);assert.equal(list.children.length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
 '''
     result = subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[2],
                             capture_output=True, text=True, encoding="utf-8", timeout=10)

@@ -4766,6 +4766,8 @@
 
   function cancelMemoryRequests() {
     if (window.PhotoEventsUI) window.PhotoEventsUI.stop();
+    clearTimeout(state.memories.nextTimer);
+    state.memories.nextTimer = null;
     if (state.memories.cardController) state.memories.cardController.abort();
     if (state.memories.previewController) state.memories.previewController.abort();
     if (state.memories.actionController) state.memories.actionController.abort();
@@ -5361,84 +5363,102 @@
         rendered.add(key);
       }
     });
-    els.memoriesMore.hidden = !memory.hasMore;
     var count = items.length;
     els.memoriesRetry.hidden = memory.status !== "ERROR";
+    if (memory.actionMessage && memory.status !== "ERROR") return;
     els.memoriesStatus.textContent = memory.status === "ERROR"
       ? "加载失败，请重试。" : memory.loading ? "正在加载回忆…"
-      : count ? "已找到 " + count + " 组回忆。"
-      : memory.hasMore ? "当前批次没有回忆，可以继续查看更早年份。" : "没有符合条件的回忆。";
+      : memory.hasMore ? (count ? "已找到 " + count + " 组，" : "") + "正在查找更早年份…"
+      : count ? "已找到 " + count + " 组回忆。" : "没有符合条件的回忆。";
   }
 
   function renderMemoryCards(body, append) {
-    var groups = body.cards || {};
-    var memory = state.memories;
-    var currentRevision = String(body.today || "") + ":" + String(body.catalog_filter_revision) + ":" + String(body.favorites_revision) + ":" + String(body.taken_time_rules_version);
-    if ((memory.revision && memory.revision !== currentRevision) || !memory.cards) {
-      memory.cards = {day: [], month: []};
+    var memory = state.memories, section = memory.section;
+    var revision = [body.today, body.catalog_filter_revision, body.favorites_revision, body.taken_time_rules_version].join(":");
+    // Revalidate page one before resuming a section. The server binds cursors
+    // to the same date, revisions and category. Never rewind a completed list.
+    if (!memory.pages || memory.pages.revision !== revision) {
+      memory.pages = {revision:revision};
     }
-    memory.revision = currentRevision;
-    memory.today = body.today || null;
-    ["day", "month"].forEach(function (section) {
-      var existing = new Set(memory.cards[section].map(function (item) { return String(item.year); }));
-      (groups[section] || []).forEach(function (item) {
-        if (!existing.has(String(item.year))) memory.cards[section].push(item);
+    var page = memory.pages[section];
+    if (append && (!page || memory.revision !== revision)) {
+      throw Object.assign(new Error("回忆已变化"), {status:409});
+    }
+    if (!page || append) {
+      if (!page) page = memory.pages[section] = {items:[], cursors:new Set()};
+      if (body.next_cursor && page.cursors.has(body.next_cursor)) throw new Error("回忆分页未前进");
+      if (body.next_cursor) page.cursors.add(body.next_cursor);
+      var existing = new Set(page.items.map(function (item) { return item.year; }));
+      ((body.cards || {})[section] || []).forEach(function (item) {
+        if (!existing.has(item.year)) page.items.push(item);
+        existing.add(item.year);
       });
-    });
-    memory.cursor = body.next_cursor || null;
-    memory.hasMore = Boolean(body.next_cursor);
-    memory.status = String(body.status || "COMPLETE");
-    memory.error = String(body.error || "");
+      page.cursor = body.next_cursor || null;
+    }
+    memory.cards = {day:[], month:[]};
+    memory.cards[section] = page.items;
+    memory.revision = revision;
+    memory.today = body.today || null;
+    memory.cursor = page.cursor;
+    memory.hasMore = Boolean(page.cursor);
+    memory.status = memory.hasMore ? "MORE" : "COMPLETE";
     renderMemorySection();
   }
 
   function loadMemoryCards(append) {
     var memory = state.memories;
-    if (memory.loading) return Promise.resolve();
+    if (memory.loading || (append && !memory.cursor)) return Promise.resolve();
     var controller = new AbortController();
     memory.cardController = controller;
     var version = ++memory.requestVersion;
     var retryWithoutCursor = false;
     memory.loading = true;
     els.memoriesRetry.hidden = true;
-    memory.status = memory.cards ? memory.status : "LOADING";
-    if (!memory.cards) renderMemorySection();
-    else els.memoriesStatus.textContent = append ? "正在加载更多回忆…" : "正在寻找回忆…";
+    if (!append) {
+      memory.status = "LOADING";
+      memory.actionMessage = false;
+      renderMemorySection();
+    }
     var query = "?memory_type=" + encodeURIComponent(memory.section);
-    if (append && memory.cursor) query += "&cursor=" + encodeURIComponent(memory.cursor);
-    var path = "/memories/cards" + query;
-    return request(path, {signal:controller.signal}).then(function (result) {
-      if (version !== memory.requestVersion || state.currentView !== "memories" || memory.previewTarget) return;
+    if (append) query += "&cursor=" + encodeURIComponent(memory.cursor);
+    function current() {
+      return !controller.signal.aborted && version === memory.requestVersion && state.currentView === "memories" && !memory.previewTarget;
+    }
+    return request("/memories/cards" + query, {signal:controller.signal}).then(function (result) {
+      if (!current()) return;
       memory.loading = false;
       memory.retryAppend = false;
       renderMemoryCards(result.body, append);
     }).catch(function (failure) {
-      if (version !== memory.requestVersion || state.currentView !== "memories" || memory.previewTarget) return;
+      if (!current()) return;
+      memory.loading = false;
       memory.retryAppend = Boolean(append);
-      if (failure.status === 409) {
-        memory.cards = {day: [], month: []};
+      if (!append || failure.status === 409) {
+        if (failure.status === 409) memory.pages = null;
+        memory.cards = null;
         memory.cursor = null;
         memory.hasMore = false;
         memory.revision = null;
         memory.today = null;
         memory.renderedSection = null;
-          memory.error = failure.message || "回忆状态已变化，正在重新读取";
-        retryWithoutCursor = Boolean(append);
-        memory.status = retryWithoutCursor ? "LOADING" : "ERROR";
-        cancelMemoryRequests();
-      } else {
-        memory.status = "ERROR";
-        memory.error = failure.message || "请刷新重试";
+        memory.retryAppend = false;
+        retryWithoutCursor = append && !memory.restarted;
+        memory.restarted = true;
       }
+      memory.status = retryWithoutCursor ? "LOADING" : "ERROR";
+      memory.error = failure.message || "请刷新重试";
       renderMemorySection();
-      els.memoriesMore.hidden = !memory.cursor;
     }).finally(function () {
-      if (version === memory.requestVersion) {
-        memory.loading = false;
-        if (memory.cardController === controller) memory.cardController = null;
-        if (retryWithoutCursor && state.currentView === "memories" && !memory.previewTarget) {
-          loadMemoryCards(false);
-        }
+      if (!current()) return;
+      memory.loading = false;
+      memory.cardController = null;
+      if (retryWithoutCursor) return loadMemoryCards(false);
+      if (memory.status === "MORE" && memory.activeMode === "cards") {
+        // Yield to painting and foreground interactions, including on empty pages.
+        memory.nextTimer = setTimeout(function () {
+          memory.nextTimer = null;
+          if (current()) loadMemoryCards(true);
+        }, 80);
       }
     });
   }
@@ -5493,13 +5513,21 @@
     if (memory.actionController) memory.actionController.abort();
     var controller = new AbortController();
     memory.actionController = controller;
+    memory.actionMessage = true;
     els.memoriesStatus.textContent = "正在寻找回忆…";
     return request("/memories/preview?memory_type=" + encodeURIComponent(card.memory_type) + "&year=" + encodeURIComponent(card.year), {signal:controller.signal}).then(function (result) {
       if (current() && result.body && result.body.status === "READY") return action(result.body, current);
     }).catch(function (failure) {
       if (current()) els.memoriesStatus.textContent = "回忆读取失败：" + (failure.message || "请重试");
     }).finally(function () {
-      if (memory.actionController === controller) memory.actionController = null;
+      if (memory.actionController === controller) {
+        var currentAction = current();
+        memory.actionController = null;
+        if (currentAction && els.memoriesStatus.textContent === "正在寻找回忆…") {
+          memory.actionMessage = false;
+          renderMemorySection();
+        }
+      }
       button.disabled = false;
     });
   }
@@ -5755,7 +5783,7 @@
       state.memories.previewRequestVersion += 1;
       state.memories.preview = null;
       state.memories.previewTarget = null;
-      if (state.memories.cards) renderMemorySection();
+      state.memories.restarted = false;
       if (!state.memories.loading) loadMemoryCards(false);
     }
   }
@@ -7107,7 +7135,6 @@
       memoriesSectionDescription: document.getElementById("memories-section-description"),
       memoriesCards: document.getElementById("memories-cards"),
       memoriesList: document.getElementById("memories-list"),
-      memoriesMore: document.getElementById("memories-more"),
       memoriesPreview: document.getElementById("memories-preview"),
       memoriesPreviewTitle: document.getElementById("memories-preview-title"),
       memoriesAssets: document.getElementById("memories-assets"),
@@ -7194,11 +7221,6 @@
       updateSearchScopeAction();
       if (!els.searchScopeAction.hidden) els.searchScopeAction.click();
     });
-    els.memoriesMore.addEventListener("click", function () {
-      if (!state.memories.loading && state.memories.cursor) {
-        loadMemoryCards(true);
-      }
-    });
     document.getElementById("memories-mode-cards").addEventListener("click", function () { setMemoryMode("cards"); });
     document.getElementById("memories-mode-timeline").addEventListener("click", function () { setMemoryMode("timeline"); });
     els.memoriesSectionDay.addEventListener("click", function () { setMemorySection("day"); });
@@ -7207,7 +7229,11 @@
     els.memoriesRetry.addEventListener("click", function () {
       var current = state.memories.preview || state.memories.previewTarget;
       if (current) loadMemoryPreview(current.memory_type, current.year, true);
-      else loadMemoryCards(Boolean(state.memories.retryAppend));
+      else {
+        state.memories.restarted = false;
+        state.memories.actionMessage = false;
+        loadMemoryCards(Boolean(state.memories.retryAppend));
+      }
     });
     els.memoriesBack.addEventListener("click", function (event) {
       event.preventDefault();
@@ -7527,11 +7553,16 @@
     window.addEventListener("hashchange", handleHash);
     window.addEventListener("pageshow", function (event) {
       if (event.persisted && state.currentView === "sources") renderSources();
+      if (event.persisted && state.currentView === "memories" && !state.memories.previewTarget &&
+          state.memories.section !== "events" && state.memories.activeMode === "cards") loadMemoriesRoute();
       if (event.persisted && !restoreSearchBrowse(true)) restoreHomeContextOrigin();
     });
     window.addEventListener("pagehide", function () {
       pruneSourceDetailConsumers(++state.sourceDetailGeneration);
-      if (state.currentView === "memories") cancelMemoryRequests();
+      if (state.currentView === "memories") {
+        state.memories.requestVersion += 1;
+        cancelMemoryRequests();
+      }
     });
     window.addEventListener("popstate", function (event) {
       if (window.AIPhotoInfo && window.AIPhotoInfo.ownsHistoryTransition && window.AIPhotoInfo.ownsHistoryTransition(event)) return;
@@ -7539,12 +7570,11 @@
       var params = new URLSearchParams(String(location.search || ""));
       if (params.get("view") === "memories") {
         state.detailRouteActive = false;
+        var returningFromPreview = !params.get("type") && state.memories.previewTarget;
         showView("memories");
-        if (!params.get("type") && state.memories.preview) {
-          state.memories.preview = null;
+        if (returningFromPreview) {
           window.requestAnimationFrame(function () { window.scrollTo(0, state.memories.scrollY); });
         }
-        loadMemoriesRoute();
       }
     });
 
