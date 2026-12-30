@@ -121,7 +121,7 @@
 - **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。
 
 ## 3. 已确认待办
-
+- **P4-AUTO-TAGS-A — A4 用户快检待验**。只读评测 4329 张照片、36 个主题，已生成 200 次盲判和 50 张整图检查。定向 16 项通过，独立复核完成。未写入正式标签。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
 - **P4-PHOTO-MEMORIES-TIMELINE-A — 必要验收待确认**：用户反馈浏览器检查可以，但覆盖未逐项说明；真实应用退出检查仍待确认。见[任务卡](tasks/P4-PHOTO-MEMORIES-TIMELINE-A.md)及[报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 
 ## 4. 已知问题与验证边界
@@ -146,5 +146,5 @@
 ## 6. 文档与历史入口
 - 入口规则：[AGENTS.md](../AGENTS.md)；新会话按 `AGENTS.md → docs/development-status.md → 当前任务卡` 阅读。
 - 规范：[架构 V3.0](../个人图片搜索系统_V3.0_开发主架构.md) · [执行策略 V3.1](../个人图片搜索系统_V3.1_Codex_DeepSeek_开发执行策略.md) · [测试](testing.md) · [性能](performance.md) · [数据库迁移](database-migrations.md)。
-- 管理目录：[任务卡](tasks/) · [报告](reports/) · [CHANGELOG](../CHANGELOG.md)。
+- 管理目录：[任务卡](tasks/) · [报告](reports/) · [CHANGELOG](../CHANGELOG.md) · [自动标签设计](plans/P4-AUTO-TAGS.md)。
 - 历史状态快照：[2026-12-18 任务前完整归档](development-status-archive-2026-12-18.md)；旧归档和报告仅在相关任务需要时读取，不作为默认接手材料。

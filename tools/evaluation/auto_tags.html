@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src file:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>主题识别评测 · Photo Search</title>
+<style>
+:root{color-scheme:light;--bg:#f6f8f7;--panel:white;--ink:#1a3029;--mute:#586d66;--line:#dae5e0;--brand:#096148;--light:#e7f4ee;--frame:#e8eeeb}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+header{background:var(--panel);border-bottom:1px solid var(--line)}
+.wrap{max-width:1272px;margin:auto;padding:0 28px}
+.row,.buttons,nav,.line,.title,.toolbar,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.row,.line,.title{justify-content:space-between}.row{padding:17px 0}.buttons{gap:8px}
+.brand{display:flex;align-items:center;gap:10px;font-size:19px;font-weight:650}
+svg{width:32px;height:32px;flex-shrink:0}
+small,.sub,p{color:var(--mute);font-size:14px}p{margin:8px 0 16px;line-height:1.8}
+button,select,input{font:inherit;accent-color:var(--brand)}
+button,select{padding:7px 14px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+button:hover:not(:disabled){background:var(--light);border-color:var(--brand)}
+button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #4fa98d;outline-offset:3px}
+button.primary{background:var(--brand);color:white;border-color:var(--brand)}
+button.primary:hover:not(:disabled){background:#094b39}
+nav{gap:26px}nav button{padding:9px 1px 12px;border:0;border-radius:0;border-bottom:3px solid transparent;color:var(--mute)}
+nav button[aria-pressed=true]{color:var(--brand);font-weight:650;border-color:var(--brand)}
+.title{padding:24px 0 15px}h1,h2,h3{line-height:1.4;margin:0}h1{font-size:24px}h2{font-size:21px}h3{font-size:16px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:17px;padding:22px}
+.review{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(350px,1fr);gap:20px;align-items:stretch}
+.frame{background:var(--frame);border-radius:15px;display:flex;align-items:center;justify-content:center;overflow:hidden;color:var(--mute);text-align:center}
+.review>.frame{min-height:350px;height:clamp(375px,55vh,630px);padding:16px}
+img{width:100%;height:100%;object-fit:contain;display:block}
+.review img{max-width:480px;max-height:480px}.side{display:flex;flex-direction:column;justify-content:center;gap:15px;min-width:0}
+progress{width:100%;height:9px;display:block;margin:10px 0 0}b,.num{font-variant-numeric:tabular-nums}
+.key{font-size:13px;font-weight:400;opacity:.84}.answer{display:flex;gap:8px;flex-wrap:wrap}
+.answer button{flex:1;white-space:nowrap;padding:13px 9px;font-weight:600}
+.side .line+small{display:block}.actions{margin-top:18px}.hint{font-size:13px;color:var(--mute)}
+.note{color:var(--brand);background:var(--light);padding:4px 10px;border-radius:20px;font-size:13px}
+.tags{display:flex;gap:7px;flex-wrap:wrap}.tags button{padding:5px 10px;font-size:14px}
+.tags button[data-mark=yes]{color:white;background:var(--brand)}
+.tags button[data-mark=no]{text-decoration:line-through;color:#b04437;background:#fdf0ed}
+.toolbar{gap:14px;margin-bottom:14px}.toolbar label{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+input[type=range]{width:min(300px,52vw)}input[type=checkbox]{width:17px;height:17px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:13px;margin-top:18px}
+.tile{padding:5px;min-width:0;text-align:left;overflow:hidden}.tile .frame{aspect-ratio:4/3;border-radius:6px}
+.tile .num{display:flex;justify-content:space-between;padding:5px 5px 1px;gap:3px;align-items:center}
+.tile small{font-size:12px}.grid .out{border-style:dashed;background:var(--bg)}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:16px}.columns .grid{grid-template-columns:repeat(auto-fill,minmax(127px,1fr))}
+footer{padding:22px 0 28px;color:var(--mute);font-size:13px}.pages{margin-top:16px}
+dialog{width:min(550px,94vw);padding:22px;border-radius:18px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+dialog::backdrop{background:#10251ec2}dialog .frame{height:45vh;margin:14px 0}
+#notice{color:#9d4215}details{margin-top:18px}summary{cursor:pointer}
+@media(max-width:800px){.wrap{padding:0 15px}nav{gap:14px}nav button{font-size:14px}.review,.columns{grid-template-columns:1fr;gap:12px}.review>.frame{min-height:190px;height:34vh;padding:6px}.panel{padding:15px}.row{padding:12px 0}.title{padding:14px 0 10px}.side{gap:12px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.buttons{gap:5px}.buttons button{padding:5px 9px}h1{font-size:21px}h2{font-size:19px}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<div class="row">
+<div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" fill="#096148" rx="10"/><g fill="none" stroke="white" stroke-width="2.2" stroke-linejoin="round"><path d="m6 14 12-7 12 7-12 7zM6 19l12 7 12-7M6 24l12 7 12-7"/></g></svg>主题识别评测 <span class="note">A4 · 本地</span></div>
+<div class="buttons"><small id="status" aria-live="polite"></small><button id="import">导入进度</button><button id="export">导出判断</button><input hidden type="file" id="file" accept=".json,application/json"></div>
+</div>
+<nav aria-label="评测步骤">
+<button>逐张判断</button><button>整图检查</button><button>主题浏览</button><button>方法对比</button>
+</nav>
+</div></header>
+<div class="wrap">
+<div id="notice" role="alert"></div>
+<main id="main"></main>
+<footer id="foot"></footer>
+</div>
+<dialog id="preview"><div class="line"><h2>缩略图</h2><button id="close">关闭</button></div><div id="detail"></div></dialog>
+<script>
+"use strict";
+const D=/*PILOT_DATA*/null;
+const $=id=>document.getElementById(id), nav=[...document.querySelectorAll('nav button')];
+const key='photo-tag-pilot-'+D.key;
+const empty=()=>({key:D.key, answers:{},checks:{},cuts:D.cuts.map(r=>r.slice()),pos:[0,0]});
+const marks=new Set(['yes','no','unsure']);
+const suggestions=i=>D.names.map((_,j)=>j).filter(j=>D.scores[i][2][j]>=D.cuts[2][j]);
+function bounds(m,j){
+ let low=D.scale,high=-D.scale;
+ for(const values of D.scores){const v=values[m][j];low=Math.min(low,v);high=Math.max(high,v)}
+ return [low,high+1];
+}
+function valid(s){
+ const index=(k,n)=>/^([0-9]|[1-9][0-9]*)$/.test(k)&&Number(k)<n;
+ const obj=o=>o&&typeof o==='object'&&!Array.isArray(o);
+ return obj(s)&&s.key===D.key&&obj(s.answers)&&obj(s.checks)&&
+ Object.entries(s.answers).every(([k,v])=>index(k,D.tasks.length)&&marks.has(v))&&
+ Object.entries(s.checks).every(([k,v])=>index(k,D.random.length)&&obj(v)&&
+ Object.keys(v).every(f=>['done','tags','unknown'].includes(f))&&typeof v.done==='boolean'&&obj(v.tags)&&
+ (!Object.hasOwn(v,'unknown')||typeof v.unknown==='boolean')&&
+ (v.unknown?v.done&&!Object.keys(v.tags).length:!v.done||suggestions(D.random[k]).every(j=>marks.has(v.tags[j])))&&
+ Object.entries(v.tags).every(([j,m])=>index(j,D.names.length)&&marks.has(m)))&&
+ Array.isArray(s.cuts)&&s.cuts.length===D.methods.length&&s.cuts.every((r,m)=>Array.isArray(r)&&r.length===D.names.length&&r.every((c,j)=>{const [lo,hi]=bounds(m,j);return Number.isInteger(c)&&c>=lo&&c<=hi}))&&
+ Array.isArray(s.pos)&&s.pos.length===2&&s.pos.every((p,i)=>Number.isInteger(p)&&p>=0&&p<(i?D.random:D.tasks).length);
+}
+const clean=s=>({key:D.key,answers:s.answers,checks:s.checks,cuts:s.cuts,pos:s.pos});
+function read(){
+ try{const raw=localStorage.getItem(key);if(raw){const s=JSON.parse(raw);if(valid(s))return clean(s);throw Error();}}
+ catch{$('notice').textContent='无法恢复本地进度，请导入已有备份，离开前记得导出。'}
+ return empty();
+}
+let state=read(),tab=0,topic=D.names.indexOf('猫'),method=2,other=0,mode='top',page=0,diff=true,showAll=false;
+const size=24,fmt=n=>(n/D.scale).toFixed(5),num=n=>n.toLocaleString('zh-CN');
+function save(){
+ try{localStorage.setItem(key,JSON.stringify(state));$('status').textContent='已保存在此浏览器';}
+ catch{$('status').textContent='无法自动保存，请导出';}
+}
+function counts(){return [Object.keys(state.answers).length,Object.values(state.checks).filter(x=>x.done).length]}
+function head(title,note){
+ $('main').innerHTML='<div class="title"><h1>'+title+'</h1><small>'+note+'</small></div><section id="view"></section>';
+}
+let ready=false;
+function photo(i,lazy=false,loaded=null){
+ const el=document.createElement('div');el.className='frame';
+ if(!D.links[i]){el.textContent='缺少缩略图';return el}
+ const img=new Image();img.alt='评测缩略图';img.draggable=false;if(lazy)img.loading='lazy';
+ if(loaded)img.onload=()=>{if(el.isConnected)loaded()};
+ img.onerror=()=>el.textContent='缩略图不可用，未读取原图';
+ img.src=D.links[i];el.append(img);return el;
+}
+function render(){
+ const [a,b]=counts();
+ nav.forEach((n,i)=>n.setAttribute('aria-pressed',String(i===tab)));
+ $('foot').textContent='仅使用已缓存的缩略图 · '+num(D.links.length)+' / '+num(D.total)+' 张照片有已确认向量 · 千问 '+D.dimension+' 维 · 数据与判断均留在本机';
+ if(tab<2)review(tab===1,tab?b:a);else if(tab===2)browse();else compare();
+}
+function go(t){tab=t;page=0;showAll=false;render()}
+function move(pos){state.pos[tab]=pos;showAll=false;save();render()}
+function done(i){return tab===0?!!state.answers[i]:!!state.checks[i]?.done}
+function next(){
+ const arr=tab?D.random:D.tasks;
+ const p=state.pos[tab];
+ for(let n=1;n<=arr.length;n++){const j=(p+n)%arr.length;if(!done(j))return move(j)}
+ save();render();
+}
+function answer(v){
+ if(tab!==0||!marks.has(v)||(!ready&&v!=='unsure'))return;
+ state.answers[state.pos[0]]=v;next();
+}
+function review(whole,count){
+ const n=(whole?D.random:D.tasks).length,p=state.pos[tab],task=D.tasks[p],i=whole?D.random[p]:task[0];
+ head(whole?'整图检查':'逐张判断',whole?'独立随机样本 · 检查误标和遗漏':'10 个主题 · 每类 20 次 · 分数已隐藏');
+ ready=false;
+ const view=$('view');view.className='review';
+ const controls=[];
+ const enable=(btn)=>{btn.disabled=true;controls.push(btn)};
+ let refresh=()=>{};
+ view.append(photo(i,false,()=>{
+ if(!view.isConnected||$('view')!==view)return;
+ ready=true;controls.forEach(btn=>btn.disabled=false);refresh();
+ }));
+ const side=document.createElement('div');side.className='panel side';view.append(side);
+ side.innerHTML='<div><div class="line"><b>已完成 '+count+' / '+n+'</b><small>第 '+(p+1)+' 项</small></div><progress value="'+count+'" max="'+n+'"></progress></div><div id="question"></div><div id="choices"></div><div class="line"><button id="prev">上一项</button><button id="skip">下一项</button><button id="resume">继续未完成</button></div><div id="end"></div>';
+ $('prev').disabled=p===0;$('prev').onclick=()=>move(p-1);$('skip').disabled=p===n-1;$('skip').onclick=()=>move(p+1);
+ $('resume').onclick=next;$('resume').disabled=count===n;
+ if(!whole){
+ const label=D.names[task[1]],v=state.answers[p];
+ $('question').innerHTML='<h2>画面中有「'+label+'」吗？</h2><p>按画面实际内容判断。看不清、无法区分或缩略图缺失时，选“不确定”。</p><small>'+(v?'当前判断 · '+({yes:'有',no:'没有',unsure:'不确定'})[v]+'，可重新选择':'选择后自动跳到下一条未完成项')+'</small>';
+ $('choices').className='answer';
+ [['yes','有','←'],['no','没有','→'],['unsure','不确定','↓']].forEach(([value,name,k])=>{
+ const btn=document.createElement('button');btn.innerHTML=name+' <span class="key">'+k+'</span>';btn.onclick=()=>answer(value);
+ if(value!=='unsure')enable(btn);
+ if(v===value)btn.className='primary';$('choices').append(btn);
+ });
+ }else{
+ const item=state.checks[p]||{done:false,tags:{}},suggested=suggestions(i),tags={...item.tags};
+ $('question').innerHTML='<h2>检查这张照片的主题</h2><p>逐项判断初始候选。发现遗漏时，点“补充主题”。</p>';
+ $('choices').innerHTML='<div id="list"></div><div class="actions"><button id="all"></button><button id="finish" class="primary">确认并继续</button><button id="unknown">看不清</button></div><p class="hint" id="info"></p><div class="tags" id="tags"></div>';
+ const finish=$('finish');
+ refresh=()=>{
+ const missing=suggested.filter(j=>!tags[j]).length;
+ finish.disabled=!ready||missing>0;
+ $('info').textContent=missing?'还需判断 '+missing+' 个候选主题。':state.checks[p]?.done?(state.checks[p].unknown?'本项已标记为看不清。':'本项已确认。'):'没有遗漏就可以确认。';
+ };
+ function draft(){state.checks[p]={done:false,tags};save();refresh()}
+ if(!suggested.length)$('list').textContent='没有初始候选。';
+ for(const j of suggested){
+ const row=document.createElement('div');row.className='line';row.style.marginBottom='6px';
+ const label=document.createElement('b');label.textContent=D.names[j];
+ const group=document.createElement('div');group.className='tags';row.append(label,group);$('list').append(row);
+ const choices=[];
+ for(const [mark,label] of [['yes','有'],['no','没有'],['unsure','不确定']]){
+ const btn=document.createElement('button');enable(btn);btn.textContent=label;btn.dataset.mark=tags[j]===mark?'yes':'';
+ btn.onclick=()=>{tags[j]=mark;choices.forEach(b=>b.dataset.mark=b===btn?'yes':'');draft()};
+ choices.push(btn);group.append(btn);
+ }
+ }
+ D.names.forEach((name,j)=>{
+ if(suggested.includes(j)||(!showAll&&tags[j]!=='yes'))return;
+ const btn=document.createElement('button');enable(btn);
+ const paint=()=>{btn.textContent=(tags[j]==='yes'?'✓ ':'+ ')+name;btn.dataset.mark=tags[j]||''};
+ btn.onclick=()=>{if(tags[j])delete tags[j];else tags[j]='yes';paint();draft()};paint();$('tags').append(btn);
+ });
+ $('all').textContent=showAll?'收起':'补充主题';$('all').onclick=()=>{showAll=!showAll;render()};
+ finish.onclick=()=>{if(!finish.disabled){state.checks[p]={done:true,tags};next()}};
+ refresh();
+ $('unknown').onclick=()=>{state.checks[p]={tags:{},unknown:true,done:true};next()};
+ }
+ if(count===n){
+ $('end').innerHTML='<b>本组已完成</b> <button id="continue">'+(whole?'导出判断':'开始整图检查')+'</button>';
+ $('continue').onclick=()=>whole?download():go(1);
+ }
+}
+function options(names,id){return names.map((s,i)=>'<option value="'+i+'" '+(i===id?'selected':'')+'>'+s+'</option>').join('')}
+function ranked(m){
+ return D.links.map((_,i)=>i).sort((a,b)=>D.scores[b][m][topic]-D.scores[a][m][topic]||a-b);
+}
+const hit=(i,m)=>D.scores[i][m][topic]>=state.cuts[m][topic];
+function tiles(target,ids,m){
+ for(const i of ids){
+ const btn=document.createElement('button');btn.className='tile'+(hit(i,m)?'':' out');
+ const cap=document.createElement('div');cap.className='num';
+ cap.innerHTML='<small>#'+(i+1)+'</small><b>'+fmt(D.scores[i][m][topic])+'</b>';
+ btn.append(photo(i,true),cap);btn.onclick=()=>inspect(i);target.append(btn);
+ }
+ if(!ids.length)target.textContent='这个范围内没有照片。';
+}
+function inspect(i){
+ const v=$('detail');v.replaceChildren(photo(i));
+ D.methods.forEach((name,m)=>{
+ const c=document.createElement('div');c.className='line';c.innerHTML='<span>'+name+'</span><b>'+fmt(D.scores[i][m][topic])+' · '+(hit(i,m)?'入选':'未入选')+'</b>';v.append(c);
+ });$('preview').showModal();
+}
+function common(isCompare){
+ const view=$('view');view.className='panel';
+ view.innerHTML='<div class="toolbar"><label>主题<select id="topic">'+options(D.names,topic)+'</select></label><label>'+(isCompare?'左侧':'方法')+'<select id="method">'+options(D.methods,method)+'</select></label><div id="extra" class="toolbar" style="margin:0"></div></div><div id="body"></div><div class="line pages" id="pages"></div>';
+ $('topic').onchange=e=>{topic=+e.target.value;go(tab)};
+ $('method').onchange=e=>{const prev=method;method=+e.target.value;if(other===method)other=prev;go(tab)};
+}
+function pages(n,refresh){
+ const limit=Math.max(1,Math.ceil(n/size));page=Math.min(page,limit-1);
+ $('pages').innerHTML='<button id="back">上一页</button><small>第 '+(page+1)+' / '+limit+' 页</small><button id="more">下一页</button>';
+ $('back').disabled=page===0;$('more').disabled=page+1>=limit;
+ $('back').onclick=()=>{page--;refresh();window.scrollTo(0,0)};
+ $('more').onclick=()=>{page++;refresh();window.scrollTo(0,0)};
+}
+function browse(){
+ head('主题浏览','相似度仅供比较，初始阈值未经人工校准');common(false);
+ const ids=ranked(method),v=i=>D.scores[i][method][topic],original=D.cuts[method][topic],[low,high]=bounds(method,topic);
+ $('extra').innerHTML='<label>范围<select id="mode"><option value="top">已入选</option><option value="edge">阈值附近</option><option value="below">未入选</option><option value="all">全部</option></select></label>';
+ $('mode').value=mode;$('mode').onchange=e=>{mode=e.target.value;go(2)};
+ $('body').innerHTML='<div class="toolbar"><label>阈值 <input type="range" id="cut" step="1" min="'+low+'" max="'+high+'" value="'+state.cuts[method][topic]+'"></label><b id="num"></b><button id="reset">恢复初始值</button><span id="hits" class="note"></span></div><small id="stats"></small><div id="gallery" class="grid"></div>';
+ function show(){
+ const cut=state.cuts[method][topic],n=ids.filter(i=>hit(i,method)).length;
+ const list=mode==='top'?ids.slice(0,n):mode==='below'?ids.slice(n):mode==='edge'?ids.slice(Math.max(0,n-12),n+12):ids;
+ $('num').textContent=fmt(cut);$('hits').textContent='入选 '+num(n)+' / '+num(ids.length);
+ const j=D.names[topic],answers=D.tasks.map((t,k)=>[t,state.answers[k]]).filter(([t,a])=>D.names[t[1]]===j&&a&&hit(t[0],method));
+ const total=answers.filter(([,a])=>a!=='unsure').length;
+ $('stats').textContent='分数分布 · '+[0,25,50,75,90,99,100].map(q=>'P'+q+' '+fmt(v(ids[Math.round((1-q/100)*(ids.length-1))]))).join(' / ')+'。当前入选且已判断有无的样本 '+total+' 项，其中判有 '+answers.filter(([,a])=>a==='yes').length+' 项。分档抽样不代表全库精度。';
+ pages(list.length,show);$('gallery').replaceChildren();tiles($('gallery'),list.slice(page*size,(page+1)*size),method);
+ }
+ let frame;
+ $('cut').oninput=e=>{state.cuts[method][topic]=+e.target.value;page=0;cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{if(tab===2&&$('cut')===e.target)show()})};
+ $('cut').onchange=save;
+ $('reset').onclick=()=>{state.cuts[method][topic]=original;save();go(2)};
+ show();
+}
+function compare(){
+ head('方法对比','使用各方法的当前阈值，可在主题浏览中分别调整');common(true);
+ $('extra').innerHTML='<label>右侧<select id="other">'+options(D.methods,other)+'</select></label><label><input type="checkbox" id="diff" '+(diff?'checked':'')+'>只看单侧命中</label>';
+ $('other').onchange=e=>{const prev=other;other=+e.target.value;if(other===method)method=prev;go(3)};
+ $('diff').onchange=e=>{diff=e.target.checked;go(3)};
+ $('body').className='columns';
+ const lists=[method,other].map((m,k)=>ranked(m).filter(i=>hit(i,m)&&(!diff||!hit(i,k?method:other))));
+ pages(Math.max(...lists.map(l=>l.length)),compare);
+ lists.forEach((ids,k)=>{
+ const m=k?other:method,side=document.createElement('div');
+ side.innerHTML='<h3>'+D.methods[m]+' · '+ids.length+' 张</h3><small>当前阈值 '+fmt(state.cuts[m][topic])+'</small><div class="grid"></div>';
+ $('body').append(side);tiles(side.lastElementChild,ids.slice(page*size,(page+1)*size),m);
+ });
+}
+function resultData(){
+ return {...state,counts:counts(),topics:D.names,methods:D.methods,
+ judgments:D.tasks.map(([i,j,b],k)=>({photo:i+1,topic:D.names[j],band:b,answer:state.answers[k]||null})),
+ pictures:D.random.map((i,k)=>({photo:i+1,review:state.checks[k]||null}))};
+}
+function download(){
+ const result=resultData();
+ const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
+ const a=document.createElement('a');a.href=url;a.download='标签快检-'+D.key.slice(0,8)+'-'+counts().join('-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+$('export').onclick=download;
+$('import').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ try{
+ if(file.size>1000000)throw Error();
+ const s=JSON.parse(await file.text());if(!valid(s))throw Error();
+ if(confirm('用这份备份替换当前评测进度和临时阈值？')){
+ state=clean(s);save();go(0);
+ }
+ }catch{alert('无法导入，请选择本次评测导出的 JSON 文件。')}
+ e.target.value='';
+};
+$('close').onclick=()=>$('preview').close();
+nav.forEach((n,i)=>n.onclick=()=>go(i));
+document.addEventListener('keydown',e=>{
+ if(tab!==0||e.repeat||e.ctrlKey||e.altKey||e.metaKey||$('preview').open)return;
+ const val=({ArrowLeft:'yes',ArrowRight:'no',ArrowDown:'unsure'})[e.key];
+ if(val){e.preventDefault();answer(val)}
+});
+render();
+</script>
+</body>
+</html>
