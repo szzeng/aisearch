@@ -1,5 +1,6 @@
 # 开发状态（当前摘要）
 ## 1. 当前项目基线
+- **P4-MEMORIES-CACHE-IO-A — IMPLEMENTED / VALIDATION PENDING**。回忆缓存独立读写，慢盘不占公共目录线程。CLI 116 项通过，独立 Sol / low 复看完成，浏览器由用户验收。[任务卡](tasks/P4-MEMORIES-CACHE-IO-A.md) · [报告](reports/P4-MEMORIES-CACHE-IO-A.md)
 - **P4-HDD-GPU-RESPONSIVENESS-A — IMPLEMENTED / VALIDATION PENDING**。限制前台 GPU 等待并响应取消，隔离浏览媒体磁盘访问。CLI 组合 839 通过，4 项无权重跳过，1 项扩展失败在基线复现。独立 Sol / low 复看完成，浏览器由用户验收。[任务卡](tasks/P4-HDD-GPU-RESPONSIVENESS-A.md) · [报告](reports/P4-HDD-GPU-RESPONSIVENESS-A.md)
 - 复核路由：自 2026-12-19 起默认使用**独立子代理 Sol / low（Sol L）复核**，取代旧的 DS-H 等复核模型指定；风险范围和验收要求不变，历史及待完成证据不追认。详见[执行策略 V3.1](../个人图片搜索系统_V3.1_Codex_DeepSeek_开发执行策略.md)。
 - 源码发布准备：应用和包版本已改为 **0.8.5**，发布准备已提交并推送、尚未发布；Catalog Schema **54（本任务工作区迁移，待验）**，API **v1**。此前完整回归基线为 `c05228b`；多项改动已合入主分支，契约修订已于 `48f0708` 提交并推送，最新代码完整回归已按用户要求中止，最终验证由用户自行执行。
@@ -24,9 +25,7 @@
 - **P4-PHOTO-EVENTS-HOME-BASE-A — IMPLEMENTED / VALIDATION PENDING**：常住地设置与旅行首尾裁剪已接入，原分组判断旅行；合成摘要重放、成员、人工决定和旧基线测试及独立 Sol / low 复核完成。用户浏览器、真实图库、部分恢复场景和重放 75ms/400 条预算待验。[任务卡](tasks/P4-PHOTO-EVENTS-HOME-BASE-A.md) · [报告](reports/P4-PHOTO-EVENTS-HOME-BASE-A.md)。
 - **P4-VIDEO-BEIJING-TIME-C — IMPLEMENTED / VALIDATION PENDING**：迁移期视频时间的共享发布、排序及完成通知已实施；独立复核问题已修并复看；完整回归 5505 通过、30 失败、51 跳过，30 项均复现于基线，其中 1 项夹具已修并重跑通过；剩余 29 项未关闭。迁移期间合成查询变慢，真实图库和用户浏览器待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-C.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-C.md)。
 - **P4-PHOTO-EVENTS-STABLE-WINDOW-A — IMPLEMENTED / VALIDATION PENDING**：90 天统计锚点持久化，兼容旧快照、未完成重放及确认重整；最终事件受影响组合 277 项通过，独立 Sol / low 复核及修复后复看完成；整理中禁用重整按钮，页面脚本 31 项通过；用户浏览器、真实图库及部分场景待验。[任务卡](tasks/P4-PHOTO-EVENTS-STABLE-WINDOW-A.md) · [报告](reports/P4-PHOTO-EVENTS-STABLE-WINDOW-A.md)。
-
 - **P4-VIDEO-BEIJING-TIME-B — IMPLEMENTED / VALIDATION PENDING**：启动后台自动修正旧视频、Schema 54 地图缓存和时间过渡处理已实施；完整回归先有 73 项失败，修正地点兼容后剩余 29 项均在基线复现。最终增量 547 通过、1 项基线失败；独立复核发现问题已修，末次复看因额度限制未完成，性能和用户浏览器待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-B.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-B.md)。
-
 - **P4-VIDEO-BEIJING-TIME-A — IMPLEMENTED / VALIDATION PENDING**：北京时间、分批位置修正和无效时间一致性已实施，独立 Sol / low 复核问题已修并复看；最终受影响 281 项通过，快速扫描 23 通过、1 项基线失败未关闭。历史全量 5455 通过、29 失败（基线全复现）、51 跳过；真实图库、浏览器及规模体验待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-A.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-A.md)。
 
 - **P4-PHOTO-VIEWER-RETURN-UNIFY-A — IN PROGRESS / VALIDATION PENDING**：公共查看器历史与时间轴返回及精彩事件分页上限修复已实施，独立 Sol / low 复核并修复；基线复现 7 项既有失败，增量 84 项通过；用户反馈浏览器简单测试 OK（覆盖未逐项说明）；完整组合和请求数对照仍待完成。[任务卡](tasks/P4-PHOTO-VIEWER-RETURN-UNIFY-A.md) · [报告](reports/P4-PHOTO-VIEWER-RETURN-UNIFY-A.md)。

@@ -8,9 +8,12 @@ import json
 import logging
 import os
 import sqlite3
+import tempfile
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from pathlib import Path
 from typing import Any
 
 from photo_search.api.errors import ApiError
@@ -269,19 +272,47 @@ class MemoriesCache:
         self.data_root = catalog.data_root
         self.max_years = max(1, min(int(max_years), 10))
         self._cache_file = self.data_root / "cache" / "memories-v1.json"
-        self._condition = threading.Condition()
+        self._lock = threading.RLock()
         self._cache: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
         self._revision: tuple[Any, ...] | None = None
         self._today: dt.date | None = None
         self._dirty = False
+        self._epoch = 0
+        self._closed = False
+        self._disk = ThreadPoolExecutor(max_workers=1, thread_name_prefix="memories-cache")
+        self._load: Future[None] | None = None
+        self._writer: Future[None] | None = None
+        self._pending: tuple[int, tuple[int, ...], list[dict[str, Any]]] | None = None
+        self._loaded: dict[str, Any] | None = None
+        self._disk_identity: list[Any] | None = None
+
+    @property
+    def _shutdown_futures(self) -> tuple[Future[None], ...]:
+        with self._lock:
+            return tuple(future for future in (self._load, self._writer) if future is not None)
+
+    def close(self, *, timeout: float = 0.0) -> bool:
+        with self._lock:
+            self._closed = True
+            self._disk.shutdown(wait=False)
+            futures = self._shutdown_futures
+        if timeout > 0:
+            wait(futures, timeout=timeout)
+        return all(future.done() for future in futures)
+
+    def start_loading(self) -> Future[None] | None:
+        with self._lock:
+            if not self._closed and self._load is None:
+                self._load = self._disk.submit(self._load_persistent)
+            return self._load
 
     @property
     def cache_size(self) -> int:
-        with self._condition:
+        with self._lock:
             return len(self._cache)
 
     def _remember(self, key: tuple[Any, ...], value: Any) -> None:
-        with self._condition:
+        with self._lock:
             self._cache[key] = value
             self._cache.move_to_end(key)
             while len(self._cache) > MAX_CACHE_ENTRIES:
@@ -291,7 +322,7 @@ class MemoriesCache:
                 self._cache.pop(preview_key if preview_key is not None else next(iter(self._cache)))
 
     def _cached(self, key: tuple[Any, ...]) -> Any | None:
-        with self._condition:
+        with self._lock:
             value = self._cache.get(key)
             if value is None:
                 return None
@@ -313,9 +344,9 @@ class MemoriesCache:
         except OSError:
             return None
 
-    def _load_persistent(self, today: dt.date, revision: tuple[int, ...]) -> None:
-        identity = self._database_identity()
-        if identity is None:
+    def _load_persistent(self) -> None:
+        self._disk_identity = self._database_identity()
+        if self._disk_identity is None:
             return
         try:
             with self._cache_file.open("rb") as stream:
@@ -323,28 +354,15 @@ class MemoriesCache:
             if len(raw) > PERSIST_LIMIT_BYTES:
                 return
             data = json.loads(raw)
-            if (data.get("version") != ALGORITHM_VERSION or data.get("database") != identity
-                    or data.get("revision") != list(revision[:3])):
+            if (not isinstance(data, dict) or data.get("version") != ALGORITHM_VERSION
+                    or data.get("database") != self._disk_identity):
                 return
             entries = data.get("entries")
             if not isinstance(entries, list) or len(entries) > MAX_CACHE_ENTRIES:
                 return
-            valid = []
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    return
-                kind, year, date = entry.get("kind"), entry.get("year"), entry.get("date")
-                ids = entry.get("ids")
-                if (kind not in {"day", "month"} or type(year) is not int
-                        or not 1 <= year < today.year
-                        or date != (today.isoformat() if kind == "day" else today.strftime("%Y-%m"))
-                        or not isinstance(ids, list) or len(ids) > MAX_PREVIEW
-                        or any(type(item) is not int or item <= 0 for item in ids)):
-                    continue
-                valid.append((kind, year, ids))
-            for kind, year, ids in valid:
-                self._remember(self._card_key(today, kind, year, revision),
-                               self._card_item(today, kind, year, ids))
+            if all(isinstance(entry, dict) for entry in entries):
+                with self._lock:
+                    self._loaded = data
         except (OSError, ValueError, TypeError, AttributeError):
             return
 
@@ -355,55 +373,104 @@ class MemoriesCache:
                 "selected_count": len(ids), "cover_asset_id": ids[0] if ids else None,
                 "_ids": ids}
 
-    def _persist(self, today: dt.date, revision: tuple[int, ...]) -> None:
-        # Serialize atomic replacements when multiple catalog reads finish together.
-        identity = self._database_identity()
-        if identity is None:
-            return
-        with self._condition:
-            if self._today != today or self._revision != revision or not self._dirty:
+    def _queue_persist(self, today: dt.date, revision: tuple[int, ...]) -> None:
+        with self._lock:
+            if self._closed or self._today != today or self._revision != revision or not self._dirty:
                 return
-            entries = []
-            # Keep the same bounded working set across restarts, including sparse
-            # older years and negative results. Never persist favorite previews.
-            for key, item in self._cache.items():
-                if len(key) == 7 and "_ids" in item:
-                    entries.append({"date": key[0], "kind": key[1], "year": key[2], "ids": item["_ids"]})
-        raw = json.dumps({"version": ALGORITHM_VERSION, "database": identity,
-                          "revision": list(revision[:3]), "entries": entries},
-                         separators=(",", ":")).encode("utf-8")
+            entries = [{"date": key[0], "kind": key[1], "year": key[2], "ids": list(item["_ids"])}
+                       for key, item in self._cache.items() if len(key) == 7 and "_ids" in item]
+            self._pending = (self._epoch, revision, entries)
+            self._dirty = False
+            self.start_loading()
+            if self._writer is None:
+                self._writer = self._disk.submit(self._write_pending)
+
+    def _write_pending(self) -> None:
+        while True:
+            with self._lock:
+                pending, self._pending = self._pending, None
+                if pending is None:
+                    self._writer = None
+                    return
+            epoch, revision, entries = pending
+            try:
+                self._persist(epoch, revision, entries)
+            except OSError as error:
+                logger.warning("memories cache write failed: %s", error)
+                with self._lock:
+                    if epoch == self._epoch and self._pending is None:
+                        self._dirty = True
+
+    def _persist(self, epoch: int, revision: tuple[int, ...], entries: list[dict[str, Any]]) -> None:
+        if self._disk_identity is None or self._database_identity() != self._disk_identity:
+            return
+        data = {"version": ALGORITHM_VERSION, "database": self._disk_identity,
+                "revision": list(revision[:3]), "entries": entries}
+        raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
         if len(raw) > PERSIST_LIMIT_BYTES:
             return
-        temporary = self._cache_file.with_suffix(".tmp")
+        temporary = None
         try:
             self._cache_file.parent.mkdir(parents=True, exist_ok=True)
-            with temporary.open("wb") as stream:
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=self._cache_file.parent, prefix="memories-v1-", suffix=".tmp", delete=False,
+            ) as stream:
+                temporary = Path(stream.name)
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
+            if self._database_identity() != self._disk_identity:
+                return
+            with self._lock:
+                if epoch != self._epoch:
+                    return
+            # Only this worker can replace the file. Readers reject stale revisions
+            # even if a revision change races the OS replacement.
             os.replace(temporary, self._cache_file)
-            self._dirty = False
-        except OSError as error:
-            logger.warning("memories cache write failed: %s", error)
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+            temporary = None
+            with self._lock:
+                self._loaded = data
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _prepare(self, today: dt.date, revision: tuple[int, ...]) -> None:
-        with self._condition:
-            if self._today == today and self._revision == revision:
+        with self._lock:
+            if self._closed or (self._today == today and self._revision == revision):
+                return
+            if self._revision is not None and revision[:2] < self._revision[:2]:
                 return
             previous_revision, previous_day = self._revision, self._today
             self._today, self._revision = today, revision
             self._dirty = False
+            self._epoch += 1
+            self._pending = None
             if previous_revision != revision:
                 self._cache.clear()
             else:
                 self._cache = OrderedDict((k, v) for k, v in self._cache.items()
                     if len(k) == 7 and ((k[1] == "month" and k[0] == today.strftime("%Y-%m"))
                         or (k[1] == "day" and previous_day == today and k[0] == today.isoformat())))
-            self._load_persistent(today, revision)
+                self._dirty = bool(self._cache)
+            self._restore_cards(today, revision)
+
+    def _restore_cards(self, today: dt.date, revision: tuple[int, ...]) -> None:
+        if self._loaded is None or self._loaded.get("revision") != list(revision[:3]):
+            return
+        for entry in self._loaded["entries"]:
+            kind, year, date = entry.get("kind"), entry.get("year"), entry.get("date")
+            ids = entry.get("ids")
+            if (kind not in ("day", "month") or type(year) is not int or not 1 <= year < today.year
+                    or date != (today.isoformat() if kind == "day" else today.strftime("%Y-%m"))
+                    or not isinstance(ids, list) or len(ids) > MAX_PREVIEW
+                    or any(type(item) is not int or item <= 0 for item in ids)):
+                continue
+            key = self._card_key(today, kind, year, revision)
+            if key not in self._cache:
+                self._remember(key, self._card_item(today, kind, year, ids))
 
     def _get_card(self, connection: sqlite3.Connection, today: dt.date, revision: tuple[int, ...],
                   kind: str, year: int, cancelled: threading.Event | None = None) -> dict[str, Any]:
@@ -428,7 +495,7 @@ class MemoriesCache:
             item = self._card_item(today, kind, year, _spread(rows, favorites=favorites))
             if cancelled is not None and cancelled.is_set():
                 raise MemoriesCancelled()
-            with self._condition:
+            with self._lock:
                 if self._today == today and self._revision == revision:
                     self._remember(key, item)
                     self._dirty = True
@@ -462,9 +529,7 @@ class MemoriesCache:
                     year = None
                     break
             next_cursor = None if year is None else _cursor_encode(today, year, revision, memory_type)
-        # Persistence is bounded and serialized; never retain a database transaction while writing.
-        with self._condition:
-            self._persist(today, revision)
+        self._queue_persist(today, revision)
         return {"today": today.isoformat(), "cards": {memory_type: cards},
                 "status": "MORE" if next_cursor else "COMPLETE", "error": None,
                 "cache_entries": self.cache_size, "catalog_filter_revision": revision[0],
@@ -494,7 +559,7 @@ class MemoriesCache:
                     favorites = {int(row[0]) for row in connection.execute(
                         f"SELECT asset_id FROM asset_favorites WHERE asset_id IN ({marks})", tuple(ids))}
                 preview = [{"asset_id": asset_id, "is_favorite": asset_id in favorites} for asset_id in ids]
-                with self._condition:
+                with self._lock:
                     if self._today == today and self._revision == revision:
                         self._remember(preview_key, preview)
             locations = location_summaries_by_asset(catalog, ids)
@@ -514,8 +579,7 @@ class MemoriesCache:
                                "value": derived["value"]}
                 assets.append({**item, **locations[asset_id],
                     "display_time": display})
-        with self._condition:
-            self._persist(today, revision)
+        self._queue_persist(today, revision)
         return {"status": "READY", "memory_type": memory_type, "year": int(year), "title": card["title"],
                 "selected_count": len(ids), "assets": assets,
                 "estimated_count": sum(item["display_time"]["source"] in ("creation", "mtime") for item in assets),

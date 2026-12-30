@@ -771,13 +771,14 @@ class ApiContext:
             ("_photo_smart_refresh_runner", self._photo_smart_refresh_runner),
             ("_runner", self._runner),
             ("_place_cover_warmer", self._place_cover_warmer),
+            ("_memories_cache", self._memories_cache),
         )
         retained: list[tuple[str, Any]] = []
         for attribute, worker in workers:
             if worker is None:
                 continue
             try:
-                if attribute == "_person_write_worker":
+                if attribute == "_person_write_worker" or (attribute == "_memories_cache" and shutdown_loop is None):
                     released = worker.close(timeout=person_write_timeout)
                 else:
                     released = worker.close()

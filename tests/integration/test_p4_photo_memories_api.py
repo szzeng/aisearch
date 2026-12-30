@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
+import threading
 
+import pytest
 from httpx import AsyncClient
 from p3_persons_page_fixtures import seed_library
+
+from photo_search.api import memories
+from photo_search.taken_time.contract import civil_key
 
 
 def test_home_and_ordinary_browse_do_not_start_memories(api_env) -> None:
@@ -22,6 +28,100 @@ def test_home_and_ordinary_browse_do_not_start_memories(api_env) -> None:
 
     api_env.scenario(scenario)
     assert api_env.context._memories_cache is not None
+
+
+def _seed_dated_memory(api_env, monkeypatch):
+    monkeypatch.setattr(memories, "_service_day", lambda: dt.date(2026, 10, 23))
+    seeded = seed_library(api_env, {"dated.jpg": []})
+    asset_id = int(seeded["dated.jpg"]["asset_id"])
+    with api_env.service.catalog.write() as conn:
+        conn.execute(
+            "INSERT INTO asset_metadata(asset_id,taken_at_sort,time_source,time_confidence) "
+            "VALUES(?,?,'EXIF_ORIGINAL','HIGH') ON CONFLICT(asset_id) DO UPDATE SET "
+            "taken_at_sort=excluded.taken_at_sort,time_source=excluded.time_source,time_confidence=excluded.time_confidence",
+            (asset_id, civil_key(2025, 10, 23, 12)),
+        )
+    return asset_id
+
+
+@pytest.mark.parametrize("phase", ["load", "write"])
+def test_slow_cache_disk_io_does_not_occupy_catalog_workers(api_env, monkeypatch, phase):
+    asset_id = _seed_dated_memory(api_env, monkeypatch)
+    entered, release = threading.Event(), threading.Event()
+
+    async def scenario(client):
+        await api_env.authenticate(client)
+        owner, operation = ((memories.MemoriesCache, "_load_persistent") if phase == "load"
+                            else (memories.os, "fsync"))
+        original = getattr(owner, operation)
+
+        def slow(*args):
+            entered.set()
+            assert release.wait(5)
+            return original(*args)
+
+        monkeypatch.setattr(owner, operation, slow)
+        cards = asyncio.create_task(client.get("/api/v1/memories/cards", params={"memory_type": "day"}))
+        preview = asyncio.create_task(client.get("/api/v1/memories/preview",
+                                                 params={"memory_type": "month", "year": 2025}))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            timeline = await asyncio.wait_for(client.get("/api/v1/timeline/assets"), 2)
+            assert timeline.status_code == 200, timeline.text
+            if phase == "write":
+                await asyncio.wait_for(asyncio.shield(asyncio.gather(cards, preview)), 2)
+            else:
+                cards.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await cards
+                cards = asyncio.create_task(client.get("/api/v1/memories/cards", params={"memory_type": "day"}))
+        finally:
+            release.set()
+            card_result, preview_result = await asyncio.gather(cards, preview)
+        assert card_result.json()["cards"]["day"][0]["cover_asset_id"] == asset_id
+        assert preview_result.json()["assets"][0]["asset_id"] == asset_id
+
+    api_env.scenario(scenario)
+
+
+def test_memory_cache_shutdown_retains_lease_until_disk_write_finishes(api_env, monkeypatch):
+    from photo_search.runtime.data_root_lease import DataRootLeaseBusy, acquire_data_root_lease
+
+    _seed_dated_memory(api_env, monkeypatch)
+    entered, release = threading.Event(), threading.Event()
+    original = memories.os.fsync
+
+    def slow_cache_sync(fd):
+        if threading.current_thread().name.startswith("memories-cache"):
+            entered.set()
+            assert release.wait(5)
+        return original(fd)
+
+    monkeypatch.setattr(memories.os, "fsync", slow_cache_sync)
+
+    async def scenario(client):
+        try:
+            async with api_env.app.router.lifespan_context(api_env.app):
+                await api_env.authenticate(client)
+                cards = await client.get("/api/v1/memories/cards", params={"memory_type": "day"})
+                assert cards.status_code == 200
+                assert await asyncio.to_thread(entered.wait, 2)
+            with pytest.raises(DataRootLeaseBusy):
+                acquire_data_root_lease(api_env.data_root)
+        finally:
+            release.set()
+        assert await asyncio.to_thread(api_env.context._shutdown_complete.wait, 3)
+        for _ in range(100):
+            try:
+                lease = acquire_data_root_lease(api_env.data_root)
+            except DataRootLeaseBusy:
+                await asyncio.sleep(0.01)
+            else:
+                lease.close()
+                return
+        pytest.fail("cache writer finished but the application retained the data-root lease")
+
+    api_env.scenario(scenario)
 
 
 def test_memories_save_rechecks_stale_members_without_partial_collection(api_env) -> None:

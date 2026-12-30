@@ -20,6 +20,7 @@ import sys
 import threading
 from bisect import bisect_right
 from collections.abc import Coroutine, Mapping
+from concurrent.futures import Future
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import date
@@ -1479,7 +1480,10 @@ async def get_favorites(
     )
 
 
-async def _memory_disconnectable_read(request: Request, query: Any, *args: Any, map_memory_busy: bool = True, **kwargs: Any) -> Any:
+async def _memory_disconnectable_read(
+    request: Request, query: Any, *args: Any, map_memory_busy: bool = True,
+    cache_loading: Future[None] | None = None, **kwargs: Any,
+) -> Any:
     stopping = asyncio.Event()
 
     async def wait_for_disconnect() -> None:
@@ -1488,7 +1492,14 @@ async def _memory_disconnectable_read(request: Request, query: Any, *args: Any, 
                 return
             await asyncio.sleep(0.1)
 
-    work = asyncio.create_task(run_catalog_read(service_of(request).catalog, query, *args, **kwargs))
+    async def read() -> Any:
+        if cache_loading is not None:
+            # An aborted request must leave the shared startup read available
+            # to the other memory tab. No catalog worker is waiting on it.
+            await asyncio.shield(asyncio.wrap_future(cache_loading))
+        return await run_catalog_read(service_of(request).catalog, query, *args, **kwargs)
+
+    work = asyncio.create_task(read())
     disconnected = asyncio.create_task(wait_for_disconnect())
     try:
         await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
@@ -1541,9 +1552,10 @@ async def get_memory_cards(
     memory_type: Literal["day", "month"] = Query(...),
     cursor: str | None = Query(default=None, max_length=2048),
 ) -> dict[str, Any]:
-    context = context_of(request)
-    return await _memory_disconnectable_read(request, context.memories_cache().card_state,
-                                  memory_type=memory_type, cursor=cursor)
+    cache = context_of(request).memories_cache()
+    return await _memory_disconnectable_read(
+        request, cache.card_state, memory_type=memory_type, cursor=cursor, cache_loading=cache.start_loading(),
+    )
 
 
 @router.get("/memories/preview", summary="Read a bounded photo memory preview")
@@ -1552,9 +1564,10 @@ async def get_memory_preview(
     memory_type: Literal["day", "month"] = Query(...),
     year: int = Query(..., ge=1, le=9998),
 ) -> dict[str, Any]:
-    context = context_of(request)
-    return await _memory_disconnectable_read(request, context.memories_cache().preview_state,
-        memory_type=memory_type, year=year)
+    cache = context_of(request).memories_cache()
+    return await _memory_disconnectable_read(
+        request, cache.preview_state, memory_type=memory_type, year=year, cache_loading=cache.start_loading(),
+    )
 
 
 @router.get("/memories/events", summary="Read discovered photo events")
