@@ -129,27 +129,30 @@
   color: var(--fg);
 }
 
-/* The virtual grid measures one sample. Every tile reserves the same caption
-   space, including when an asset has no place or its time is estimated. */
-.tile > small {
-  box-sizing: border-box;
-  display: block;
-  height: var(--photo-caption-line);
-  padding-inline: var(--photo-caption-pad);
+.map-photo-caption {
+  display: flex;
+  flex-direction: column;
+  gap: var(--photo-caption-gap);
+  padding: var(--photo-caption-pad);
+}
+.map-photo-caption > small {
+  flex: none;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.tile > .map-photo-date {
-  margin-top: var(--photo-caption-pad);
-  height: calc(2 * var(--photo-caption-line));
-}
-.tile > .card-place {
+.map-photo-caption > .card-place {
   flex-wrap: wrap;
-  align-content: flex-start;
-  height: calc(2 * var(--photo-caption-line));
-  margin-block: var(--photo-caption-gap);
 }
-.tile > .card-path { margin-bottom: var(--photo-caption-pad); }
+
+/* Only the fallback virtual grid uses one measured stride. Keep its five-line
+   budget on the block so a short date never inserts a blank line before the place. */
+#grid:not(.map-window-host) > .tile > .map-photo-caption {
+  box-sizing: content-box;
+  height: calc(5 * var(--photo-caption-line) + 2 * var(--photo-caption-gap));
+}
+#grid:not(.map-window-host) .map-photo-caption > :is(.map-photo-date, .card-place) {
+  max-height: calc(2 * var(--photo-caption-line));
+}
 
 .map-page-main > section::-webkit-scrollbar {
   width: 0.65rem;

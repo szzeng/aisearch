@@ -17,7 +17,7 @@ class Element {
 }
 const window = {addEventListener(){}}, document = {readyState:"loading", addEventListener(){},
   createElement: t => new Element(t), getElementById: () => new Element("div")};
-const ctx = vm.createContext({window,document,URLSearchParams});
+const ctx = vm.createContext({window,document,URLSearchParams,AbortController});
 function run(file, expose) {
   let source = fs.readFileSync("src/photo_search/web/" + file + ".js", "utf8");
   if (expose) source = source.replace('  if (document.readyState === "loading")', expose + '\n$&');
@@ -60,6 +60,16 @@ assert.equal(mapCard.children.length,1); assert.equal(mapCard.firstChild.textCon
 window.PhotoTimeline.appendPlace(mapCard,{admin_names:["浙江省","杭州市","西湖区"],admin_source:"GPS_ADMIN"},true);
 assert.equal(mapCard.children[1].title,"浙江省 · 杭州市 · 西湖区（GPS 行政区）");
 assert.equal(mapCard.children[1].children.map(x=>x.textContent).join(""),"杭州市 · 西湖区（GPS 行政区）");
+run("map", "globalThis.mapTile = makeGridTile;");
+const mapCaption = data => ctx.mapTile({...asset,display_time:"2026-12-06T17:59:27",...data})
+  .children.find(n=>n.className==="map-photo-caption");
+const located = mapCaption({admin_names:["深圳市","福田区"],admin_source:"GPS_ADMIN"});
+assert.deepEqual(located.children.map(n=>n.className),["map-photo-date","card-place","location-label card-path"]);
+assert.equal(located.firstChild.textContent,"2026-12-06 17:59:27");
+assert.match(located.children[1].textContent,/深圳市 · 福田区/);
+const noPlace = mapCaption({display_time_source:"mtime"});
+assert.deepEqual(noPlace.children.map(n=>n.className),["map-photo-date","location-label card-path"]);
+assert.match(noPlace.firstChild.textContent,/推定/);
 run("persons-albums",'globalThis.people = {state,appendTimelineFaces,buildPersonPhotoCard};');
 const peopleCard = new Element("button");
 ctx.people.appendTimelineFaces(peopleCard,{});

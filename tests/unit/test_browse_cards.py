@@ -32,9 +32,14 @@ def test_card_layout_keeps_ranks_out_of_flow_and_map_rows_bounded():
     search = (WEB / "search.css").read_text(encoding="utf-8")
     assert re.search(r"\.thumb-frame\s*\{[^}]*min-height:\s*10rem", search)
     grid = (WEB / "map.css").read_text(encoding="utf-8")
-    for selector in (".tile > small", ".tile > .map-photo-date", ".tile > .card-place"):
-        rule = grid.split(selector + " {", 1)[1].split("}", 1)[0]
-        assert re.search(r"height: [^;]*var\(--photo-caption-line\)", rule)
+    caption = grid.split(".map-photo-caption {", 1)[1].split("}", 1)[0]
+    assert "gap: var(--photo-caption-gap)" in caption and "height:" not in caption
+    for selectors, rule in re.findall(r"([^{}]+)\{([^{}]*)\}", grid):
+        if any(token in selectors for token in (".map-photo-date", ".card-place", ".map-photo-caption > small")):
+            assert not re.search(r"(?:^|[;\s])(?:min-)?height\s*:", rule), selectors
+    fallback = grid.split("#grid:not(.map-window-host) > .tile > .map-photo-caption {", 1)[1].split("}", 1)[0]
+    assert "height: calc(5 * var(--photo-caption-line) + 2 * var(--photo-caption-gap))" in fallback
+    assert "max-height: calc(2 * var(--photo-caption-line))" in grid
     assert ".tile .media-thumbnail-placeholder { aspect-ratio: 1;" in grid
 
 

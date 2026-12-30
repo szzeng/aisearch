@@ -6,7 +6,7 @@
 - 完整回归：2026-12-18 首轮 **4443 passed、102 failed、52 skipped**；后续基线加增量已复测关闭所有首轮失败，契约修订已有独立受影响面审查，聚焦复核已完成，指定模型审查仍待完成，详见[发布报告](reports/P4-RELEASE-085.md)。
 - 最近交接证据：时间轴定向组合 105/105，后续增量 5/5 和 6/6；更宽组合仍有 6 项未修改搜索测试桩失败，详见[时间轴报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 - 主要验收边界：未验证真实图库、30 万容量、真实 GPU/最低配置或干净 Windows 主机；按任务范围验收，不视为发布资格。
-- **P4-BROWSE-CARDS-C — IMPLEMENTED / VALIDATION PENDING**。普通照片卡统一文字层级、间距与同行高度，悬停或聚焦的排名不再占空行。CLI 定向 580 项通过，独立复核完成。浏览器由用户验收。[任务卡](tasks/P4-BROWSE-CARDS-C.md) · [报告](reports/P4-BROWSE-CARDS-C.md)
+- **P4-BROWSE-CARDS-C — IMPLEMENTED / VALIDATION PENDING**。普通照片卡统一文字层级、间距与同行高度，已修正地图时间下方空行。初版 580 项、修正后定向 107 项通过，独立复核完成。浏览器由用户验收。[任务卡](tasks/P4-BROWSE-CARDS-C.md) · [报告](reports/P4-BROWSE-CARDS-C.md)
 - **P4-BROWSE-CARDS-B — IMPLEMENTED / VALIDATION PENDING**。搜索显示匹配原因及原排名，文件夹精简路径，合照标目标头像，地点、地图和旅行补地名与来源。CLI 定向 808 项通过，独立复核完成。浏览器由用户验收。[任务卡](tasks/P4-BROWSE-CARDS-B.md) · [报告](reports/P4-BROWSE-CARDS-B.md)
 - **P4-BROWSE-CARDS-A — IMPLEMENTED / VALIDATION PENDING**。地点确认绑定所示候选并重核，修正收藏、合集、事件与随机卡片。CLI 532 项通过，UI 收尾复跑 287 项通过，独立复核完成。浏览器由用户验收。[任务卡](tasks/P4-BROWSE-CARDS-A.md) · [报告](reports/P4-BROWSE-CARDS-A.md)
 - **P4-TIMELINE-CONTINUOUS-A — IMPLEMENTED / VALIDATION PENDING**。公共时间轴同组跨页连排，修复上翻重复标题及回收后续页缺标题。CLI 330 项通过，独立复核完成，用户反馈浏览器简单测试可以，覆盖未逐项说明。[任务卡](tasks/P4-TIMELINE-CONTINUOUS-A.md) · [报告](reports/P4-TIMELINE-CONTINUOUS-A.md)

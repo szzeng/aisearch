@@ -39,6 +39,17 @@ $files = $names.Trim() -split '\s+' | ForEach-Object { "tests/unit/test_$($_).py
 uv run --frozen python -m pytest -q $files --basetemp=.pytest-tmp/cards-c-repeat --junitxml=test-results/cards-c-repeat.xml
 ```
 
+## 地图时间下方空行修正
+
+用户截图显示单行时间与地名之间空了一行。初版按两行固定时间高度，单行内容也保留第二行。现将时间、可选地名、文件位置放在同一说明区，按内容自然排列，无地名时省去空节点。常规窗口按实高回收，仅旧虚拟网格保留说明区总高度来稳定滚动步长。同步更新地图样式和脚本版本。
+
+在 879dab3 基础上定向 107 项通过，退出 0，无跳过。新增合成卡片用例覆盖截图中的深圳市福田区、推定时间及无地名，样式检查覆盖自然行高、旧网格总预算和徽标隔离。Node 语法、ruff、git diff --check 及独立 GPT-6.2 Sol / low 增量复核完成。仅 CLI，修正后实际显示待用户验收。沿用上方环境变量。
+
+```powershell
+$files = Get-ChildItem tests/unit/test_*.py | Where-Object BaseName -Match '^test_(p4_(perf_)?map_.*|p4_ui2_map_photo_hover|p4_location_ui|p4_place_map_review_ui|browse_cards|personal_album_b_map_controls|baidu_map_region_search|map_init_race|photo_window)$' | ForEach-Object FullName
+uv run --frozen python -m pytest -q $files --basetemp=.pytest-tmp/cards-map-gap --junitxml=test-results/cards-map-gap.xml
+```
+
 ## 用户浏览器自验
 
 按用户要求未调用浏览器。建议核对搜索和智能合集悬停、键盘聚焦与离线状态，人物单人和合照混排，收藏时间与长路径，旅行和地图有无地名时的对齐。检查窄屏、暗色及放大后的换行、选择、打开与返回、滚动回收。实际像素、输入交互和滚动性能待验。

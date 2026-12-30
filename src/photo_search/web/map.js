@@ -654,14 +654,17 @@
     imageButton.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(img, a) : img);
     tile.appendChild(imageButton);
     if (window.PhotoFavorites) tile.appendChild(window.PhotoFavorites.button(a.asset_id, { focusablePending: true }));
+    var caption = document.createElement("div"); caption.className = "map-photo-caption";
     var date = document.createElement("small"); date.className = "map-photo-date";
     var dateValue = a.display_time || (!a.display_time_source && a.capture_time && a.capture_time.label === "capture" && a.capture_time.taken_at);
     date.textContent = dateValue ? window.AIPhotoTime.format(dateValue, true) +
       (["creation", "mtime"].includes(a.display_time_source) ? " · 推定" : "") : a.display_time_source === "pending" ? "时间待处理" : "时间未知";
-    if (date.textContent) tile.appendChild(date);
-    if (window.PhotoTimeline && window.PhotoTimeline.appendPlace) window.PhotoTimeline.appendPlace(tile, a, true);
+    date.title = date.textContent;
+    caption.appendChild(date);
+    if (window.PhotoTimeline && window.PhotoTimeline.appendPlace) window.PhotoTimeline.appendPlace(caption, a);
     if (window.PhotoTimeline && window.PhotoTimeline.locationNode && Object.prototype.hasOwnProperty.call(a, "current_location"))
-      tile.appendChild(window.PhotoTimeline.locationNode(a, "location-label"));
+      caption.appendChild(window.PhotoTimeline.locationNode(a, "location-label"));
+    tile.appendChild(caption);
     return tile;
   }
   function renderGrid() {
@@ -671,7 +674,7 @@
     var style = window.getComputedStyle(box), columns = style.gridTemplateColumns.split(" ").filter(Boolean).length || 1;
     var gap = parseFloat(style.rowGap) || 0, width = (box.clientWidth - gap * (columns - 1)) / columns;
     if (!(width > 0)) return;
-    // All tiles reserve the same date and place lines; measure a real tile rather than guessing font metrics.
+    // The fallback grid reserves one fixed caption block, independent of line wrapping.
     var sample = gridNodes.values().next().value;
     if (!sample) { sample = makeGridTile(gridAssets[0]); sample.__mapGridIndex = 0; box.appendChild(sample); gridNodes.set(0, sample); }
     var height = sample.getBoundingClientRect().height, stride = height + gap;
