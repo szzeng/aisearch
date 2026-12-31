@@ -28,6 +28,7 @@ CORE_TABLES = {
     "tags", "asset_tags", "tag_library_identity", "tag_rules", "tag_rule_packages",
     "tag_batches", "tag_coverage", "tag_requests",
     "tag_runs", "tag_run_rules", "tag_text_cache",
+    "tag_incremental_state", "tag_incremental_queue", "tag_ocr_evidence",
     "active_geo_dataset",
     "active_search_profile",
     "assets",
@@ -338,6 +339,68 @@ def test_0056_run_state_upgrade_preserves_published_tags_and_rollback(tmp_path, 
     with monkeypatch.context() as previous:
         previous.setattr(schema, "MIGRATIONS_DIR", old)
         previous.setattr(schema, "SUPPORTED_SCHEMA_VERSION", 55)
+        with pytest.raises(CatalogError) as error:
+            migrate_database(path, data_root=root)
+        assert error.value.code == SCHEMA_TOO_NEW
+
+
+def test_0057_upgrade_keeps_manual_decisions_and_paused_run_and_rolls_back(tmp_path, monkeypatch):
+    path, root = _db_path(tmp_path), _data_root(tmp_path)
+    old = _migration_directory_through(tmp_path, 56)
+    digest = hashlib.sha256()
+    for script in sorted(old.glob("*.sql")):
+        digest.update(script.read_bytes().replace(b"\r\n", b"\n"))
+    # Frozen 66b74c80 migration chain.
+    assert digest.hexdigest() == "9c7e61cc210014429541a20205a994b9c2d56c8e9b3d71b7f0f20526921e0e59"
+    with monkeypatch.context() as previous:
+        previous.setattr(schema, "MIGRATIONS_DIR", old)
+        previous.setattr(schema, "SUPPORTED_SCHEMA_VERSION", 56)
+        assert migrate_database(path, data_root=root).schema_version == 56
+    db = connect_rw(path)
+    try:
+        db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at) VALUES (1,?,1,1)", ("a"*64,))
+        db.execute("INSERT INTO asset_tags VALUES(1,1,'USER','EXCLUDE',NULL,NULL)")
+        db.execute("INSERT INTO tag_rule_packages VALUES ('p','v1',0)")
+        db.execute("INSERT INTO tag_batches VALUES ('p','p','STAGING','v1','s','g','proc')")
+        db.execute("INSERT INTO tag_runs(batch_id,library_id,dimension,state,phase,upper_id,cursor_id) "
+                   "SELECT 'p',identity,512,'PAUSED','SCAN',1,1 FROM tag_library_identity")
+    finally:
+        db.close()
+
+    def verify(target, version):
+        conn = open_readonly(target)
+        try:
+            schema.verify_schema(conn, version)
+            assert inspect_database(target) == version
+            assert conn.execute("SELECT decision FROM asset_tags").fetchone()[0] == "EXCLUDE"
+            assert tuple(conn.execute("SELECT state,cursor_id FROM tag_runs").fetchone()) == ("PAUSED", 1)
+            if version >= 57:
+                assert tuple(conn.execute("SELECT enabled,paused,reconcile_cursor FROM tag_incremental_state")
+                             .fetchone()) == (0, 0, None)
+                for table in ("tag_incremental_queue", "tag_ocr_evidence"):
+                    assert not conn.execute(f"SELECT 1 FROM {table}").fetchone()
+            assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        finally:
+            conn.close()
+
+    broken = tmp_path / "failed-57"
+    shutil.copytree(schema.MIGRATIONS_DIR, broken)
+    with (broken / "0057_tag_incremental.sql").open("a", encoding="utf-8") as script:
+        script.write("\nSELECT fail_after_queue_triggers;\n")
+    with monkeypatch.context() as failure:
+        failure.setattr(schema, "MIGRATIONS_DIR", broken)
+        with pytest.raises(CatalogError) as error:
+            migrate_database(path, data_root=root)
+        assert error.value.code == MIGRATION_FAILED
+    verify(path, 56)
+    result = migrate_database(path, data_root=root)
+    assert result.applied == tuple(range(57, SUPPORTED + 1))
+    assert result.backup_path is not None
+    verify(result.backup_path, 56)
+    verify(path, SUPPORTED)
+    with monkeypatch.context() as previous:
+        previous.setattr(schema, "MIGRATIONS_DIR", old)
+        previous.setattr(schema, "SUPPORTED_SCHEMA_VERSION", 56)
         with pytest.raises(CatalogError) as error:
             migrate_database(path, data_root=root)
         assert error.value.code == SCHEMA_TOO_NEW

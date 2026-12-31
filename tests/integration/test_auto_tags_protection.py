@@ -63,6 +63,9 @@ def _seed(catalog: Catalog) -> tuple[str, int, int]:
             "VALUES(5,?,'MACHINE','INCLUDE',0.7,'b')",
             (system,),
         )
+        db.execute("UPDATE tag_incremental_state SET enabled=1,paused=1")
+        db.execute("INSERT INTO tag_incremental_signal VALUES(5,1)")
+        db.execute("INSERT INTO tag_ocr_evidence VALUES(5,'b',?,'READY')", (system,))
     return identity, system, personal
 
 
@@ -92,6 +95,8 @@ def test_both_cleanup_policies_protect_user_state_and_cascade_only_derived_rows(
         )
         assert result["state"] == "COMPLETE"
         assert catalog.read_one("SELECT 1 FROM assets WHERE asset_id=5") is None
+        assert catalog.read_one("SELECT 1 FROM tag_incremental_queue WHERE asset_id=5") is None
+        assert catalog.read_one("SELECT 1 FROM tag_ocr_evidence WHERE asset_id=5") is None
         assert catalog.read_one("SELECT COUNT(*) FROM asset_tags WHERE source='USER'")[0] == 3
         assert catalog.read_one("SELECT 1 FROM asset_tags WHERE asset_id=5") is None
         assert [r[0] for r in catalog.read_all("SELECT asset_id FROM tag_coverage")] == [1]
@@ -140,6 +145,9 @@ def test_stopped_restore_preserves_tag_identity_decisions_and_receipts(tmp_path:
         "tag_batches",
         "tag_coverage",
         "tag_requests",
+        "tag_incremental_state",
+        "tag_incremental_queue",
+        "tag_ocr_evidence",
     )
 
     def snapshot(catalog):

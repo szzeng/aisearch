@@ -229,13 +229,14 @@ def test_unchanged_composite_package_activates_and_reloads_at_schema21(tmp_path)
     assert snapshot(package) == original
 
 
-def test_legacy_package_is_accepted_through_schema56_and_rejected_at_57(tmp_path):
+def test_legacy_package_is_accepted_through_schema57_and_rejected_at_58(tmp_path):
     package = tmp_path / "schema48-package"
     build_package(package, compatible=(5, 18))
     original = snapshot(package)
     dataset.load_content(package, supported_schema_version=54)
     dataset.load_content(package, supported_schema_version=55)
     dataset.load_content(package, supported_schema_version=56)
+    dataset.load_content(package, supported_schema_version=57)
     assert snapshot(package) == original
     with pytest.raises(CatalogError):
-        dataset.load_content(package, supported_schema_version=57)
+        dataset.load_content(package, supported_schema_version=58)

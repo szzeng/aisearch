@@ -55,7 +55,16 @@ def acquire_data_root_lease(data_root: str | Path) -> DataRootLease:
     The file may persist after a crash; only the OS lock, which is released on process exit,
     represents ownership. This deliberately avoids treating a stale marker as a live process.
     """
-    path = runtime_dir(data_root) / LEASE_FILENAME
+    return _acquire_lease(data_root, LEASE_FILENAME)
+
+
+def acquire_tag_execution_lease(data_root: str | Path) -> DataRootLease:
+    """Serialize tag computation independently of the application's root lease."""
+    return _acquire_lease(data_root, "tag-execution.lease")
+
+
+def _acquire_lease(data_root: str | Path, filename: str) -> DataRootLease:
+    path = runtime_dir(data_root) / filename
     path.parent.mkdir(parents=True, exist_ok=True)
     stream = path.open("a+b")
     try:

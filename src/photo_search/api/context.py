@@ -95,6 +95,7 @@ class ApiContext:
         self._service: CatalogService | None = None
         self._runner: ScanRunner | None = None
         self._place_cover_warmer: Any | None = None
+        self._tag_worker: Any | None = None
         self._lifecycle_lock = threading.Lock()
         self._shutdown_lock = threading.Lock()
         self._closed = False
@@ -375,6 +376,29 @@ class ApiContext:
                 worker_id=self._worker_id,
             )
         return self._runner
+
+    def start_tag_incremental_after_lock(self) -> None:
+        """Leave ordinary startup model-free and thread-free for disabled libraries."""
+        if not self.data_root_lease_held:
+            return
+        try:
+            catalog = self.service().catalog
+            row = catalog.read_one(
+                "SELECT identity FROM tag_library_identity WHERE EXISTS "
+                "(SELECT 1 FROM tag_incremental_state WHERE singleton=1 AND enabled=1)"
+            )
+            if row is None:
+                return
+            from photo_search.api.tag_incremental_worker import TagIncrementalWorker
+
+            with self._lifecycle_lock:
+                if self._closed or self._tag_worker is not None:
+                    return
+                worker = TagIncrementalWorker(catalog, row[0], self.shutdown_requested)
+                worker.start()
+                self._tag_worker = worker
+        except Exception:
+            logger.warning("incremental tag startup deferred", exc_info=True)
 
     def start_place_cover_warming(self) -> None:
         """Warm the current first-screen album covers without blocking API or scan work."""
@@ -771,6 +795,7 @@ class ApiContext:
             ("_photo_smart_refresh_runner", self._photo_smart_refresh_runner),
             ("_runner", self._runner),
             ("_place_cover_warmer", self._place_cover_warmer),
+            ("_tag_worker", self._tag_worker),
             ("_memories_cache", self._memories_cache),
         )
         retained: list[tuple[str, Any]] = []

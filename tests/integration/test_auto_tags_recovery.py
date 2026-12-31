@@ -103,10 +103,16 @@ def test_expired_owner_late_result_and_reopen_after_crash(setup):
             assert not cat.connection.in_transaction
             assert takeover.step(run)["state"] == "RUNNING"
             now[0] += 2001
-            assert takeover.step(run)["cursor_id"] == 2
+            # Expiry fences the old write but cannot interrupt its physical read.
+            assert takeover.step(run)["cursor_id"] == 0
+            assert len(reader.calls) == 1
 
         reader.hook = concurrent
-        assert worker.step(run)["cursor_id"] == 2
+        assert worker.step(run)["cursor_id"] == 0
+        assert cat.read_one("SELECT COUNT(*) FROM tag_coverage")[0] == 0
+        assert takeover.step(run)["cursor_id"] == 2
+        assert len(reader.calls) == 2
+        assert worker.status(run)["cursor_id"] == 2
         assert cat.read_one("SELECT COUNT(*) FROM tag_coverage")[0] == 2
 
         def crash():

@@ -76,7 +76,7 @@ def _compute_unknown_asset_reference_schema(connection: sqlite3.Connection, tabl
         # Both smart references are understood: exclusions are human state and
         # protect an asset; cache entries are rebuildable and cascade on asset GC.
         "photo_smart_exclusions", "photo_smart_cache_entries", "user_annotations", "asset_tags",
-        "tags", "tag_coverage",
+        "tags", "tag_coverage", "tag_incremental_queue", "tag_ocr_evidence",
         "asset_geo_facts", "asset_ocr_text", "asset_ocr_regions", "asset_place_exclusions",
         "cn_admin_resolutions", "place_resolutions", "place_resolution_candidates", "place_operation_items",
         "face_redetection_groups", "face_redetection_mappings", "face_detail_association_queue",

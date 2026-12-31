@@ -21,7 +21,10 @@ from photo_search.catalog.image_policy import image_location_sql
 from photo_search.catalog.sqlite_io import open_readonly
 from photo_search.config import catalog_db_path
 from photo_search.runtime.background_slot import BackgroundSlotBusy, foreground_model_waiting
+from photo_search.runtime.data_root_lease import DataRootLeaseBusy, acquire_tag_execution_lease
+from photo_search.search.tokens import index_text
 from photo_search.tags import TagConflict, _check_library
+from photo_search.tags.evidence import evaluate, read_ocr
 from photo_search.tags.scoring import LanceReader, QwenTextEncoder, Space, score
 
 _DIMENSIONS = {
@@ -39,6 +42,9 @@ class Rule:
     prompts: tuple[str, ...]
     threshold: float
     method: str = "mean"
+    ocr_mode: str = "none"
+    ocr_terms: tuple[str, ...] = ()
+    visual_threshold: float | None = None
 
     def serialize(self) -> str:
         if (
@@ -53,12 +59,41 @@ class Rule:
         # These two definitions require direction evidence, unavailable to visual v1.
         if self.system_key in {"T123", "T036"}:
             raise ValueError("sunrise/sunset require corroborating evidence")
+        if self.ocr_mode not in ("none", "required", "optional"):
+            raise ValueError("invalid OCR mode")
+        extra = {}
+        if self.ocr_mode != "none":
+            if (
+                not isinstance(self.ocr_terms, tuple)
+                or not 1 <= len(self.ocr_terms) <= 64
+                or any(
+                    not isinstance(x, str) or not x.strip() or len(x) > 256 for x in self.ocr_terms
+                )
+                or (self.ocr_mode == "required" and self.visual_threshold is not None)
+                or (
+                    self.ocr_mode == "optional"
+                    and (
+                        type(self.visual_threshold) not in (int, float)
+                        or not -1 <= self.visual_threshold <= 1
+                    )
+                )
+            ):
+                raise ValueError("invalid OCR recipe")
+            terms = tuple(index_text(term) for term in self.ocr_terms)
+            if not all(terms):
+                raise ValueError("empty OCR search term")
+            extra = dict(ocr_mode=self.ocr_mode, ocr_terms=terms)
+            if self.ocr_mode == "optional":
+                extra["visual_threshold"] = float(self.visual_threshold)
+        elif self.ocr_terms or self.visual_threshold is not None:
+            raise ValueError("OCR options require an OCR mode")
         return json.dumps(
             dict(
                 key=self.system_key,
                 prompts=self.prompts,
                 threshold=float(self.threshold),
                 method=f"visual-{self.method}-v1",
+                **extra,
             ),
             ensure_ascii=False,
             sort_keys=True,
@@ -211,6 +246,10 @@ class TagRunner:
                 )
             if not chosen:
                 return ""
+            # Revoke a consumer that may be computing outside its transaction.
+            db.execute(
+                "UPDATE tag_incremental_state SET lease_token=NULL,lease_until=NULL WHERE singleton=1"
+            )
             version = _version(chosen, space)
             db.execute("INSERT INTO tag_rule_packages VALUES(?,?,0)", (run_id, version))
             db.execute(
@@ -356,7 +395,7 @@ class TagRunner:
                 ).fetchone()
             ):
                 raise TagConflict("batch still in use")
-            for table in ("asset_tags", "tag_coverage"):
+            for table in ("asset_tags", "tag_ocr_evidence", "tag_coverage"):
                 changed = db.execute(
                     f"""DELETE FROM {table} WHERE rowid IN
                     (SELECT rowid FROM {table} WHERE batch_id=? LIMIT ?)""",
@@ -372,6 +411,16 @@ class TagRunner:
         """Advance at most one prompt chunk, vector page or verification page."""
         if self.should_yield():
             return self.status(run_id)
+        # A revoked SQLite lease fences writes, but cannot stop a Lance read
+        # already in progress. Keep actual execution exclusive until it returns.
+        try:
+            lease = acquire_tag_execution_lease(self.catalog.data_root)
+        except DataRootLeaseBusy:
+            return self.status(run_id)
+        with lease:
+            return self._step(run_id)
+
+    def _step(self, run_id):
         token = uuid4().hex
         with self.catalog.write() as db:
             run = self._get(db, run_id)
@@ -566,11 +615,17 @@ class TagRunner:
         with self.catalog.read_snapshot() as db:
             end, inputs = _page(db, space, run["cursor_id"], run["upper_id"], size)
             covered = _coverage(db, run_id, inputs)
+            dependent = {
+                tag for tag, rule in plan.items() if rule.get("ocr_mode", "none") != "none"
+            }
+            evidence_rows = _evidence_rows(db, run_id, inputs, dependent)
             work = {
                 i: binding
                 for i, binding in inputs.items()
                 if covered.get(i) != (*binding, "COMPLETE")
+                or any((i, tag) not in evidence_rows for tag in dependent)
             }
+            ocr = read_ocr(db, work) if dependent else {}
             expected = {i: v[2] for i, v in work.items() if v[1] is not None}
             if expected and (
                 self._prototypes is None
@@ -614,6 +669,7 @@ class TagRunner:
             scores = score(images, self._prototypes[1])
         hits = []
         coverage = []
+        evidence_states = []
         for asset, binding in work.items():
             value = values.get(asset, "MISSING")
             if isinstance(value, str):
@@ -622,7 +678,10 @@ class TagRunner:
             else:
                 status, error = "COMPLETE", None
                 for tag, similarity in scores[asset].items():
-                    if similarity > plan[tag]["threshold"]:
+                    matched, state = evaluate(plan[tag], similarity, ocr.get(asset))
+                    if tag in dependent:
+                        evidence_states.append((asset, run_id, tag, state))
+                    if matched:
                         hits.append((asset, tag, similarity, run_id))
             coverage.append((asset, run_id, run_id, *binding, status, error))
         with self.catalog.write() as db:
@@ -632,6 +691,17 @@ class TagRunner:
             if (end, inputs) != _page(db, space, run["cursor_id"], run["upper_id"], size):
                 self._stop(db, run, "input changed while scoring", retry=True)
                 return
+            if dependent and ocr != read_ocr(db, work):
+                self._stop(db, run, "OCR changed while scoring", retry=True)
+                return
+            db.executemany(
+                "DELETE FROM tag_ocr_evidence WHERE asset_id=? AND batch_id=?",
+                [(i, run_id) for i in work],
+            )
+            db.executemany(
+                "INSERT INTO tag_ocr_evidence(asset_id,batch_id,tag_id,state) VALUES(?,?,?,?)",
+                [row for row in evidence_states if row[2] in current_plan],
+            )
             db.executemany(
                 """DELETE FROM asset_tags WHERE asset_id=? AND batch_id=?
                               AND source='MACHINE'""",
@@ -685,7 +755,17 @@ class TagRunner:
         upper = max(run["upper_id"], _upper(db))
         end, inputs = _page(db, space, cursor, upper, self.batch_size)
         covered = _coverage(db, run_id, inputs)
-        if any(i not in covered or covered[i][:3] != v for i, v in inputs.items()):
+        dependent = {tag for tag, rule in plan.items() if rule.get("ocr_mode", "none") != "none"}
+        evidence_rows = _evidence_rows(db, run_id, inputs, dependent)
+        if any(
+            i not in covered
+            or covered[i][:3] != v
+            or (
+                covered[i][3] == "COMPLETE"
+                and any((i, tag) not in evidence_rows for tag in dependent)
+            )
+            for i, v in inputs.items()
+        ):
             if not self._restart(db, run, "inputs kept changing during reconciliation"):
                 return
             # Late confirmation or a changed input. Scan skips exact COMPLETE
@@ -758,10 +838,8 @@ def _cached(db, space, prompts):
 
 # Limit the primary-key window before testing visibility. Even a page containing
 # only missing files or videos is finite and advances the durable cursor.
-_PAGE = f"""WITH page AS MATERIALIZED (
- SELECT asset_id,sha256,state FROM assets WHERE asset_id>? AND asset_id<=? ORDER BY asset_id LIMIT ?
-)
-SELECT a.asset_id,a.sha256,
+# C1 keyset pages and C2 sparse IDs must apply identical visibility and binding checks.
+_INPUT_ROWS = f"""SELECT a.asset_id,a.sha256,
  a.state='ACTIVE' AND EXISTS (SELECT 1 FROM file_locations l WHERE l.asset_id=a.asset_id
     AND l.availability='PRESENT' AND {image_location_sql("l")})
  AND NOT EXISTS (SELECT 1 FROM asset_retention_barriers z WHERE z.asset_id=a.asset_id),
@@ -777,24 +855,37 @@ LEFT JOIN artifacts ar ON ar.artifact_id=e.artifact_id AND ar.input_revision=a.s
 ORDER BY a.asset_id"""
 
 
-def _page(db, space, after, upper, size):
-    rows = db.execute(
-        _PAGE,
-        (
-            after,
-            upper,
-            size,
-            space.space_id,
-            space.generation_id,
-            space.processor_id,
-            space.dimension,
-        ),
+def _input_rows(db, space, selection, params):
+    return db.execute(
+        f"WITH page AS MATERIALIZED (SELECT asset_id,sha256,state FROM assets WHERE {selection}) "
+        + _INPUT_ROWS,
+        (*params, space.space_id, space.generation_id, space.processor_id, space.dimension),
     ).fetchall()
+
+
+def _page(db, space, after, upper, size):
+    rows = _input_rows(
+        db, space, "asset_id>? AND asset_id<=? ORDER BY asset_id LIMIT ?", (after, upper, size)
+    )
     end = rows[-1][0] if len(rows) == size else upper
     return end, {
         i: (sha, artifact, revision if artifact else None)
         for i, sha, visible, artifact, revision in rows
         if visible
+    }
+
+
+def _evidence_rows(db, run_id, inputs, dependent):
+    if not inputs or not dependent:
+        return set()
+    marks = ",".join("?" for _ in inputs)
+    return {
+        (row[0], row[1])
+        for row in db.execute(
+            f"SELECT asset_id,tag_id FROM tag_ocr_evidence WHERE batch_id=? AND asset_id IN ({marks})",
+            (run_id, *inputs),
+        )
+        if row[1] in dependent
     }
 
 

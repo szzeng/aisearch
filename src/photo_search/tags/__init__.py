@@ -199,7 +199,11 @@ _PUBLISHED_RULE = """JOIN tag_rules r ON r.enabled=1
    AND b.rule_version=p.rule_version AND b.state='PUBLISHED'"""
 _MACHINE_MATCH = f"""NOT EXISTS (SELECT 1 FROM asset_tags u
  WHERE u.asset_id=a.asset_id AND u.tag_id=t.tag_id AND u.source='USER')
- AND {_CURRENT_CONTEXT} AND {_CURRENT_VECTOR}"""
+ AND {_CURRENT_CONTEXT} AND {_CURRENT_VECTOR}
+ AND (NOT EXISTS (SELECT 1 FROM tag_run_rules rr WHERE rr.batch_id=b.batch_id AND rr.tag_id=t.tag_id
+      AND COALESCE(json_extract(rr.rule_json,'$.ocr_mode'),'none') IN ('required','optional'))
+   OR EXISTS (SELECT 1 FROM tag_ocr_evidence oe WHERE oe.asset_id=a.asset_id
+      AND oe.batch_id=b.batch_id AND oe.tag_id=t.tag_id AND oe.state='READY'))"""
 _VISIBLE = f"""a.state='ACTIVE' AND EXISTS (SELECT 1 FROM file_locations l
  WHERE l.asset_id=a.asset_id AND l.availability='PRESENT' AND {media_location_sql("l")})
  AND NOT EXISTS (SELECT 1 FROM asset_retention_barriers z WHERE z.asset_id=a.asset_id)"""
@@ -310,7 +314,7 @@ def manual_decisions(
 def coverage_status(
     db: sqlite3.Connection, identity: str, tag_id: int, asset_ids: Sequence[int]
 ) -> dict[int, str]:
-    """Report COMPLETE, FAILED, MISSING or STALE for the currently published rule.
+    """Report COMPLETE, WAITING, FAILED, MISSING or STALE for the published rule.
 
     COMPLETE includes a verified zero-hit outcome. No rule or row means MISSING;
     an obsolete input, generation, or vector confirmation is STALE.
@@ -323,18 +327,22 @@ def coverage_status(
     q = ",".join("?" for _ in ids)
     rows = db.execute(
         f"""SELECT a.asset_id,c.status,{_CURRENT_CONTEXT} AS current_context,
-      {_CURRENT_VECTOR} AS current_vector,c.artifact_id,c.confirmation_revision
+      {_CURRENT_VECTOR} AS current_vector,c.artifact_id,c.confirmation_revision,
+      CASE WHEN EXISTS (SELECT 1 FROM tag_run_rules rr WHERE rr.batch_id=b.batch_id AND rr.tag_id=t.tag_id
+          AND COALESCE(json_extract(rr.rule_json,'$.ocr_mode'),'none') IN ('required','optional'))
+        THEN COALESCE((SELECT oe.state FROM tag_ocr_evidence oe WHERE oe.asset_id=a.asset_id
+          AND oe.batch_id=b.batch_id AND oe.tag_id=t.tag_id),'STALE') ELSE 'READY' END AS evidence_state
       FROM assets a
       {_PUBLISHED_RULE}
       JOIN tag_coverage c ON c.asset_id=a.asset_id AND c.package_id=p.package_id AND c.batch_id=b.batch_id
       WHERE r.tag_id=? AND a.asset_id IN ({q}) AND {_VISIBLE}""",
         (tag_id, *ids),
     ).fetchall()
-    for asset_id, status, context, current, artifact, revision in rows:
+    for asset_id, status, context, current, artifact, revision, evidence_state in rows:
         if not context or ((artifact is not None or revision is not None) and not current):
             result[int(asset_id)] = "STALE"
         elif status == "COMPLETE":
-            result[int(asset_id)] = "COMPLETE"
+            result[int(asset_id)] = "COMPLETE" if evidence_state == "READY" else evidence_state
         elif status in ("FAILED", "MISSING"):
             result[int(asset_id)] = str(status)
     return result

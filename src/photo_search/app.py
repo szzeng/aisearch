@@ -99,6 +99,7 @@ def create_app(
             # Warm only the first-screen covers in a separate daemon worker. The existing
             # thumbnail cache is reused and a cold cache never delays API startup.
             api.start_place_cover_warming()
+            api.start_tag_incremental_after_lock()
             yield
         finally:
             try:
