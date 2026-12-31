@@ -428,7 +428,7 @@ def write_new(path, body):
         f.write(body)
 
 
-def run(root, probe):
+def prepare(root):
     root = root.absolute()
     safe(root, directory=True)
     for destination in (ROOT / "test-results", ROOT / ".tmp"):
@@ -457,6 +457,12 @@ def run(root, probe):
     ]:
         os.environ[var] = str(cache)
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
+    return cache
+
+
+def run(root, probe):
+    root = root.absolute()
+    cache = prepare(root)
     vocab = topics()
     start = time.perf_counter()
     before = signature(root / "catalog/catalog.db")

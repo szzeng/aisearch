@@ -1,4 +1,4 @@
-"""Synthetic-only contract tests for the independent A0-A4 evaluator."""
+"""Synthetic-only contract tests for the independent A0-A5 evaluator."""
 
 import json
 import shutil
@@ -12,6 +12,7 @@ import pyarrow as pa
 import pytest
 
 from tools.evaluation import auto_tags as pilot
+from tools.evaluation import auto_tags_followup as follow
 
 
 def fixture(tmp_path):
@@ -152,7 +153,8 @@ def test_scores_and_blind_sample():
     )
 
 
-def test_page():
+@pytest.mark.parametrize("stage", ["A4", "A5"])
+def test_page(stage):
     names = [row[0] for row in pilot.topics()]
     data = pilot.payload(
         names,
@@ -161,6 +163,15 @@ def test_page():
         {"dimension": 16},
         100,
     )
+    if stage == "A5":
+        data["parent"] = data["key"]
+        data["stage"] = "A5"
+        data["key"] = "new-batch"
+        data["methods"] = [*data["methods"], "A5 试验"]
+        data["cuts"].append(data["cuts"][2])
+        data["tasks"] = data["tasks"][:80]
+        for row in data["scores"]:
+            row.append(row[2])
     page = pilot.render(data)
     assert "/*PILOT_DATA*/" not in page
     assert "connect-src 'none'" in page
@@ -176,6 +187,94 @@ def test_page():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "persistence" in result.stdout
+
+
+def synthetic_followup():
+    names = [row[0] for row in pilot.topics()]
+    rng = np.random.default_rng(21)
+    n = 550
+    images = pilot.unit(rng.standard_normal((n, 64)).astype("f"))
+    values = rng.uniform(-0.1, 0.5, (n, 4, 36))
+    data = pilot.payload(names, values, ["file:///synthetic.jpg"] * n, {"dimension": 64}, n)
+    answers = dict(
+        key=data["key"],
+        topics=names,
+        methods=data["methods"],
+        cuts=data["cuts"],
+        answers={str(k): "yes" for k in range(200)},
+        judgments=[
+            dict(photo=i + 1, topic=names[j], band=b, answer="yes") for i, j, b in data["tasks"]
+        ],
+    )
+    answers["checks"] = {
+        str(k): dict(done=True, tags={str(j): "yes" for j in range(36)}) for k in range(50)
+    }
+    answers["pictures"] = [
+        dict(photo=i + 1, review=answers["checks"][str(k)]) for k, i in enumerate(data["random"])
+    ]
+    return data, answers, rng.integers(-10000, 55000, (n, 3)), images
+
+
+def test_rank_breaks_ties_in_frozen_order():
+    assert follow.top_mask(np.array([4, 5, 4, 4, 3]), 2).tolist() == [
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
+
+
+def test_changed_vector_version_fails_before_read(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    root, db = fixture(tmp_path)
+    monkeypatch.setattr(pilot, "prepare", lambda _: tmp_path)
+    monkeypatch.setattr(follow, "load_a4", lambda *_: ({}, {}, {"lance_version": 1}))
+    monkeypatch.setattr(
+        pilot, "snapshot", lambda *_: nullcontext(({}, 0, {}, SimpleNamespace(version=2)))
+    )
+    with pytest.raises(ValueError, match="version changed"):
+        follow.run(root, None, None)
+
+
+def test_followup_separate_blind_and_random():
+    data, answers, scenes, images = synthetic_followup()
+    previous = {i for i, _, _ in data["tasks"]} | set(data["random"])
+    duplicate = next(i for i in range(len(images)) if i not in previous)
+    images[duplicate] = images[data["random"][0]]
+    page, metrics = follow.followup(data, answers, scenes, images)
+    chosen = [i for i, _, _ in page["tasks"]] + page["random"]
+    assert len(set(chosen)) == 105 and len(page["tasks"]) == 80
+    assert not previous.intersection(chosen) and duplicate not in chosen
+    assert (images[chosen] @ images[sorted(previous)].T).max() < 0.97
+    assert page["key"] != data["key"] and page["parent"] == data["key"]
+    assert page == follow.followup(data, answers, scenes, images)[0]
+    assert [r[:4] for r in page["scores"]] == data["scores"]
+    assert metrics["changes"]["截图"]["after"] == 0
+    for name, cut in follow.CUTS.items():
+        j = data["names"].index(name)
+        assert page["cuts"][4][j] == cut
+    for name, counts in metrics["scenes"].items():
+        assert counts["known"] == 50
+        assert metrics["changes"][name]["after"] >= counts["depth"]
+    with pytest.raises(ValueError, match="too few"):
+        follow.followup(data, answers, scenes, np.ones_like(images))
+
+
+def test_followup_binds_exact_export(monkeypatch):
+    data, answers, _, _ = synthetic_followup()
+    monkeypatch.setattr(follow, "A4_KEY", data["key"])
+    follow.verify(data, answers)
+    with pytest.raises(ValueError, match="wrong A4 batch"):
+        follow.verify(data, dict(answers, key="other"))
+    answers["judgments"][0]["photo"] += 1
+    with pytest.raises(ValueError, match="blind item"):
+        follow.verify(data, answers)
+    data["links"][0] = "file:///other"
+    with pytest.raises(ValueError, match="wrong A4 batch"):
+        follow.verify(data, answers)
 
 
 @pytest.mark.parametrize("dirname", [".tmp", "test-results"])

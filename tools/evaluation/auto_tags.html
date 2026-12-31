@@ -38,6 +38,12 @@ progress{width:100%;height:9px;display:block;margin:10px 0 0}b,.num{font-variant
 .tags{display:flex;gap:7px;flex-wrap:wrap}.tags button{padding:5px 10px;font-size:14px}
 .tags button[data-mark=yes]{color:white;background:var(--brand)}
 .tags button[data-mark=no]{text-decoration:line-through;color:#b04437;background:#fdf0ed}
+.custom{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.custom .buttons{margin:8px 0}
+.custom input{flex:1 1 150px;min-width:0;max-width:100%;padding:7px 10px;border:1px solid var(--line);border-radius:8px}
+.custom .tags button{max-width:100%;overflow-wrap:anywhere;background:var(--light)}
+.custom [role=alert]{color:#923b1a;font-size:13px}
+.custom .sub{font-size:13px}
 .toolbar{gap:14px;margin-bottom:14px}.toolbar label{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 input[type=range]{width:min(300px,52vw)}input[type=checkbox]{width:17px;height:17px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:13px;margin-top:18px}
@@ -75,7 +81,17 @@ const $=id=>document.getElementById(id), nav=[...document.querySelectorAll('nav 
 const key='photo-tag-pilot-'+D.key;
 const empty=()=>({key:D.key, answers:{},checks:{},cuts:D.cuts.map(r=>r.slice()),pos:[0,0]});
 const marks=new Set(['yes','no','unsure']);
-const suggestions=i=>D.names.map((_,j)=>j).filter(j=>D.scores[i][2][j]>=D.cuts[2][j]);
+const followup=D.stage==='A5', defaultMethod=followup?4:2;
+if(followup)document.querySelector('.brand .note').textContent='A5 · 本地';
+const suggestions=i=>D.names.map((_,j)=>j).filter(j=>D.scores[i][defaultMethod][j]>=D.cuts[defaultMethod][j]);
+const normalizeName=v=>v.normalize('NFKC').trim().replace(/\s+/gu,' ');
+const canonical=v=>normalizeName(v).toLowerCase();
+const presets=new Set(D.names.map(canonical));
+function validCustom(list){
+ return Array.isArray(list)&&list.length<=12&&list.every(v=>typeof v==='string'&&v.length>0&&
+   v.length<=32&&!/[\u0000-\u001f\u007f]/u.test(v)&&normalizeName(v)===v&&!presets.has(canonical(v)))&&
+   new Set(list.map(canonical)).size===list.length;
+}
 function bounds(m,j){
  let low=D.scale,high=-D.scale;
  for(const values of D.scores){const v=values[m][j];low=Math.min(low,v);high=Math.max(high,v)}
@@ -87,9 +103,10 @@ function valid(s){
  return obj(s)&&s.key===D.key&&obj(s.answers)&&obj(s.checks)&&
  Object.entries(s.answers).every(([k,v])=>index(k,D.tasks.length)&&marks.has(v))&&
  Object.entries(s.checks).every(([k,v])=>index(k,D.random.length)&&obj(v)&&
- Object.keys(v).every(f=>['done','tags','unknown'].includes(f))&&typeof v.done==='boolean'&&obj(v.tags)&&
+ Object.keys(v).every(f=>['done','tags','unknown','custom'].includes(f))&&typeof v.done==='boolean'&&obj(v.tags)&&
+ (!Object.hasOwn(v,'custom')||validCustom(v.custom))&&
  (!Object.hasOwn(v,'unknown')||typeof v.unknown==='boolean')&&
- (v.unknown?v.done&&!Object.keys(v.tags).length:!v.done||suggestions(D.random[k]).every(j=>marks.has(v.tags[j])))&&
+ (v.unknown?v.done&&!Object.keys(v.tags).length&&!v.custom?.length:!v.done||suggestions(D.random[k]).every(j=>marks.has(v.tags[j])))&&
  Object.entries(v.tags).every(([j,m])=>index(j,D.names.length)&&marks.has(m)))&&
  Array.isArray(s.cuts)&&s.cuts.length===D.methods.length&&s.cuts.every((r,m)=>Array.isArray(r)&&r.length===D.names.length&&r.every((c,j)=>{const [lo,hi]=bounds(m,j);return Number.isInteger(c)&&c>=lo&&c<=hi}))&&
  Array.isArray(s.pos)&&s.pos.length===2&&s.pos.every((p,i)=>Number.isInteger(p)&&p>=0&&p<(i?D.random:D.tasks).length);
@@ -100,7 +117,7 @@ function read(){
  catch{$('notice').textContent='无法恢复本地进度，请导入已有备份，离开前记得导出。'}
  return empty();
 }
-let state=read(),tab=0,topic=D.names.indexOf('猫'),method=2,other=0,mode='top',page=0,diff=true,showAll=false;
+let state=read(),tab=0,topic=D.names.indexOf(followup?'建筑':'猫'),method=defaultMethod,other=followup?2:0,mode='top',page=0,diff=true,showAll=false;
 const size=24,fmt=n=>(n/D.scale).toFixed(5),num=n=>n.toLocaleString('zh-CN');
 function save(){
  try{localStorage.setItem(key,JSON.stringify(state));$('status').textContent='已保存在此浏览器';}
@@ -140,7 +157,7 @@ function answer(v){
 }
 function review(whole,count){
  const n=(whole?D.random:D.tasks).length,p=state.pos[tab],task=D.tasks[p],i=whole?D.random[p]:task[0];
- head(whole?'整图检查':'逐张判断',whole?'独立随机样本 · 检查误标和遗漏':'10 个主题 · 每类 20 次 · 分数已隐藏');
+ head(whole?'整图检查':'逐张判断',whole?'随机样本 · 检查误标和遗漏':followup?'10 个主题 · '+n+' 次新判断 · 分数已隐藏':'10 个主题 · 每类 20 次 · 分数已隐藏');
  ready=false;
  const view=$('view');view.className='review';
  const controls=[];
@@ -155,7 +172,7 @@ function review(whole,count){
  $('prev').disabled=p===0;$('prev').onclick=()=>move(p-1);$('skip').disabled=p===n-1;$('skip').onclick=()=>move(p+1);
  $('resume').onclick=next;$('resume').disabled=count===n;
  if(!whole){
- const label=D.names[task[1]],v=state.answers[p];
+ const name=D.names[task[1]],label=followup&&['建筑','山景','河流'].includes(name)?name+'（含清晰可辨的背景）':name,v=state.answers[p];
  $('question').innerHTML='<h2>画面中有「'+label+'」吗？</h2><p>按画面实际内容判断。看不清、无法区分或缩略图缺失时，选“不确定”。</p><small>'+(v?'当前判断 · '+({yes:'有',no:'没有',unsure:'不确定'})[v]+'，可重新选择':'选择后自动跳到下一条未完成项')+'</small>';
  $('choices').className='answer';
  [['yes','有','←'],['no','没有','→'],['unsure','不确定','↓']].forEach(([value,name,k])=>{
@@ -164,16 +181,42 @@ function review(whole,count){
  if(v===value)btn.className='primary';$('choices').append(btn);
  });
  }else{
- const item=state.checks[p]||{done:false,tags:{}},suggested=suggestions(i),tags={...item.tags};
+ const item=state.checks[p]||{done:false,tags:{}},suggested=suggestions(i),tags={...item.tags},custom=[...(item.custom||[])];
  $('question').innerHTML='<h2>检查这张照片的主题</h2><p>逐项判断初始候选。发现遗漏时，点“补充主题”。</p>';
- $('choices').innerHTML='<div id="list"></div><div class="actions"><button id="all"></button><button id="finish" class="primary">确认并继续</button><button id="unknown">看不清</button></div><p class="hint" id="info"></p><div class="tags" id="tags"></div>';
+ $('choices').innerHTML='<div id="list"></div><div class="actions"><button id="all"></button><button id="finish" class="primary">确认并继续</button><button id="unknown">看不清</button></div><p class="hint" id="info"></p><div class="tags" id="tags"></div>'+
+ '<div class="custom"><label for="extraName"><b>其他主题</b> <span class="sub">词库外的内容，可逐个补充</span></label>'+
+ '<div class="buttons"><input id="extraName" autocomplete="off" placeholder="例如 钓鱼，回车添加"><button id="addName">添加</button></div>'+
+ '<div id="nameError" role="alert"></div><div class="tags" id="customNames"></div></div>';
  const finish=$('finish');
  refresh=()=>{
  const missing=suggested.filter(j=>!tags[j]).length;
  finish.disabled=!ready||missing>0;
  $('info').textContent=missing?'还需判断 '+missing+' 个候选主题。':state.checks[p]?.done?(state.checks[p].unknown?'本项已标记为看不清。':'本项已确认。'):'没有遗漏就可以确认。';
  };
- function draft(){state.checks[p]={done:false,tags};save();refresh()}
+ function draft(){state.checks[p]={done:false,tags,custom};save();refresh()}
+ const input=$('extraName'),add=$('addName'),msg=$('nameError');
+ enable(input);enable(add);
+ function drawNames(){
+   $('customNames').replaceChildren();
+   custom.forEach((name,k)=>{
+     const btn=document.createElement('button');
+     btn.textContent=name+' ×';btn.title='移除 '+name;btn.setAttribute('aria-label',btn.title);
+     btn.onclick=()=>{custom.splice(k,1);msg.textContent='';draft();drawNames()};
+     $('customNames').append(btn);
+   });
+ }
+ function appendName(){
+   if(!ready)return false;
+   const name=normalizeName(input.value);
+   const reason=!name?'请输入一个主题':presets.has(canonical(name))?'这个主题已在词库中，请在候选或“补充主题”中选择':
+     custom.some(v=>canonical(v)===canonical(name))?'这个主题已经添加过了':
+     custom.length>=12?'每张照片最多添加 12 个主题':!validCustom([name])?'每个主题限 32 个字符，请检查输入':'';
+   msg.textContent=reason;
+   if(reason){input.focus();return false}
+   custom.push(name);input.value='';draft();drawNames();input.focus();return true;
+ }
+ drawNames();add.onclick=appendName;
+ input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();appendName()}};
  if(!suggested.length)$('list').textContent='没有初始候选。';
  for(const j of suggested){
  const row=document.createElement('div');row.className='line';row.style.marginBottom='6px';
@@ -192,10 +235,15 @@ function review(whole,count){
  const paint=()=>{btn.textContent=(tags[j]==='yes'?'✓ ':'+ ')+name;btn.dataset.mark=tags[j]||''};
  btn.onclick=()=>{if(tags[j])delete tags[j];else tags[j]='yes';paint();draft()};paint();$('tags').append(btn);
  });
- $('all').textContent=showAll?'收起':'补充主题';$('all').onclick=()=>{showAll=!showAll;render()};
- finish.onclick=()=>{if(!finish.disabled){state.checks[p]={done:true,tags};next()}};
+ $('all').textContent=showAll?'收起':'补充主题';$('all').onclick=()=>{
+   const pending=input.value;showAll=!showAll;render();$('extraName').value=pending;
+ };
+ finish.onclick=()=>{if(!finish.disabled&&(!input.value.trim()||appendName())){state.checks[p]={done:true,tags,custom};next()}};
  refresh();
- $('unknown').onclick=()=>{state.checks[p]={tags:{},unknown:true,done:true};next()};
+ $('unknown').onclick=()=>{
+   if((custom.length||input.value.trim()||Object.keys(tags).length)&&!confirm('标记为看不清将清除此图已填的判断和补充主题，继续吗？'))return;
+   state.checks[p]={tags:{},unknown:true,done:true};next()
+ };
  }
  if(count===n){
  $('end').innerHTML='<b>本组已完成</b> <button id="continue">'+(whole?'导出判断':'开始整图检查')+'</button>';
@@ -236,7 +284,7 @@ function pages(n,refresh){
  $('more').onclick=()=>{page++;refresh();window.scrollTo(0,0)};
 }
 function browse(){
- head('主题浏览','相似度仅供比较，初始阈值未经人工校准');common(false);
+ head('主题浏览',followup?'A5 为试验值，截图默认不推荐。三句平均保留 A4 基线。':'相似度仅供比较，初始阈值未经人工校准');common(false);
  const ids=ranked(method),v=i=>D.scores[i][method][topic],original=D.cuts[method][topic],[low,high]=bounds(method,topic);
  $('extra').innerHTML='<label>范围<select id="mode"><option value="top">已入选</option><option value="edge">阈值附近</option><option value="below">未入选</option><option value="all">全部</option></select></label>';
  $('mode').value=mode;$('mode').onchange=e=>{mode=e.target.value;go(2)};
@@ -271,14 +319,14 @@ function compare(){
  });
 }
 function resultData(){
- return {...state,counts:counts(),topics:D.names,methods:D.methods,
+ return {...state,stage:D.stage||'A4',counts:counts(),topics:D.names,methods:D.methods,
  judgments:D.tasks.map(([i,j,b],k)=>({photo:i+1,topic:D.names[j],band:b,answer:state.answers[k]||null})),
  pictures:D.random.map((i,k)=>({photo:i+1,review:state.checks[k]||null}))};
 }
 function download(){
  const result=resultData();
  const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
- const a=document.createElement('a');a.href=url;a.download='标签快检-'+D.key.slice(0,8)+'-'+counts().join('-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ const a=document.createElement('a');a.href=url;a.download=(followup?'标签快检-A5-':'标签快检-')+D.key.slice(0,8)+'-'+counts().join('-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 $('export').onclick=download;
 $('import').onclick=()=>$('file').click();

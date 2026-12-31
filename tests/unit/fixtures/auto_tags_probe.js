@@ -4,7 +4,7 @@ const html = fs.readFileSync(0,"utf8");
 const script = html.split("<script>")[1].split("</script>")[0];
 const elements = {}, listeners = {}, stored = new Map();
 const element = name => ({
-  name, children:[], style:{},dataset:{},isConnected:true,
+  name, children:[], style:{},dataset:{},isConnected:true,value:'',focus(){},
   setAttribute(k,v){this[k]=v},
   set innerHTML(v){
     this.content=v;
@@ -18,7 +18,7 @@ const element = name => ({
 let last;
 const navs=['one','two','three','four'].map(element);
 const context=vm.createContext({
- document:{querySelectorAll:()=>navs,createElement:element,getElementById:k=>elements[k]??=element(k),
+ document:{querySelector:()=>element('badge'),querySelectorAll:()=>navs,createElement:element,getElementById:k=>elements[k]??=element(k),
            addEventListener:(name,fn)=>listeners[name]=fn},
  Image:class {constructor(){last=this}},localStorage:{getItem:k=>stored.get(k),setItem:(k,v)=>stored.set(k,v)},
  window:{scrollTo(){}},requestAnimationFrame:f=>f(),cancelAnimationFrame:()=>{},confirm:()=>true,alert:()=>assert.fail()
@@ -44,8 +44,8 @@ assert.equal(run("read().answers[1]"),"no");
 elements.prev.onclick();last.onload();arrow("ArrowLeft");
 assert.equal(run("counts()[0]"),2);
 assert.equal(run("read().answers[1]"),"yes");
-run("for(let k=2;k<200;k++)answer('unsure')");
-assert.equal(run("counts()[0]"),200);
+run("for(let k=2;k<D.tasks.length;k++)answer('unsure')");
+assert.equal(run("counts()[0]"),run("D.tasks.length"));
 navs[1].onclick();last.onload();
 assert.equal(elements.finish.disabled,true);
 assert.equal(run("counts()[1]"),0);
@@ -54,8 +54,34 @@ assert.equal(elements.finish.disabled,true);
 assert.equal(run("state.checks[0].unknown"),true);
 for(const row of elements.list.children)row.children[1].children[1].onclick();
 assert.equal(elements.finish.disabled,false);
+const add=text=>{elements.extraName.value=text;elements.addName.onclick()};
+add(" 猫 ");
+assert.match(elements.nameError.textContent,/词库/);
+add("  钓鱼  ");
+add("钓鱼");
+assert.match(elements.nameError.textContent,/已经/);
+add("<b>测试</b>");
+assert.equal(elements.customNames.children[1].textContent,"<b>测试</b> ×");
+elements.customNames.children[1].onclick();
+elements.extraName.value="骑行";
+elements.all.onclick();last.onload();
+assert.equal(elements.extraName.value,'骑行');
+elements.extraName.onkeydown({key:'Enter',isComposing:true});
+assert.equal(run("state.checks[0].custom.length"),1);
+elements.extraName.onkeydown({key:'Enter',preventDefault(){}});
+elements.extraName.value="打球";
 elements.finish.onclick();
 assert.equal(run("counts()[1]"),1);
+assert.equal(run("read().checks[0].custom.join(',')"),"钓鱼,骑行,打球");
+assert.equal(run("resultData().pictures[0].review.custom.length"),3);
+assert(!run("valid({...state,checks:{0:{done:false,tags:{},custom:['猫']}}})"));
+assert(!run("valid({...state,checks:{0:{done:false,tags:{},custom:['AI','ai']}}})"));
+assert(!run("valid({...state,checks:{0:{done:true,unknown:true,tags:{},custom:['骑行']}}})"));
+if(run("followup")){
+  assert.equal(run("method"),4);
+  assert.equal(run("other"),2);
+  assert(!run("valid({...state,key:D.parent})"));
+}
 assert(run("Object.values(read().checks[0].tags).every(v=>v==='no')"));
 navs[2].onclick();
 assert(run("valid(resultData())"));
