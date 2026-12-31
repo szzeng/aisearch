@@ -96,7 +96,8 @@ from photo_search.catalog.errors import SCHEMA_INCONSISTENT, CatalogError
 # 0053 tracks event input changes by civil day, without modifying existing global revisions.
 # 0054 narrows video map revision invalidation to actual geo identity changes.
 # 0055 adds inert tag definitions, protected decisions and recognition coverage.
-SUPPORTED_SCHEMA_VERSION = 55
+# 0056 stages manual recognition runs and caches text prototypes.
+SUPPORTED_SCHEMA_VERSION = 56
 SCHEMA_VERSION_KEY = "schema_version"
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

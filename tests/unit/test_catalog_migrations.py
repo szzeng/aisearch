@@ -27,6 +27,7 @@ from photo_search.ingestion.service import CatalogService
 CORE_TABLES = {
     "tags", "asset_tags", "tag_library_identity", "tag_rules", "tag_rule_packages",
     "tag_batches", "tag_coverage", "tag_requests",
+    "tag_runs", "tag_run_rules", "tag_text_cache",
     "active_geo_dataset",
     "active_search_profile",
     "assets",
@@ -279,6 +280,67 @@ def test_0055_tags_upgrade_rollback_and_reopen(tmp_path: Path, monkeypatch: pyte
             migrate_database(db, data_root=root)
         assert error.value.code == SCHEMA_TOO_NEW
     assert inspect_database(db) == SUPPORTED
+
+
+def test_0056_run_state_upgrade_preserves_published_tags_and_rollback(tmp_path, monkeypatch):
+    path, root = _db_path(tmp_path), _data_root(tmp_path)
+    old = _migration_directory_through(tmp_path, 55)
+    digest = hashlib.sha256()
+    for script in sorted(old.glob("*.sql")):
+        digest.update(script.read_bytes().replace(b"\r\n", b"\n"))
+    # ff47b575, including the pre-staging insertion guard.
+    assert digest.hexdigest() == "6918fd7de392331d20a6c1bec090e979fe3cfeca1ea54aaa23d379c7cb75a585"
+    with monkeypatch.context() as previous:
+        previous.setattr(schema, "MIGRATIONS_DIR", old)
+        previous.setattr(schema, "SUPPORTED_SCHEMA_VERSION", 55)
+        assert migrate_database(path, data_root=root).schema_version == 55
+    db = connect_rw(path)
+    db.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at) VALUES (1,?,1,1)", ("a"*64,))
+    db.execute("INSERT INTO tag_rule_packages VALUES ('p','v1',1)")
+    db.execute("INSERT INTO tag_batches VALUES ('b','p','PUBLISHED','v1','s','g','proc')")
+    db.execute("INSERT INTO tag_rules VALUES(1,'p',1,'b',1)")
+    db.execute("INSERT INTO asset_tags VALUES(1,1,'USER','EXCLUDE',NULL,NULL)")
+    db.execute("INSERT INTO asset_tags VALUES(1,1,'MACHINE','INCLUDE',0.9,'b')")
+    identity = db.execute("SELECT identity FROM tag_library_identity").fetchone()[0]
+    db.close()
+
+    def verify(target, version):
+        conn = open_readonly(target)
+        try:
+            schema.verify_schema(conn, version)
+            assert inspect_database(target) == version
+            assert conn.execute("SELECT identity FROM tag_library_identity").fetchone()[0] == identity
+            assert [tuple(r) for r in conn.execute(
+                "SELECT source,decision,batch_id FROM asset_tags ORDER BY source"
+            )] == [("MACHINE", "INCLUDE", "b"), ("USER", "EXCLUDE", None)]
+            assert conn.execute("SELECT published_batch_id FROM tag_rules").fetchone()[0] == "b"
+            if version >= 56:
+                assert conn.execute("SELECT COUNT(*) FROM tag_runs").fetchone()[0] == 0
+            assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        finally:
+            conn.close()
+
+    broken = tmp_path / "failed-56"
+    shutil.copytree(schema.MIGRATIONS_DIR, broken)
+    with (broken / "0056_tag_runs.sql").open("a", encoding="utf-8") as script:
+        script.write("\nSELECT fail_after_guard_replacement;\n")
+    with monkeypatch.context() as failure:
+        failure.setattr(schema, "MIGRATIONS_DIR", broken)
+        with pytest.raises(CatalogError) as error:
+            migrate_database(path, data_root=root)
+        assert error.value.code == MIGRATION_FAILED
+    verify(path, 55)
+    result = migrate_database(path, data_root=root)
+    assert result.applied == tuple(range(56, SUPPORTED + 1))
+    assert result.backup_path is not None
+    verify(result.backup_path, 55)
+    verify(path, SUPPORTED)
+    with monkeypatch.context() as previous:
+        previous.setattr(schema, "MIGRATIONS_DIR", old)
+        previous.setattr(schema, "SUPPORTED_SCHEMA_VERSION", 55)
+        with pytest.raises(CatalogError) as error:
+            migrate_database(path, data_root=root)
+        assert error.value.code == SCHEMA_TOO_NEW
 
 
 class _Usage:

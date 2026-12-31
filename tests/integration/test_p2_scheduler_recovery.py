@@ -73,6 +73,7 @@ V6_TABLES = (
     # 0055 adds an inert taxonomy, per-library decisions and recognition state.
     "tags", "asset_tags", "tag_library_identity", "tag_rules",
     "tag_rule_packages", "tag_batches", "tag_coverage", "tag_requests",
+    "tag_runs", "tag_run_rules", "tag_text_cache",
     "search_documents",
     "search_documents_fts",
     "search_documents_fts_config",
