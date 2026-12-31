@@ -4778,6 +4778,7 @@
 
   function showView(name) {
     var previousView = state.currentView;
+    if (previousView === "themes" && name !== "themes" && window.TagAlbums) window.TagAlbums.leave();
     if (previousView === "browse" && name !== "browse" && name !== "detail") leaveContextBrowse();
     if (previousView === "browse" && name !== "browse") cancelAdvancedFilterTimer();
     if (name !== "browse" && name !== "detail" && state.browse.timelineMount) state.browse.timelineMount.suspend();
@@ -4830,7 +4831,7 @@
       state.detailInfoMount.dispose();
       state.detailInfoMount = null;
     }
-    ["sources", "browse", "detail", "photoCollections", "photoCollection", "photoSmartCollection", "memories"].forEach(function (view) {
+    ["sources", "browse", "detail", "photoCollections", "photoCollection", "photoSmartCollection", "memories", "themes"].forEach(function (view) {
       var section = els.views[view];
       if (!section) return;
       var active = view === name;
@@ -4842,9 +4843,9 @@
     var shellLinks = document.querySelectorAll ? document.querySelectorAll("[data-shell-page]") : [];
     Array.prototype.forEach.call(shellLinks, function (link) {
       var activePage = name === "sources" ? "management" :
-        (name === "memories" ? "memories" :
+        (name === "themes" ? "themes" : (name === "memories" ? "memories" :
         (name === "photoCollections" || name === "photoCollection" || name === "photoSmartCollection" ? "photo-collections" :
-          (name === "browse" && state.browse.scope === "favorites" ? "favorites" : "photos")));
+          (name === "browse" && state.browse.scope === "favorites" ? "favorites" : "photos"))));
       if (link.dataset.shellPage === activePage) {
         link.setAttribute("aria-current", "page");
       } else {
@@ -4868,6 +4869,7 @@
     if (name === "photoCollection") loadPhotoCollectionAssets(false);
     if (name === "photoSmartCollection") loadPhotoSmartAssets(false);
     if (name === "memories") loadMemoriesRoute();
+    if (name === "themes" && window.TagAlbums) window.TagAlbums.enter();
     updateSearchScopeAction();
   }
 
@@ -6967,6 +6969,8 @@
     } else if (view === "photo-smart-collection") {
       enterPhotoSmartCollection(params.get("id"));
       showView("photoSmartCollection");
+    } else if (view === "themes" && window.TagAlbums) {
+      showView("themes");
     } else if (view === "memories") {
       showView("memories");
     } else if (view === "memories-all") {
@@ -7150,6 +7154,7 @@
         photoCollection: document.getElementById("view-photo-collection"),
         photoSmartCollection: document.getElementById("view-photo-smart-collection"),
         memories: document.getElementById("view-memories"),
+        themes: document.getElementById("view-themes"),
       },
     };
 
@@ -7181,6 +7186,8 @@
         return [item];
       }).filter(function (item) { return item.dataset && item.dataset.assetId; });
     }});
+
+    if (window.TagAlbums) window.TagAlbums.init({renderAsset:timelineRenderAsset, isActive:function () { return state.currentView === "themes"; }});
 
     bindBrowseSearch();
 
@@ -7568,7 +7575,9 @@
       if (window.AIPhotoInfo && window.AIPhotoInfo.ownsHistoryTransition && window.AIPhotoInfo.ownsHistoryTransition(event)) return;
       if (state.detailViewer && state.detailViewer.dialog && state.detailViewer.dialog.open) return;
       var params = new URLSearchParams(String(location.search || ""));
-      if (params.get("view") === "memories") {
+      if (params.get("view") === "themes" && window.TagAlbums) {
+        showView("themes");
+      } else if (params.get("view") === "memories") {
         state.detailRouteActive = false;
         var returningFromPreview = !params.get("type") && state.memories.previewTarget;
         showView("memories");

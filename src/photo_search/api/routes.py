@@ -2715,6 +2715,36 @@ async def read_random_photo_summaries(
     return {"assets": assets, "requested_count": len(asset_ids), "skipped_count": len(asset_ids) - len(assets)}
 
 
+def _tag_read_options(service: Any, kind: str) -> dict[str, Any]:
+    if kind != "tag":
+        return {}
+    from photo_search.tags import preview_enabled
+    from photo_search.tags.browse import cache_for
+
+    return {"tag_cache": cache_for(service.catalog)} if preview_enabled() else {}
+
+
+@router.get("/tags", summary="Read-only tag directory (internal preview)")
+async def list_tag_directory(request: Request, query: str = Query(default="", max_length=100),
+                             cursor: str | None = Query(default=None, max_length=2048),
+                             limit: int = Query(default=50, ge=1, le=100),
+                             tag_id: int | None = Query(default=None, ge=1, le=9223372036854775807),
+                             progress_only: bool = False, manual_only: bool = False) -> dict[str, Any]:
+    from photo_search.tags import preview_enabled
+    from photo_search.tags.browse import cache_for, directory
+    if not preview_enabled():
+        raise ApiError("TAG_PREVIEW_DISABLED", "主题预览未启用", status=404)
+    body = await _memory_disconnectable_read(
+        request, directory, map_memory_busy=False, search=query, cursor=cursor, limit=limit,
+        manual_only=manual_only, tag_id=tag_id, progress_only=progress_only,
+        tag_cache=cache_for(service_of(request).catalog),
+    )
+    if isinstance(body, Response):
+        return body
+    body["library_name"] = getattr(request.app.state, "workspace_name", "")
+    return body
+
+
 @router.get("/timeline/assets", summary="Read-only, scope-bound timeline page")
 async def list_timeline_assets(
     request: Request,
@@ -2731,6 +2761,7 @@ async def list_timeline_assets(
     photo_collection_revision: int | None = Query(default=None, ge=1),
     place_kind: Literal["city", "province", "district", "country"] | None = None,
     place_key: str | None = Query(default=None, min_length=1, max_length=256),
+    tag_key: str | None = Query(default=None, min_length=1, max_length=2048),
     media_type: Literal["all", "photo", "video"] = "all",
     memory_range: bool = False,
     capture_from: str | None = None,
@@ -2763,7 +2794,7 @@ async def list_timeline_assets(
 ) -> dict[str, Any]:
     service = service_of(request)
     memory_read = memory_type is not None or memory_range
-    disconnectable = memory_read or seek_position is not None or position_summary or (
+    disconnectable = kind == "tag" or memory_read or seek_position is not None or position_summary or (
         time_basis == "effective" and position_metadata)
     read = _memory_disconnectable_read if disconnectable else run_catalog_read
     target = request if disconnectable else service.catalog
@@ -2781,6 +2812,8 @@ async def list_timeline_assets(
         photo_collection_revision=photo_collection_revision,
         place_kind=place_kind,
         place_key=place_key,
+        tag_key=tag_key,
+        **_tag_read_options(service, kind),
         data_root=service.data_root,
         media_type=media_type,
         memory_range=memory_range, capture_from=capture_from, capture_to_exclusive=capture_to_exclusive,
@@ -2822,6 +2855,7 @@ async def get_timeline_periods(
     photo_collection_revision: int | None = Query(default=None, ge=1),
     place_kind: Literal["city", "province", "district", "country"] | None = None,
     place_key: str | None = Query(default=None, min_length=1, max_length=256),
+    tag_key: str | None = Query(default=None, min_length=1, max_length=2048),
     media_type: Literal["all", "photo", "video"] = "all",
     memory_range: bool = False,
     capture_from: str | None = None,
@@ -2836,7 +2870,7 @@ async def get_timeline_periods(
     year: int | None = Query(default=None, ge=1, le=9999),
 ) -> dict[str, Any]:
     service = service_of(request)
-    disconnectable = memory_range or time_basis == "effective"
+    disconnectable = kind == "tag" or memory_range or time_basis == "effective"
     read = _memory_disconnectable_read if disconnectable else run_catalog_read
     target = request if disconnectable else service.catalog
     return await read(
@@ -2852,6 +2886,8 @@ async def get_timeline_periods(
         photo_collection_revision=photo_collection_revision,
         place_kind=place_kind,
         place_key=place_key,
+        tag_key=tag_key,
+        **_tag_read_options(service, kind),
         data_root=service.data_root,
         media_type=media_type,
         memory_range=memory_range, capture_from=capture_from, capture_to_exclusive=capture_to_exclusive,

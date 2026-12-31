@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Response
 
 from photo_search.api.errors import WEB_ASSET_NOT_FOUND, ApiError
+from photo_search.tags import preview_enabled
 
 WEB_PACKAGE = "photo_search.web"
 INDEX_NAME = "index.html"
@@ -105,6 +106,27 @@ def read_static(relative: str) -> bytes | None:
         return None
 
 
+_PREVIEW_BLOCK = re.compile(rb"<!--tags-preview-->(.*?)<!--/tags-preview-->", re.DOTALL)
+_THEME_NAV = (
+    '<a class="nav-link" data-shell-page="themes" href="/?view=themes">'
+    '<svg class="nav-icon" aria-hidden="true" focusable="false">'
+    '<use href="/web/assets/icons/sprite.svg#themes"></use></svg>主题</a>'
+).encode()
+
+
+def _preview_shell(payload: bytes) -> bytes:
+    if not preview_enabled():
+        return _PREVIEW_BLOCK.sub(b"", payload)
+    payload = _PREVIEW_BLOCK.sub(rb"\1", payload)
+    payload = payload.replace(b"<html ", b'<html data-tags-preview="1" ', 1)
+    # All five existing shells already identify the same places link.
+    start = payload.find(b'data-shell-page="places"')
+    end = payload.find(b"</a>", start) if start >= 0 else -1
+    if end < 0:
+        return payload
+    return payload[:end + 4] + _THEME_NAV + payload[end + 4:]
+
+
 def _serve(relative: str, *, cache_control: str) -> Response:
     payload = read_static(relative)
     if payload is None:
@@ -113,6 +135,9 @@ def _serve(relative: str, *, cache_control: str) -> Response:
             "this build does not ship that front-end asset",
             details={"path": str(relative)},
         )
+    if relative in (INDEX_NAME, PLACES_NAME, SEARCH_NAME, PERSONS_NAME, MAP_NAME):
+        payload = _preview_shell(payload)
+        cache_control = SHELL_CACHE_CONTROL
     return Response(
         content=payload,
         media_type=media_type_for_name(relative),

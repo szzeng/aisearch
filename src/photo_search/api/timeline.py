@@ -49,7 +49,7 @@ PHOTO_COLLECTION_MEMBER_DRIVEN_MAX = 1_000
 BUCKETS = ("all", "capture", "estimated", "unknown", "pending")
 BASES = ("capture", "effective", "library")
 GROUPS = ("day", "month", "year")
-SCOPES = ("all", "source", "person", "collection", "photo_collection", "place")
+SCOPES = ("all", "source", "person", "collection", "photo_collection", "place", "tag")
 
 
 def _fail(message: str, *, field: str | None = None) -> ApiError:
@@ -73,7 +73,8 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
            data_root: Any = None, member_joined: bool = False, media_type: str = "all",
            video_codec: str = "all", duration_min_ms: int | None = None,
            duration_max_ms: int | None = None, resolution: str = "all",
-           directory_path: str | None = None, include_descendants: bool = False) -> tuple[str, list[Any], dict[str, Any]]:
+           directory_path: str | None = None, include_descendants: bool = False,
+           tag_key: str | None = None, tag_cache: Any = None, tag_before: int | None = None) -> tuple[str, list[Any], dict[str, Any]]:
     if kind not in SCOPES:
         if kind == "place":
             raise ApiError("TIMELINE_SCOPE_DEFERRED", "地点时间轴由 P4-UI-PLACES-E 提供", status=501)
@@ -102,6 +103,11 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
         raise _fail("place_kind and place_key are required for place scope", field="place_key")
     if kind != "place" and (place_kind is not None or place_key is not None):
         raise _fail("place_kind and place_key are only valid for place scope", field="place_key")
+
+    if kind == "tag" and not tag_key:
+        raise _fail("tag_key is required", field="tag_key")
+    if kind != "tag" and tag_key is not None:
+        raise _fail("tag_key is only valid for tag scope", field="tag_key")
 
     photo_sql, photo_params = media_asset_sql(
         source_id=int(source_id) if kind == "source" else None
@@ -180,6 +186,15 @@ def _scope(catalog: Any, kind: str, source_id: int | None,
                         "photo_collection_instance": current_instance,
                         "photo_collection_revision": current_revision,
                         "photo_collection_member_count": int(row["member_count"])})
+    elif kind == "tag":
+        from photo_search.tags import preview_enabled
+        from photo_search.tags.browse import scope as tag_scope
+        if not preview_enabled():
+            raise ApiError("TAG_PREVIEW_DISABLED", "主题预览未启用", status=404)
+        tag_sql, values, tag_binding = tag_scope(catalog.connection, str(tag_key), tag_cache, tag_before)
+        clauses.append(tag_sql)
+        params.extend(values)
+        binding.update(tag_binding)
     elif kind == "place":
         place_sql, values, place_revisions = place_timeline.selected_members_sql(
             catalog, data_root, kind=str(place_kind), key=str(place_key)
@@ -891,6 +906,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                   photo_collection_id: int | None = None, photo_collection_instance: str | None = None,
                   photo_collection_revision: int | None = None,
                   place_kind: str | None = None, place_key: str | None = None,
+                  tag_key: str | None = None, tag_cache: Any = None,
                   data_root: Any = None,
                   time_basis: str = "capture", group_by: str = "day", bucket: str = "all",
                   year: int | None = None, month: int | None = None,
@@ -954,6 +970,7 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
     if target_asset_id is not None and (target_asset_id < 1 or memory_type is not None or
             any(value is not None for value in (cursor, before_cursor, anchor, before_anchor, seek_year, seek_month))):
         raise _fail("target_asset_id cannot be combined with cursor or seek", field="target_asset_id")
+    tag_before = tag_cache.before_snapshot() if tag_cache else None
     with catalog.read_snapshot() as connection:
         where, params, scope = _scope(catalog, kind, source_id, person_id, collection_id,
                                       photo_collection_id, photo_collection_instance, photo_collection_revision,
@@ -961,7 +978,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                                       member_joined=kind == "photo_collection", media_type=media_type,
                                       video_codec=video_codec, duration_min_ms=duration_min_ms,
                                       duration_max_ms=duration_max_ms, resolution=resolution,
-                                      directory_path=directory_path, include_descendants=include_descendants)
+                                      directory_path=directory_path, include_descendants=include_descendants, tag_key=tag_key,
+                                     tag_cache=tag_cache, tag_before=tag_before)
         folder_scope = ((int(source_id), scope["directory_path"], include_descendants)
                         if directory_path is not None else None)
         revision_value = revision.read_filter_revision(connection)
@@ -1319,7 +1337,8 @@ def timeline_page(catalog: Any, *, kind: str = "all", source_id: int | None = No
                 **card_facts.get(asset_id, {}),
                 "media_type": "photo" if memory_type is not None or memory_range else row["media_type"],
                 "duration_ms": None if memory_type is not None or memory_range else row["duration_ms"],
-                "thumbnail_url": f"/api/v1/assets/{asset_id}/thumbnail",
+                "thumbnail_url": (f"/api/v1/storage/library-retention/assets/{asset_id}/cached-thumbnail"
+                                  if kind == "tag" else f"/api/v1/assets/{asset_id}/thumbnail"),
                 "filename": filename,
                 "directory_path": directory_path,
                 "display_time": display_time,
@@ -1382,6 +1401,7 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
                      photo_collection_id: int | None = None, photo_collection_instance: str | None = None,
                      photo_collection_revision: int | None = None,
                      place_kind: str | None = None, place_key: str | None = None,
+                     tag_key: str | None = None, tag_cache: Any = None,
                      data_root: Any = None,
                      time_basis: str = "capture", year: int | None = None,
                      media_type: str = "all", capture_from: str | None = None,
@@ -1408,13 +1428,15 @@ def timeline_periods(catalog: Any, *, kind: str = "all", source_id: int | None =
         raise _fail("advanced filters require all or source scope", field="kind")
     if capture is not None and time_basis not in ("capture", "effective"):
         raise _fail("capture range requires capture time", field="capture_from")
+    tag_before = tag_cache.before_snapshot() if tag_cache else None
     with catalog.read_snapshot() as connection:
         base, params, scope = _scope(catalog, kind, source_id, person_id, collection_id,
                                      photo_collection_id, photo_collection_instance, photo_collection_revision,
                                      place_kind, place_key, data_root, media_type=media_type,
                                      video_codec=video_codec, duration_min_ms=duration_min_ms,
                                      duration_max_ms=duration_max_ms, resolution=resolution,
-                                     directory_path=directory_path, include_descendants=include_descendants)
+                                     directory_path=directory_path, include_descendants=include_descendants, tag_key=tag_key,
+                                     tag_cache=tag_cache, tag_before=tag_before)
         if memory_range:
             from photo_search.api import memories
             memories._check_trusted(connection)

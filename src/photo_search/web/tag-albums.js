@@ -1,0 +1,332 @@
+/* Internal, read-only album preview. All member reads use a server-bound snapshot. */
+(function () {
+  "use strict";
+  if (document.documentElement.dataset.tagsPreview !== "1") return;
+
+  const el = id => document.getElementById("themes-" + id);
+  let config, timeline, selection, library, timer, controller, progressController;
+  let items = [], cursor, query = "", loaded = false, selected, origin, scroll = 0;
+  const expanded = new Set();
+
+  function node(tag, className, text) {
+    const result = document.createElement(tag);
+    if (className) result.className = className;
+    if (text != null) result.textContent = text;
+    return result;
+  }
+
+  async function api(params, owner) {
+    const response = await fetch("/api/v1/tags?" + new URLSearchParams(params), {
+      credentials: "same-origin", cache: "no-store", signal: owner.signal
+    });
+    const body = await response.json();
+    if (owner.signal.aborted || !config.isActive()) return null;
+    if (!response.ok) throw new Error(body.message || "暂时无法读取主题");
+    if (library && library !== body.library_id) throw new Error("图库已切换，请重新打开主题");
+    library = body.library_id;
+    return body;
+  }
+
+  function cancel() {
+    clearTimeout(timer);
+    if (controller) controller.abort();
+    if (progressController) progressController.abort();
+  }
+
+  function disposeDetail() {
+    if (timeline) timeline.dispose();
+    timeline = null;
+    if (selection) selection.reset();
+    el("timeline").replaceChildren();
+  }
+
+  async function progress() {
+    if (progressController) progressController.abort();
+    if (!el("progress").open || el("directory").hidden) return;
+    const owner = progressController = new AbortController();
+    el("progress-detail").textContent = "正在统计覆盖情况…";
+    try {
+      const body = await api({progress_only: true}, owner);
+      if (!body) return;
+      const p = body.progress;
+      el("progress-detail").textContent = [
+        "至少完成一个主题的照片 " + p.covered + " / " + p.confirmed,
+        "未索引 " + (p.total - p.confirmed), "增量等待 " + p.waiting, "增量失败 " + p.failed,
+        "上次任务缺少向量 " + p.run_missing, "上次任务失败 " + p.run_failed
+      ].join(" · ");
+    } catch (error) {
+      if (!owner.signal.aborted) el("progress-detail").textContent = error.message;
+    }
+  }
+
+  function card(item, groupName) {
+    const button = node("button", "themes-card");
+    button.type = "button";
+    button.dataset.tagId = String(item.tag_id);
+    button.dataset.group = groupName;
+    button.title = item.name;
+    const cover = node("span", "themes-cover");
+    cover.setAttribute("aria-hidden", "true");
+    const isDocument = item.category === "截图与资料";
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const use = document.createElementNS(icon.namespaceURI, "use");
+    use.setAttribute("href", "/web/assets/icons/sprite.svg#" + (isDocument ? "themes" : "photos"));
+    icon.append(use);
+    cover.append(icon);
+    if (item.cover_asset_id && !isDocument) {
+      const image = node("img");
+      image.alt = "";
+      image.loading = "lazy";
+      image.decoding = "async";
+      image.addEventListener("error", () => image.remove());
+      image.src = "/api/v1/storage/library-retention/assets/" + item.cover_asset_id + "/cached-thumbnail";
+      cover.append(image);
+    }
+    button.append(cover, node("strong", "themes-card-name", item.name), node("span", "hint", item.count + " 项"));
+    button.addEventListener("click", () => {
+      origin = button;
+      scroll = window.scrollY;
+      const url = new URL(location.href);
+      url.searchParams.set("tag", item.tag_id);
+      url.searchParams.set("library", library);
+      history.pushState({fromThemes: true}, "", url);
+      show(item);
+    });
+    return button;
+  }
+
+  function group(name, rows, limited) {
+    const section = node("section", "themes-group");
+    const heading = node("div", "themes-heading");
+    heading.append(node("h3", "", name));
+    const grid = node("div", "themes-grid");
+    const populated = rows.filter(i => i.count);
+    const toggle = node("button", "themes-all");
+    function draw() {
+      const all = expanded.has(name);
+      const visible = !limited || all ? rows : populated.slice(0, 6);
+      grid.replaceChildren(...visible.map(item => card(item, name)));
+      toggle.textContent = all ? "收起" : "查看全部（" + rows.length + "）";
+      toggle.setAttribute("aria-expanded", String(all));
+      grid.hidden = !visible.length;
+    }
+    if (limited && (populated.length < rows.length || rows.length > 6)) {
+      toggle.type = "button";
+      toggle.addEventListener("click", () => {
+        if (expanded.has(name)) expanded.delete(name);
+        else expanded.add(name);
+        draw();
+      });
+      heading.append(toggle);
+    }
+    draw();
+    section.append(heading, grid);
+    el("groups").append(section);
+  }
+
+  function render() {
+    const root = el("groups");
+    root.replaceChildren();
+    const system = items.filter(i => i.kind === "SYSTEM");
+    const common = system.filter(i => i.count).sort((a,b) => b.count - a.count).slice(0, 6);
+    if (!query && common.length) group("常用", common);
+    const personal = items.filter(i => i.kind === "PERSONAL");
+    if (personal.length) group("我的标签", personal);
+    for (const name of new Set(system.map(i => i.category))) {
+      group(name, system.filter(i => i.category === name), !query);
+    }
+    el("status").textContent = !items.length ? "没有找到主题，试试其他名称。" :
+      !query && !items.some(i => i.count) ? "暂时没有已加入主题的照片，可展开分类查看主题。" : "";
+    el("more").textContent = "加载更多个人标签";
+    el("more").hidden = !cursor;
+  }
+
+  async function load(append, updateProgress = true) {
+    cancel();
+    const owner = controller = new AbortController();
+    if (!append) {
+      loaded = false;
+      cursor = null;
+      query = el("query").value.trim();
+      el("groups").replaceChildren();
+      el("status").textContent = "正在读取主题…";
+    }
+    el("more").disabled = true;
+    try {
+      const body = await api(cursor ? {query, cursor} : {query}, owner);
+      if (!body) return;
+      items = append ? items.concat(body.items) : body.items;
+      cursor = body.next_cursor;
+      loaded = true;
+      el("library").textContent = body.library_name || "当前图库";
+      const p = body.progress;
+      const stages = {NOT_STARTED:"尚未识别", READY:"等待识别", RUNNING:"识别中", RETRY:"等待重试",
+        BLOCKED:"识别受阻", PAUSED:"识别已暂停", CANCELLED:"识别已取消", PUBLISHED:"上次识别"};
+      const stage = p.indexed ? (stages[p.state] || "主题识别") + " · 已处理 " + p.processed + " 项" :
+        "尚未建立可用的千问索引";
+      el("progress-summary").textContent = stage + " · " +
+        (p.enabled ? (p.paused ? "增量已暂停" : "增量已开启") : "增量未开启") + " · 查看覆盖";
+      render();
+      if (updateProgress && el("progress").open) progress();
+    } catch (error) {
+      if (owner.signal.aborted) return;
+      el("status").textContent = error.message;
+      el("more").hidden = false;
+      el("more").textContent = "重试";
+    } finally {
+      if (!owner.signal.aborted) el("more").disabled = false;
+    }
+  }
+
+  function openViewer(asset) {
+    const owner = timeline;
+    const navigation = owner.viewerNavigation(asset);
+    const viewer = window.AIPhotoInfo.open(String(asset.asset_id), {
+      mediaType: asset.media_type, title: "查看主题照片", alt: "照片 #" + asset.asset_id,
+      navigation: navigation || undefined,
+      returnFocus: id => owner.viewerFocusTarget(id),
+      onFavoriteChanged: (_id, result) => window.PhotoFavorites.applyChange(el("timeline"), result),
+      onClose() {
+        const last = navigation && navigation.current();
+        const valid = navigation && navigation.valid();
+        if (navigation) navigation.dispose();
+        if (!valid || !last || timeline !== owner || !config.isActive()) return;
+        const restored = owner.restoreViewerAsset(last.asset_id, last.anchor);
+        window.PhotoTimeline.recheckReturn(owner, last.asset_id, restored, () =>
+          timeline === owner && config.isActive() && !document.querySelector("dialog.photo-viewer-dialog[open]"));
+      }
+    });
+    if (navigation) navigation.bind(viewer);
+  }
+
+  function show(item) {
+    cancel();
+    disposeDetail();
+    selected = item;
+    el("directory").hidden = true;
+    el("detail").hidden = false;
+    el("detail-title").textContent = item.name + " · " + item.count + " 项";
+    el("detail-scope").textContent = item.manual_only || item.kind === "PERSONAL" ? "仅含人工加入的照片" :
+      item.automatic_unavailable ? "当前模型与已发布的结果不兼容，自动结果暂不可用。当前仅显示人工加入的照片。" :
+      "包含自动识别和人工加入的照片，识别可能尚未覆盖全部照片。";
+    el("manual").hidden = item.kind !== "SYSTEM";
+    el("manual").textContent = item.manual_only ? "查看完整主题" : "仅看人工加入";
+    el("detail").querySelector(".photo-selection").hidden = !item.count;
+    if (item.count) {
+      timeline = window.PhotoTimeline.mount({
+        host: el("timeline"), scope: {kind:"tag", tag_key:item.tag_key}, dateNavigation: true,
+        adapter: {renderAsset: config.renderAsset, onOpen: openViewer, onRangeChange: () => selection.reset()}
+      });
+    } else el("timeline").textContent = "当前范围暂无照片。";
+    window.scrollTo(0, 0);
+    el("detail-title").focus({preventScroll:true});
+  }
+
+  async function resolve(manual) {
+    cancel();
+    disposeDetail();
+    const params = new URLSearchParams(location.search);
+    const owner = controller = new AbortController();
+    el("directory").hidden = true;
+    el("detail").hidden = false;
+    el("detail-title").textContent = "";
+    el("manual").hidden = true;
+    el("detail").querySelector(".photo-selection").hidden = true;
+    el("detail-scope").textContent = "正在刷新主题范围…";
+    try {
+      const body = await api({tag_id:params.get("tag"), manual_only:manual}, owner);
+      if (!body) return;
+      if (params.get("library") !== library) throw new Error("主题来自其他图库，请返回主题重新选择。");
+      const item = body.items[0];
+      const url = new URL(location.href);
+      if (manual) url.searchParams.set("manual","1");
+      else url.searchParams.delete("manual");
+      history.replaceState(history.state, "", url);
+      show(item);
+    } catch (error) {
+      if (!owner.signal.aborted) el("detail-scope").textContent = error.message;
+    }
+  }
+
+  async function enter() {
+    const params = new URLSearchParams(location.search);
+    if (params.has("tag")) return resolve(params.get("manual") === "1");
+    cancel();
+    disposeDetail();
+    const previous = selected;
+    selected = null;
+    el("directory").hidden = false;
+    el("detail").hidden = true;
+    if (!loaded) {
+      await load(false, false);
+    } else if (previous) {
+      // Keep the paged directory and revalidate only the album we left.
+      const owner = controller = new AbortController();
+      try {
+        const body = await api({tag_id:previous.tag_id}, owner);
+        if (!body) return;
+        const index = items.findIndex(i => i.tag_id === previous.tag_id);
+        if (index !== -1 && items[index].tag_key !== body.items[0].tag_key) {
+          items[index] = body.items[0];
+          render();
+        }
+      } catch (error) {
+        if (owner.signal.aborted) return;
+        await load(false, false);
+      }
+    }
+    if (!loaded || !config.isActive() || el("directory").hidden) return;
+    if (el("progress").open) progress();
+    requestAnimationFrame(() => {
+      if (!config.isActive() || el("directory").hidden) return;
+      window.scrollTo(0, scroll);
+      if (!origin) return;
+      const same = Array.from(el("groups").querySelectorAll("[data-tag-id]"))
+        .filter(button => button.dataset.tagId === origin.dataset.tagId);
+      const target = same.find(button => button.dataset.group === origin.dataset.group) || same[0];
+      if (target) target.focus({preventScroll:true});
+      else el("query").focus();
+    });
+  }
+
+  function init(options) {
+    config = options;
+    selection = window.PhotoBatchSelect.create(el("detail"), {
+      toggle: el("select-toggle"), toolbar: el("selection-toolbar"), count: el("selection-count"),
+      all: el("select-all"), invert: el("select-invert"), clear: el("select-clear"),
+      add: el("select-add"), remove: el("select-remove")
+    }, null, {
+      subtree:true, observeElements:[el("timeline")], invalidateRoots:[el("timeline")],
+      currentItems: () => Array.from(el("timeline").querySelectorAll(".photo-timeline__item[data-asset-id]"))
+    });
+    window.addEventListener("pagehide", () => { if (config.isActive()) leave(); });
+    window.addEventListener("pageshow", e => { if (e.persisted && config.isActive()) enter(); });
+    el("progress").addEventListener("toggle", progress);
+    el("query").addEventListener("input", () => {
+      cancel();
+      origin = null;
+      scroll = 0;
+      loaded = false;
+      el("more").hidden = true;
+      el("groups").replaceChildren();
+      timer = setTimeout(() => load(false), 250);
+    });
+    el("more").addEventListener("click", () => load(Boolean(cursor)));
+    el("back").addEventListener("click", () => {
+      if (history.state && history.state.fromThemes) history.back();
+      else {
+        history.replaceState({}, "", "/?view=themes");
+        enter();
+      }
+    });
+    el("manual").addEventListener("click", () => resolve(!selected.manual_only));
+    el("refresh").addEventListener("click", () => resolve(new URLSearchParams(location.search).get("manual") === "1"));
+  }
+
+  function leave() {
+    cancel();
+    disposeDetail();
+    loaded = false;
+  }
+  window.TagAlbums = {init, enter, leave};
+})();

@@ -137,11 +137,11 @@
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务
+- 2027-01-01 | P4-AUTO-TAGS-D1 | 「地点」旁的「主题」目录和时间轴已实现，内部预览默认关闭。按用户要求 CLI 定向组合 447 项通过，独立 Sol / low 复看无阻断。桌面、窄窗与真实交互待验。[任务卡](tasks/P4-AUTO-TAGS-D1.md) · [报告](reports/P4-AUTO-TAGS-D1.md)
 - 2027-01-01 | P4-AUTO-TAGS-C2 | 向量确认后补齐、OCR 依赖与停机恢复完成，默认关闭。最终定向 591 通过，独立 Sol / low 复看无阻断。组合 5,759 通过、3 项基线失败、51 跳过。[任务卡](tasks/P4-AUTO-TAGS-C2.md) · [报告](reports/P4-AUTO-TAGS-C2.md)
 - 2026-12-31 | P4-AUTO-TAGS-C1 | 手动批量打标、恢复与安全发布内部接口完成，正式识别关闭。定向 388 通过，独立 Sol / low 复看无阻断。全量加增量 5,727 通过、3 项基线失败、51 跳过。[任务卡](tasks/P4-AUTO-TAGS-C1.md) · [报告](reports/P4-AUTO-TAGS-C1.md)
 - 2026-12-31 | P4-AUTO-TAGS-B | 10 类 65 主题数据层和人工保护完成，自动识别关闭。定向 297 通过，独立 Sol / low 复看无阻断。全量 5,693 通过、3 项基线失败、51 跳过。[任务卡](tasks/P4-AUTO-TAGS-B.md) · [报告](reports/P4-AUTO-TAGS-B.md)
 - 2026-12-30 | P4-MEMORIES-AUTO-A | 按年回忆自动续载、进度复用及日月精选优化完成。定向 172 项、独立复核和合成库浏览器检查通过。精彩事件只读评估见[报告](reports/P4-MEMORIES-AUTO-A.md) · [任务卡](tasks/P4-MEMORIES-AUTO-A.md)。
-- 2026-12-29 | P4-UI-EXPERIENCE-A | [个人相册逐页检查与优化设计](reports/P4-UI-EXPERIENCE-A.md) · [布局图](plans/P4-UI-EXPERIENCE-A.html)。113 张合成照片抽查。桌面基线 1920×1080 起，优先改提示与操作范围。仅设计。
 
 ## 6. 文档与历史入口
 - 入口规则：[AGENTS.md](../AGENTS.md)；新会话按 `AGENTS.md → docs/development-status.md → 当前任务卡` 阅读。

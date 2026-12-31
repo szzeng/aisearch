@@ -656,6 +656,11 @@ def run_smoke(
                 {'enabled', 'latitude', 'longitude', 'radius_km', 'revision'} <= set(event_home.json()) and
                 invalid_radius.status_code == 422 and 'photo-events-home-settings' in shell.text)
             timeline_script = client.get("/web/photo-timeline.js")
+            checks["tag_preview_assets"] = (
+                client.get("/web/tag-albums.js").status_code == 200
+                and client.get("/web/tag-albums.css").status_code == 200
+                and "tag_key" in timeline_script.text
+            )
             issue_response = client.get("/api/v1/media/display-issues")
             checks["display_issues_contract"] = (
                 timeline_script.status_code == 200 and "无法浏览" in timeline_script.text
@@ -1434,6 +1439,8 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("photo event pause and rebuild API contract")
     if not checks.get("photo_event_home_contract"):
         problems.append("photo event home base API contract")
+    if not checks.get("tag_preview_assets"):
+        problems.append("theme preview assets")
     if not checks.get("display_issues_contract"):
         problems.append("display issues API and browser entry")
     if not checks.get("photo_export_contract"):

@@ -11,6 +11,7 @@
     <script src="/web/search-history-entries.js?v=1-session-resume-a-1-search-return-c1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
     <link rel="stylesheet" href="/web/styles.css?v=p4-photo-batch-export-a-1-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-personal-album-b-1-personal-album-c-5-p4-ui-flat-icon-theme-a-1-global-consistency-2-global-header-2-page-title-13-timeline-spacing-1-cards-a1-cards-b1-cards-c1" />
+    <!--tags-preview--><link rel="stylesheet" href="/web/tag-albums.css?v=d1-1" /><!--/tags-preview-->
     <link rel="stylesheet" href="/web/photo-timeline.css?v=p4-auto-restore-a-1-browse-simplify-a-1-p4-ui-flat-icon-theme-a-1-timeline-spacing-1-date-nav-a-1-desktop-d1-continuous-a1-cards-c1" />
     <link rel="stylesheet" href="/web/memories.css?v=event-ignored-1-p4-photo-events-people-avatars-1-p4-photo-memories-ux-a-1-browse-consistency-1-browse-simplify-a-1-personal-album-b-1-event-location-1-cards-c1" />
     <script src="/web/map-config.js?v=p4-dual-engine-b-baidu-only-a-1" defer></script>
@@ -22,11 +23,12 @@
     <script src="/web/memories.js?v=events-media-timeline-1-p4-location-summary-a-3-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-1-personal-album-b-1-effective-time-a-1-scope-c1-cards-b1-cards-c1" defer></script>
 <link rel="stylesheet" href="/web/photo-date-navigation.css?v=p4-date-navigation-a-5-desktop-d1" />
     <script src="/web/photo-date-navigation.js?v=p4-date-navigation-a-7-position-a1" defer></script>
-    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-memories-timeline-a-1-context-folder-a-f1-1-effective-time-a-1-display-issues-2-initial-paging-f1-date-nav-a-1-viewer-return-unify-a1-position-a1-last-position-f2-search-return-c1-desktop-d1-continuous-a1-cards-b1" defer></script>
+    <script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-memories-timeline-a-1-context-folder-a-f1-1-effective-time-a-1-display-issues-2-initial-paging-f1-date-nav-a-1-viewer-return-unify-a1-position-a1-last-position-f2-search-return-c1-desktop-d1-continuous-a1-cards-b1-tags-d1" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1-search-return-c1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1-effective-time-a-1-date-nav-a-1-position-a1-last-position-f2-finish-e1" defer></script>
-    <script src="/web/app.js?v=events-history-1-p4-photo-batch-export-a-1-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1-context-folder-a-f1-2-effective-time-a-1-favorites-layout-2-pause-diagnostics-f1-1-photo-events-a-1-display-issues-1-face-profile-1-classification-resume-a-1-classification-progress-a-1-date-nav-a-1-suppressed-view1-viewer-return-unify-a1-position-a1-random-retry-1-search-return-c1-ui-copy-b1-scope-c1-desktop-d1-finish-e1-cards-a1-cards-b1-cards-c1-memories-auto-a1" defer></script>
+    <!--tags-preview--><script src="/web/tag-albums.js?v=d1-1" defer></script><!--/tags-preview-->
+    <script src="/web/app.js?v=events-history-1-p4-photo-batch-export-a-1-retention-final-a-1-browse-consistency-1-browse-simplify-a-2-closeout-a-3-date-return-a1-personal-album-a-1-personal-album-b-1-personal-album-c-2-random-status-1-model-status-2-memories-timeline-a-1-scoped-build-1-stale-reason-1-p4-ui-flat-icon-theme-a-1-source-statistics-persistence-a-1-build-progress-a-3-collection-help-1-context-folder-a-f1-2-effective-time-a-1-favorites-layout-2-pause-diagnostics-f1-1-photo-events-a-1-display-issues-1-face-profile-1-classification-resume-a-1-classification-progress-a-1-date-nav-a-1-suppressed-view1-viewer-return-unify-a1-position-a1-random-retry-1-search-return-c1-ui-copy-b1-scope-c1-desktop-d1-finish-e1-cards-a1-cards-b1-cards-c1-memories-auto-a1-tags-d1" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1-page-title-13" defer></script>
   </head>
 <body class="app-shell">
@@ -365,6 +367,36 @@
         </div>
       </section>
 
+      <!--tags-preview-->
+      <section id="view-themes" class="view themes-page" hidden aria-labelledby="themes-title">
+        <h2 class="sr-only" id="themes-title">主题</h2>
+        <div id="themes-directory">
+          <div class="themes-heading">
+            <strong id="themes-library"></strong>
+            <label>查找主题 <input id="themes-query" type="search" maxlength="100" placeholder="名称或别名" /></label>
+          </div>
+          <details class="themes-progress" id="themes-progress">
+            <summary id="themes-progress-summary">识别进度</summary>
+            <p id="themes-progress-detail" role="status"></p>
+          </details>
+          <p id="themes-status" role="status"></p>
+          <div id="themes-groups"></div>
+          <button type="button" id="themes-more" hidden>加载更多个人标签</button>
+        </div>
+        <div id="themes-detail" hidden>
+          <div class="themes-heading">
+            <button type="button" id="themes-back">返回主题</button>
+            <h3 id="themes-detail-title" tabindex="-1"></h3>
+            <button type="button" id="themes-manual">仅看人工加入</button>
+            <button type="button" id="themes-refresh">刷新范围</button>
+          </div>
+          <p id="themes-detail-scope" class="hint" role="status"></p>
+          <div class="photo-selection"><button type="button" id="themes-select-toggle" aria-pressed="false">选择</button><div id="themes-selection-toolbar" hidden role="group" aria-label="照片批量收藏"><span id="themes-selection-count" class="hint"></span><button type="button" id="themes-select-all">全选当前项</button><button type="button" id="themes-select-invert">反选当前项</button><button type="button" id="themes-select-clear">清空选择</button><button type="button" id="themes-select-add" disabled>加入收藏</button><button type="button" id="themes-select-remove" disabled>取消收藏</button></div></div>
+          <div id="themes-timeline" aria-label="主题照片时间轴"></div>
+        </div>
+      </section>
+
+      <!--/tags-preview-->
       <section id="view-memories" class="view gallery-management-page memories-page" hidden aria-labelledby="memories-title">
         <p><a id="memories-back" href="/?view=memories" hidden>返回回忆</a></p>
         <h2 id="memories-title" class="sr-only">回忆</h2>

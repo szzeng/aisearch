@@ -297,6 +297,7 @@ def _run_workspace_server(args: argparse.Namespace, settings: ApiSettings, regis
                          startup_owner=activation, workspace_generation=generation,
                          workspace_id=activation.record.workspace_id,
                          workspace_legacy_storage=root.resolve() == settings.data_root.resolve())
+        app.state.workspace_name = activation.record.display_name
         lifespan = app.router.lifespan_context(app)
         await lifespan.__aenter__()
         try:

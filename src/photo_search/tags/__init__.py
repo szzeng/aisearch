@@ -7,6 +7,7 @@ The automatic processor is deliberately absent in this phase.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import unicodedata
 from collections.abc import Sequence
@@ -14,6 +15,11 @@ from collections.abc import Sequence
 from photo_search.catalog.db import Catalog
 from photo_search.catalog.image_policy import image_location_sql
 from photo_search.catalog.video import media_location_sql
+
+
+def preview_enabled() -> bool:
+    """D1 is an internal, read-only preview independent of recognition settings."""
+    return os.environ.get("PHOTO_SEARCH_TAGS_PREVIEW") == "1"
 
 
 class TagConflict(ValueError):

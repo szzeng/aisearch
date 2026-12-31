@@ -314,7 +314,7 @@
     function scopeParams() {
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis,
         group_by: state.group, bucket: state.bucket, limit: String(PAGE_SIZE) });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "effective_from", "effective_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "tag_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "effective_from", "effective_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (state.year !== null) params.set("year", String(state.year));
@@ -333,7 +333,7 @@
       var value = scope || {};
       return JSON.stringify([value.kind || "all", value.source_id || "", value.person_id || "", value.collection_id || "",
         value.photo_collection_id || "", value.photo_collection_instance || "", value.photo_collection_revision || "",
-        value.place_kind || "", value.place_key || "", value.media_type || "all",
+        value.place_kind || "", value.place_key || "", value.tag_key || "", value.media_type || "all",
         value.memory_range || "", value.capture_from || "", value.capture_to_exclusive || "", value.effective_from || "", value.effective_to_exclusive || "", value.directory_path == null ? null : value.directory_path, Boolean(value.include_descendants), value.video_codec || "all",
         value.duration_min_ms == null ? "" : value.duration_min_ms,
         value.duration_max_ms == null ? "" : value.duration_max_ms, value.resolution || "all"]);
@@ -541,7 +541,7 @@
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       state.periodsController = controller;
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "effective_from", "effective_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "tag_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "effective_from", "effective_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (selectedYear) params.set("year", String(selectedYear));
