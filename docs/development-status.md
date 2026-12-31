@@ -121,7 +121,7 @@
 - **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。
 
 ## 3. 已确认待办
-- **P4-AUTO-TAGS-A — A5 用户快检待验**。A4 判断已收齐。新描述、试验阈值、词库外补充与 80 次盲判、25 张整图就绪。定向 21 项通过，独立复核完成。未写入正式标签。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
+- **P4-AUTO-TAGS-A — PAUSED**。用户选定[精简词库 v3](plans/P4-AUTO-TAGS-ZH-V3.md)的 10 类、65 项。已约定复用向量、批量补算和日常增量，未上线。A4 判断已收齐，A5 定向 21 项通过，105 项人工判断暂缓。等用户加入其他图库后继续联合评测。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
 - **P4-PHOTO-MEMORIES-TIMELINE-A — 必要验收待确认**：用户反馈浏览器检查可以，但覆盖未逐项说明；真实应用退出检查仍待确认。见[任务卡](tasks/P4-PHOTO-MEMORIES-TIMELINE-A.md)及[报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 
 ## 4. 已知问题与验证边界
