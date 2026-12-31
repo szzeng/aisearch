@@ -70,6 +70,9 @@ V5_TABLES = (
 #: P2-04 adds the derived search layer; the FTS5 virtual table brings its own shadow tables.
 V6_TABLES = (
     *V5_TABLES,
+    # 0055 adds an inert taxonomy, per-library decisions and recognition state.
+    "tags", "asset_tags", "tag_library_identity", "tag_rules",
+    "tag_rule_packages", "tag_batches", "tag_coverage", "tag_requests",
     "search_documents",
     "search_documents_fts",
     "search_documents_fts_config",

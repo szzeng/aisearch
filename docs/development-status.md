@@ -3,7 +3,7 @@
 - **P4-MEMORIES-CACHE-IO-A — IMPLEMENTED / VALIDATION PENDING**。回忆缓存独立读写，慢盘不占公共目录线程。CLI 116 项通过，独立 Sol / low 复看完成，浏览器由用户验收。[任务卡](tasks/P4-MEMORIES-CACHE-IO-A.md) · [报告](reports/P4-MEMORIES-CACHE-IO-A.md)
 - **P4-HDD-GPU-RESPONSIVENESS-A — IMPLEMENTED / VALIDATION PENDING**。限制前台 GPU 等待并响应取消，隔离浏览媒体磁盘访问。CLI 组合 839 通过，4 项无权重跳过，1 项扩展失败在基线复现。独立 Sol / low 复看完成，浏览器由用户验收。[任务卡](tasks/P4-HDD-GPU-RESPONSIVENESS-A.md) · [报告](reports/P4-HDD-GPU-RESPONSIVENESS-A.md)
 - 复核路由：自 2026-12-19 起默认使用**独立子代理 Sol / low（Sol L）复核**，取代旧的 DS-H 等复核模型指定；风险范围和验收要求不变，历史及待完成证据不追认。详见[执行策略 V3.1](../个人图片搜索系统_V3.1_Codex_DeepSeek_开发执行策略.md)。
-- 源码发布准备：应用和包版本已改为 **0.8.5**，发布准备已提交并推送、尚未发布；Catalog Schema **54（本任务工作区迁移，待验）**，API **v1**。此前完整回归基线为 `c05228b`；多项改动已合入主分支，契约修订已于 `48f0708` 提交并推送，最新代码完整回归已按用户要求中止，最终验证由用户自行执行。
+- 源码发布准备：应用和包版本已改为 **0.8.5**，发布准备已提交并推送、尚未发布；Catalog Schema **55（隔离升级已验，真实库未升级）**，API **v1**。此前完整回归基线为 `c05228b`；多项改动已合入主分支，契约修订已于 `48f0708` 提交并推送，此前发布准备的完整回归按用户要求中止，正式发布仍待用户验收。
 - 发布状态：CHANGELOG 已准备 0.8.5 个人源码测试版，源码预发布尚未创建；用户反馈已测试脚本可以生成 Windows 发布包；产物对应提交、版本及冒烟覆盖尚未确认。0.8.0 发布报告记载 GitHub Release 页面待确认，详见[报告](reports/P4-RELEASE-080.md)。
 - 完整回归：2026-12-18 首轮 **4443 passed、102 failed、52 skipped**；后续基线加增量已复测关闭所有首轮失败，契约修订已有独立受影响面审查，聚焦复核已完成，指定模型审查仍待完成，详见[发布报告](reports/P4-RELEASE-085.md)。
 - 最近交接证据：时间轴定向组合 105/105，后续增量 5/5 和 6/6；更宽组合仍有 6 项未修改搜索测试桩失败，详见[时间轴报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
@@ -133,15 +133,15 @@
 | 搜索与自适应页面 | 搜索意图浏览器验收仍待完成；响应式页面极端深滚动及修复后浏览器观察仍待完成。[搜索](reports/P4-SEARCH-INTENT-ROBUSTNESS-A.md) · [布局](reports/P4-UI-RESPONSIVE-LAYOUT-A.md) |
 | 图库维护与清理 | 个人相册管理 C 仍有浏览器/触发原因及符号链接权限边界待核实；清理兼容任务中的地点与人物关联范围未完成，人工保护仍优先。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md) · [清理任务卡](tasks/P4-LIBRARY-RETENTION-UX-COMPAT-A.md) |
 | 人脸索引与旧历史数据 | 旧人工保留细节脸可能持续待处理；撤销精简后的真实旧撤销数据兼容及历史引用保护仍未证实，浏览器验收待完成。[人脸索引报告](reports/P4-FACE-INDEX-STATUS-RECOVERY-A.md) · [撤销历史报告](reports/P4-UNDO-SIMPLIFY-A.md) |
-| 历史回归失败 | 本次完整基线与增量结果见发布报告；冻结契约修订已按用户确认完成定向复测，独立审查及终审待完成。 |
+| 历史回归失败 | B 全量仍有回忆卡片、扫描搜索版本、候选索引恢复 3 项失败，均已在 `f79708cf` 复现。[对照报告](reports/P4-AUTO-TAGS-B.md)。原发布契约终审仍待完成。 |
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务
+- 2026-12-31 | P4-AUTO-TAGS-B | 10 类 65 主题数据层和人工保护完成，自动识别关闭。定向 297 通过，独立 Sol / low 复看无阻断。全量 5,693 通过、3 项基线失败、51 跳过。[任务卡](tasks/P4-AUTO-TAGS-B.md) · [报告](reports/P4-AUTO-TAGS-B.md)
 - 2026-12-30 | P4-MEMORIES-AUTO-A | 按年回忆自动续载、进度复用及日月精选优化完成。定向 172 项、独立复核和合成库浏览器检查通过。精彩事件只读评估见[报告](reports/P4-MEMORIES-AUTO-A.md) · [任务卡](tasks/P4-MEMORIES-AUTO-A.md)。
 - 2026-12-29 | P4-UI-EXPERIENCE-A | [个人相册逐页检查与优化设计](reports/P4-UI-EXPERIENCE-A.md) · [布局图](plans/P4-UI-EXPERIENCE-A.html)。113 张合成照片抽查。桌面基线 1920×1080 起，优先改提示与操作范围。仅设计。
 - 2026-12-29 | P4-PERF-UI-AUDIT-A | [性能与交互检查](reports/P4-PERF-UI-AUDIT-A.md)完成。时间轴、并发和搜索返回见上方三批。窄屏遮挡待修。
 - 2026-12-29 | P4-REVIEW-FIXES-C | 精彩事件发布复用与取消回滚、扫描暂停续租、清理引用盘点和备份内存优化完成。CLI 596 项、合成对照 3 项通过，独立复核完成，未测真实图库。[任务卡](tasks/P4-REVIEW-FIXES-C.md) · [报告](reports/P4-REVIEW-FIXES-C.md)
-- 2026-12-28 | P4-REVIEW-FIXES-A | 备份复制校验、原图异步核验、收藏重试和随机空批恢复已实施。CLI 237 + 15 项通过，独立复核完成，浏览器由用户验收。[报告](reports/P4-REVIEW-FIXES-A.md)
 
 ## 6. 文档与历史入口
 - 入口规则：[AGENTS.md](../AGENTS.md)；新会话按 `AGENTS.md → docs/development-status.md → 当前任务卡` 阅读。

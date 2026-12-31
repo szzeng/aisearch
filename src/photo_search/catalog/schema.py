@@ -95,7 +95,8 @@ from photo_search.catalog.errors import SCHEMA_INCONSISTENT, CatalogError
 # 0052 adds derived asset effective time and resumable backfill state.
 # 0053 tracks event input changes by civil day, without modifying existing global revisions.
 # 0054 narrows video map revision invalidation to actual geo identity changes.
-SUPPORTED_SCHEMA_VERSION = 54
+# 0055 adds inert tag definitions, protected decisions and recognition coverage.
+SUPPORTED_SCHEMA_VERSION = 55
 SCHEMA_VERSION_KEY = "schema_version"
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

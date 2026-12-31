@@ -365,16 +365,25 @@ def test_smart_exclusion_and_asset_notes_are_removed_only_for_target(api_env, ma
         connection.execute("INSERT INTO photo_smart_collections(smart_id,instance_token,name,name_key,rule_version,rule_json,rule_hash,execution_kind,create_request_id,create_request_hash,create_auth_hash,create_source_hash,created_at_ms,updated_at_ms) VALUES(1,'token','smart','smart',1,'{}','hash','FILTER','request','hash','auth','source',1,1)")
         connection.executemany("INSERT INTO photo_smart_exclusions(smart_id,asset_id,created_at_ms) VALUES(1,?,1)", [(8101,), (8102,)])
         connection.execute("CREATE TABLE user_annotations(asset_id INTEGER PRIMARY KEY REFERENCES assets(asset_id), note TEXT)")
-        connection.execute("CREATE TABLE asset_tags(asset_id INTEGER NOT NULL REFERENCES assets(asset_id), source TEXT, tag TEXT)")
         connection.executemany("INSERT INTO user_annotations VALUES(?,?)", [(8101,'gone'), (8102,'keep')])
-        connection.executemany("INSERT INTO asset_tags VALUES(?,'USER',?)", [(8101,'gone'), (8102,'keep')])
+        tag = connection.execute("SELECT tag_id FROM tags WHERE system_key='T027'").fetchone()[0]
+        connection.execute("INSERT INTO tag_rule_packages(package_id,rule_version) VALUES('pkg','1')")
+        connection.execute("INSERT INTO tag_batches VALUES('batch','pkg','STAGING','1','space','gen','processor')")
+        connection.execute("INSERT INTO tag_rules(tag_id,package_id,definition_version) VALUES(?,'pkg',1)", (tag,))
+        connection.execute(
+            "INSERT INTO asset_tags(asset_id,tag_id,source,decision,batch_id,score) "
+            "VALUES(8101,?,'MACHINE','INCLUDE','batch',0.7)", (tag,),
+        )
+        connection.execute(
+            "INSERT INTO asset_tags(asset_id,tag_id,source,decision) VALUES(8102,?,'USER','INCLUDE')", (tag,)
+        )
     begin_asset_retention_cleanup(catalog, asset_id=8101, now_ms=now+1, manual_early=manual_early)
     assert finalize_asset_retention_cleanup(catalog, asset_id=8101, now_ms=now+2, require_expired=not manual_early)['state'] == 'COMPLETE'
     assert catalog.read_one("SELECT 1 FROM photo_smart_exclusions WHERE asset_id=8101") is None
     assert catalog.read_one("SELECT 1 FROM photo_smart_exclusions WHERE asset_id=8102")
     assert catalog.read_one("SELECT revision,exclusions_revision FROM photo_smart_collections WHERE smart_id=1")[:] == (2,1)
     assert catalog.read_one("SELECT note FROM user_annotations WHERE asset_id=8102")[0] == 'keep'
-    assert catalog.read_one("SELECT tag FROM asset_tags WHERE asset_id=8102")[0] == 'keep'
+    assert catalog.read_one("SELECT tag_id,source FROM asset_tags WHERE asset_id=8102")[:] == (tag, 'USER')
     assert catalog.read_one("SELECT 1 FROM user_annotations WHERE asset_id=8101") is None
     assert catalog.read_one("SELECT 1 FROM asset_tags WHERE asset_id=8101") is None
 

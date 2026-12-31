@@ -98,7 +98,8 @@ PLACE_LEGACY_MAX_FLOOR = 16
 # Migration 52 adds effective-time tables; 53 tracks event-day changes. Neither
 # changes place package data or resolution semantics. 54 narrows the video map
 # revision trigger; it also leaves place package data and resolution unchanged.
-PLACE_COMPAT_REVIEWED_THROUGH = 54
+# 0055 only adds tag definitions, decisions, and derived recognition state.
+PLACE_COMPAT_REVIEWED_THROUGH = 55
 
 #: Earth radius used by the deterministic haversine distance, in metres.
 EARTH_RADIUS_M = 6371008.8

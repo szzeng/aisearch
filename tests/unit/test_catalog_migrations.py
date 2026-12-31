@@ -25,6 +25,8 @@ from photo_search.catalog.sqlite_io import connect_rw, open_readonly
 from photo_search.ingestion.service import CatalogService
 
 CORE_TABLES = {
+    "tags", "asset_tags", "tag_library_identity", "tag_rules", "tag_rule_packages",
+    "tag_batches", "tag_coverage", "tag_requests",
     "active_geo_dataset",
     "active_search_profile",
     "assets",
@@ -216,6 +218,67 @@ def _migration_directory_through(tmp_path: Path, version: int) -> Path:
         if int(migration.name[:4]) > version:
             migration.unlink()
     return directory
+
+
+def test_0055_tags_upgrade_rollback_and_reopen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _db_path(tmp_path)
+    root = _data_root(tmp_path)
+    old = _migration_directory_through(tmp_path, 54)
+    # Freeze the pre-change SQL from f79708cf, independent of the new migration.
+    digest = hashlib.sha256()
+    for path in sorted(old.glob("*.sql")):
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
+    assert digest.hexdigest() == "f2e4c303c0b79f0adf8a90788676054aeaf9ef276fc194fc2acb1b0bd9f99c90"
+    with monkeypatch.context() as previous:
+        previous.setattr(schema, "MIGRATIONS_DIR", old)
+        previous.setattr(schema, "SUPPORTED_SCHEMA_VERSION", 54)
+        assert migrate_database(db, data_root=root).schema_version == 54
+    conn = connect_rw(db)
+    conn.execute("INSERT INTO assets(asset_id,sha256,byte_size,created_at) VALUES(73,?,1,1)", ("a" * 64,))
+    conn.execute("INSERT INTO asset_favorites(asset_id,added_at_ms) VALUES(73,123)")
+    conn.execute("INSERT INTO persons(name,name_key,created_at,updated_at) VALUES('A','a',1,1)")
+    conn.close()
+
+    broken = tmp_path / "failed-55"
+    shutil.copytree(schema.MIGRATIONS_DIR, broken)
+    with (broken / "0055_auto_tags.sql").open("a", encoding="utf-8") as script:
+        script.write("\nSELECT injected_failure;\n")
+    with monkeypatch.context() as failure:
+        failure.setattr(schema, "MIGRATIONS_DIR", broken)
+        with pytest.raises(CatalogError) as error:
+            migrate_database(db, data_root=root)
+        assert error.value.code == MIGRATION_FAILED
+
+    def verify_old(path: Path) -> None:
+        assert inspect_database(path) == 54
+        conn = open_readonly(path)
+        try:
+            schema.verify_schema(conn, 54)
+            assert "tags" not in schema.business_tables(conn)
+            assert conn.execute("SELECT added_at_ms FROM asset_favorites WHERE asset_id=73").fetchone()[0] == 123
+            assert conn.execute("SELECT name FROM persons").fetchone()[0] == "A"
+        finally:
+            conn.close()
+
+    verify_old(db)
+    result = migrate_database(db, data_root=root)
+    assert result.applied == tuple(range(55, SUPPORTED + 1))
+    assert result.backup_path is not None
+    verify_old(result.backup_path)
+    with Catalog.open(data_root=root) as catalog:
+        assert catalog.read_one("SELECT COUNT(*) FROM tags WHERE kind='SYSTEM'")[0] == 65
+        assert catalog.read_one("SELECT COUNT(*) FROM tag_rules")[0] == 0
+        assert catalog.read_one("SELECT COUNT(*) FROM asset_tags")[0] == 0
+        assert catalog.read_one("SELECT added_at_ms FROM asset_favorites WHERE asset_id=73")[0] == 123
+        assert catalog.read_one("SELECT name FROM persons")[0] == "A"
+        assert not catalog.read_all("PRAGMA foreign_key_check")
+    with monkeypatch.context() as previous:
+        previous.setattr(schema, "MIGRATIONS_DIR", old)
+        previous.setattr(schema, "SUPPORTED_SCHEMA_VERSION", 54)
+        with pytest.raises(CatalogError) as error:
+            migrate_database(db, data_root=root)
+        assert error.value.code == SCHEMA_TOO_NEW
+    assert inspect_database(db) == SUPPORTED
 
 
 class _Usage:
@@ -1526,8 +1589,9 @@ def test_video_map_0054_upgrade_preserves_progress_and_rolls_back(tmp_path: Path
     assert tuple(conn.execute("SELECT * FROM asset_video_metadata").fetchone()) == before
     conn.close()
     result = migrate_database(db_path, data_root=_data_root(tmp_path))
-    assert result.previous_version == 53 and result.applied == (54,) and result.backup_path is not None
-    assert inspect_database(db_path) == 54
+    assert result.previous_version == 53 and result.applied == tuple(range(54, SUPPORTED + 1))
+    assert result.backup_path is not None
+    assert inspect_database(db_path) == SUPPORTED
     conn = connect_rw(db_path)
     assert tuple(conn.execute("SELECT * FROM asset_video_metadata").fetchone()) == before
     assert tuple(conn.execute("SELECT * FROM asset_effective_times").fetchone()) == (1,100,"CAPTURE")

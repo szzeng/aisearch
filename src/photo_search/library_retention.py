@@ -76,6 +76,7 @@ def _compute_unknown_asset_reference_schema(connection: sqlite3.Connection, tabl
         # Both smart references are understood: exclusions are human state and
         # protect an asset; cache entries are rebuildable and cascade on asset GC.
         "photo_smart_exclusions", "photo_smart_cache_entries", "user_annotations", "asset_tags",
+        "tags", "tag_coverage",
         "asset_geo_facts", "asset_ocr_text", "asset_ocr_regions", "asset_place_exclusions",
         "cn_admin_resolutions", "place_resolutions", "place_resolution_candidates", "place_operation_items",
         "face_redetection_groups", "face_redetection_mappings", "face_detail_association_queue",
@@ -163,6 +164,19 @@ def _compute_unknown_asset_reference_schema(connection: sqlite3.Connection, tabl
     return None
 
 
+def _tag_protection(
+    connection: sqlite3.Connection, tables: set[str], asset_id: int,
+) -> str | None:
+    # Both policy paths must protect even an exclusion on a disabled topic.
+    if "asset_tags" in tables and _exists(
+        connection, "asset_tags", "asset_id=? AND source='USER'", (asset_id,)
+    ):
+        return "人工标签"
+    if "tags" in tables and _exists(connection, "tags", "cover_asset_id=?", (asset_id,)):
+        return "标签手工封面"
+    return None
+
+
 def _human_or_protected(
     connection: sqlite3.Connection, tables: set[str], asset_id: int, *, include_barrier: bool = True,
 ) -> tuple[bool, list[str]]:
@@ -172,6 +186,8 @@ def _human_or_protected(
     ):
         return True, ["已有清理屏障"]
     checks: list[tuple[str, str, tuple[Any, ...], str]] = []
+    if reason := _tag_protection(connection, tables, asset_id):
+        return True, [reason]
     if "asset_place_assignments" in tables:
         checks.append(("asset_place_assignments", "asset_id<>? AND resolution_id IN (SELECT resolution_id FROM place_resolutions WHERE asset_id=?)", (asset_id, asset_id), "地点确认引用"))
     if "asset_place_assignment_history" in tables:
@@ -243,10 +259,8 @@ def _legacy_human_or_protected(
         checks.append(("photo_collection_members", "asset_id = ?", (asset_id,), "照片合集收录"))
     if "user_annotations" in tables:
         checks.append(("user_annotations", "asset_id = ?", (asset_id,), "人工备注或收藏"))
-    if "asset_tags" in tables:
-        cols = _columns(connection, "asset_tags")
-        predicate = "asset_id = ?" if "source" not in cols else "asset_id = ? AND upper(source) = 'USER'"
-        checks.append(("asset_tags", predicate, (asset_id,), "人工标签"))
+    if reason := _tag_protection(connection, tables, asset_id):
+        return True, [reason]
     if "asset_place_assignments" in tables:
         checks.append(("asset_place_assignments", "asset_id = ? AND (manual_lock = 1 OR origin = 'MANUAL')", (asset_id,), "人工地点归属"))
         checks.append(("asset_place_assignments", "resolution_id IN (SELECT resolution_id FROM place_resolutions WHERE asset_id=?)", (asset_id,), "地点确认引用"))
@@ -1264,9 +1278,13 @@ def finalize_asset_retention_cleanup(
                     "revision=revision+1,updated_at_ms=? WHERE smart_id=?", (int(now_ms), smart_id),
                 )
             connection.execute("UPDATE metadata SET value=CAST(value AS INTEGER)+1 WHERE key='photo_smart_collections_revision'")
-        for table in ("user_annotations", "asset_tags"):
-            if table in _tables(connection):
-                connection.execute(f"DELETE FROM {table} WHERE asset_id=?", (int(asset_id),))
+        tables = _tables(connection)
+        if "user_annotations" in tables:
+            connection.execute("DELETE FROM user_annotations WHERE asset_id=?", (int(asset_id),))
+        if "asset_tags" in tables:
+            connection.execute(
+                "DELETE FROM asset_tags WHERE asset_id=? AND source='MACHINE'", (int(asset_id),)
+            )
         for table in (
             "face_redetection_mappings", "face_redetection_groups",
             "face_detail_batch_assets", "face_detail_auto_assets",

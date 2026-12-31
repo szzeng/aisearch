@@ -1,0 +1,340 @@
+"""Per-library manual tags and conservative published-member reads.
+
+All mutation entry points own an IMMEDIATE transaction and require a library token.
+The automatic processor is deliberately absent in this phase.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import unicodedata
+from collections.abc import Sequence
+
+from photo_search.catalog.db import Catalog
+from photo_search.catalog.image_policy import image_location_sql
+from photo_search.catalog.video import media_location_sql
+
+
+class TagConflict(ValueError):
+    """A stale version, replay mismatch, unavailable object, or wrong library."""
+
+
+def library_identity(db: sqlite3.Connection) -> str:
+    return str(
+        db.execute("SELECT identity FROM tag_library_identity WHERE singleton=1").fetchone()[0]
+    )
+
+
+def _check_library(db: sqlite3.Connection, identity: str) -> None:
+    if not identity or library_identity(db) != identity:
+        raise TagConflict("wrong library")
+
+
+def _name(name: str) -> tuple[str, str]:
+    display = unicodedata.normalize("NFKC", name).strip()
+    if not display or len(display) > 100:
+        raise ValueError("name must have 1 to 100 characters")
+    return display, display.casefold()
+
+
+def create_personal(catalog: Catalog, identity: str, name: str, *, request_id: str) -> int:
+    display, normalized = _name(name)
+    payload = _request_payload(request_id, ["create", identity, display])
+    with catalog.write() as db:
+        _check_library(db, identity)
+        replay = _replay(db, request_id, payload)
+        if replay is not None:
+            return replay
+        try:
+            cursor = db.execute(
+                "INSERT INTO tags(kind,name,normalized_name) VALUES (?,?,?)",
+                ("PERSONAL", display, normalized),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise TagConflict("personal tag name already exists") from exc
+        tag_id = int(cursor.lastrowid)
+        db.execute("INSERT INTO tag_requests VALUES (?,?,?)", (request_id, payload, tag_id))
+        return tag_id
+
+
+def update_personal(
+    catalog: Catalog,
+    identity: str,
+    tag_id: int,
+    *,
+    expected_version: int,
+    request_id: str,
+    name: str | None = None,
+    active: bool | None = None,
+) -> int:
+    if name is None and active is None:
+        raise ValueError("no tag changes")
+    payload = _request_payload(
+        request_id, ["update", identity, tag_id, expected_version, name, active]
+    )
+    with catalog.write() as db:
+        _check_library(db, identity)
+        replay = _replay(db, request_id, payload)
+        if replay is not None:
+            return replay
+        row = db.execute(
+            "SELECT kind,member_version FROM tags WHERE tag_id=?", (tag_id,)
+        ).fetchone()
+        if row is None or row[0] != "PERSONAL" or row[1] != expected_version:
+            raise TagConflict("tag unavailable or version changed")
+        if name is not None:
+            display, normalized = _name(name)
+            try:
+                db.execute(
+                    "UPDATE tags SET name=?,normalized_name=? WHERE tag_id=?",
+                    (display, normalized, tag_id),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise TagConflict("personal tag name already exists") from exc
+        if active is not None:
+            db.execute("UPDATE tags SET active=? WHERE tag_id=?", (int(active), tag_id))
+        db.execute("UPDATE tags SET member_version=member_version+1 WHERE tag_id=?", (tag_id,))
+        result = expected_version + 1
+        db.execute("INSERT INTO tag_requests VALUES (?,?,?)", (request_id, payload, result))
+        return result
+
+
+def _request_payload(request_id: str, values: list) -> str:
+    if not isinstance(request_id, str) or not request_id or len(request_id) > 200:
+        raise ValueError("invalid request id")
+    return json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+
+
+def _replay(db: sqlite3.Connection, request_id: str, payload: str) -> int | None:
+    row = db.execute(
+        "SELECT payload,result_version FROM tag_requests WHERE request_id=?", (request_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    if row[0] != payload:
+        raise TagConflict("request id reused with different input")
+    return int(row[1])
+
+
+def decide(
+    catalog: Catalog,
+    identity: str,
+    *,
+    request_id: str,
+    tag_id: int,
+    asset_ids: Sequence[int],
+    action: str,
+    expected_version: int,
+) -> int:
+    """Apply INCLUDE, EXCLUDE or RESTORE atomically; replay returns original version."""
+    ids = _page_ids(asset_ids)
+    if not ids or len(ids) != len(asset_ids) or action not in ("INCLUDE", "EXCLUDE", "RESTORE"):
+        raise ValueError("invalid tag decision request")
+    payload = _request_payload(
+        request_id, ["decide", identity, tag_id, ids, action, expected_version]
+    )
+    with catalog.write() as db:
+        _check_library(db, identity)
+        replay = _replay(db, request_id, payload)
+        if replay is not None:
+            return replay
+        tag = db.execute(
+            "SELECT kind,active,member_version FROM tags WHERE tag_id=?", (tag_id,)
+        ).fetchone()
+        if tag is None or not tag[1] or tag[2] != expected_version:
+            raise TagConflict("tag unavailable or version changed")
+        if tag[0] == "PERSONAL" and action == "EXCLUDE":
+            raise ValueError("personal tags support include and remove only")
+        placeholders = ",".join("?" for _ in ids)
+        count = db.execute(
+            f"""SELECT COUNT(*) FROM assets a WHERE a.asset_id IN ({placeholders})
+            AND {_VISIBLE}""",
+            ids,
+        ).fetchone()[0]
+        if count != len(ids):
+            raise TagConflict("asset unavailable or being cleaned")
+        for asset_id in ids:
+            db.execute(
+                "DELETE FROM asset_tags WHERE asset_id=? AND tag_id=? AND source='USER'",
+                (asset_id, tag_id),
+            )
+            if action != "RESTORE":
+                db.execute(
+                    "INSERT INTO asset_tags(asset_id,tag_id,source,decision) VALUES (?,?,'USER',?)",
+                    (asset_id, tag_id, action),
+                )
+        version = expected_version + 1
+        db.execute("UPDATE tags SET member_version=? WHERE tag_id=?", (version, tag_id))
+        db.execute("INSERT INTO tag_requests VALUES (?,?,?)", (request_id, payload, version))
+        return version
+
+
+# The machine branch requires a matching current rule and confirmed active vector entry.
+# A future processor using additional evidence must extend the binding before publishing it.
+_CURRENT_CONTEXT = f"""EXISTS (
+ SELECT 1 FROM index_generations g
+ JOIN active_search_profile ap ON ap.state_id=1
+ JOIN search_profiles sp ON sp.profile_id=ap.profile_id AND sp.space_id=g.space_id
+   AND sp.image_generation_id=g.generation_id AND sp.embedding_processor_id=g.processor_id
+ WHERE g.generation_id=b.generation_id AND g.space_id=b.space_id AND g.processor_id=b.processor_id
+   AND g.state='READY' AND g.is_active=1 AND c.input_sha256=a.sha256
+   AND EXISTS (SELECT 1 FROM file_locations pic WHERE pic.asset_id=a.asset_id
+               AND pic.availability='PRESENT' AND {image_location_sql("pic")}))"""
+
+_CURRENT_VECTOR = """EXISTS (
+ SELECT 1 FROM index_generations g
+ JOIN index_entries e ON e.asset_id=a.asset_id AND e.space_id=g.space_id
+   AND e.generation_id=g.generation_id AND e.state='CONFIRMED'
+   AND e.artifact_id=c.artifact_id AND e.confirmation_revision=c.confirmation_revision
+ JOIN artifacts ar ON ar.artifact_id=e.artifact_id AND ar.processor_id=g.processor_id
+   AND ar.space_id=g.space_id AND ar.dimension=g.dimension AND ar.artifact_type='embedding'
+   AND ar.lifecycle_state='PUBLISHED' AND ar.input_revision=a.sha256 AND ar.artifact_revision='embedding.v1'
+ JOIN jobs j ON j.job_id=ar.job_id AND j.subject_type='asset' AND j.subject_id=CAST(a.asset_id AS TEXT)
+ WHERE g.generation_id=b.generation_id AND g.space_id=b.space_id AND g.processor_id=b.processor_id)"""
+_PUBLISHED_RULE = """JOIN tag_rules r ON r.enabled=1
+ CROSS JOIN tags t ON t.tag_id=r.tag_id AND r.definition_version=t.definition_version AND t.active=1
+ JOIN tag_rule_packages p ON p.package_id=r.package_id AND p.enabled=1
+ JOIN tag_batches b ON b.batch_id=r.published_batch_id AND b.package_id=p.package_id
+   AND b.rule_version=p.rule_version AND b.state='PUBLISHED'"""
+_MACHINE_MATCH = f"""NOT EXISTS (SELECT 1 FROM asset_tags u
+ WHERE u.asset_id=a.asset_id AND u.tag_id=t.tag_id AND u.source='USER')
+ AND {_CURRENT_CONTEXT} AND {_CURRENT_VECTOR}"""
+_VISIBLE = f"""a.state='ACTIVE' AND EXISTS (SELECT 1 FROM file_locations l
+ WHERE l.asset_id=a.asset_id AND l.availability='PRESENT' AND {media_location_sql("l")})
+ AND NOT EXISTS (SELECT 1 FROM asset_retention_barriers z WHERE z.asset_id=a.asset_id)"""
+
+
+def members(
+    db: sqlite3.Connection, identity: str, tag_id: int, *, after: int = 0, limit: int = 100
+) -> list[int]:
+    _check_library(db, identity)
+    if not 1 <= limit <= 1000 or after < 0:
+        raise ValueError("invalid page")
+    tag = db.execute("SELECT active FROM tags WHERE tag_id=?", (tag_id,)).fetchone()
+    if tag is None or not tag[0]:
+        raise TagConflict("tag unavailable")
+    # Start from the indexed member candidates, not a scan over every asset.
+    rows = db.execute(
+        f"""SELECT candidate.asset_id FROM asset_tags candidate
+      JOIN assets a ON a.asset_id=candidate.asset_id JOIN tags t ON t.tag_id=candidate.tag_id
+      WHERE t.tag_id=? AND t.active=1 AND candidate.source='USER' AND candidate.batch_id IS NULL
+        AND candidate.decision='INCLUDE' AND candidate.asset_id>? AND {_VISIBLE}
+      UNION
+      SELECT candidate.asset_id FROM asset_tags candidate
+      JOIN assets a ON a.asset_id=candidate.asset_id
+      {_PUBLISHED_RULE}
+      JOIN tag_coverage c ON c.asset_id=a.asset_id AND c.package_id=p.package_id
+        AND c.batch_id=b.batch_id AND c.status='COMPLETE'
+      WHERE r.tag_id=? AND candidate.tag_id=r.tag_id AND candidate.source='MACHINE' AND candidate.batch_id=b.batch_id
+        AND candidate.asset_id>? AND {_VISIBLE} AND {_MACHINE_MATCH}
+      ORDER BY 1 LIMIT ?""",
+        (tag_id, after, tag_id, after, limit),
+    ).fetchall()
+    return [int(row[0]) for row in rows]
+
+
+def _page_ids(asset_ids: Sequence[int]) -> list[int]:
+    if len(asset_ids) > 100 or any(type(x) is not int or x <= 0 for x in asset_ids):
+        raise ValueError("invalid asset page")
+    return sorted(set(asset_ids))
+
+
+def tags_for_assets(
+    db: sqlite3.Connection, identity: str, asset_ids: Sequence[int]
+) -> dict[int, list[int]]:
+    _check_library(db, identity)
+    ids = _page_ids(asset_ids)
+    result: dict[int, list[int]] = {x: [] for x in ids}
+    if not ids:
+        return result
+    placeholders = ",".join("?" for _ in ids)
+    rows = db.execute(
+        f"""SELECT a.asset_id,t.tag_id FROM assets a
+       JOIN asset_tags u INDEXED BY idx_asset_tags_user ON u.asset_id=a.asset_id AND u.source='USER' AND u.decision='INCLUDE'
+       JOIN tags t ON t.tag_id=u.tag_id AND t.active=1
+       WHERE a.asset_id IN ({placeholders}) AND {_VISIBLE}
+       UNION ALL
+       SELECT a.asset_id,t.tag_id FROM assets a
+       {_PUBLISHED_RULE}
+       CROSS JOIN asset_tags m ON m.asset_id=a.asset_id AND m.tag_id=t.tag_id
+         AND m.source='MACHINE' AND m.batch_id=b.batch_id
+       JOIN tag_coverage c ON c.asset_id=a.asset_id AND c.package_id=p.package_id
+         AND c.batch_id=b.batch_id AND c.status='COMPLETE'
+       WHERE a.asset_id IN ({placeholders}) AND {_VISIBLE} AND {_MACHINE_MATCH}
+       ORDER BY 1,2""",
+        (*ids, *ids),
+    ).fetchall()
+    for asset_id, tag_id in rows:
+        result[int(asset_id)].append(int(tag_id))
+    return result
+
+
+def list_tags(
+    db: sqlite3.Connection, identity: str, *, after: int = 0, limit: int = 100
+) -> list[sqlite3.Row]:
+    """Page definitions by stable local ID, including disabled tags for management."""
+    _check_library(db, identity)
+    if not 1 <= limit <= 100 or after < 0:
+        raise ValueError("invalid page")
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    return cursor.execute(
+        """SELECT tag_id,system_key,kind,name,category,sort_order,active,
+                  definition_version,member_version,cover_asset_id
+           FROM tags WHERE tag_id>? ORDER BY tag_id LIMIT ?""",
+        (after, limit),
+    ).fetchall()
+
+
+def manual_decisions(
+    db: sqlite3.Connection, identity: str, asset_ids: Sequence[int]
+) -> dict[int, dict[int, str]]:
+    """Return explicit decisions separately from effective membership, including exclusions."""
+    _check_library(db, identity)
+    ids = _page_ids(asset_ids)
+    result: dict[int, dict[int, str]] = {asset_id: {} for asset_id in ids}
+    if not ids:
+        return result
+    placeholders = ",".join("?" for _ in ids)
+    for asset_id, tag_id, decision in db.execute(
+        f"""SELECT a.asset_id,u.tag_id,u.decision FROM assets a
+            JOIN asset_tags u INDEXED BY idx_asset_tags_user ON u.asset_id=a.asset_id AND u.source='USER'
+            WHERE a.asset_id IN ({placeholders}) AND {_VISIBLE}""",
+        ids,
+    ):
+        result[asset_id][tag_id] = decision
+    return result
+
+
+def coverage_status(
+    db: sqlite3.Connection, identity: str, tag_id: int, asset_ids: Sequence[int]
+) -> dict[int, str]:
+    """Report COMPLETE, FAILED, MISSING or STALE for the currently published rule.
+
+    COMPLETE includes a verified zero-hit outcome. No rule or row means MISSING;
+    an obsolete input, generation, or vector confirmation is STALE.
+    """
+    _check_library(db, identity)
+    ids = _page_ids(asset_ids)
+    result = {asset_id: "MISSING" for asset_id in ids}
+    if not ids:
+        return result
+    q = ",".join("?" for _ in ids)
+    rows = db.execute(
+        f"""SELECT a.asset_id,c.status,{_CURRENT_CONTEXT} AS current_context,
+      {_CURRENT_VECTOR} AS current_vector,c.artifact_id,c.confirmation_revision
+      FROM assets a
+      {_PUBLISHED_RULE}
+      JOIN tag_coverage c ON c.asset_id=a.asset_id AND c.package_id=p.package_id AND c.batch_id=b.batch_id
+      WHERE r.tag_id=? AND a.asset_id IN ({q}) AND {_VISIBLE}""",
+        (tag_id, *ids),
+    ).fetchall()
+    for asset_id, status, context, current, artifact, revision in rows:
+        if not context or ((artifact is not None or revision is not None) and not current):
+            result[int(asset_id)] = "STALE"
+        elif status == "COMPLETE":
+            result[int(asset_id)] = "COMPLETE"
+        elif status in ("FAILED", "MISSING"):
+            result[int(asset_id)] = str(status)
+    return result
