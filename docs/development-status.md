@@ -120,7 +120,7 @@
 
 - **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。
 ## 2. 当前任务
-- **P4-AUTO-TAGS-A · T161 美女第二轮盲测**。已核对 49 项判断，34 有、15 无。两侧独有样本中原词确认 11/13、混合 8/12，线外临界 8/8 确认。优先区分有女性但不符合个人审美的误收，暂不扩围。正式自动识别关闭。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
+- **P4-AUTO-TAGS-A · T161 美女误收补充评测**。已分析 13 项原因，7 张不符合审美、1 张无成年女性、5 张原因不确定。暂以原词为基准，下一步建议先检验现有向量能否区分个人偏好。未训练或改阈值，正式自动识别关闭。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
 ## 3. 已确认待办
 - **P4-AUTO-TAGS-A — 多库部分暂停**。[精简词库 v3](plans/P4-AUTO-TAGS-ZH-V3.md)原 65 项保留，评测新增 1 项。已约定复用向量、批量补算和日常增量，未上线。A4 判断已收齐，A5 定向 21 项通过，105 项人工判断暂缓。等用户加入其他图库后继续联合评测。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
 - **P4-PHOTO-MEMORIES-TIMELINE-A — 必要验收待确认**：用户反馈浏览器检查可以，但覆盖未逐项说明；真实应用退出检查仍待确认。见[任务卡](tasks/P4-PHOTO-MEMORIES-TIMELINE-A.md)及[报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。

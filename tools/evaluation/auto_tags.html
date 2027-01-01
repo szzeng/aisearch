@@ -33,6 +33,9 @@ img{width:100%;height:100%;object-fit:contain;display:block}
 progress{width:100%;height:9px;display:block;margin:10px 0 0}b,.num{font-variant-numeric:tabular-nums}
 .key{font-size:13px;font-weight:400;opacity:.84}.answer{display:flex;gap:8px;flex-wrap:wrap}
 .answer button{flex:1;white-space:nowrap;padding:13px 9px;font-weight:600}
+.answer.reasons{display:grid;grid-template-columns:minmax(0,1fr)}
+.answer.reasons button{white-space:normal;text-align:left;padding:12px 14px}
+.reasons .key{float:right;margin-left:6px}
 .side .line+small{display:block}.actions{margin-top:18px}.hint{font-size:13px;color:var(--mute)}
 .note{color:var(--brand);background:var(--light);padding:4px 10px;border-radius:20px;font-size:13px}
 .tags{display:flex;gap:7px;flex-wrap:wrap}.tags button{padding:5px 10px;font-size:14px}
@@ -83,8 +86,13 @@ const D=/*PILOT_DATA*/null;
 const $=id=>document.getElementById(id), nav=[...document.querySelectorAll('nav button')];
 const key='photo-tag-pilot-'+D.key;
 const empty=()=>({key:D.key, answers:{},checks:{},cuts:D.cuts.map(r=>r.slice()),pos:[0,0]});
-const marks=new Set(['yes','no','unsure']);
-const blind161=D.stage==='V3-T161-R2';
+const reasons161=D.stage==='V3-T161-REASONS';
+const reviewChoices=reasons161?
+ [['not_preferred','有成年女性，但不符合我的审美','←'],['no_adult_woman','没有成年女性','→'],['unsure','看不清或无法判断','↓']]:
+ [['yes','有','←'],['no','没有','→'],['unsure','不确定','↓']];
+const marks=new Set(reviewChoices.map(([v])=>v));
+const labels=Object.fromEntries(reviewChoices.map(([v,label])=>[v,label]));
+const blind161=reasons161||D.stage==='V3-T161-R2';
 const focus161=blind161||D.stage==='V3-T161';
 const round2=D.stage==='V3-R2'||focus161, followup=D.stage==='A5', defaultMethod=followup||round2?4:2;
 const v3=D.stage==='V3'||round2;
@@ -92,7 +100,12 @@ if(v3)document.querySelector('.brand .note').textContent=round2?'V3 · 第二轮
 if(focus161){
  nav[1].hidden=true;
  if(blind161)nav[2].hidden=nav[3].hidden=true;
- document.querySelector('.brand .note').textContent=blind161?'美女 · 第二轮盲测':'美女 · 专项快检';
+ document.querySelector('.brand .note').textContent=reasons161?'美女 · 补充原因':blind161?'美女 · 第二轮盲测':'美女 · 专项快检';
+ if(reasons161){
+  document.title='美女 · 补充原因';
+  nav[0].textContent='补充原因';
+  $('export').textContent='导出原因';
+ }
 }
 if(followup)document.querySelector('.brand .note').textContent='A5 · 本地';
 const gates=new Map(Object.entries(D.gate||{}).map(([j,rows])=>[+j,new Set(rows)]));
@@ -174,7 +187,8 @@ function answer(v){
 }
 function review(whole,count){
  const n=(whole?D.random:D.tasks).length,p=state.pos[tab],task=D.tasks[p],i=whole?D.random[p]:task[0];
- head(focus161?'美女 · 逐张判断':whole?'整图检查':'逐张判断',focus161?n+' 张新照片 · 按你的审美判断，完成后直接导出':whole?'随机样本 · 检查误标和遗漏':round2?n+' 张新照片 · 新旧结果均已隐藏':v3?D.names.length+' 个主题 · '+n+' 次判断 · 分数已隐藏':followup?'10 个主题 · '+n+' 次新判断 · 分数已隐藏':'10 个主题 · 每类 20 次 · 分数已隐藏');
+ if(reasons161)head('美女 · 补充原因',n+' 张已判断的照片 · 每张选一项，完成后导出');
+ else head(focus161?'美女 · 逐张判断':whole?'整图检查':'逐张判断',focus161?n+' 张新照片 · 按你的审美判断，完成后直接导出':whole?'随机样本 · 检查误标和遗漏':round2?n+' 张新照片 · 新旧结果均已隐藏':v3?D.names.length+' 个主题 · '+n+' 次判断 · 分数已隐藏':followup?'10 个主题 · '+n+' 次新判断 · 分数已隐藏':'10 个主题 · 每类 20 次 · 分数已隐藏');
  ready=false;
  const view=$('view');view.className='review';
  const controls=[];
@@ -190,14 +204,14 @@ function review(whole,count){
  $('resume').onclick=next;$('resume').disabled=count===n;
  if(!whole){
  const name=D.names[task[1]],label=followup&&['建筑','山景','河流'].includes(name)?name+'（含清晰可辨的背景）':name,v=state.answers[p];
- $('question').innerHTML='<h2>画面中有「'+label+'」吗？</h2><p>按画面实际内容判断。看不清、无法区分或缩略图缺失时，选“不确定”。</p><small>'+(v?'当前判断 · '+({yes:'有',no:'没有',unsure:'不确定'})[v]+'，可重新选择':'选择后自动跳到下一条未完成项')+'</small>';
- if(v3)$('question').querySelector('p').textContent=D.tips[task[1]]+' 看不清时选“不确定”。';
- if(focus161)$('question').querySelector('h2').textContent='你会把这张照片归入「美女」吗？';
+ $('question').innerHTML='<h2>画面中有「'+label+'」吗？</h2><p>按画面实际内容判断。看不清、无法区分或缩略图缺失时，选“不确定”。</p><small>'+(v?(reasons161?'当前选择 · ':'当前判断 · ')+labels[v]+'，可重新选择':'选择后自动跳到下一条未完成项')+'</small>';
+ if(v3)$('question').querySelector('p').textContent=D.tips[task[1]]+(reasons161?'':' 看不清时选“不确定”。');
+ if(focus161)$('question').querySelector('h2').textContent=reasons161?'这张照片为什么没选「美女」？':'你会把这张照片归入「美女」吗？';
  if(round2&&['日出','日落'].includes(name)){
    $('question').querySelector('p').textContent=(D.timeHint[p]?'拍摄时刻和经度支持'+(name==='日出'?'清晨':'傍晚')+'时段。':'请结合你记得的拍摄时段判断。')+'还要看见接近地平线的日轮，只有霞光不算。无法确认时选“不确定”。';
  }
- $('choices').className='answer';
- [['yes','有','←'],['no','没有','→'],['unsure','不确定','↓']].forEach(([value,name,k])=>{
+ $('choices').className=reasons161?'answer reasons':'answer';
+ reviewChoices.forEach(([value,name,k])=>{
  const btn=document.createElement('button');btn.innerHTML=name+' <span class="key">'+k+'</span>';btn.onclick=()=>answer(value);
  if(value!=='unsure')enable(btn);
  if(v===value)btn.className='primary';$('choices').append(btn);
@@ -290,7 +304,7 @@ function review(whole,count){
  };
  }
  if(count===n){
- $('end').innerHTML='<b>本组已完成</b> <button id="continue">'+(whole||focus161?'导出判断':'开始整图检查')+'</button>';
+ $('end').innerHTML='<b>本组已完成</b> <button id="continue">'+(reasons161?'导出原因':whole||focus161?'导出判断':'开始整图检查')+'</button>';
  $('continue').onclick=()=>whole||focus161?download():go(1);
  }
 }
@@ -370,13 +384,13 @@ function compare(){
 function resultData(){
  return {...state,stage:D.stage||'A4',counts:counts(),topics:D.names,methods:D.methods,
  ...(v3?{topicIds:D.ids}:{}),
- judgments:D.tasks.map(([i,j,b],k)=>({photo:i+1,topic:D.names[j],band:b,answer:state.answers[k]||null})),
+ judgments:D.tasks.map(([i,j,b],k)=>({photo:i+1,topic:D.names[j],band:b,[reasons161?'reason':'answer']:state.answers[k]||null})),
  pictures:D.random.map((i,k)=>({photo:i+1,review:state.checks[k]||null}))};
 }
 function download(){
  const result=resultData();
  const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
- const prefix=blind161?'标签快检-T161-R2-':focus161?'标签快检-T161-':round2?'标签快检-V3-R2-':v3?'标签快检-V3-':followup?'标签快检-A5-':'标签快检-';
+ const prefix=reasons161?'标签补充-T161-':blind161?'标签快检-T161-R2-':focus161?'标签快检-T161-':round2?'标签快检-V3-R2-':v3?'标签快检-V3-':followup?'标签快检-A5-':'标签快检-';
  const a=document.createElement('a');a.href=url;a.download=prefix+D.key.slice(0,8)+'-'+(focus161?counts()[0]:counts().join('-'))+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 $('export').onclick=download;
@@ -386,7 +400,7 @@ $('file').onchange=async e=>{
  try{
  if(file.size>1000000)throw Error();
  const s=JSON.parse(await file.text());if(!valid(s))throw Error();
- if(confirm(blind161?'用这份备份替换当前盲测进度？':'用这份备份替换当前评测进度和临时阈值？')){
+ if(confirm(reasons161?'用这份备份替换当前补充原因的进度？':blind161?'用这份备份替换当前盲测进度？':'用这份备份替换当前评测进度和临时阈值？')){
  state=clean(s);save();go(0);
  }
  }catch{alert('无法导入，请选择本次评测导出的 JSON 文件。')}
@@ -396,7 +410,7 @@ $('close').onclick=()=>$('preview').close();
 nav.forEach((n,i)=>n.onclick=()=>go(i));
 document.addEventListener('keydown',e=>{
  if(tab!==0||e.repeat||e.ctrlKey||e.altKey||e.metaKey||$('preview').open)return;
- const val=({ArrowLeft:'yes',ArrowRight:'no',ArrowDown:'unsure'})[e.key];
+ const val=({ArrowLeft:reviewChoices[0][0],ArrowRight:reviewChoices[1][0],ArrowDown:reviewChoices[2][0]})[e.key];
  if(val){e.preventDefault();answer(val)}
 });
 render();

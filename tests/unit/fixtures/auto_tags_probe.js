@@ -41,10 +41,19 @@ arrow("ArrowDown");
 assert.equal(run("counts()[0]"),1);
 last.onload();
 arrow("ArrowRight");
-assert.equal(run("read().answers[1]"),"no");
+assert.equal(run("read().answers[1]"),run('reasons161')?"no_adult_woman":"no");
+if(run('reasons161')){
+  assert.match(elements.choices.children[0].content,/有成年女性，但不符合我的审美/);
+  assert.match(elements.choices.children[1].content,/没有成年女性/);
+  assert.match(elements.choices.children[2].content,/看不清或无法判断/);
+  assert.equal(run("resultData().judgments[0].reason"),"unsure");
+  assert.equal(run("resultData().judgments[2].reason"),null);
+  assert(!run("valid({...state,answers:{0:'yes'}})"));
+  assert(!run("valid({...state,answers:{0:'no'}})"));
+}
 elements.prev.onclick();last.onload();arrow("ArrowLeft");
 assert.equal(run("counts()[0]"),2);
-assert.equal(run("read().answers[1]"),"yes");
+assert.equal(run("read().answers[1]"),run('reasons161')?"not_preferred":"yes");
 run("for(let k=2;k<D.tasks.length;k++)answer('unsure')");
 assert.equal(run("counts()[0]"),run("D.tasks.length"));
 if(run('focus161')){
@@ -52,7 +61,10 @@ if(run('focus161')){
   assert.equal(run('resultData().topicIds.at(-1)'),'T161');
   assert.equal(run('D.names[topic]'),'美女');
   if(run('blind161')){
-    assert(run('D.tasks.length>=40 && D.tasks.length<=60'));
+    if(run('reasons161')){
+      assert.equal(run('D.tasks.length'),13);
+      assert(run("resultData().judgments.every((q,k)=>!('answer' in q) && q.reason===state.answers[k])"));
+    }else assert(run('D.tasks.length>=40 && D.tasks.length<=60'));
     assert(run('!D.scores && !D.methods.length && !D.cuts.length && D.links.length===D.tasks.length'));
     assert(run('D.tasks.every(([i,j],k)=>i===k && j===0)'));
     assert(run("resultData().judgments.every((q,k)=>q.photo===k+1 && q.band===undefined)"));
@@ -64,7 +76,7 @@ if(run('focus161')){
   assert(!run("valid({...state,pos:[0,1]})"));
   navs[1].onclick();
   assert.equal(run('tab'),0);
-  assert.match(elements.end.content,/导出判断/);
+  assert.match(elements.end.content,run('reasons161')?/导出原因/:/导出判断/);
 }else{
 navs[1].onclick();last.onload();
 if(run('v3')){
@@ -166,7 +178,8 @@ async function roundTrip(){
   context.document.createElement=tag=>tag==='a'?(link={click(){this.clicked=true}}):create(tag);
   if(run('focus161')) elements.continue.onclick(); else elements.export.onclick();
   assert(link.clicked);
-  if(run('blind161'))assert.equal(link.download,run("'标签快检-T161-R2-'+D.key.slice(0,8)+'-'+D.tasks.length+'.json'"));
+  if(run('reasons161'))assert.equal(link.download,run("'标签补充-T161-'+D.key.slice(0,8)+'-13.json'"));
+  else if(run('blind161'))assert.equal(link.download,run("'标签快检-T161-R2-'+D.key.slice(0,8)+'-'+D.tasks.length+'.json'"));
   else if(run('focus161'))assert.match(link.download,/^标签快检-T161-[a-f0-9]{8}-32\.json$/);
   else if(run('v3'))assert.match(link.download,/^标签快检-V3-/);
   if(run('round2&&!focus161'))assert.match(link.download,/^标签快检-V3-R2-/);

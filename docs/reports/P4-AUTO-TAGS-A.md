@@ -1,6 +1,26 @@
 # P4-AUTO-TAGS-A · 千问自动标签快检
 
-2027-01-01 · 第 66 项「美女」专项已分析首轮 32 项及第二轮盲测 49 项。多图库联合评测仍暂停。见[任务卡](../tasks/P4-AUTO-TAGS-A.md)、[V3 词库](../plans/P4-AUTO-TAGS-ZH-V3.md)、[评测程序](../../tools/evaluation/auto_tags_v3.py)及[中文描述和判断提示](../../tools/evaluation/auto_tags_v3.txt)。
+2027-01-01 · 第 66 项「美女」专项已分析首轮 32 项、第二轮盲测 49 项及其中 13 张误收的补充原因。多图库联合评测仍暂停。见[任务卡](../tasks/P4-AUTO-TAGS-A.md)、[V3 词库](../plans/P4-AUTO-TAGS-ZH-V3.md)、[评测程序](../../tools/evaluation/auto_tags_v3.py)及[中文描述和判断提示](../../tools/evaluation/auto_tags_v3.txt)。
+
+## T161 美女 · 误收原因分析
+
+- 用户已交回 13 项补充原因。核对三份导出的题号、批次、两套记录及父批映射，按冻结分数重建 6+7 个题号，与本机页面一致。7 张有成年女性但不符合审美（首轮 5、第二轮 2），1 张无成年女性，5 张看不清或无法判断。保留原判否，后两类及未补问的 8 张线外判否都不作偏好反例。
+- 两轮共 81 张，60 张正例。两方法各选前 216 张，原词覆盖已判正例 42 张、明确偏好反例 4 张、无成年女性 0 张、原因不确定 3 张；混合分别为 38、7、1、3。仅限已抽样本。第 4 题是明确偏好反例，原词第 13、混合第 6。原词从前 216 收紧至前 182，只减少 1 个已确认偏好反例，却少保留 10 张已判正例。暂不收紧。
+- 建议以原词为基准，先检查 7 个偏好反例的向量是否过度集中，再用留出样本探索能否区分偏好。排除当前被测照片及相似近邻参与对照，避免自己与自己匹配。反例少，历史回看只用于选方案。最终效果需新样本盲测。此次仅分析已有文件和更新文档，PERF-N/A，未读取真实图库或原图、未训练或改排序。私有逐题表为 `test-results/auto-tags-a/v3-t161-reasons-9ebzgj38/T161-误收原因分析.md`。
+
+## T161 美女 · 13 张误收原因操作留档
+
+打开本机 `test-results/auto-tags-a/v3-t161-reasons-9ebzgj38/index.html`，选择 ← 有成年女性，但不符合我的审美、→ 没有成年女性、↓ 看不清或无法判断。可回看、更改本轮原因或中途导出。完成后只需交回 `标签补充-T161-3598b3ef-13.json`，保留原目录。
+
+- [补充工具](../../tools/evaluation/auto_tags_t161_reasons.py)校验两份冻结页面、第二轮私有映射、两份导出的批次、主题、阈值和逐题答案。原词或混合任一进入前 216 且用户明确回答「没有」的共 13 张，首轮 6 张、第二轮 7 张。线外 8 张否定不混入。页面只携带选中缩略图链接和本轮题号，独立保存进度，导出以 reason 记录原因。历史题号映射单独保存在本地。生成时未访问图库、原图或模型，未改旧判断及正式配置。
+- 定向 pytest 53 项通过，JUnit `test-results/t161-reasons.xml` 零失败、错误或跳过。Ruff、Node 语法及差异检查通过。CLI 另从两份导出和冻结分数核实 13 个选中题号、链接、指纹与映射，合成 DOM 运行生成页脚本，验证快捷键、进度恢复、跨批拒绝与导出回读。独立 Sol / low 源码复核确认新测试调用原因模式，无未决阻断。助手未打开私人页面。用户随后完成判断与导出，其他浏览器场景未验。
+- **下一步拟验证**。把两轮 60 张确认照片作为可用正例池，只将明确的「有成年女性但不符合个人审美」用作偏好反例。「没有成年女性」单列为内容误收，「无法判断」不参与。若有效反例过少或集中于同一场景，先补不同场景的实例。先复用整图向量在候选内对比与正反例的相似度，保留原词作基准。冻结方案，在未参与调整、排除近邻的新样本上盲判等量候选的两侧分歧，分别统计少收多少误例、误删多少正例。若同样数量只替换了背景风格，或未稳定减少误收，则保留原方案。人物局部对照另议，当前未训练、未调整权重或阈值。
+- 复现时沿用项目本地缓存环境，`$downloads` 指向两份用户导出所在目录。已有页面无需重跑。
+
+```powershell
+uv run --no-sync python -B -m tools.evaluation.auto_tags_t161_reasons --first test-results/auto-tags-a/v3-t161-19dw772n --second test-results/auto-tags-a/v3-t161-r2-svvchmou --first-export "$downloads/标签快检-T161-3063c198-32.json" --second-export "$downloads/标签快检-T161-R2-9eea1183-49.json"
+uv run --no-sync python -B -m pytest -q tests/unit/test_auto_tags.py tests/unit/test_auto_tags_v3.py tests/unit/test_auto_tags_v3_round2.py tests/unit/test_auto_tags_t161.py tests/unit/test_auto_tags_t161_blind.py tests/unit/test_auto_tags_t161_reasons.py --basetemp=.pytest-tmp/t161-reasons --junitxml=test-results/t161-reasons.xml
+```
 
 ## T161 美女 · 第二轮盲测结果
 
