@@ -47,6 +47,19 @@ assert.equal(run("counts()[0]"),2);
 assert.equal(run("read().answers[1]"),"yes");
 run("for(let k=2;k<D.tasks.length;k++)answer('unsure')");
 assert.equal(run("counts()[0]"),run("D.tasks.length"));
+if(run('focus161')){
+  assert.equal(navs[1].hidden,true);
+  assert.equal(run('resultData().topicIds.at(-1)'),'T161');
+  assert.equal(run('D.names[topic]'),'美女');
+  assert.equal(run('D.tasks.length'),32);
+  assert.equal(run('resultData().pictures.length'),0);
+  assert(run('valid(read())'));
+  assert(!run("valid({...state,checks:{0:{done:true,tags:{}}}})"));
+  assert(!run("valid({...state,pos:[0,1]})"));
+  navs[1].onclick();
+  assert.equal(run('tab'),0);
+  assert.match(elements.end.content,/导出判断/);
+}else{
 navs[1].onclick();last.onload();
 if(run('v3')){
   assert.equal(elements.list,undefined);
@@ -95,9 +108,29 @@ if(run("followup")){
   assert(!run("valid({...state,key:D.parent})"));
 }
 assert(run("Object.values(read().checks[0].tags).every(v=>v==='no')"));
+}
 navs[2].onclick();
 assert(run("valid(resultData())"));
 assert(!run("JSON.stringify(resultData()).includes('file:')"));
+if(run('round2&&!focus161')){
+  assert.equal(run('method'),4);
+  assert.equal(run('other'),2);
+  assert(!run("valid({...state,key:D.parent})"));
+  run("topic=D.names.indexOf('日出');go(2)");
+  elements.cut.value=run("bounds(4,topic)[0]");
+  elements.cut.oninput({target:elements.cut});
+  assert(run("ranked(4).filter(i=>hit(i,4)).every(i=>D.gate[topic].includes(i))"));
+  assert(run("ranked(4).slice(0,D.gate[topic].length).every(i=>hit(i,4))"));
+  run("mode='edge';go(2)");
+  assert.equal(elements.gallery.children.length,run('Math.min(12,D.gate[topic].length)'));
+  run("topic=D.names.indexOf('截图');go(2)");
+  assert(elements.cut.disabled);
+  assert.equal(elements.gallery.children.length,0);
+  assert(run("D.random.every(i=>!suggestions(i).includes(topic))"));
+  run("mode='all';go(2)");
+  assert.match(elements.gallery.children[0].children[1].content,/本轮暂停/);
+  run("mode='top';topic=D.names.indexOf('人像');go(2)");
+}
 assert.equal(elements.gallery.children.length,24);
 elements.more.onclick();
 assert.equal(run("page"),1);
@@ -122,9 +155,11 @@ async function roundTrip(){
   context.setTimeout=fn=>fn();
   const create=context.document.createElement;
   context.document.createElement=tag=>tag==='a'?(link={click(){this.clicked=true}}):create(tag);
-  elements.export.onclick();
+  if(run('focus161')) elements.continue.onclick(); else elements.export.onclick();
   assert(link.clicked);
-  if(run('v3'))assert.match(link.download,/^标签快检-V3-/);
+  if(run('focus161'))assert.match(link.download,/^标签快检-T161-[a-f0-9]{8}-32\.json$/);
+  else if(run('v3'))assert.match(link.download,/^标签快检-V3-/);
+  if(run('round2&&!focus161'))assert.match(link.download,/^标签快检-V3-R2-/);
   const saved=await payload.text();
   assert(!saved.includes("file:///"));
   run("state=empty()");

@@ -84,11 +84,18 @@ const $=id=>document.getElementById(id), nav=[...document.querySelectorAll('nav 
 const key='photo-tag-pilot-'+D.key;
 const empty=()=>({key:D.key, answers:{},checks:{},cuts:D.cuts.map(r=>r.slice()),pos:[0,0]});
 const marks=new Set(['yes','no','unsure']);
-const followup=D.stage==='A5', defaultMethod=followup?4:2;
-const v3=D.stage==='V3';
-if(v3)document.querySelector('.brand .note').textContent='V3 · '+D.names.length+' 个主题';
+const focus161=D.stage==='V3-T161';
+const round2=D.stage==='V3-R2'||focus161, followup=D.stage==='A5', defaultMethod=followup||round2?4:2;
+const v3=D.stage==='V3'||round2;
+if(v3)document.querySelector('.brand .note').textContent=round2?'V3 · 第二轮':'V3 · '+D.names.length+' 个主题';
+if(focus161){
+ nav[1].hidden=true;
+ document.querySelector('.brand .note').textContent='美女 · 专项快检';
+}
 if(followup)document.querySelector('.brand .note').textContent='A5 · 本地';
-const suggestions=i=>D.names.map((_,j)=>j).filter(j=>D.scores[i][defaultMethod][j]>=D.cuts[defaultMethod][j]);
+const gates=new Map(Object.entries(D.gate||{}).map(([j,rows])=>[+j,new Set(rows)]));
+const allowed=(i,m,j)=>!round2||m!==4||!gates.has(j)||gates.get(j).has(i);
+const suggestions=i=>D.names.map((_,j)=>j).filter(j=>allowed(i,defaultMethod,j)&&D.scores[i][defaultMethod][j]>=D.cuts[defaultMethod][j]);
 const normalizeName=v=>v.normalize('NFKC').trim().replace(/\s+/gu,' ');
 const canonical=v=>normalizeName(v).toLowerCase();
 const presets=new Set(D.names.map(canonical));
@@ -117,7 +124,7 @@ function valid(s){
  (v.unknown?v.done&&!Object.keys(v.tags).length&&!v.custom?.length:!v.done||suggestions(D.random[k]).every(j=>marks.has(v.tags[j])))&&
  Object.entries(v.tags).every(([j,m])=>index(j,D.names.length)&&marks.has(m)))&&
  Array.isArray(s.cuts)&&s.cuts.length===D.methods.length&&s.cuts.every((r,m)=>Array.isArray(r)&&r.length===D.names.length&&r.every((c,j)=>{const [lo,hi]=bounds(m,j);return Number.isInteger(c)&&c>=lo&&c<=hi}))&&
- Array.isArray(s.pos)&&s.pos.length===2&&s.pos.every((p,i)=>Number.isInteger(p)&&p>=0&&p<(i?D.random:D.tasks).length);
+ Array.isArray(s.pos)&&s.pos.length===2&&s.pos.every((p,i)=>Number.isInteger(p)&&p>=0&&(focus161&&i===1?p===0:p<(i?D.random:D.tasks).length));
 }
 const clean=s=>({key:D.key,answers:s.answers,checks:s.checks,cuts:s.cuts,pos:s.pos});
 function read(){
@@ -125,7 +132,7 @@ function read(){
  catch{$('notice').textContent='无法恢复本地进度，请导入已有备份，离开前记得导出。'}
  return empty();
 }
-let state=read(),tab=0,topic=D.names.indexOf(followup?'建筑':'猫'),method=defaultMethod,other=followup?2:0,mode='top',page=0,diff=true,showAll=false;
+let state=read(),tab=0,topic=D.names.indexOf(focus161?'美女':round2?'人像':followup?'建筑':'猫'),method=defaultMethod,other=followup||round2?2:0,mode='top',page=0,diff=true,showAll=false;
 const size=24,fmt=n=>(n/D.scale).toFixed(5),num=n=>n.toLocaleString('zh-CN');
 function save(){
  try{localStorage.setItem(key,JSON.stringify(state));$('status').textContent='已保存在此浏览器';}
@@ -150,7 +157,7 @@ function render(){
  $('foot').textContent='仅使用已缓存的缩略图 · '+num(D.links.length)+' / '+num(D.total)+' 张照片有已确认向量 · 千问 '+D.dimension+' 维 · 数据与判断均留在本机';
  if(tab<2)review(tab===1,tab?b:a);else if(tab===2)browse();else compare();
 }
-function go(t){tab=t;page=0;showAll=false;render()}
+function go(t){if(focus161&&t===1)return;tab=t;page=0;showAll=false;render()}
 function move(pos){state.pos[tab]=pos;showAll=false;save();render()}
 function done(i){return tab===0?!!state.answers[i]:!!state.checks[i]?.done}
 function next(){
@@ -165,7 +172,7 @@ function answer(v){
 }
 function review(whole,count){
  const n=(whole?D.random:D.tasks).length,p=state.pos[tab],task=D.tasks[p],i=whole?D.random[p]:task[0];
- head(whole?'整图检查':'逐张判断',whole?'随机样本 · 检查误标和遗漏':v3?D.names.length+' 个主题 · '+n+' 次判断 · 分数已隐藏':followup?'10 个主题 · '+n+' 次新判断 · 分数已隐藏':'10 个主题 · 每类 20 次 · 分数已隐藏');
+ head(focus161?'美女 · 逐张判断':whole?'整图检查':'逐张判断',focus161?n+' 张新照片 · 按你的审美判断，完成后直接导出':whole?'随机样本 · 检查误标和遗漏':round2?n+' 张新照片 · 新旧结果均已隐藏':v3?D.names.length+' 个主题 · '+n+' 次判断 · 分数已隐藏':followup?'10 个主题 · '+n+' 次新判断 · 分数已隐藏':'10 个主题 · 每类 20 次 · 分数已隐藏');
  ready=false;
  const view=$('view');view.className='review';
  const controls=[];
@@ -183,6 +190,10 @@ function review(whole,count){
  const name=D.names[task[1]],label=followup&&['建筑','山景','河流'].includes(name)?name+'（含清晰可辨的背景）':name,v=state.answers[p];
  $('question').innerHTML='<h2>画面中有「'+label+'」吗？</h2><p>按画面实际内容判断。看不清、无法区分或缩略图缺失时，选“不确定”。</p><small>'+(v?'当前判断 · '+({yes:'有',no:'没有',unsure:'不确定'})[v]+'，可重新选择':'选择后自动跳到下一条未完成项')+'</small>';
  if(v3)$('question').querySelector('p').textContent=D.tips[task[1]]+' 看不清时选“不确定”。';
+ if(focus161)$('question').querySelector('h2').textContent='你会把这张照片归入「美女」吗？';
+ if(round2&&['日出','日落'].includes(name)){
+   $('question').querySelector('p').textContent=(D.timeHint[p]?'拍摄时刻和经度支持'+(name==='日出'?'清晨':'傍晚')+'时段。':'请结合你记得的拍摄时段判断。')+'还要看见接近地平线的日轮，只有霞光不算。无法确认时选“不确定”。';
+ }
  $('choices').className='answer';
  [['yes','有','←'],['no','没有','→'],['unsure','不确定','↓']].forEach(([value,name,k])=>{
  const btn=document.createElement('button');btn.innerHTML=name+' <span class="key">'+k+'</span>';btn.onclick=()=>answer(value);
@@ -251,6 +262,7 @@ function review(whole,count){
  for(const j of suggested){
  const row=document.createElement('div');row.className='line';row.style.marginBottom='6px';
  const label=document.createElement('b');label.textContent=D.names[j];
+ if(round2&&['日出','日落'].includes(D.names[j]))label.textContent+='（时段相符，需低空日轮）';
  const group=document.createElement('div');group.className='tags';row.append(label,group);$('list').append(row);
  const choices=[];
  for(const [mark,label] of [['yes','有'],['no','没有'],['unsure','不确定']]){
@@ -276,20 +288,21 @@ function review(whole,count){
  };
  }
  if(count===n){
- $('end').innerHTML='<b>本组已完成</b> <button id="continue">'+(whole?'导出判断':'开始整图检查')+'</button>';
- $('continue').onclick=()=>whole?download():go(1);
+ $('end').innerHTML='<b>本组已完成</b> <button id="continue">'+(whole||focus161?'导出判断':'开始整图检查')+'</button>';
+ $('continue').onclick=()=>whole||focus161?download():go(1);
  }
 }
 function options(names,id){return names.map((s,i)=>'<option value="'+i+'" '+(i===id?'selected':'')+'>'+s+'</option>').join('')}
 function ranked(m){
- return D.links.map((_,i)=>i).sort((a,b)=>D.scores[b][m][topic]-D.scores[a][m][topic]||a-b);
+ return D.links.map((_,i)=>i).sort((a,b)=>Number(allowed(b,m,topic))-Number(allowed(a,m,topic))||D.scores[b][m][topic]-D.scores[a][m][topic]||a-b);
 }
-const hit=(i,m)=>D.scores[i][m][topic]>=state.cuts[m][topic];
+const hit=(i,m)=>allowed(i,m,topic)&&D.scores[i][m][topic]>=state.cuts[m][topic];
+const exclusion=()=>D.deferred.includes(D.names[topic])?'本轮暂停':'未满足时段或画面条件';
 function tiles(target,ids,m){
  for(const i of ids){
  const btn=document.createElement('button');btn.className='tile'+(hit(i,m)?'':' out');
  const cap=document.createElement('div');cap.className='num';
- cap.innerHTML='<small>#'+(i+1)+'</small><b>'+fmt(D.scores[i][m][topic])+'</b>';
+ cap.innerHTML='<small>#'+(i+1)+'</small><b>'+(allowed(i,m,topic)?fmt(D.scores[i][m][topic]):exclusion())+'</b>';
  btn.append(photo(i,true),cap);btn.onclick=()=>inspect(i);target.append(btn);
  }
  if(!ids.length)target.textContent='这个范围内没有照片。';
@@ -297,7 +310,7 @@ function tiles(target,ids,m){
 function inspect(i){
  const v=$('detail');v.replaceChildren(photo(i));
  D.methods.forEach((name,m)=>{
- const c=document.createElement('div');c.className='line';c.innerHTML='<span>'+name+'</span><b>'+fmt(D.scores[i][m][topic])+' · '+(hit(i,m)?'入选':'未入选')+'</b>';v.append(c);
+ const c=document.createElement('div');c.className='line';c.innerHTML='<span>'+name+'</span><b>'+fmt(D.scores[i][m][topic])+' · '+(!allowed(i,m,topic)?exclusion():hit(i,m)?'入选':'未入选')+'</b>';v.append(c);
  });$('preview').showModal();
 }
 function common(isCompare){
@@ -314,18 +327,22 @@ function pages(n,refresh){
  $('more').onclick=()=>{page++;refresh();window.scrollTo(0,0)};
 }
 function browse(){
- head('主题浏览',followup?'A5 为试验值，截图默认不推荐。三句平均保留 A4 基线。':'相似度仅供比较，初始阈值未经人工校准');common(false);
+ const limited=round2&&method===4&&gates.has(topic);
+ const hint=focus161&&D.ids[topic]==='T161'?'仅供选图参考，分数表示照片与文字的相似程度。候选量按前 5% 试选。':limited?(D.deferred.includes(D.names[topic])?'本轮暂停推荐此主题，可切换到三句平均查看首轮。':'仅保留时段和日轮候选同时符合的照片，滑块不能解除此限制。'):'第二轮为试验分数，滑块只影响预览。三句平均是第一轮基线。';
+ head('主题浏览',round2?hint:followup?'A5 为试验值，截图默认不推荐。三句平均保留 A4 基线。':'相似度仅供比较，初始阈值未经人工校准');common(false);
  const ids=ranked(method),v=i=>D.scores[i][method][topic],original=D.cuts[method][topic],[low,high]=bounds(method,topic);
  $('extra').innerHTML='<label>范围<select id="mode"><option value="top">已入选</option><option value="edge">阈值附近</option><option value="below">未入选</option><option value="all">全部</option></select></label>';
  $('mode').value=mode;$('mode').onchange=e=>{mode=e.target.value;go(2)};
  $('body').innerHTML='<div class="toolbar"><label>阈值 <input type="range" id="cut" step="1" min="'+low+'" max="'+high+'" value="'+state.cuts[method][topic]+'"></label><b id="num"></b><button id="reset">恢复初始值</button><span id="hits" class="note"></span></div><small id="stats"></small><div id="gallery" class="grid"></div>';
+ const distribution=limited?ids.slice().sort((a,b)=>v(b)-v(a)):ids;
+ if(limited&&D.deferred.includes(D.names[topic]))$('cut').disabled=true;
  function show(){
  const cut=state.cuts[method][topic],n=ids.filter(i=>hit(i,method)).length;
- const list=mode==='top'?ids.slice(0,n):mode==='below'?ids.slice(n):mode==='edge'?ids.slice(Math.max(0,n-12),n+12):ids;
+ const list=mode==='top'?ids.slice(0,n):mode==='below'?ids.slice(n):mode==='edge'?ids.slice(Math.max(0,n-12),n+12).filter(i=>allowed(i,method,topic)):ids;
  $('num').textContent=fmt(cut);$('hits').textContent='入选 '+num(n)+' / '+num(ids.length);
  const j=D.names[topic],answers=D.tasks.map((t,k)=>[t,state.answers[k]]).filter(([t,a])=>D.names[t[1]]===j&&a&&hit(t[0],method));
  const total=answers.filter(([,a])=>a!=='unsure').length;
- $('stats').textContent='分数分布 · '+[0,25,50,75,90,99,100].map(q=>'P'+q+' '+fmt(v(ids[Math.round((1-q/100)*(ids.length-1))]))).join(' / ')+'。当前入选且已判断有无的样本 '+total+' 项，其中判有 '+answers.filter(([,a])=>a==='yes').length+' 项。分档抽样不代表全库精度。';
+ $('stats').textContent='分数分布 · '+[0,25,50,75,90,99,100].map(q=>'P'+q+' '+fmt(v(distribution[Math.round((1-q/100)*(ids.length-1))]))).join(' / ')+'。当前入选且已判断有无的样本 '+total+' 项，其中判有 '+answers.filter(([,a])=>a==='yes').length+' 项。分档抽样不代表全库精度。';
  pages(list.length,show);$('gallery').replaceChildren();tiles($('gallery'),list.slice(page*size,(page+1)*size),method);
  }
  let frame;
@@ -335,7 +352,7 @@ function browse(){
  show();
 }
 function compare(){
- head('方法对比','使用各方法的当前阈值，可在主题浏览中分别调整');common(true);
+ head('方法对比',focus161?'美女专项比较当前混合分数和三句平均，其他主题沿用上一轮。':round2&&gates.has(topic)?(D.deferred.includes(D.names[topic])?'第二轮暂停推荐此主题，首轮结果保留作对照。':'第二轮需同时满足日轮候选和晨昏时段条件，首轮仅看画面。'):round2?'第二轮与首轮三句平均默认并排。只看单侧命中可检查新增和剔除，分数不直接等价。':'使用各方法的当前阈值，可在主题浏览中分别调整');common(true);
  $('extra').innerHTML='<label>右侧<select id="other">'+options(D.methods,other)+'</select></label><label><input type="checkbox" id="diff" '+(diff?'checked':'')+'>只看单侧命中</label>';
  $('other').onchange=e=>{const prev=other;other=+e.target.value;if(other===method)method=prev;go(3)};
  $('diff').onchange=e=>{diff=e.target.checked;go(3)};
@@ -357,7 +374,7 @@ function resultData(){
 function download(){
  const result=resultData();
  const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
- const a=document.createElement('a');a.href=url;a.download=(v3?'标签快检-V3-':followup?'标签快检-A5-':'标签快检-')+D.key.slice(0,8)+'-'+counts().join('-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ const a=document.createElement('a');a.href=url;a.download=focus161?'标签快检-T161-'+D.key.slice(0,8)+'-'+counts()[0]+'.json':(round2?'标签快检-V3-R2-':v3?'标签快检-V3-':followup?'标签快检-A5-':'标签快检-')+D.key.slice(0,8)+'-'+counts().join('-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 $('export').onclick=download;
 $('import').onclick=()=>$('file').click();
