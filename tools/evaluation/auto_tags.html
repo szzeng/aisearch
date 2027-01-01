@@ -84,13 +84,15 @@ const $=id=>document.getElementById(id), nav=[...document.querySelectorAll('nav 
 const key='photo-tag-pilot-'+D.key;
 const empty=()=>({key:D.key, answers:{},checks:{},cuts:D.cuts.map(r=>r.slice()),pos:[0,0]});
 const marks=new Set(['yes','no','unsure']);
-const focus161=D.stage==='V3-T161';
+const blind161=D.stage==='V3-T161-R2';
+const focus161=blind161||D.stage==='V3-T161';
 const round2=D.stage==='V3-R2'||focus161, followup=D.stage==='A5', defaultMethod=followup||round2?4:2;
 const v3=D.stage==='V3'||round2;
 if(v3)document.querySelector('.brand .note').textContent=round2?'V3 · 第二轮':'V3 · '+D.names.length+' 个主题';
 if(focus161){
  nav[1].hidden=true;
- document.querySelector('.brand .note').textContent='美女 · 专项快检';
+ if(blind161)nav[2].hidden=nav[3].hidden=true;
+ document.querySelector('.brand .note').textContent=blind161?'美女 · 第二轮盲测':'美女 · 专项快检';
 }
 if(followup)document.querySelector('.brand .note').textContent='A5 · 本地';
 const gates=new Map(Object.entries(D.gate||{}).map(([j,rows])=>[+j,new Set(rows)]));
@@ -154,10 +156,10 @@ function photo(i,lazy=false,loaded=null){
 function render(){
  const [a,b]=counts();
  nav.forEach((n,i)=>n.setAttribute('aria-pressed',String(i===tab)));
- $('foot').textContent='仅使用已缓存的缩略图 · '+num(D.links.length)+' / '+num(D.total)+' 张照片有已确认向量 · 千问 '+D.dimension+' 维 · 数据与判断均留在本机';
+ $('foot').textContent=blind161?'仅使用已缓存的缩略图 · 本轮隐藏评分与抽样来源 · 判断保存在本机':'仅使用已缓存的缩略图 · '+num(D.links.length)+' / '+num(D.total)+' 张照片有已确认向量 · 千问 '+D.dimension+' 维 · 数据与判断均留在本机';
  if(tab<2)review(tab===1,tab?b:a);else if(tab===2)browse();else compare();
 }
-function go(t){if(focus161&&t===1)return;tab=t;page=0;showAll=false;render()}
+function go(t){if((blind161&&t!==0)||(focus161&&t===1))return;tab=t;page=0;showAll=false;render()}
 function move(pos){state.pos[tab]=pos;showAll=false;save();render()}
 function done(i){return tab===0?!!state.answers[i]:!!state.checks[i]?.done}
 function next(){
@@ -374,7 +376,8 @@ function resultData(){
 function download(){
  const result=resultData();
  const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
- const a=document.createElement('a');a.href=url;a.download=focus161?'标签快检-T161-'+D.key.slice(0,8)+'-'+counts()[0]+'.json':(round2?'标签快检-V3-R2-':v3?'标签快检-V3-':followup?'标签快检-A5-':'标签快检-')+D.key.slice(0,8)+'-'+counts().join('-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ const prefix=blind161?'标签快检-T161-R2-':focus161?'标签快检-T161-':round2?'标签快检-V3-R2-':v3?'标签快检-V3-':followup?'标签快检-A5-':'标签快检-';
+ const a=document.createElement('a');a.href=url;a.download=prefix+D.key.slice(0,8)+'-'+(focus161?counts()[0]:counts().join('-'))+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 $('export').onclick=download;
 $('import').onclick=()=>$('file').click();
@@ -383,7 +386,7 @@ $('file').onchange=async e=>{
  try{
  if(file.size>1000000)throw Error();
  const s=JSON.parse(await file.text());if(!valid(s))throw Error();
- if(confirm('用这份备份替换当前评测进度和临时阈值？')){
+ if(confirm(blind161?'用这份备份替换当前盲测进度？':'用这份备份替换当前评测进度和临时阈值？')){
  state=clean(s);save();go(0);
  }
  }catch{alert('无法导入，请选择本次评测导出的 JSON 文件。')}

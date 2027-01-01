@@ -3,6 +3,7 @@
 import argparse
 import json
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +27,7 @@ TIP = "按你的审美，画面中有你觉得好看、漂亮的成年女性就�
 SEED = 161
 
 
-def previous(folder, first):
+def frozen(folder, expected, error):
     folder = folder.absolute()
     check(folder.parent == pilot.OUTPUT, "not a pilot folder")
     page = pilot.safe(folder / "index.html")
@@ -34,7 +35,12 @@ def previous(folder, first):
     data = json.loads(
         page.read_text(encoding="utf8").split("const D=", 1)[1].split(";\nconst $", 1)[0]
     )
-    check(data.pop("key") == PARENT == fingerprint(data), "wrong second round")
+    check(data.pop("key") == expected == fingerprint(data), error)
+    return data
+
+
+def previous(folder, first):
+    data = frozen(folder, PARENT, "wrong second round")
     check(
         data["parent"] == r2.PARENT
         and data["stage"] == "V3-R2"
@@ -44,15 +50,20 @@ def previous(folder, first):
     return data
 
 
-def questions(links, excluded, images, scores, cuts, portrait):
-    # Disjoint strata: sample outside portraits first, then high, method disagreement and edge.
-    rng = np.random.default_rng(SEED)
+def fresh(links, excluded, images):
     used = [i for i, url in enumerate(links) if url in excluded]
     check(0 < len(used) == len(excluded), "prior examples not bound")
     valid = np.array([bool(link) for link in links])
     valid[used] = False
     for start in range(0, len(used), 64):
         valid &= (images @ images[used[start : start + 64]].T).max(axis=1) < v3.SIMILARITY
+    return valid
+
+
+def questions(links, excluded, images, scores, cuts, portrait):
+    # Disjoint strata: sample outside portraits first, then high, method disagreement and edge.
+    rng = np.random.default_rng(SEED)
+    valid = fresh(links, excluded, images)
     eligible = int(valid.sum())
     chosen = []
 
@@ -119,7 +130,8 @@ def build(parent, prior, images, values):
     )
 
 
-def run(root, a4, a5, first, second):
+@contextmanager
+def verified_inputs(root, a4, a5, first, second):
     root = root.absolute()
     cache = pilot.prepare(root)
     base, session = r2.baseline(first)
@@ -145,15 +157,7 @@ def run(root, a4, a5, first, second):
         offsets = {i: k for k, i in enumerate(ids)}
         for group, block in pilot.batches(dataset, profile, entries):
             images[[offsets[i] for i in group]] = block
-    text, prompts, metrics = pilot.encode(root, profile, [PROMPTS])
-    values = np.concatenate(
-        [
-            pilot.score(images[i : i + pilot.BATCH], text)[:, :, 0]
-            for i in range(0, len(ids), pilot.BATCH)
-        ]
-    )
-    result, stats = build(parent, prior, images, values)
-    body = pilot.render(result)
+    yield parent, prior, images, profile
     pilot.quiet(db)
     check(
         pilot.signature(db) == before
@@ -161,7 +165,20 @@ def run(root, a4, a5, first, second):
         and pilot.thumbnails(root, entries) == urls,
         "inputs changed",
     )
-    metrics.update(stats, dataset=result["key"], parent=PARENT, confirmed=len(ids))
+
+
+def run(root, a4, a5, first, second):
+    with verified_inputs(root, a4, a5, first, second) as (parent, prior, images, profile):
+        text, prompts, metrics = pilot.encode(root.absolute(), profile, [PROMPTS])
+        values = np.concatenate(
+            [
+                pilot.score(images[i : i + pilot.BATCH], text)[:, :, 0]
+                for i in range(0, len(images), pilot.BATCH)
+            ]
+        )
+        result, stats = build(parent, prior, images, values)
+        body = pilot.render(result)
+    metrics.update(stats, dataset=result["key"], parent=PARENT, confirmed=len(images))
     folder = Path(tempfile.mkdtemp(prefix="v3-t161-", dir=pilot.OUTPUT))
     pilot.write_new(
         folder / "session.json",

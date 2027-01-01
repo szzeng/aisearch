@@ -51,7 +51,13 @@ if(run('focus161')){
   assert.equal(navs[1].hidden,true);
   assert.equal(run('resultData().topicIds.at(-1)'),'T161');
   assert.equal(run('D.names[topic]'),'美女');
-  assert.equal(run('D.tasks.length'),32);
+  if(run('blind161')){
+    assert(run('D.tasks.length>=40 && D.tasks.length<=60'));
+    assert(run('!D.scores && !D.methods.length && !D.cuts.length && D.links.length===D.tasks.length'));
+    assert(run('D.tasks.every(([i,j],k)=>i===k && j===0)'));
+    assert(run("resultData().judgments.every((q,k)=>q.photo===k+1 && q.band===undefined)"));
+    for(const n of navs.slice(1)){assert.equal(n.hidden,true);n.onclick();assert.equal(run('tab'),0)}
+  }else assert.equal(run('D.tasks.length'),32);
   assert.equal(run('resultData().pictures.length'),0);
   assert(run('valid(read())'));
   assert(!run("valid({...state,checks:{0:{done:true,tags:{}}}})"));
@@ -112,6 +118,7 @@ assert(run("Object.values(read().checks[0].tags).every(v=>v==='no')"));
 navs[2].onclick();
 assert(run("valid(resultData())"));
 assert(!run("JSON.stringify(resultData()).includes('file:')"));
+if(!run('blind161')){
 if(run('round2&&!focus161')){
   assert.equal(run('method'),4);
   assert.equal(run('other'),2);
@@ -141,12 +148,14 @@ assert.equal(elements.gallery.children.length,0);
 elements.reset.onclick();
 navs[3].onclick();
 assert.equal(elements.body.children.length,2);
+}
 run("const s=resultData()");
 assert(!run("valid({...s,key:'other'})"));
 assert(!run("valid({...s,checks:{0:{done:true,tags:{},unknown:'false'}}})"));
 assert(!run("valid({...s,checks:{0:{done:true,tags:{},extra:'x'}}})"));
 assert(!run("valid({...s,checks:{0:{done:true,tags:{}}}})"));
-assert(!run("valid({...s,cuts:s.cuts.map(c=>c.map(x=>333333))})"));
+if(run('blind161'))assert(!run("valid({...s,cuts:[[333333]]})"));
+else assert(!run("valid({...s,cuts:s.cuts.map(c=>c.map(x=>333333))})"));
 assert(run("valid(clean(s))"));
 async function roundTrip(){
   let payload, link;
@@ -157,7 +166,8 @@ async function roundTrip(){
   context.document.createElement=tag=>tag==='a'?(link={click(){this.clicked=true}}):create(tag);
   if(run('focus161')) elements.continue.onclick(); else elements.export.onclick();
   assert(link.clicked);
-  if(run('focus161'))assert.match(link.download,/^标签快检-T161-[a-f0-9]{8}-32\.json$/);
+  if(run('blind161'))assert.equal(link.download,run("'标签快检-T161-R2-'+D.key.slice(0,8)+'-'+D.tasks.length+'.json'"));
+  else if(run('focus161'))assert.match(link.download,/^标签快检-T161-[a-f0-9]{8}-32\.json$/);
   else if(run('v3'))assert.match(link.download,/^标签快检-V3-/);
   if(run('round2&&!focus161'))assert.match(link.download,/^标签快检-V3-R2-/);
   const saved=await payload.text();
