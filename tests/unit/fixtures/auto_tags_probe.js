@@ -56,7 +56,30 @@ assert.equal(run("counts()[0]"),2);
 assert.equal(run("read().answers[1]"),run('reasons161')?"not_preferred":"yes");
 run("for(let k=2;k<D.tasks.length;k++)answer('unsure')");
 assert.equal(run("counts()[0]"),run("D.tasks.length"));
-if(run('focus161')){
+if(run('deltaReview')){
+  assert(run('valid(read()) && !D.scores && D.tasks.length===16 && D.links.length===16'));
+  assert(run("D.tasks.every(([i,j],k)=>i===k && D.tasks[k].length===2 && ['T030','T156'].includes(D.ids[j]))"));
+  assert(run("resultData().judgments.every((r,k)=>r.photo===k+1 && r.topic===D.names[D.tasks[k][1]] && r.answer===state.answers[k])"));
+  assert.match(elements.main.content,/主题对照/);
+  assert.match(elements.end.content,/导出判断/);
+  for(const n of navs.slice(1)){assert.equal(n.hidden,true);n.onclick();assert.equal(run('tab'),0)}
+}else if(run('supplement')){
+  assert(run('valid(read()) && !D.scores && D.tasks.length===9 && D.links.length===7'));
+  assert.equal(run('resultData().topicIds.length'),4);
+  assert(run("resultData().judgments.every((r,k)=>r.photo===D.tasks[k][0]+1 && r.topic===D.names[D.tasks[k][1]] && r.answer===state.answers[k])"));
+  const paired=run('D.tasks.findIndex(([i],k)=>D.tasks[k+1]?.[0]===i)');
+  assert(paired>=0);
+  run('move('+paired+')');
+  assert.match(elements.main.content,/本图第 1 \/ 2 项/);
+  const before=elements.question.content;
+  const thumbnail=last.src;
+  elements.skip.onclick();
+  assert.equal(last.src,thumbnail);
+  assert.notEqual(elements.question.content,before);
+  assert.match(elements.main.content,/本图第 2 \/ 2 项/);
+  assert.match(elements.end.content,/导出判断/);
+  for(const n of navs.slice(1)){assert.equal(n.hidden,true);n.onclick();assert.equal(run('tab'),0)}
+}else if(run('focus161')){
   assert.equal(navs[1].hidden,true);
   assert.equal(run('resultData().topicIds.at(-1)'),'T161');
   assert.equal(run('D.names[topic]'),'美女');
@@ -130,7 +153,7 @@ assert(run("Object.values(read().checks[0].tags).every(v=>v==='no')"));
 navs[2].onclick();
 assert(run("valid(resultData())"));
 assert(!run("JSON.stringify(resultData()).includes('file:')"));
-if(!run('blind161')){
+if(!run('hideScores')){
 if(run('round2&&!focus161')){
   assert.equal(run('method'),4);
   assert.equal(run('other'),2);
@@ -166,7 +189,7 @@ assert(!run("valid({...s,key:'other'})"));
 assert(!run("valid({...s,checks:{0:{done:true,tags:{},unknown:'false'}}})"));
 assert(!run("valid({...s,checks:{0:{done:true,tags:{},extra:'x'}}})"));
 assert(!run("valid({...s,checks:{0:{done:true,tags:{}}}})"));
-if(run('blind161'))assert(!run("valid({...s,cuts:[[333333]]})"));
+if(run('hideScores'))assert(!run("valid({...s,cuts:[[333333]]})"));
 else assert(!run("valid({...s,cuts:s.cuts.map(c=>c.map(x=>333333))})"));
 assert(run("valid(clean(s))"));
 async function roundTrip(){
@@ -176,9 +199,11 @@ async function roundTrip(){
   context.setTimeout=fn=>fn();
   const create=context.document.createElement;
   context.document.createElement=tag=>tag==='a'?(link={click(){this.clicked=true}}):create(tag);
-  if(run('focus161')) elements.continue.onclick(); else elements.export.onclick();
+  if(run('questionsOnly')) elements.continue.onclick(); else elements.export.onclick();
   assert(link.clicked);
-  if(run('reasons161'))assert.equal(link.download,run("'标签补充-T161-'+D.key.slice(0,8)+'-13.json'"));
+  if(run('deltaReview'))assert.equal(link.download,run("'标签对照-V3-R3-'+D.key.slice(0,8)+'-16.json'"));
+  else if(run('supplement'))assert.equal(link.download,run("'标签补评-V3-R3-'+D.key.slice(0,8)+'-9.json'"));
+  else if(run('reasons161'))assert.equal(link.download,run("'标签补充-T161-'+D.key.slice(0,8)+'-13.json'"));
   else if(run('blind161'))assert.equal(link.download,run("'标签快检-T161-R2-'+D.key.slice(0,8)+'-'+D.tasks.length+'.json'"));
   else if(run('focus161'))assert.match(link.download,/^标签快检-T161-[a-f0-9]{8}-32\.json$/);
   else if(run('v3'))assert.match(link.download,/^标签快检-V3-/);

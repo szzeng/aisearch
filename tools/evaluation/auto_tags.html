@@ -94,12 +94,20 @@ const marks=new Set(reviewChoices.map(([v])=>v));
 const labels=Object.fromEntries(reviewChoices.map(([v,label])=>[v,label]));
 const blind161=reasons161||D.stage==='V3-T161-R2';
 const focus161=blind161||D.stage==='V3-T161';
+const deltaReview=D.stage==='V3-R3-DELTA';
+const supplement=deltaReview||D.stage==='V3-R3-CHECK';
+const questionsOnly=supplement||focus161, hideScores=supplement||blind161;
 const round2=D.stage==='V3-R2'||focus161, followup=D.stage==='A5', defaultMethod=followup||round2?4:2;
-const v3=D.stage==='V3'||round2;
+const v3=D.stage==='V3'||round2||supplement;
 if(v3)document.querySelector('.brand .note').textContent=round2?'V3 · 第二轮':'V3 · '+D.names.length+' 个主题';
+if(questionsOnly)nav[1].hidden=true;
+if(hideScores)nav[2].hidden=nav[3].hidden=true;
+if(supplement){
+ document.title=deltaReview?'第三轮 · 主题对照':'第三轮 · 主题补评';
+ document.querySelector('.brand .note').textContent='V3 · 第三轮';
+ nav[0].textContent=deltaReview?'逐张判断':'补充判断';
+}
 if(focus161){
- nav[1].hidden=true;
- if(blind161)nav[2].hidden=nav[3].hidden=true;
  document.querySelector('.brand .note').textContent=reasons161?'美女 · 补充原因':blind161?'美女 · 第二轮盲测':'美女 · 专项快检';
  if(reasons161){
   document.title='美女 · 补充原因';
@@ -139,7 +147,7 @@ function valid(s){
  (v.unknown?v.done&&!Object.keys(v.tags).length&&!v.custom?.length:!v.done||suggestions(D.random[k]).every(j=>marks.has(v.tags[j])))&&
  Object.entries(v.tags).every(([j,m])=>index(j,D.names.length)&&marks.has(m)))&&
  Array.isArray(s.cuts)&&s.cuts.length===D.methods.length&&s.cuts.every((r,m)=>Array.isArray(r)&&r.length===D.names.length&&r.every((c,j)=>{const [lo,hi]=bounds(m,j);return Number.isInteger(c)&&c>=lo&&c<=hi}))&&
- Array.isArray(s.pos)&&s.pos.length===2&&s.pos.every((p,i)=>Number.isInteger(p)&&p>=0&&(focus161&&i===1?p===0:p<(i?D.random:D.tasks).length));
+ Array.isArray(s.pos)&&s.pos.length===2&&s.pos.every((p,i)=>Number.isInteger(p)&&p>=0&&(questionsOnly&&i===1?p===0:p<(i?D.random:D.tasks).length));
 }
 const clean=s=>({key:D.key,answers:s.answers,checks:s.checks,cuts:s.cuts,pos:s.pos});
 function read(){
@@ -169,10 +177,10 @@ function photo(i,lazy=false,loaded=null){
 function render(){
  const [a,b]=counts();
  nav.forEach((n,i)=>n.setAttribute('aria-pressed',String(i===tab)));
- $('foot').textContent=blind161?'仅使用已缓存的缩略图 · 本轮隐藏评分与抽样来源 · 判断保存在本机':'仅使用已缓存的缩略图 · '+num(D.links.length)+' / '+num(D.total)+' 张照片有已确认向量 · 千问 '+D.dimension+' 维 · 数据与判断均留在本机';
+ $('foot').textContent=hideScores?'仅使用已缓存的缩略图 · 本轮隐藏评分与抽样来源 · 判断保存在本机':'仅使用已缓存的缩略图 · '+num(D.links.length)+' / '+num(D.total)+' 张照片有已确认向量 · 千问 '+D.dimension+' 维 · 数据与判断均留在本机';
  if(tab<2)review(tab===1,tab?b:a);else if(tab===2)browse();else compare();
 }
-function go(t){if((blind161&&t!==0)||(focus161&&t===1))return;tab=t;page=0;showAll=false;render()}
+function go(t){if((hideScores&&t!==0)||(questionsOnly&&t===1))return;tab=t;page=0;showAll=false;render()}
 function move(pos){state.pos[tab]=pos;showAll=false;save();render()}
 function done(i){return tab===0?!!state.answers[i]:!!state.checks[i]?.done}
 function next(){
@@ -187,7 +195,14 @@ function answer(v){
 }
 function review(whole,count){
  const n=(whole?D.random:D.tasks).length,p=state.pos[tab],task=D.tasks[p],i=whole?D.random[p]:task[0];
- if(reasons161)head('美女 · 补充原因',n+' 张已判断的照片 · 每张选一项，完成后导出');
+ if(deltaReview)head('主题对照 · 第 '+(i+1)+' / '+D.links.length+' 张','每张只判断一个主题 · 选完后导出判断');
+ else if(supplement){
+   const group=D.tasks.filter(([photo])=>photo===i);
+   const position=group.indexOf(task)+1;
+   head('主题补评 · 第 '+(i+1)+' / '+D.links.length+' 张',
+     '共 '+n+' 项 · '+(group.length>1?'本图第 '+position+' / '+group.length+' 项':'本图仅 1 项')+' · 原判断保留');
+ }
+ else if(reasons161)head('美女 · 补充原因',n+' 张已判断的照片 · 每张选一项，完成后导出');
  else head(focus161?'美女 · 逐张判断':whole?'整图检查':'逐张判断',focus161?n+' 张新照片 · 按你的审美判断，完成后直接导出':whole?'随机样本 · 检查误标和遗漏':round2?n+' 张新照片 · 新旧结果均已隐藏':v3?D.names.length+' 个主题 · '+n+' 次判断 · 分数已隐藏':followup?'10 个主题 · '+n+' 次新判断 · 分数已隐藏':'10 个主题 · 每类 20 次 · 分数已隐藏');
  ready=false;
  const view=$('view');view.className='review';
@@ -304,8 +319,8 @@ function review(whole,count){
  };
  }
  if(count===n){
- $('end').innerHTML='<b>本组已完成</b> <button id="continue">'+(reasons161?'导出原因':whole||focus161?'导出判断':'开始整图检查')+'</button>';
- $('continue').onclick=()=>whole||focus161?download():go(1);
+ $('end').innerHTML='<b>本组已完成</b> <button id="continue">'+(reasons161?'导出原因':whole||questionsOnly?'导出判断':'开始整图检查')+'</button>';
+ $('continue').onclick=()=>whole||questionsOnly?download():go(1);
  }
 }
 function options(names,id){return names.map((s,i)=>'<option value="'+i+'" '+(i===id?'selected':'')+'>'+s+'</option>').join('')}
@@ -390,8 +405,8 @@ function resultData(){
 function download(){
  const result=resultData();
  const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
- const prefix=reasons161?'标签补充-T161-':blind161?'标签快检-T161-R2-':focus161?'标签快检-T161-':round2?'标签快检-V3-R2-':v3?'标签快检-V3-':followup?'标签快检-A5-':'标签快检-';
- const a=document.createElement('a');a.href=url;a.download=prefix+D.key.slice(0,8)+'-'+(focus161?counts()[0]:counts().join('-'))+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ const prefix=deltaReview?'标签对照-V3-R3-':supplement?'标签补评-V3-R3-':reasons161?'标签补充-T161-':blind161?'标签快检-T161-R2-':focus161?'标签快检-T161-':round2?'标签快检-V3-R2-':v3?'标签快检-V3-':followup?'标签快检-A5-':'标签快检-';
+ const a=document.createElement('a');a.href=url;a.download=prefix+D.key.slice(0,8)+'-'+(questionsOnly?counts()[0]:counts().join('-'))+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 $('export').onclick=download;
 $('import').onclick=()=>$('file').click();
@@ -400,7 +415,7 @@ $('file').onchange=async e=>{
  try{
  if(file.size>1000000)throw Error();
  const s=JSON.parse(await file.text());if(!valid(s))throw Error();
- if(confirm(reasons161?'用这份备份替换当前补充原因的进度？':blind161?'用这份备份替换当前盲测进度？':'用这份备份替换当前评测进度和临时阈值？')){
+ if(confirm(supplement?'用这份备份替换本次补评进度？':reasons161?'用这份备份替换当前补充原因的进度？':blind161?'用这份备份替换当前盲测进度？':'用这份备份替换当前评测进度和临时阈值？')){
  state=clean(s);save();go(0);
  }
  }catch{alert('无法导入，请选择本次评测导出的 JSON 文件。')}

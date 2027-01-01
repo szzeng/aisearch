@@ -121,7 +121,7 @@
 - **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。
 ## 2. 当前任务
 ## 3. 已确认待办
-- **P4-AUTO-TAGS-A — 暂停项**。[精简词库 v3](plans/P4-AUTO-TAGS-ZH-V3.md)原 65 项已做两轮单库评测。用户暂停第 66 项「美女」的个性化优化，保留原词评测基准。A5 的 105 项判断仍暂缓。等用户加入其他图库后再做联合评测。正式规则为空，自动识别关闭。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
+- **P4-AUTO-TAGS-A — 暂停项**。单库本轮收尾，不追加人工题。等其他图库加入后再做联合评测。T161 个性化、A5 旧题仍暂停。正式规则为空，自动识别关闭。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
 - **P4-PHOTO-MEMORIES-TIMELINE-A — 必要验收待确认**：用户反馈浏览器检查可以，但覆盖未逐项说明；真实应用退出检查仍待确认。见[任务卡](tasks/P4-PHOTO-MEMORIES-TIMELINE-A.md)及[报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 
 ## 4. 已知问题与验证边界
@@ -135,8 +135,8 @@
 | 人脸索引与旧历史数据 | 旧人工保留细节脸可能持续待处理；撤销精简后的真实旧撤销数据兼容及历史引用保护仍未证实，浏览器验收待完成。[人脸索引报告](reports/P4-FACE-INDEX-STATUS-RECOVERY-A.md) · [撤销历史报告](reports/P4-UNDO-SIMPLIFY-A.md) |
 | 历史回归失败 | [C2 对照报告](reports/P4-AUTO-TAGS-C2.md)中的回忆卡片测试桩已在 [F2](reports/P4-AUTO-TAGS-F2.md) 修复并通过。扫描搜索版本、候选索引恢复 2 项历史失败仍待处理，原发布契约终审待完成。 |
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
-
 ## 5. 最近完成的任务
+- 2027-01-01 | P4-AUTO-TAGS-A · 第三轮 | 9 项补评、16 项对照已回收。23 项变化全部有回答，含 2 项难判。建议只保留街景和山景旧版命中，演出维持第二版。未上线。[报告](reports/P4-AUTO-TAGS-A.md)
 - 2027-01-01 | P4-AUTO-TAGS-A | [原 65 项逐标签决策](reports/P4-AUTO-TAGS-V3-DECISIONS.md)及[证据附表](reports/P4-AUTO-TAGS-V3-EVIDENCE.md)已完成。建议优先复验 5 项、修正 10 项，尚无主题通过独立验收。[T161 偏好试验](reports/P4-AUTO-TAGS-A.md)另列，保留原词基准。
 - 2027-01-01 | P4-AUTO-TAGS-M1 | 主题页管理首次整理和日常补标，正式规则为空，保持关闭。CLI 组合去重 493 项通过，主代理按用户要求亲自复核。页面待验。[任务卡](tasks/P4-AUTO-TAGS-M1.md) · [报告](reports/P4-AUTO-TAGS-M1.md)
 - 2027-01-01 | P4-AUTO-TAGS-F2 | 精彩事件主题与封面建议、跨年主题回忆。CLI 组合去重 737 项通过，主代理按用户要求独立复核。真实页面待验。[任务卡](tasks/P4-AUTO-TAGS-F2.md) · [报告](reports/P4-AUTO-TAGS-F2.md)

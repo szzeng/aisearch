@@ -2,7 +2,58 @@
 
 2027-01-01 · [原 65 项综合评测与逐项优化决策](P4-AUTO-TAGS-V3-DECISIONS.md) · [逐项证据附表](P4-AUTO-TAGS-V3-EVIDENCE.md) · [任务卡](../tasks/P4-AUTO-TAGS-A.md) · [V3 词库](../plans/P4-AUTO-TAGS-ZH-V3.md) · [评测程序](../../tools/evaluation/auto_tags_v3.py) · [中文描述和判断提示](../../tools/evaluation/auto_tags_v3.txt)
 
-原 65 项的两轮单库回看已完成。42 张随机整图的已知正例找回 44/71 → 53/71，已知误收 13 → 6，新版还有 9 个候选未判。建议先复验 5 项、优先修正 10 项。没有主题满足独立验收样本要求。T161 专项单列，个性化优化和多库联合评测仍暂停。
+原 65 项已纳入第三轮补评。42 张随机整图的已知正例找回 44/79 → 61/79，已知误收 13 → 7。第二版候选已全部核对。没有主题满足独立验收样本要求。T161 专项和多库联合评测仍暂停。
+
+## V3 第三轮结论 · 本轮人工判断已结束
+
+用户已交回 `69eaaa79` 的 16 项判断，8 有、6 无、2 不确定。已核对批次指纹、父批次、局部题号、双份答案、映射和冻结分数，16 项均没有重复提问。合并此前 7 个已知判断，覆盖三项规则在 4,329 张中的全部 23 个变化组合。以下按变动方向列出，撤下的「有」表示会漏选。
+
+| 相对第二版的试验改动 | 有 | 无 | 不确定 | 取舍 |
+|---|---:|---:|---:|---|
+| 街景补回旧版 2 项 | 2 | 0 | 0 | 保留并集，173 → 175 |
+| 演出降低分界线新增 7 项 | 3 | 4 | 0 | 本次新增判断只认可 1/5，维持第二版 0.32749，共 127 项 |
+| 山景补回旧版 2 项 | 2 | 0 | 0 | 保留并集，452 → 454 |
+| 山景取消田园单独加分撤下 12 项 | 6 | 4 | 2 | 会错删 6 项，保留现有辅助，不确定单列 |
+
+**建议只采用两个并集作为后续离线基准。** 回放候选总量 6,650 → 6,654，四个新增组合均已确认，无其他变化。此方案看过答案后选定，不外推全库。第三轮的 16 项是定向差异题，不计入 42 张整图。整图仍为 61/68 正确，已知正例找回 61/79。三轮原 65 项范围合计 278 张不同照片（含一张无显式标签判断的整图），331 个显式判断，9 个补评归入原样本。无待交回的本轮题目。
+
+仅使用已有导出和评测结果。未新增人工任务，未访问真实图库或图像，未调整正式参数。单库校准到此收尾，新增图库后再做独立验证。下方保留生成时记录。
+
+## V3 第三轮第二步 · 16 项差异对照（已收齐）
+
+本机打开 `test-results/auto-tags-a/v3-r3-delta-eon68g11/index.html`。每张只问一个主题，按 ← 有、→ 没有、↓ 不确定。完成后导出 `标签对照-V3-R3-69eaaa79-16.json`。为减少提示，建议判断完再查看下方分析。
+
+### 已回收的补评与对照依据
+
+核对批次 97c7e190、两份历史导出、局部题号、映射、标签和双份答案。山景 3 有 1 无，建筑 2 有、人像 2 有、街景 1 有。补齐首轮 7 张照片上的 9 项后，仍为 42 张整图。第二版已确认 61/68（89.7%），找回 61/79（77.2%）。补问令已知正例增加 8 个，旧版漏选随之由 27 增至 35。以上只反映本批校准样本。已更新[决策](P4-AUTO-TAGS-V3-DECISIONS.md)和[逐项数据](P4-AUTO-TAGS-V3-EVIDENCE.md)。
+
+- 补评唯一误收和早前一项定向误收，都仅因首轮「田园」候选为山景加 0.05 才过线。取消所有辅助会损失 3 个已知正例，辅助减半也损失 3 个且只排除 1 个已知误收。改试只在田园是唯一线索时取消加分，保留首轮山景命中。452 → 442，减 12、加 2。剔除中已有 2 个明确否定，新增中有 1 个明确肯定。
+- 街景两版取并集 173 → 175，2 个新增均已确认。演出试验线降至 0.31749，127 → 134，新增 7 项已有 2 项确认。霞光和乐器的中间线分别补回 2、1 个已知正例，均带回 1 个已知误收，先不并入本次对照。
+- [新工具](../../tools/evaluation/auto_tags_v3_round3_delta.py)从 315 个有判断的照片与主题组合中核对全部 23 项变动。余下 16 项没有同主题答案，含山景 11 和演出 5。16 张互不重复，其中 1 张在前两轮问过其他主题。题序打乱，标识、变动方向和历史结果映射只保存在本机，页面仅带所需的缓存缩略图链接和本批题号。无图库连接、模型调用或原图读取。旧页面和正式规则不变。回收后单列变化收益，不能将这些定向题并入随机整图分母。
+- 定向 68 项通过，JUnit `test-results/v3-r3-delta.xml` 无失败、错误或跳过。Ruff、Node 语法及差异检查通过。独立 Sol / low 源码复核无阻断。实际数据另以矩阵计算复核三项变动方向、原始答案、16 项题号和缩略图映射。初次复算错误地要求旧页与当前模板字节相同，改用旧页冻结数据指纹及会话绑定后通过。新页脚本通过合成 DOM 快捷键、恢复、错批拒绝和导出回读。用户自行浏览器检查，实际显示和判断待验。
+
+复现沿用下方环境，`$downloads` 为三份原始导出所在目录。
+
+```powershell
+$p="test-results/auto-tags-a"
+uv run --no-sync python -B -m tools.evaluation.auto_tags_v3_round3_delta --first $p/v3-nn1xzh9z --second $p/v3-r2-o8hwbyo3 --first-export "$downloads/标签快检-V3-3c812624-150-30.json" --second-export "$downloads/标签快检-V3-R2-62427b60-71-12.json" --supplement $p/v3-r3-check-9_z46emi --extra "$downloads/标签补评-V3-R3-97c7e190-9.json"
+uv run --no-sync python -B -m pytest -q tests/unit/test_auto_tags.py tests/unit/test_auto_tags_v3.py tests/unit/test_auto_tags_v3_round2.py tests/unit/test_auto_tags_t161.py tests/unit/test_auto_tags_t161_blind.py tests/unit/test_auto_tags_t161_reasons.py tests/unit/test_auto_tags_t161_preference.py tests/unit/test_auto_tags_v3_round3_check.py tests/unit/test_auto_tags_v3_round3_delta.py --basetemp=.pytest-tmp/v3-r3-delta --junitxml=test-results/v3-r3-delta.xml
+```
+
+## V3 第三轮第一步 · 7 张照片补评 9 项（生成时记录，现已收齐）
+
+本机打开 `test-results/auto-tags-a/v3-r3-check-9_z46emi/index.html`。按 ← 有、→ 没有、↓ 不确定。第 1 张连续问建筑、街景，第 3 张连续问山景、人像，分别回答即可。进度按 9 项计算。完成后导出 `标签补评-V3-R3-97c7e190-9.json`。无需提交图片或同目录会话文件。
+
+- [补评工具](../../tools/evaluation/auto_tags_v3_round3_check.py)核对两批冻结页面、父批次、65 个编号与两份导出。按第二轮最终分数、资格及暂停列表回放 30+12 张整图。68 个候选中 53 个判有、6 个判无，另有 9 个未判，均来自首轮。已判断的有、无、不确定及已补选主题均不重问。山景 4、建筑 2、人像 2、街景 1。保留既有主题定义，页面按照片连续出题，不显示分数和旧答案。
+- 原照片编号与标签 ID 映射留在本地 `session.json`，按新指纹隔离进度。页面只含 7 个旧缩略图链接与所需 4 项，无模型调用、图库或图像访问。旧答卷、试验线和正式产品不变。仅补充校准样本，不能计作新照片或独立验收。收到导出后核对映射再补入原统计，不确定单列。
+- Python 定向 65 项全部通过，JUnit `test-results/v3-r3-check.xml` 无失败、错误或跳过。Ruff、Node 语法、差异检查通过。实页数据与两份历史判断独立复算一致，实际页面脚本通过合成 DOM 的同图切题、快捷键、错批拒绝、进度恢复及导出回读。独立 Sol / low 只读源码复核无阻断。未在浏览器打开私人页面，实际缩略图显示和用户判断待验。
+- 复现沿用项目本地缓存、临时目录及两份导出所在的 `$downloads`，已有页面无需重跑。
+
+```powershell
+$p="test-results/auto-tags-a"
+uv run --no-sync python -B -m tools.evaluation.auto_tags_v3_round3_check --first $p/v3-nn1xzh9z --second $p/v3-r2-o8hwbyo3 --first-export "$downloads/标签快检-V3-3c812624-150-30.json" --second-export "$downloads/标签快检-V3-R2-62427b60-71-12.json"
+uv run --no-sync python -B -m pytest -q tests/unit/test_auto_tags.py tests/unit/test_auto_tags_v3.py tests/unit/test_auto_tags_v3_round2.py tests/unit/test_auto_tags_t161.py tests/unit/test_auto_tags_t161_blind.py tests/unit/test_auto_tags_t161_reasons.py tests/unit/test_auto_tags_t161_preference.py tests/unit/test_auto_tags_v3_round3_check.py --basetemp=.pytest-tmp/v3-r3-check --junitxml=test-results/v3-r3-check.xml
+```
 
 ## T161 个人偏好离线验证
 
