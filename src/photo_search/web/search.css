@@ -83,8 +83,9 @@ body.search-page .search-common-controls > p {
 body.search-page .search-mode-buttons { display: inline-flex; gap: 0.25rem; }
 body.search-page .search-mode-buttons button[aria-pressed="true"] { background: var(--tint); color: var(--accent); border-color: var(--accent); }
 body.search-page .time-picker, body.search-page #person-picker, body.search-page #place-picker { position: relative; }
-body.search-page #library-picker, body.search-page #video-picker { position: relative; flex: 0 0 auto; }
+body.search-page #library-picker, body.search-page #video-picker, body.search-page #tag-picker { position: relative; flex: 0 0 auto; }
 body.search-page #video-picker[hidden] { display: none; }
+body.search-page #tag-picker > summary,
 body.search-page #library-picker > summary, body.search-page #video-picker > summary,
 body.search-page .time-picker > summary, body.search-page #person-picker > summary,
 body.search-page #place-picker > summary {
@@ -94,9 +95,11 @@ body.search-page #place-picker > summary {
 }
 body.search-page .time-picker > summary { max-width: min(24rem, 65vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.search-page .time-picker > summary::-webkit-details-marker,
+body.search-page #tag-picker > summary::-webkit-details-marker,
 body.search-page #person-picker > summary::-webkit-details-marker,
 body.search-page #place-picker > summary::-webkit-details-marker,
 body.search-page #library-picker > summary::-webkit-details-marker, body.search-page #video-picker > summary::-webkit-details-marker { display: none; }
+body.search-page #tag-picker > summary:focus-visible,
 body.search-page .time-picker > summary:focus-visible, body.search-page #person-picker > summary:focus-visible,
 body.search-page #place-picker > summary:focus-visible, body.search-page #library-picker > summary:focus-visible, body.search-page #video-picker > summary:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px;
@@ -141,6 +144,7 @@ body.search-page .favorite-filter-filled, body.search-page .favorite-search-filt
 body.search-page .favorite-search-filter input:checked ~ .favorite-filter-filled { display: inline-block; }
 body.search-page .favorite-filter-icon { width: 1.2rem; height: 1.2rem; color: var(--favorite); }
 body.search-page #library-picker > summary, body.search-page #video-picker > summary,
+body.search-page #tag-picker > summary,
 body.search-page .search-mode-buttons button,
 body.search-page .search-common-controls .favorite-search-filter label,
 body.search-page #query-media-type,
@@ -597,3 +601,12 @@ body.search-page .search-preview-person img { width: 3rem; height: 3rem; border-
 body.search-page.search-perf-mode { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "workspace"; column-gap: 0; }
 body.search-page.search-perf-mode .app-sidebar { display: none; }
 .search-preview-nav-icon { display:inline-block; width:1rem; height:1rem; vertical-align:middle; }
+
+/* Tag options remain readable with long names and narrow windows. */
+body.search-page #tag-picker .filter-picker-panel { grid-template-columns: minmax(0, 1fr); }
+#tag-selection, #tag-selection button { overflow-wrap: anywhere; white-space: normal; height: auto; }
+#tag-options { list-style: none; margin: .5rem 0; padding: 0; }
+#tag-options li { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .4rem 0; }
+#tag-options li span { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+#tag-options li button { flex: 0 0 auto; }
+#tag-query { max-width: 100%; }

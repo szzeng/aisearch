@@ -11,21 +11,21 @@
     <script src="/web/search-history-entries.js?v=1-session-resume-a-1" defer></script>
     <script src="/web/media-time.js?v=p4-sidebar-version-cache-a-1" defer></script>
     <link rel="stylesheet" href="/web/styles.css?v=p4-photo-batch-export-a-1-window-selection-a-1-browse-consistency-1-heart-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-1-p4-ui-flat-icon-theme-a-1-global-consistency-2-global-header-2-page-title-13-timeline-spacing-1-cards-b1-cards-c1" />
-    <link rel="stylesheet" href="/web/search.css?v=p4-search-card-time-path-a-1-responsive-layout-a-1-personal-album-b-3-p4-ui-flat-icon-theme-a-1-search-ux-f1-2-cards-c1" />
+    <link rel="stylesheet" href="/web/search.css?v=p4-search-card-time-path-a-1-responsive-layout-a-1-personal-album-b-3-p4-ui-flat-icon-theme-a-1-search-ux-f1-2-cards-c1-tags-e1" />
     <link rel="stylesheet" href="/web/photo-info.css?v=p4-thumbnail-axis-a-1-browse-consistency-2-browse-simplify-a-1-responsive-layout-a-1-personal-album-a-6-p4-ui-flat-icon-theme-a-1-baidu-only-a-1-context-menu-f1-4" />
     <script src="/web/map-config.js?v=p4-dual-engine-b-baidu-only-a-1" defer></script>
     <script src="/web/photo-export.js?v=p4-photo-batch-export-native-a-1-scope-c1" defer></script>
     <!--tags-preview--><link rel="stylesheet" href="/web/tag-editor.css?v=d2-1" />
-    <script src="/web/tag-editor.js?v=d2-1" defer></script><!--/tags-preview-->
+    <script src="/web/tag-editor.js?v=e2-1" defer></script><!--/tags-preview-->
     <script src="/web/favorites-ui.js?v=p4-photo-batch-export-native-a-1-window-selection-a-1-browse-consistency-1-heart-1-browse-simplify-a-1-personal-album-a-1-personal-album-b-1-p4-ui-flat-icon-theme-a-1-favorite-retry-1-scope-c1-tags-d2" defer></script>
     <script src="/web/photo-info.js?v=p4-retention-final-a-1-browse-consistency-2-browse-simplify-a-1-search-history-a1-responsive-layout-a-2-personal-album-a-7-video-artifact-a-1-p4-ui-flat-icon-theme-a-1-viewer-map-interaction-a-1-coordinate-fix-a-1-address-a-2-reverse-lite-a-2-baidu-only-a-1-context-menu-f1-3-effective-time-a-1-viewer-return-unify-a1-video-time-b-1-home-base-1-scope-c1-tags-d2" defer></script>
 <link rel="stylesheet" href="/web/photo-date-navigation.css?v=p4-date-navigation-a-5-desktop-d1" />
     <script src="/web/photo-date-navigation.js?v=p4-date-navigation-a-7-position-a1" defer></script>
-<script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-context-folder-a-1-effective-time-a-1-date-nav-a-1-viewer-return-unify-a1-position-a1-last-position-f2-desktop-d1-continuous-a1-cards-b1-tags-d1" defer></script>
+<script src="/web/photo-timeline.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-personal-album-a-6-context-folder-a-1-effective-time-a-1-date-nav-a-1-viewer-return-unify-a1-position-a1-last-position-f2-desktop-d1-continuous-a1-cards-b1-tags-e2" defer></script>
     <script src="/web/search-scope-entry.js?v=p4-photo-collection-a-1-search-history-a1" defer></script>
     <script src="/web/scroll-pager.js?v=p4-resource-lifecycle-a" defer></script>
     <script src="/web/photo-window.js?v=p4-thumbnail-axis-a-1-browse-consistency-1-effective-time-a-1-date-nav-a-1-position-a1-last-position-f2-finish-e1" defer></script>
-    <script src="/web/search.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-b-4-search-ux-f1-4-session-resume-a-1-effective-time-a-1-date-nav-a-1-position-a1-scope-notice-1-ui-copy-b1-scope-c1-finish-e1-cards-b1-cards-c1" defer></script>
+    <script src="/web/search.js?v=p4-video-viewer-startup-a-1-browse-consistency-1-browse-simplify-a-1-closeout-a-1-search-history-a2-personal-album-b-4-search-ux-f1-4-session-resume-a-1-effective-time-a-1-date-nav-a-1-position-a1-scope-notice-1-ui-copy-b1-scope-c1-finish-e1-cards-b1-cards-c1-tags-e2" defer></script>
       <script src="/web/shell-sticky.js?v=p4-ui2-shell-sticky-a-1-page-title-13" defer></script>
   </head>
   <body class="app-shell search-page">
@@ -113,6 +113,14 @@
                 </div>
               </details>
           </div>
+          <!--tags-preview--><details id="tag-picker" class="wide"><summary id="tag-picker-summary">主题与标签</summary>
+            <div class="filter-picker-panel">
+              <p class="hint">仅显示可用于搜索的标签。未完成首次识别的系统主题可在「主题」中浏览。只筛选当前有效成员，自动识别可能尚未覆盖全部照片；排除不代表画面肯定没有该内容。</p>
+              <p id="tag-selection"></p><p><label for="tag-match">包含方式</label><select id="tag-match"><option value="any">包含任一</option><option value="all">包含全部</option></select> <button type="button" id="tag-clear">清空标签条件</button></p>
+              <p><label for="tag-query">按名称或别名查找</label><input id="tag-query" type="search" autocomplete="off" maxlength="100" /></p>
+              <p id="tag-status" role="status" aria-live="polite">输入名称查找，或选择下方标签。</p><ul id="tag-options"></ul><button id="tag-more" type="button" hidden>加载更多标签</button>
+            </div>
+          </details><!--/tags-preview-->
           <details id="person-picker" class="wide"><summary id="person-picker-summary">人物</summary>
           <fieldset id="person-filter" class="person-filter wide">
             <legend>人物筛选（只作用于普通搜索）</legend>

@@ -663,10 +663,11 @@ def run_smoke(
                 and client.get("/web/tag-editor.js").status_code == 200
                 and client.get("/web/tag-editor.css").status_code == 200
                 and all((marker in shell.text) == tags_enabled for marker in (
-                    'data-shell-page="themes"', 'id="themes-manage"', "tag-editor.js",
+                    'data-shell-page="themes"', 'id="themes-manage"', 'id="themes-search"', "tag-editor.js",
                     "tag-editor.css", "tag-albums.js", "tag-albums.css",
                 ))
                 and client.get("/api/v1/tags/options?limit=1").status_code == (200 if tags_enabled else 404)
+                and client.get("/api/v1/tags/1/references?library_id=invalid").status_code == (409 if tags_enabled else 404)
                 and "tag_key" in timeline_script.text
             )
             issue_response = client.get("/api/v1/media/display-issues")
@@ -741,6 +742,13 @@ def run_smoke(
             checks["search_page_links_back_to_shell"] = 'href="/"' in search_page.text
             checks["search_page_links_to_places"] = 'href="/places"' in search_page.text
             search_script = client.get("/web/search.js")
+            checks["tag_preview_assets"] = (
+                checks["tag_preview_assets"]
+                and ('id="tag-picker"' in search_page.text) == tags_enabled
+                and "tag_filter" in search_script.text
+                and client.get("/api/v1/tags/options?for_search=true&limit=1").status_code
+                == (200 if tags_enabled else 404)
+            )
             checks["search_script_status"] = search_script.status_code
             checks["search_script_content_type"] = search_script.headers.get("Content-Type")
             checks["search_script_bytes"] = len(search_script.content)

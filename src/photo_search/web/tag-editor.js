@@ -91,7 +91,7 @@
     const heading = el("h2", manage ? "标签管理" : "编辑照片标签");
     dialog.setAttribute("aria-label", heading.textContent);
     const desc = el("p", manage ?
-      "当前智能合集尚不支持标签条件。停用会保留已有照片关联，可以随时恢复。" :
+      "停用会保留已有照片关联，可以随时恢复。" :
       "为选中的 " + ids.length + " 张照片操作，每次选择一个标签。", "hint");
     const controls = el("div", null, "photo-tags-controls"), input = el("input");
     const list = el("div", null, "photo-tags-list"), status = el("p", "", "hint");
@@ -158,11 +158,32 @@
         (!item.active ? " · 已停用" : "") + (item.pinned ? " · 已置顶" : ""));
       const actions = el("div", null, "photo-tags-actions");
       wrap.append(title, actions);
-      function update(field, value, label) {
-        const prompt = field === "name" ? "将“" + item.name + "”重命名为“" + value + "”？" :
+      async function update(field, value, label) {
+        let prompt = field === "name" ? "将“" + item.name + "”重命名为“" + value + "”？" :
           label + "“" + item.name + "”？" + (field === "active" && !value ? "停用后保留已有照片关联。" : "");
-        if (!busy && window.confirm(prompt)) {
-          perform("/update", {tag_id:item.tag_id, expected_version:item.member_version, [field]:value}, field.toUpperCase());
+        if (busy || !valid()) return;
+        let referenceVersion;
+        if (field === "active" && !value) {
+          busy = close.disabled = input.disabled = true;
+          status.textContent = "正在检查智能合集引用…";
+          try {
+            const refs = await request("/" + encodeURIComponent(item.tag_id) + "/references?library_id=" + encodeURIComponent(lib));
+            if (!valid()) return;
+            if (!Number.isSafeInteger(refs.count) || refs.count < 0 || !Array.isArray(refs.names) ||
+                !/^[0-9a-f]{64}$/.test(refs.reference_version || "")) throw new Error("invalid references");
+            referenceVersion = refs.reference_version;
+            prompt += refs.count ? " 有 " + refs.count + " 个智能合集引用此标签（" + refs.names.join("、") +
+              (refs.count > refs.names.length ? "等" : "") + "），停用后需恢复标签或替换规则。" : " 当前没有智能合集引用。";
+            status.textContent = "";
+          } catch (error) {
+            if (valid()) status.textContent = message(error);
+            return;
+          } finally { busy = close.disabled = input.disabled = false; }
+        }
+        if (valid() && window.confirm(prompt)) {
+          const body = {tag_id:item.tag_id, expected_version:item.member_version, [field]:value};
+          if (referenceVersion) body.reference_version = referenceVersion;
+          perform("/update", body, field.toUpperCase());
         }
       }
       function decide(action, label) {

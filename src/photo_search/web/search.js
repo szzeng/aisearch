@@ -73,6 +73,8 @@
     DECODE_FAILED: "上传的图片无法解码（可能已损坏，或解码超过了时间预算）。",
     VALIDATION_ERROR: "请求参数不被接受，请检查上面的筛选条件。",
     SESSION_REQUIRED: "本地会话已失效。",
+    TAG_FILTER_STALE: "标签或成员已变化，请重新搜索；如标签不可用，请移除或恢复该条件。",
+    TAG_FILTER_INVALID: "标签条件无效、不可用或属于其他图库，请检查后重新选择。",
     INVALID_PERSON_FILTER:
       "人物条件不被接受（例如选了「全部」却没有选中任何人物，或人物数量超过 100）；请检查上面的选择后重搜。",
     INVALID_TIME_RANGE:
@@ -144,6 +146,92 @@
     autoRunning: false, autoStop: false, nextSampleType: null, identitySeq: 0,
     identityChecking: false, autoConditions: null, autoSemantic: null, runSamplesStart: 0 };
   var smartReplaceTarget = null;
+  var tags = { library_id: null, include_ids: [], exclude_ids: [], match: "any", fixed_id: null, names: {}, fingerprint: null };
+  var tagLookupSequence = 0, tagLookupTimer = null, tagLookupController = null, tagNextAfter = null;
+  function tagFilter() {
+    if (!tags.fixed_id && !tags.include_ids.length && !tags.exclude_ids.length) return null;
+    return { library_id:tags.library_id, include_ids:tags.include_ids.slice(), exclude_ids:tags.exclude_ids.slice(), match:tags.match, fixed_id:tags.fixed_id };
+  }
+  function tagChanged() {
+    if (!tagFilter()) tags.library_id = null;
+    tags.fingerprint = null;
+    renderTagSelection(); renderIntentChips(state.search.intentPlan);
+    scheduleAutomaticFilters();
+  }
+  function renderTagSelection() {
+    var selected = document.getElementById("tag-selection"), summary = document.getElementById("tag-picker-summary");
+    if (!selected) return;
+    selected.textContent = [tags.fixed_id ? "固定：" + (tags.names[tags.fixed_id] || "#" + tags.fixed_id) : "", tags.include_ids.length ? "包含 " + tags.include_ids.length + " 项（" + (tags.match === "all" ? "全部" : "任一") + "）" : "", tags.exclude_ids.length ? "排除 " + tags.exclude_ids.length + " 项" : ""].filter(Boolean).join(" · ") || "尚未选择标签";
+    if (summary) summary.textContent = tagFilter() ? "主题与标签（已选择）" : "主题与标签";
+    // Keep each condition removable even while intent disambiguation owns the result bar.
+    eachTagCondition(function (label, remove) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label + " ×";
+      button.setAttribute("aria-label", "移除" + label);
+      button.addEventListener("click", remove);
+      selected.appendChild(button);
+    });
+    var match = document.getElementById("tag-match"); if (match) match.value = tags.match;
+  }
+  function eachTagCondition(add) {
+    [["fixed_id", "固定主题"], ["include_ids", tags.match === "all" ? "包含全部" : "包含任一"],
+      ["exclude_ids", "排除"]].forEach(function (group) {
+      var key = group[0], values = key === "fixed_id" ? (tags.fixed_id ? [tags.fixed_id] : []) : tags[key];
+      values.forEach(function (id) {
+        add(group[1] + " · " + (tags.names[id] || "#" + id), function () {
+          if (key === "fixed_id") tags.fixed_id = null;
+          else tags[key] = tags[key].filter(function (value) { return value !== id; });
+          tagChanged();
+        });
+      });
+    });
+  }
+  function bindTagPicker() {
+    var picker = document.getElementById("tag-picker"), input = document.getElementById("tag-query"), options = document.getElementById("tag-options");
+    if (!picker || !input || !options) return;
+    var more = document.getElementById("tag-more");
+    function lookup(after) {
+      var seq = ++tagLookupSequence, query = input.value.trim();
+      clearTimeout(tagLookupTimer);
+      if (tagLookupController) tagLookupController.abort();
+      tagLookupController = typeof AbortController === "function" ? new AbortController() : null;
+      options.replaceChildren(); tagNextAfter = null; more.hidden = true;
+      document.getElementById("tag-status").textContent = "正在查找标签…";
+      tagLookupTimer = setTimeout(function () {
+        request("/tags/options?for_search=true&limit=100&after=" + (after || 0) + "&query=" + encodeURIComponent(query), {signal:tagLookupController && tagLookupController.signal}).then(function (result) {
+          if (seq !== tagLookupSequence) return;
+          var body = result.body || {}; options.replaceChildren();
+          if (tags.library_id && tags.library_id !== body.library_id) { document.getElementById("tag-status").textContent = "图库已切换，请清除条件并重新选择。"; return; }
+          tagNextAfter = body.next_after || null; more.hidden = !tagNextAfter;
+          document.getElementById("tag-status").textContent = body.items && body.items.length ? "选择包含或排除。" : "没有找到标签。";
+          (body.items || []).forEach(function (item) {
+            var row = document.createElement("li"), label = document.createElement("span");
+            label.textContent = (item.kind === "PERSONAL" ? "个人标签 · " : "主题 · ") + item.name + " #" + item.tag_id; row.appendChild(label);
+            [ ["包含", "include_ids"], ["排除", "exclude_ids"] ].forEach(function (choice) {
+              var button = document.createElement("button"); button.type = "button"; button.textContent = choice[0];
+              button.setAttribute("aria-label", choice[0] + item.name + " #" + item.tag_id);
+              button.addEventListener("click", function () {
+                var id = Number(item.tag_id), other = choice[1] === "include_ids" ? "exclude_ids" : "include_ids";
+                if (tags[other].indexOf(id) >= 0 || (choice[1] === "exclude_ids" && tags.fixed_id === id)) { document.getElementById("tag-status").textContent = "同一标签不能同时包含和排除。"; return; }
+                if (tags[choice[1]].indexOf(id) >= 0) return;
+                if (tags.include_ids.length + tags.exclude_ids.length >= 20) { document.getElementById("tag-status").textContent = "包含与排除合计最多选择 20 个标签。"; return; }
+                tags.library_id = body.library_id; tags.names[id] = item.name; tags[choice[1]].push(id); tags[choice[1]].sort(function (a,b) { return a-b; }); tagChanged();
+              }); row.appendChild(button);
+            }); options.appendChild(row);
+          });
+        }).catch(function (failure) { if (seq === tagLookupSequence) document.getElementById("tag-status").textContent = describe(failure); });
+      }, 250);
+    }
+    input.addEventListener("input", function () { lookup(0); });
+    more.addEventListener("click", function () { if (tagNextAfter) lookup(tagNextAfter); });
+    if (window.addEventListener) window.addEventListener("pagehide", function () { ++tagLookupSequence; clearTimeout(tagLookupTimer); if (tagLookupController) tagLookupController.abort(); });
+    input.addEventListener("keydown", function (event) { if (event.key === "Enter") event.preventDefault(); });
+    picker.addEventListener("toggle", function () { if (picker.open) lookup(0); });
+    document.getElementById("tag-match").addEventListener("change", function (event) { tags.match = event.target.value === "all" ? "all" : "any"; tagChanged(); });
+    document.getElementById("tag-clear").addEventListener("click", function () { tags = {library_id:null, include_ids:[], exclude_ids:[], match:"any", fixed_id:null, names:{}, fingerprint:null}; tagChanged(); });
+    renderTagSelection();
+  }
   var personQueryTimer = null;
   var personRequestSeq = 0;
   var dateInputPending = false;
@@ -884,6 +972,9 @@
 
   function successNotices(body) {
     var lines = [];
+    if (body.tag_filter) {
+      lines.push({ kind: "informational", text: "自动识别可能未覆盖全部照片。排除标签只会移除当前已标记的照片，未标记的照片仍可能包含相关内容。" });
+    }
     var channels = body.channels || {};
     var fts = channels.fts || {};
     var vector = channels.vector || {};
@@ -1413,6 +1504,8 @@
     };
     if (state.search.placeAware && state.search.placeAware.manual) identity.manualPlace = [state.search.placeAware.place_kind, state.search.placeAware.place_key];
     if (filters.manualTimeTouched) identity.manualTime = [filters.timeBasis, filters.captureStatus];
+    var selectedTags = tagFilter();
+    if (selectedTags) identity.tagFilter = selectedTags;
     return JSON.stringify(identity);
   }
 
@@ -1728,6 +1821,8 @@
     state.search.favoritesOnly = Boolean(form.favoritesOnly);
     state.search.historyFavoritesScope = Boolean(form.historyFavoritesScope && state.search.favoritesOnly);
     state.search.selectedScope = selectedScope || null;
+    tags = form.tagFilter ? Object.assign({names:{}, fingerprint:null}, form.tagFilter) : {library_id:null, include_ids:[], exclude_ids:[], match:"any", fixed_id:null, names:{}, fingerprint:null};
+    renderTagSelection();
     updatePersonSelection();
     renderScopeControls();
     renderIntentChips(null);
@@ -2000,6 +2095,14 @@
     });
   }
 
+  function windowTagRequest(path, options, generation) {
+    return request(path, options).catch(function (failure) {
+      if (generation === state.search.requestGeneration && failure &&
+          (failure.code === "TAG_FILTER_STALE" || failure.code === "TAG_FILTER_INVALID")) onSearchFailure(failure);
+      throw failure;
+    });
+  }
+
   function mountRankWindow(filterOnly, savedWindow) {
     var filterRequest = filterOnly && state.search.lastRequestBody ? Object.assign({}, state.search.lastRequestBody) : null;
     var filterStartCursor = filterOnly && state.search.lastBody && state.search.lastBody.filter_start_cursor;
@@ -2016,10 +2119,10 @@
       protectedNode:function () { return owner.viewerFocusTarget(state.search.preview.assetId); },
       fetchPage:function (values, signal) { var query = new URLSearchParams(values);
         if (filterRequest && !query.has("cursor") && !query.has("before_cursor") && !query.has("anchor") && !query.has("before_anchor")) query.set("anchor", filterStartCursor);
-        if (filterRequest) return request("/search/filter-window?" + query.toString(),
-          {method:"POST", body:filterRequest, signal:signal}).then(function (result) { return result.body; });
+        if (filterRequest) return windowTagRequest("/search/filter-window?" + query.toString(),
+          {method:"POST", body:filterRequest, signal:signal}, generation).then(function (result) { return result.body; });
         query.set("include_locations", "true");
-        return request("/search/sessions/" + encodeURIComponent(sessionId) + "/rank-window?" + query.toString(), {signal:signal})
+        return windowTagRequest("/search/sessions/" + encodeURIComponent(sessionId) + "/rank-window?" + query.toString(), {signal:signal}, generation)
           .then(function (result) { return result.body; }); },
       validate:function (body) { return state.search.rankWindow === owner && state.search.sessionId === sessionId &&
         state.search.requestGeneration === generation && body.search_session_id === sessionId &&
@@ -2069,26 +2172,26 @@
         state.search.requestGeneration === generation && !(state.search.preview.handle && state.search.preview.handle.dialog.open); },
       protectedNode:function () { return owner.viewerFocusTarget(state.search.preview.assetId); },
       fetchPage:function (values, signal) { var query = new URLSearchParams(values);
-        if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(),
-          {method:"POST", body:filterRequest, signal:signal}).then(function (result) { return result.body; }); }
+        if (filterOnly) { query.set("order", "effective_desc"); return windowTagRequest("/search/filter-window?" + query.toString(),
+          {method:"POST", body:filterRequest, signal:signal}, generation).then(function (result) { return result.body; }); }
         query.set("include_locations", "true"); query.set("windowed", "true"); query.set("basis", "effective");
-        return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal})
+        return windowTagRequest("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}, generation)
           .then(function (result) { return result.body; }); },
       dateNavigation:{
         getRange:function (signal) { var query = new URLSearchParams({windowed:"true",basis:"effective",navigation_range:"true"});
           query.set("position_summary", "true");
-          if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}).then(function (result) { return result.body; }); }
-          return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
+          if (filterOnly) { query.set("order", "effective_desc"); return windowTagRequest("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}, generation).then(function (result) { return result.body; }); }
+          return windowTagRequest("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}, generation).then(function (result) { return result.body; }); },
         seekDate:function (value, limit, signal) { var query = new URLSearchParams({windowed:"true",basis:"effective",include_locations:"true",seek_date:value,limit:String(limit)});
           query.set("position_metadata", "true");
-          if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}).then(function (result) { return result.body; }); }
-          return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
+          if (filterOnly) { query.set("order", "effective_desc"); return windowTagRequest("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}, generation).then(function (result) { return result.body; }); }
+          return windowTagRequest("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}, generation).then(function (result) { return result.body; }); },
         seekPosition:function (value, limit, range, signal) { var query = new URLSearchParams({windowed:"true",basis:"effective",include_locations:"true",seek_position:String(value),limit:String(limit),position_revision:range.position_revision});
-          if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}).then(function (result) { return result.body; }); }
-          return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); },
+          if (filterOnly) { query.set("order", "effective_desc"); return windowTagRequest("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}, generation).then(function (result) { return result.body; }); }
+          return windowTagRequest("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}, generation).then(function (result) { return result.body; }); },
         previewDate:function (value, signal) { var query = new URLSearchParams({windowed:"true",basis:"effective",seek_date:value,limit:"6"});
-          if (filterOnly) { query.set("order", "effective_desc"); return request("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}).then(function (result) { return result.body; }); }
-          return request("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}).then(function (result) { return result.body; }); }
+          if (filterOnly) { query.set("order", "effective_desc"); return windowTagRequest("/search/filter-window?" + query.toString(), {method:"POST",body:filterRequest,signal:signal}, generation).then(function (result) { return result.body; }); }
+          return windowTagRequest("/search/sessions/" + encodeURIComponent(sessionId) + "/time?" + query.toString(), {signal:signal}, generation).then(function (result) { return result.body; }); }
       },
       validate:function (body) {
         if (!browse.active || browse.window !== owner || state.search.sessionId !== sessionId || state.search.requestGeneration !== generation ||
@@ -2338,6 +2441,13 @@
           setStatus(els.queryStatus, String(body.notice || "这组条件暂不支持自动筛选，请改写查询。"), "error");
           return true;
         }
+        if (body && body.tag_filter) {
+          tags.fingerprint = body.tag_filter.fingerprint || null;
+          (body.tag_filter.items || []).forEach(function (item) { tags.names[item.tag_id] = item.name; });
+          if (state.search.lastRequestBody && state.search.lastRequestBody.tag_filter && tags.fingerprint)
+            state.search.lastRequestBody.tag_filter.fingerprint = tags.fingerprint;
+          renderTagSelection();
+        }
         if (body && body.intent_plan) {
           state.search.intentPlan = body.intent_plan;
         }
@@ -2470,6 +2580,10 @@
     }
     if (filters.captureTo && (!filters.manualTimeTouched || filters.timeBasis === "capture") && !filters.captureStatus) {
       body.capture_to_exclusive = filters.captureTo;
+    }
+    if (tagFilter()) {
+      body.tag_filter = tagFilter();
+      if (continuation && tags.fingerprint) body.tag_filter.fingerprint = tags.fingerprint;
     }
     if (continuation) {
       body.search_session_id = state.search.sessionId;
@@ -2630,7 +2744,7 @@
       manual.manual_capture_status || manual.manual_library_from || manual.manual_library_to_exclusive ||
       (manual.media_type && manual.media_type !== "all") || (manual.video_codec && manual.video_codec !== "all") ||
       manual.duration_min_ms != null || manual.duration_max_ms != null || (manual.resolution && manual.resolution !== "all")));
-    if (!hasPlan && !hasManual && !state.search.selectedScope && !state.search.favoritesOnly) {
+    if (!hasPlan && !hasManual && !state.search.selectedScope && !state.search.favoritesOnly && !tagFilter()) {
       els.resultIntentScope.hidden = true;
       return;
     }
@@ -2655,6 +2769,11 @@
       button.setAttribute("aria-label", "取消" + label);
       button.addEventListener("click", remove);
       els.resultIntentScope.appendChild(button);
+    }
+    if (tagFilter()) {
+      eachTagCondition(function (label, remove) {
+        add(label, remove, function () { editFilter("tag-query", "tag-picker"); });
+      });
     }
     if (state.search.favoritesOnly) {
       add("仅搜索收藏", function () {
@@ -3011,6 +3130,11 @@
   }
 
   function onSearchFailure(failure) {
+    if (failure.code === "TAG_FILTER_STALE" || failure.code === "TAG_FILTER_INVALID") {
+      invalidateSearchForScopeChange("标签条件已失效，请检查并移除或恢复标签后重新搜索。");
+      if (photoSelection) photoSelection.reset();
+      renderIntentChips(state.search.intentPlan);
+    }
     if (failure.code === "FAVORITES_REVISION_STALE") {
       invalidateSearchForScopeChange("收藏已变化，请点击搜索重新搜索；旧收藏结果和分页已失效。");
       els.queryActions.hidden = false;
@@ -3410,6 +3534,17 @@
         (initialParams.toString() ? "?" + initialParams.toString() : ""));
       return;
     }
+    if (initialParams.has("tag_id") || initialParams.has("tag_library")) {
+      if (!document.getElementById("tag-picker")) { setStatus(els.queryStatus, "主题功能未启用，无法执行此标签搜索。", "error"); return; }
+      var idText = initialParams.get("tag_id"), library = initialParams.get("tag_library"), id = Number(idText);
+      if (!/^[1-9]\d*$/.test(idText || "") || !Number.isSafeInteger(id) || !library || initialParams.has("similar_asset") || initialParams.has("scope_entry") || initialParams.has("q")) {
+        setStatus(els.queryStatus, "主题搜索入口无效或与其他入口冲突，未执行查询。", "error"); return;
+      }
+      tags = {library_id:library, include_ids:[], exclude_ids:[], match:"any", fixed_id:id, names:{}, fingerprint:null};
+      initialParams.delete("tag_id"); initialParams.delete("tag_library");
+      window.history.replaceState(window.history.state, "", (window.location.pathname || "/search") + (initialParams.toString() ? "?" + initialParams.toString() : ""));
+      clearSearchSnapshot(); renderTagSelection(); renderIntentChips(null); submitSearch(); return;
+    }
     var similar = similarAssetFromUrl();
     if (similar.present) {
       if (!similar.valid || similar.conflicts) {
@@ -3574,6 +3709,7 @@
       personMatch: els.queryPersonMatch.value,
       favoritesOnly: Boolean(state.search.favoritesOnly),
       historyFavoritesScope: Boolean(state.search.historyFavoritesScope && state.search.favoritesOnly),
+      tagFilter: tagFilter() ? Object.assign({}, tagFilter(), {names:Object.assign({}, tags.names), fingerprint:tags.fingerprint}) : null,
     };
   }
 
@@ -3744,6 +3880,21 @@
       }
       if (missingEntry && missingEntry.searchSnapshotToken) clearSearchSnapshot(false, true);
       return;
+    }
+    if (saved.form.tagFilter || (saved.lastRequestBody && saved.lastRequestBody.tag_filter)) {
+      applySearchHistoryForm(saved.form, saved.selectedScope);
+      var savedTags = saved.lastRequestBody && saved.lastRequestBody.tag_filter;
+      if (!document.getElementById("tag-picker") || !savedTags || !savedTags.fingerprint ||
+          !tagFilter() || JSON.stringify(tagFilter()) !== JSON.stringify({library_id:savedTags.library_id,
+            include_ids:savedTags.include_ids, exclude_ids:savedTags.exclude_ids, match:savedTags.match, fixed_id:savedTags.fixed_id})) {
+        clear(els.resultGrid); clearSearchSnapshot(false, true);
+        state.search.sessionId = null; state.search.cursor = null; state.search.confirmedSearch = null;
+        setStatus(els.queryStatus, "标签搜索快照无法安全校验；条件已保留，请重新搜索。", "error");
+        return;
+      }
+      tags.fingerprint = savedTags.fingerprint;
+      ((saved.lastBody.tag_filter || {}).items || []).forEach(function (item) { tags.names[item.tag_id] = item.name; });
+      renderTagSelection();
     }
     if (hasLegacyPlaceFilter(saved.form) || hasLegacyPlaceFilter(saved.lastRequestBody) ||
         hasLegacyPlaceFilter(saved.lastBody.filters)) {
@@ -4784,7 +4935,7 @@
     if (event) {
       event.preventDefault();
     }
-    if (state.search.selectedScope || state.search.favoritesOnly) {
+    if (tagFilter() || state.search.selectedScope || state.search.favoritesOnly) {
       setStatus(els.uploadStatus, "当前范围仅支持文字/条件搜索，请取消范围后以图搜图。", "error");
       return;
     }
@@ -4867,6 +5018,7 @@
   }
 
   function resetFilters() {
+    tags.include_ids = []; tags.exclude_ids = []; tags.match = "any"; tags.fingerprint = null; renderTagSelection();
     dateInputPending = false;
     manualTimeTouched = false;
     var resetBasis = document.getElementById("query-time-basis"), resetStatus = document.getElementById("query-capture-status");
@@ -4936,6 +5088,7 @@
         (min !== "" && (!isFinite(Number(min)) || Number(min) < 0)) ||
         (max !== "" && (!isFinite(Number(max)) || Number(max) < 0)) ||
         (min !== "" && max !== "" && Number(min) > Number(max))) return "请输入有效的视频时长范围。";
+    if ((state.search.mode === "image" || state.search.mode === "asset_image") && tagFilter()) return "以图搜图暂不支持标签筛选，请先清除标签条件。";
     if (state.search.mode === "image" && (filters.personIds.length || filters.captureFrom || filters.captureTo || filters.captureStatus || (filters.manualTimeTouched && filters.timeBasis === "library") || state.search.favoritesOnly || state.search.selectedScope))
       return "以图搜图暂不支持人物、拍摄时间、收藏或固定范围筛选。";
     return "";
@@ -5019,7 +5172,7 @@
   function scheduleAutomaticFilters() {
     if (!dateInputPending) dateDraftInvalidated = false;
     updateFilterDisplay();
-    if (state.search.mode === "asset_image") return;
+    if (state.search.mode === "asset_image" && !tagFilter()) return;
     var filters = collectFilters();
     var fingerprint = filters.problem ? null : conditionFingerprint(filters);
     if (fingerprint !== null && fingerprint === filterFingerprint) return;
@@ -5205,7 +5358,7 @@
   }
 
   function bindSearchPickers() {
-    var pickers = ["time-picker", "person-picker", "place-picker", "library-picker", "video-picker"].map(function (id) {
+    var pickers = ["time-picker", "person-picker", "place-picker", "library-picker", "video-picker", "tag-picker"].map(function (id) {
       return document.getElementById(id);
     }).filter(Boolean);
     function fitPanel(picker) {
@@ -5591,6 +5744,18 @@
     });
     document.getElementById("query-reset").addEventListener("click", resetFilters);
     bindSearchPickers();
+    bindTagPicker();
+    if (window.addEventListener) window.addEventListener("photo-tags-changed", function (event) {
+      var detail = event.detail || {}, id = Number(detail.tagId);
+      if (!tagFilter() || (detail.libraryId && detail.libraryId !== tags.library_id) ||
+          (id && id !== tags.fixed_id && tags.include_ids.indexOf(id) < 0 && tags.exclude_ids.indexOf(id) < 0)) return;
+      if (searchAbortController) searchAbortController.abort();
+      if (filterTimer !== null) clearTimeout(filterTimer);
+      filterTimer = null; filterFingerprint = null; tags.fingerprint = null;
+      invalidateSearchForScopeChange("标签成员已变化，旧结果已失效；请重新搜索。");
+      if (photoSelection) photoSelection.reset();
+      renderIntentChips(state.search.intentPlan); els.queryActions.hidden = false;
+    });
     document.getElementById("capture-clear").addEventListener("click", function () { clearCaptureRange(); scheduleAutomaticFilters(); });
     document.getElementById("query-retry").addEventListener("click", function () {
       sendSearch(false);
@@ -5703,7 +5868,7 @@
         var durationPreset = document.getElementById("query-duration-preset");
         if (durationPreset) durationPreset.value = "";
       }
-      if (target && !["query-retrieval-mode", "person-name-query", "place-picker-name", "query-time-year", "query-date-from", "query-date-to"].includes(target.id) && target.matches("input:not([type=checkbox]):not([type=radio])")) scheduleAutomaticFilters();
+      if (target && !["query-retrieval-mode", "person-name-query", "place-picker-name", "tag-query", "query-time-year", "query-date-from", "query-date-to"].includes(target.id) && target.matches("input:not([type=checkbox]):not([type=radio])")) scheduleAutomaticFilters();
     });
     els.searchFilterControls.addEventListener("change", function (event) {
       var target = event.target;
@@ -5817,7 +5982,7 @@
           if (control) control.value = "";
         });
       }
-      if (target && !["query-retrieval-mode", "query-favorites-only", "person-name-query", "place-picker-name", "place-picker-source", "place-picker-kind"].includes(target.id) && target.matches("select, input")) scheduleAutomaticFilters();
+      if (target && !["query-retrieval-mode", "query-favorites-only", "person-name-query", "place-picker-name", "place-picker-source", "place-picker-kind", "tag-query", "tag-match"].includes(target.id) && target.matches("select, input")) scheduleAutomaticFilters();
     });
     els.uploadForm.addEventListener("submit", submitUpload);
     els.uploadOpen.addEventListener("click", function () {

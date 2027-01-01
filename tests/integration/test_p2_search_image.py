@@ -616,6 +616,25 @@ def test_the_format_whitelist_and_decode_classification_are_honest(
 
 
 # --------------------------------------------------------------- request-shape gates
+@pytest.mark.parametrize("file_part", [False, True])
+def test_upload_rejects_unsupported_tag_filter(image_env, tmp_path, file_part):
+    payload = jpeg(tmp_path)
+
+    async def scenario(client):
+        headers = image_env.post_headers(await image_env.authenticate(client))
+        fields = {"request_id": "reject-tags", **image_env.explicit_binding()}
+        files = {"image": ("image.jpg", payload, "image/jpeg")}
+        if file_part:
+            files["tag_filter"] = ("filter.json", b"{}", "application/json")
+        else:
+            fields["tag_filter"] = "{}"
+        result = await client.post("/api/v1/search/image", headers=headers, data=fields, files=files)
+        assert result.status_code == 422, result.text[:200]
+        assert result.json()["details"]["fields"] == ["tag_filter"]
+
+    image_env.scenario(scenario)
+
+
 def test_the_endpoint_refuses_a_request_it_cannot_serve(image_env: SearchEnv, tmp_path: Path) -> None:
     payload = jpeg(tmp_path)
 

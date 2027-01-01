@@ -153,6 +153,7 @@ def create_collection(catalog: Any, name: Any, request_id: str, *, source_hash: 
                      expected_photo_collection: tuple[int, str, int] | None = None,
                      expected_person_collection: tuple[int, str, int] | None = None,
                      expected_place_scope: tuple[int, str | None] | None = None,
+                     expected_tag_filter: dict[str, Any] | None = None,
                      expected_smart_collection: tuple[int, str, int, int, int, str | None] | None = None) -> dict[str, Any]:
     display, key = _name(name)
     ids = list(asset_ids or [])
@@ -195,6 +196,10 @@ def create_collection(catalog: Any, name: Any, request_id: str, *, source_hash: 
             if event_binding != expected_event_binding:
                 raise _fail("事件范围已变化，请重新整理", status=409, code="PHOTO_EVENTS_STALE")
         _check_place_scope(connection, expected_place_scope)
+        if expected_tag_filter is not None:
+            from photo_search.tags.search import verify_source
+
+            verify_source(connection, expected_tag_filter)
         if expected_smart_collection is not None:
             smart_id, smart_token, smart_revision, rule_revision, exclusions_revision, build_id = expected_smart_collection
             current_smart = connection.execute(
@@ -383,6 +388,7 @@ def edit_members(catalog: Any, collection_id: int, asset_ids: list[int], *, acti
                  expected_photo_collection: tuple[int, str, int] | None = None,
                  expected_person_collection: tuple[int, str, int] | None = None,
                  expected_place_scope: tuple[int, str | None] | None = None,
+                 expected_tag_filter: dict[str, Any] | None = None,
                  idempotency: tuple[str, str, str] | None = None) -> dict[str, Any]:
     if action not in {"add", "remove"} or not 1 <= len(asset_ids) <= int(max_batch):
         raise _fail(f"操作必须为 add/remove 且每批为 1～{int(max_batch)} 张")
@@ -415,6 +421,10 @@ def edit_members(catalog: Any, collection_id: int, asset_ids: list[int], *, acti
             if read_filter_revision(connection) != int(expected_catalog_filter_revision):
                 raise _fail("搜索范围已变化，请重新搜索后保存", status=409, code="CATALOG_FILTER_REVISION_STALE")
         _check_place_scope(connection, expected_place_scope)
+        if expected_tag_filter is not None:
+            from photo_search.tags.search import verify_source
+
+            verify_source(connection, expected_tag_filter)
         if expected_favorites_revision is not None:
             from photo_search.favorites import _revision as favorite_revision
 

@@ -53,7 +53,7 @@ const state={search:{mode:"asset_image",selectedScope:null,favoritesOnly:false,i
 loading:false,requestGeneration:1,timeBrowse:{},hits:[],assetQueryId:1}};
 const els={queryAvailability:{value:"any"},queryText:{value:""},uploadFile:{files:[{}]},uploadStatus:{},
 uploadSubmit:{},assetQuerySummary:{},queryStatus:{textContent:"failed"},loadMore:{},gridSentinel:{}};
-function collectFilters(){return {captureFrom:"",captureTo:""};} function selectedPersonIds(){return [];}
+function collectFilters(){return {captureFrom:"",captureTo:""};} function selectedPersonIds(){return [];} function tagFilter(){return null;}
 function setStatus(){} function clearSimilarAssetUrl(){} function setSimilarQueryControls(){} function saveSearchSnapshot(){}
 function sendSearch(){sent=els.queryAvailability.value;return Promise.resolve(false);}
 ''' + source[start:end] + r'''

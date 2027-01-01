@@ -15,6 +15,7 @@ from photo_search.tags import (
     decide,
     library_identity,
     pins,
+    rule_references,
     update_personal,
 )
 
@@ -41,6 +42,11 @@ def decision(catalog, *, library_id, request_id, tag_id, expected_version, asset
     return {"tag_id": tag_id, "member_version": version}
 
 
+def references(catalog, *, library_id, tag_id):
+    with catalog.read_snapshot() as db:
+        return rule_references(db, library_id, tag_id)
+
+
 def update(
     catalog,
     *,
@@ -51,7 +57,10 @@ def update(
     name=None,
     active=None,
     pinned=None,
+    reference_version=None,
 ):
+    if reference_version is not None and active is not False:
+        raise ValueError("仅停用标签时需要确认引用")
     if sum(x is not None for x in (name, active, pinned)) != 1:
         raise ValueError("请选择一项修改")
     if pinned is None:
@@ -63,6 +72,7 @@ def update(
             request_id=request_id,
             name=name,
             active=active,
+            reference_version=reference_version,
         )
         return {"tag_id": tag_id, "member_version": version}
     payload = _request_payload(request_id, ["pin", library_id, tag_id, expected_version, pinned])
@@ -103,8 +113,8 @@ def _item(row, pinned):
     }
 
 
-def options(catalog, *, search="", after=0, limit=50, inactive=False):
-    from photo_search.tags.browse import _ALIASES, _normalize
+def options(catalog, *, search="", after=0, limit=50, inactive=False, for_search=False):
+    from photo_search.tags.browse import _ALIASES, _normalize, publication_state
 
     query = _normalize(search)
     aliases = [
@@ -117,10 +127,16 @@ def options(catalog, *, search="", after=0, limit=50, inactive=False):
     with catalog.read_snapshot() as db:
         identity = library_identity(db)
         pinned = pins(db)
+        published = ()
+        if for_search:
+            published = tuple(publication_state(db)[0])
+            marks = ",".join("?" for _ in published)
+            allowed = f" OR tag_id IN ({marks})" if published else ""
+            state += f" AND (kind='PERSONAL'{allowed})"
         rows = db.execute(
             f"SELECT * FROM tags WHERE tag_id>? AND {state} "
             f"AND (instr(normalized_name,?)>0{alias_sql}) ORDER BY tag_id LIMIT ?",
-            (after, query, *aliases, limit + 1),
+            (after, *published, query, *aliases, limit + 1),
         ).fetchall()
         return {
             "library_id": identity,

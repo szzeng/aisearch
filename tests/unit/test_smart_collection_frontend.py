@@ -522,3 +522,10 @@ const pager=window.PhotoScrollPager.create({sentinel:{},button,canLoad:()=>true,
 """
     result = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+def test_smart_collection_tag_states_and_invalidation():
+    result = subprocess.run(
+        ["node", "tests/unit/fixtures/smart_collection_tags_probe.js"],
+        capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

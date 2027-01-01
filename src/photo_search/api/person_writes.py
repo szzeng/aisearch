@@ -63,6 +63,10 @@ _CATALOG_OPERATIONS = {
     "photo_collection_rename": ("photo_collections", "rename_collection"),
     "photo_collection_delete": ("photo_collections", "delete_collection"),
     "photo_collection_members": ("photo_collections", "edit_members"),
+    "photo_smart_create": ("photo_smart_collections", "create_collection"),
+    "photo_smart_replace": ("photo_smart_collections", "replace_rule"),
+    "photo_smart_publish": ("photo_smart_collections", "publish_candidates"),
+    "photo_smart_refresh": (None, "photo_smart_refresh"),
     "photo_smart_rename": ("photo_smart_collections", "rename_collection"),
     "photo_smart_delete": ("photo_smart_collections", "delete_collection"),
     "photo_smart_exclusion": ("photo_smart_collections", "set_exclusion"),
@@ -94,6 +98,8 @@ def _dispatch(service: CatalogService, operation: str, parameters: dict[str, Any
         answer = getattr(PlaceService(service.catalog), _PLACE_OPERATIONS[operation])(**parameters)
         return answer[0] if operation == "place_patch" else answer
     module, name = _CATALOG_OPERATIONS[operation]
+    if operation == "photo_smart_refresh":
+        return parameters.pop("runner").submit(catalog=service.catalog, **parameters)
     if operation in {"photo_event_save", "photo_event_cover", "photo_event_hide", "photo_event_restore", "photo_event_keep"}:
         discovery = parameters.pop("discovery")
         method = {"photo_event_save": discovery.commit_save, "photo_event_cover": discovery.set_cover,

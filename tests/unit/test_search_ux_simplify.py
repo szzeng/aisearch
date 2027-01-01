@@ -12,6 +12,10 @@ const a=src.indexOf('  function successNotices(body)'),b=src.indexOf('\n  //: P4
 assert(a>=0&&b>a);const ctx={captureCondition(){return {present:false};},number:Number,safeText:String,
  state:{search:{lastRequestBody:null}},DEFAULT_SIMILAR_TOP_K:5000};
 vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.successNotices=successNotices;',ctx);
+for (const hits of [[], [{asset_id: 1}]]) {
+ const messages = ctx.successNotices({hits, tag_filter:{fixed_id:2}}).map(n => n.text).join('');
+ if (!messages.includes('未覆盖') || !messages.includes('排除标签')) throw Error(messages);
+}
 for(const [candidate,authoritative] of [[false,false],[true,false],[false,true],[true,true]]){
  const notices=ctx.successNotices({query:'日落',candidates_truncated:candidate,channels:{authoritative:{truncated:authoritative}}});
  assert.equal(notices.length, candidate||authoritative?1:0);
@@ -340,7 +344,11 @@ let scheduled=0;
 const ctx={state,els,document:{getElementById:get},DEFAULT_PAGE_SIZE:20,clearPersonSelection(){},
  clearPlacePlan(plan){plan.place_kind=null;plan.place_key=null;},setStatus(){},text(){},scheduleAutomaticFilters(){scheduled++;}};
 ctx.setCommittedContent=function(){};
+ctx.tags={fixed_id:7,include_ids:[8],exclude_ids:[9],match:"all",fingerprint:"old"};
+ctx.renderTagSelection=function(){};
 vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.resetFilters=resetFilters;',ctx);ctx.resetFilters();
+assert.equal(ctx.tags.fixed_id,7);assert.equal(ctx.tags.include_ids.length+ctx.tags.exclude_ids.length,0);
+assert.equal(ctx.tags.fingerprint,null);
 assert.equal(state.search.selectedScope.place_key,'42');assert.equal(state.search.placeAware,null);
 assert.equal(state.search.favoritesOnly,true);assert.equal(state.search.historyFavoritesScope,true);
 assert.equal(els.queryFavoritesOnly.checked,true);assert.equal(scheduled,1);
@@ -401,10 +409,11 @@ def test_default_fingerprint_preserves_legacy_snapshot_identity():
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
 const a=src.indexOf('  function conditionFingerprint('),b=src.indexOf('\n  // Display calendar boundaries',a);assert(a>=0 && b>a);
 const state={search:{mode:'text',selectedScope:null,placeAware:null,favoritesOnly:false}};
-const ctx={state,committedQuery:'日落',textRetrievalMode(){return 'combined';}};vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.conditionFingerprint=conditionFingerprint;',ctx);
+const ctx={state,committedQuery:'日落',tagFilter:()=>null,textRetrievalMode(){return 'combined';}};vm.createContext(ctx);vm.runInContext(src.slice(a,b)+'\nthis.conditionFingerprint=conditionFingerprint;',ctx);
 const f={sourceId:null,availability:'present',placeIds:[],includeDescendants:true,placeState:'any',personIds:[],personMatch:'any',captureFrom:'',captureTo:'',mediaType:'all',videoCodec:'all',durationMin:'',durationMax:'',resolution:'all',pageSize:20,manualTimeTouched:false};
 const legacy=JSON.stringify({text:'日落',retrievalMode:'combined',source:null,fixedScope:null,favoritesOnly:false,availability:'present',places:[],descendants:true,placeState:'any',persons:[],personMatch:'any',captureFrom:'',captureTo:'',mediaType:'all',videoCodec:'all',durationMin:'',durationMax:'',resolution:'all',pageSize:20});
 assert.equal(ctx.conditionFingerprint(f),legacy);
+ctx.tagFilter=()=>({fixed_id:8});assert.notEqual(ctx.conditionFingerprint(f),legacy);ctx.tagFilter=()=>null;
 state.search.placeAware={manual:true,place_kind:'city',place_key:'cn:1'};assert.notEqual(ctx.conditionFingerprint(f),legacy);
 '''
     result = subprocess.run([shutil.which('node'), '-e', script], cwd=root, capture_output=True, text=True, encoding='utf-8')
@@ -416,7 +425,7 @@ def test_text_search_sends_manual_place_and_library_time_without_capture_range()
     script = r'''
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');const src=fs.readFileSync('src/photo_search/web/search.js','utf8');
 const a=src.indexOf('  function sendTextSearch('),b=src.indexOf('\n  function showPlaceChoices',a);assert(a>=0 && b>a);
-let sent;const ctx={committedQuery:'日落',CONTRACT_VERSION:'p2-contracts.v1',searchAbortController:null,
+let sent;const ctx={committedQuery:'日落',CONTRACT_VERSION:'p2-contracts.v1',searchAbortController:null,tagFilter:()=>null,
  state:{search:{placeAware:{manual:true,original_query:'日落',content_query:'日落',place_kind:'city',place_key:'cn:7'},intentPlan:null,selectedScope:{kind:'person',person_id:5},favoritesOnly:false}},
  els:{queryPageSize:{value:'20'}},newRequestId(){return 'x';},perfBegin(){return null;},textRetrievalMode(){return 'text';},
  request(_path,opts){sent=opts.body;return Promise.resolve({body:{}});},JSON,Number,Math};

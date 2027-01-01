@@ -6,6 +6,7 @@ The automatic processor is deliberately absent in this phase.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -89,6 +90,34 @@ def create_personal(catalog: Catalog, identity: str, name: str, *, request_id: s
         return tag_id
 
 
+def rule_references(db: sqlite3.Connection, identity: str, tag_id: int) -> dict:
+    """Stream the matching rules only when checking or confirming deactivation."""
+    _check_library(db, identity)
+    if not db.execute(
+        "SELECT 1 FROM tags WHERE tag_id=? AND kind='PERSONAL' AND active=1", (tag_id,)
+    ).fetchone():
+        raise TagConflict("tag unavailable or version changed")
+    rows = db.execute(
+        """SELECT smart_id,instance_token,rule_revision,name FROM photo_smart_collections
+           WHERE json_extract(rule_json,'$.request.tag_filter.library_id')=:library
+             AND (json_extract(rule_json,'$.request.tag_filter.fixed_id')=:tag
+                  OR EXISTS (SELECT 1 FROM json_each(rule_json,'$.request.tag_filter.include_ids')
+                             WHERE value=:tag)
+                  OR EXISTS (SELECT 1 FROM json_each(rule_json,'$.request.tag_filter.exclude_ids')
+                             WHERE value=:tag))
+           ORDER BY smart_id""",
+        {"library": identity, "tag": tag_id},
+    )
+    digest = hashlib.sha256(json.dumps([identity, tag_id]).encode())
+    count, names = 0, []
+    for row in rows:
+        digest.update(json.dumps(list(row), separators=(",", ":")).encode())
+        if count < 3:
+            names.append(row["name"])
+        count += 1
+    return {"count": count, "names": names, "reference_version": digest.hexdigest()}
+
+
 def update_personal(
     catalog: Catalog,
     identity: str,
@@ -98,12 +127,14 @@ def update_personal(
     request_id: str,
     name: str | None = None,
     active: bool | None = None,
+    reference_version: str | None = None,
 ) -> int:
     if name is None and active is None:
         raise ValueError("no tag changes")
-    payload = _request_payload(
-        request_id, ["update", identity, tag_id, expected_version, name, active]
-    )
+    values = ["update", identity, tag_id, expected_version, name, active]
+    if reference_version is not None:
+        values.append(reference_version)
+    payload = _request_payload(request_id, values)
     with catalog.write() as db:
         _check_library(db, identity)
         replay = _replay(db, request_id, payload)
@@ -114,6 +145,10 @@ def update_personal(
         ).fetchone()
         if row is None or row[0] != "PERSONAL" or row[1] != expected_version:
             raise TagConflict("tag unavailable or version changed")
+        if active is False:
+            refs = rule_references(db, identity, tag_id)
+            if (refs["count"] or reference_version is not None) and reference_version != refs["reference_version"]:
+                raise TagConflict("tag references changed")
         if name is not None:
             display, normalized = _name(name)
             try:

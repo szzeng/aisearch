@@ -494,6 +494,7 @@ class TagTargetRequest(TagWriteRequest):
 
 
 class TagUpdateRequest(TagTargetRequest):
+    reference_version: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     name: str | None = Field(default=None, min_length=1, max_length=100)
     active: bool | None = None
     pinned: bool | None = None
@@ -1637,6 +1638,19 @@ class SearchRequestModel(BaseModel):
     cursor: str | None = Field(default=None, min_length=1, max_length=512)
 
 
+class TagSearchFilter(BaseModel):
+    """Explicit library-local conditions. A fixed album is always intersected."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    library_id: str = Field(min_length=1, max_length=200)
+    include_ids: list[StrictInt] = Field(default_factory=list, max_length=20)
+    exclude_ids: list[StrictInt] = Field(default_factory=list, max_length=20)
+    match: Literal["any", "all"] = "any"
+    fixed_id: StrictInt | None = Field(default=None, ge=1, le=2**63 - 1)
+    fingerprint: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+
+
 class PlaceAwareSearchRequestModel(SearchRequestModel):
     """Additive personal-search envelope; the frozen ``/search`` body stays unchanged."""
 
@@ -1661,6 +1675,7 @@ class PlaceAwareSearchRequestModel(SearchRequestModel):
     #: members and revisions; clients never send asset IDs as the authority.
     search_scope: dict[str, Any] | None = None
     favorites_only: StrictBool = False
+    tag_filter: TagSearchFilter | None = None
 
 
 class SearchHitModel(BaseModel):

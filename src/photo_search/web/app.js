@@ -6006,11 +6006,39 @@
 
   function photoSmartCollectionStateLabel(collection) {
     var value = collection || {};
+    if (value.freshness === "TAG_UNAVAILABLE") return "标签不可用";
     if (value.freshness === "STRONG_MATCH_REBUILD_REQUIRED") return "需要重新生成高度匹配结果";
     if (value.last_error_code) return "更新失败（" + value.last_error_code + "），可重试";
     return ({CHECK_ON_OPEN:"打开后检查", CURRENT:"已缓存", STALE:"待更新", REFRESHING:"更新中",
       NO_CACHE:"尚无缓存", MODEL_REBIND_REQUIRED:"模型需重新绑定",
       STRONG_MATCH_REBUILD_REQUIRED:"需要重新生成高度匹配结果"})[value.freshness] || "状态待检查";
+  }
+
+  function photoSmartTagSummary(rule) {
+    var filter = rule && rule.request && rule.request.tag_filter;
+    if (!filter) return "";
+    var names = Object.create(null);
+    (rule.tag_items || []).forEach(function (item) { names[String(item.tag_id)] = item.name; });
+    function label(id) { return names[String(id)] || "标签 #" + id; }
+    var parts = [];
+    if (filter.fixed_id != null) parts.push("固定范围：" + label(filter.fixed_id));
+    if ((filter.include_ids || []).length) parts.push("包含" + (filter.match === "all" ? "全部" : "任一") + "：" + filter.include_ids.map(label).join("、"));
+    if ((filter.exclude_ids || []).length) parts.push("排除：" + filter.exclude_ids.map(label).join("、"));
+    parts.push("仅按当前有效标签筛选，自动识别可能未覆盖全部照片");
+    return " · " + parts.join(" · ");
+  }
+
+  function photoSmartTagsChanged(event) {
+    var smart = state.photoSmart, filter = smart.rule && smart.rule.request && smart.rule.request.tag_filter;
+    var change = event && event.detail || {};
+    if (state.currentView !== "photoSmartCollection" || !filter || change.libraryId !== filter.library_id) return;
+    var ids = (filter.include_ids || []).concat(filter.exclude_ids || []);
+    if (filter.fixed_id != null) ids.push(filter.fixed_id);
+    if (change.tagId != null && !ids.some(function (id) { return String(id) === String(change.tagId); })) return;
+    stopPhotoSmartRefreshObserver();
+    smart.autoRefreshKeys = Object.create(null);
+    resetPhotoSmartView(smart.view, smart.order);
+    loadPhotoSmartAssets(false, true);
   }
 
   function photoSmartThumbUrl(path, assetId) {
@@ -6386,8 +6414,13 @@
     }).then(function (result) {
       if (!isAuthorityLive() || state.currentView !== "photoSmartCollection") return false;
       var body = result.body || {};
+      if (body.status === "ALREADY_CURRENT" && collection.freshness !== "CURRENT" &&
+          smart.rule && smart.rule.request && smart.rule.request.tag_filter) {
+        return loadPhotoSmartAssets(false, true);
+      }
       if (body.status === "QUEUED" || body.status === "RUNNING") {
-        els.photoSmartDetailStatus.textContent = "正在更新排名候选；完成前保留已发布结果。";
+        els.photoSmartDetailStatus.textContent = smart.rule && smart.rule.request && smart.rule.request.tag_filter
+          ? "正在更新排名结果，完成后显示照片。" : "正在更新排名候选；完成前保留已发布结果。";
         observePhotoSmartRefresh(collection, authorityKey, 0);
       } else {
         els.photoSmartDetailStatus.textContent = body.reason === "MODEL_REBIND_REQUIRED"
@@ -6471,19 +6504,36 @@
       els.photoSmartDetailTitle.textContent = collection.name + " · " + photoSmartKindLabel(collection.execution_kind) + countLabel;
       var freshnessLabel = photoSmartCollectionStateLabel(collection);
       els.photoSmartRuleSummary.textContent = ((detail.body.rule && detail.body.rule.display_query) || "纯条件筛选") +
-        " · " + freshnessLabel + (detail.body.indexing || collection.indexing ? " · 索引处理中" : "") +
-        (collection.truncated ? " · 候选已截断（最多 5000 个候选）" : "");
+        photoSmartTagSummary(detail.body.rule || smart.rule) + " · " + freshnessLabel + (detail.body.indexing || collection.indexing ? " · 索引处理中" : "") +
+        (collection.truncated ? " · 候选已截断（最多 5000 个候选）" : "") +
+        (collection.freshness === "TAG_UNAVAILABLE" ? " · " + (collection.tag_notice || "请恢复标签或重新搜索后替换规则") : "");
       var isFilter = collection.execution_kind === "FILTER";
       if (isFilter && smart.order !== "effective_desc") { smart.order = "effective_desc"; order = "effective_desc"; }
       if (!isFilter && smart.order !== "rank" && smart.order !== "effective_desc") { smart.order = "rank"; order = "rank"; }
       syncSmartOrder(collection);
       pageKey = photoSmartPageKey(collection, epoch, view, order);
-      if (!append && view === "results" && collection.execution_kind !== "FILTER") {
+      smart.rule = detail.body.rule || smart.rule;
+      var tagRule = Boolean(smart.rule && smart.rule.request && smart.rule.request.tag_filter);
+      var tagUnavailable = collection.freshness === "TAG_UNAVAILABLE";
+      var tagPending = tagRule && !isFilter && collection.freshness !== "CURRENT";
+      if (els.photoSmartSaveStatic) els.photoSmartSaveStatic.disabled = tagUnavailable || tagPending;
+      if (els.photoSmartRefresh) els.photoSmartRefresh.disabled = tagUnavailable;
+      if (!append && view === "results" && collection.execution_kind !== "FILTER" && !tagUnavailable) {
         if (collection.refresh_status === "QUEUED" || collection.refresh_status === "RUNNING" || collection.freshness === "REFRESHING") {
           observePhotoSmartRefresh(collection, photoSmartAuthorityKey(collection), 0);
         } else if (["CURRENT", "MODEL_REBIND_REQUIRED"].indexOf(collection.freshness) < 0) {
           requestPhotoSmartRefresh(collection, false, contextKey);
         }
+      }
+      if (view === "results" && (tagUnavailable || (tagPending &&
+          (collection.freshness === "STALE" || collection.freshness === "REFRESHING")))) {
+        smart.collection = collection; smart.rule = detail.body.rule || smart.rule;
+        els.photoSmartAssets.replaceChildren();
+        smart.assetCursor = null; smart.assetHasMore = false;
+        els.photoSmartMore.hidden = true;
+        els.photoSmartDetailStatus.textContent = tagUnavailable ? (collection.tag_notice || "标签不可用，请恢复标签或重新搜索后替换规则。") : "排名结果待更新，刷新完成后显示照片。";
+        updatePhotoSmartPager();
+        return true;
       }
       if (!append && window.PhotoWindow) {
         smart.collection = collection; smart.rule = detail.body.rule || smart.rule;
@@ -6645,7 +6695,8 @@
         if (smart.pendingReload) {
           smart.pendingReload = false;
           window.setTimeout(function () {
-            if (state.currentView === "photoSmartCollection") loadPhotoSmartAssets(false);
+            if (state.currentView === "photoSmartCollection") loadPhotoSmartAssets(false,
+              Boolean(smart.rule && smart.rule.request && smart.rule.request.tag_filter));
           }, 0);
         }
       }
@@ -7038,6 +7089,7 @@
   }
 
   function boot() {
+    window.addEventListener("photo-tags-changed", photoSmartTagsChanged);
     els = {
       appMeta: document.getElementById("app-meta"),
       searchScopeAction: document.getElementById("global-search-scope"),
@@ -7291,7 +7343,7 @@
     });
     els.photoSmartSaveStatic.addEventListener("click", function () {
       var collection = state.photoSmart.collection;
-      if (!collection) return;
+      if (!collection || collection.freshness === "TAG_UNAVAILABLE") return;
       var confirmStale = false, confirmTruncated = false, confirmIndexing = false;
       var mustConfirmStale = ["STALE", "REFRESHING"].indexOf(collection.freshness) >= 0;
       var ask = function (needed, title, message) {
@@ -7327,7 +7379,7 @@
     });
     els.photoSmartRefresh.addEventListener("click", function () {
       var collection = state.photoSmart.collection;
-      if (!collection || collection.execution_kind === "FILTER") return;
+      if (!collection || collection.execution_kind === "FILTER" || collection.freshness === "TAG_UNAVAILABLE") return;
       var contextKey = photoSmartContextKey();
       els.photoSmartRefresh.disabled = true;
       requestPhotoSmartRefresh(collection, true, contextKey).then(function () {

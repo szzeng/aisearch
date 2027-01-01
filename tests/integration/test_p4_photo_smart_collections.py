@@ -867,13 +867,13 @@ def test_ranked_save_static_rejects_concurrent_smart_revision_change(api_env, mo
                                                 signature=signature)
     original = photo_collections.create_collection
 
-    def mutate_before_transaction(*args, **kwargs):
-        with api_env.service.catalog.write() as connection:
+    def mutate_before_transaction(catalog, *args, **kwargs):
+        with catalog.write() as connection:
             connection.execute(
                 "UPDATE photo_smart_collections SET revision=revision+1 WHERE smart_id=?",
                 (smart["smart_id"],),
             )
-        return original(*args, **kwargs)
+        return original(catalog, *args, **kwargs)
 
     monkeypatch.setattr("photo_search.api.routes.photo_collections.create_collection", mutate_before_transaction)
     before = int(api_env.service.catalog.read_one("SELECT COUNT(*) FROM photo_collections")[0])

@@ -1832,7 +1832,7 @@ async def create_photo_smart_collection_from_search(payload: PhotoSmartCollectio
     except ValueError as error:
         raise ApiError(INVALID_CURSOR, str(error), status=409) from error
     rule = photo_smart_collections.rule_from_search(source)
-    dependency_signature_before = _photo_smart_dependency_signature(context.service().catalog, rule)
+    dependency_signature_before = await _read_smart_dependency(context.service().catalog, rule)
     if source["mode"] == "ranked_candidates":
         session = context.search_sessions.get(str(source["search_session_id"]))
         if session is None:
@@ -1858,23 +1858,25 @@ async def create_photo_smart_collection_from_search(payload: PhotoSmartCollectio
         await run_catalog_search(context.service().catalog, _place_aware_search_worker,
                                  seed.model_copy(update={"cursor": None, "search_session_id": None}),
                                  context=context, data_root=context.service().data_root)
-    dependency_signature_after = _photo_smart_dependency_signature(context.service().catalog, rule)
+    dependency_signature_after = await _read_smart_dependency(context.service().catalog, rule)
     if dependency_signature_after != dependency_signature_before:
         raise ApiError("PHOTO_SMART_DEPENDENCY_CHANGED", "搜索依赖在保存期间发生变化，请重新搜索", status=409)
-    result = photo_smart_collections.create_collection(
-        context.service().catalog, payload.name, payload.create_request_id, rule,
+    result = await context.run_foreground_write(
+        "photo_smart_create", name=payload.name, request_id=payload.create_request_id, rule=rule,
+        expected_tag_filter=source["payload"].get("tag_filter"),
         request_hash=request_hash, auth_hash=auth_hash, source_hash=source_hash)
     # Reuse the exact live ranked snapshot only after the ordinary search binding check.
     if source["mode"] == "ranked_candidates" and not result["reused"]:
-        session = context.search_sessions.get(str(source["search_session_id"]))
         ids = [int(entry.asset_id) for entry in session.entries]
         if str(rule.get("execution_kind")) == "COMBINED":
             ids = photo_smart_collections.select_strong_match_candidates(session)
         indexing, truncated = photo_smart_collections.session_coverage(session)
         try:
-            result["initial_cache"] = photo_smart_collections.publish_candidates(
-                context.service().catalog, int(result["collection"]["smart_id"]), ids,
+            result["initial_cache"] = await context.run_foreground_write(
+                "photo_smart_publish", smart_id=int(result["collection"]["smart_id"]), asset_ids=ids,
                 signature=dependency_signature_before, truncated=truncated, indexing=indexing,
+                expected_tag_fingerprint=(source["payload"].get("tag_filter") or {}).get("fingerprint"),
+                expected_rule_revision=int(result["collection"]["rule_revision"]),
                 match_session=session if str(rule.get("execution_kind")) == "COMBINED" else None)
         except ApiError as error:
             # The rule is already committed. Report that durable success and let the UI
@@ -1884,10 +1886,23 @@ async def create_photo_smart_collection_from_search(payload: PhotoSmartCollectio
     return result
 
 
-def _photo_smart_dependency_signature(catalog: Any, rule: dict[str, Any]) -> str:
+def _smart_tag_cache(catalog: Any):
+    from photo_search.tags.browse import cache_for
+
+    return cache_for(catalog)
+
+
+async def _read_smart_dependency(catalog: Any, rule: dict[str, Any]) -> str:
+    cache = _smart_tag_cache(catalog) if rule["request"].get("tag_filter") else None
+    return await run_catalog_read(catalog, _photo_smart_dependency_signature, rule, cache)
+
+
+def _photo_smart_dependency_signature(catalog: Any, rule: dict[str, Any], cache: Any) -> str:
     """Read cache dependencies together; incomplete indexing is represented separately."""
+    before = cache.before_snapshot() if cache is not None else None
     with catalog.read_snapshot() as connection:
-        signature, _, _ = photo_smart_collections.dependency_signature(connection, rule)
+        signature, _, _ = photo_smart_collections.dependency_signature(
+            connection, rule, tag_cache=cache, tag_before=before)
         return signature
 
 
@@ -1913,7 +1928,7 @@ async def replace_photo_smart_rule(payload: PhotoSmartRuleReplaceRequest, reques
     except ValueError as error:
         raise ApiError(INVALID_CURSOR, str(error), status=409) from error
     rule = photo_smart_collections.rule_from_search(source)
-    dependency_signature_before = _photo_smart_dependency_signature(context.service().catalog, rule)
+    dependency_signature_before = await _read_smart_dependency(context.service().catalog, rule)
     session = None
     if source["mode"] == "ranked_candidates":
         session = context.search_sessions.get(str(source["search_session_id"]))
@@ -1929,10 +1944,11 @@ async def replace_photo_smart_rule(payload: PhotoSmartRuleReplaceRequest, reques
         await run_catalog_search(context.service().catalog, _place_aware_search_worker,
             seed.model_copy(update={"cursor": None, "search_session_id": None}),
             context=context, data_root=context.service().data_root)
-    dependency_signature_after = _photo_smart_dependency_signature(context.service().catalog, rule)
+    dependency_signature_after = await _read_smart_dependency(context.service().catalog, rule)
     if dependency_signature_after != dependency_signature_before:
         raise ApiError("PHOTO_SMART_DEPENDENCY_CHANGED", "搜索依赖在替换规则期间发生变化，请重新搜索", status=409)
-    result = photo_smart_collections.replace_rule(context.service().catalog, smart_id,
+    result = await context.run_foreground_write(
+        "photo_smart_replace", smart_id=smart_id, expected_tag_filter=source["payload"].get("tag_filter"),
         instance_token=payload.instance_token, expected_revision=payload.expected_revision,
         rule=rule, request_id=payload.request_id, auth_hash=auth_hash, request_hash=request_hash)
     if result["changed"] and session is not None:
@@ -1941,9 +1957,10 @@ async def replace_photo_smart_rule(payload: PhotoSmartRuleReplaceRequest, reques
         if str(rule.get("execution_kind")) == "COMBINED":
             ids = photo_smart_collections.select_strong_match_candidates(session)
         try:
-            result["initial_cache"] = photo_smart_collections.publish_candidates(
-                context.service().catalog, smart_id, ids,
+            result["initial_cache"] = await context.run_foreground_write(
+                "photo_smart_publish", smart_id=smart_id, asset_ids=ids,
                 signature=dependency_signature_before, truncated=truncated, indexing=indexing,
+                expected_tag_fingerprint=(source["payload"].get("tag_filter") or {}).get("fingerprint"),
                 expected_rule_revision=int(result["collection"]["rule_revision"]),
                 match_session=session if str(rule.get("execution_kind")) == "COMBINED" else None)
         except ApiError as error:
@@ -1957,16 +1974,18 @@ async def replace_photo_smart_rule(payload: PhotoSmartRuleReplaceRequest, reques
 @router.get("/photo-smart-collections/{smart_id}", summary="Read a smart collection and its rule")
 async def get_photo_smart_collection(request: Request, smart_id: int,
         instance_token: str | None = Query(default=None, min_length=1, max_length=128)) -> dict[str, Any]:
-    return await run_catalog_read(service_of(request).catalog, photo_smart_collections.detail,
-                                  smart_id, instance_token=instance_token)
+    catalog = service_of(request).catalog
+    return await run_catalog_read(catalog, photo_smart_collections.detail,
+                                  smart_id, instance_token=instance_token, tag_cache=_smart_tag_cache(catalog))
 
 
 @router.post("/photo-smart-collections/{smart_id}/refresh", summary="Queue one bounded smart collection refresh")
 async def post_photo_smart_refresh(payload: PhotoSmartRefreshRequest, request: Request,
                                    smart_id: int) -> dict[str, Any]:
     context = context_of(request)
-    result = context.photo_smart_refresh_runner().submit(
-        smart_id, instance_token=payload.instance_token, manual=payload.manual)
+    result = await context.run_foreground_write(
+        "photo_smart_refresh", runner=context.photo_smart_refresh_runner(), smart_id=smart_id,
+        instance_token=payload.instance_token, manual=payload.manual)
     return {key: value for key, value in result.items() if key != "lease_owner"}
 
 
@@ -2019,8 +2038,11 @@ async def get_photo_smart_assets(request: Request, smart_id: int,
     context = context_of(request)
     service = context.service()
     info = await run_catalog_read(service.catalog, photo_smart_collections.detail, smart_id,
-                                  instance_token=instance_token)
+                                  tag_cache=_smart_tag_cache(service.catalog), instance_token=instance_token)
     collection, rule = info["collection"], info["rule"]
+    if collection["freshness"] == "TAG_UNAVAILABLE":
+        return {"collection": collection, "assets": [], "has_more": False, "next_cursor": None,
+                "freshness": "TAG_UNAVAILABLE", "refresh_required": False}
     if (seek_date is not None or navigation_range) and collection["execution_kind"] != "FILTER" and collection["freshness"] != "CURRENT":
         raise ApiError("PHOTO_SMART_NAVIGATION_UNAVAILABLE", "当前结果尚无可定位的稳定快照", status=409)
     if (seek_date is not None or navigation_range) and (order != "effective_desc" or
@@ -2080,7 +2102,7 @@ async def get_photo_smart_assets(request: Request, smart_id: int,
         selected = page.get("hits", [])
         ids = [int(hit["asset_id"]) for hit in selected]
         assets = _photo_smart_summaries(service, ids)
-        if seek_date is not None or navigation_range or seek_position is not None:
+        if rule["request"].get("tag_filter") or seek_date is not None or navigation_range or seek_position is not None:
             await run_catalog_read(service.catalog, _verify_smart_navigation_identity, smart_id,
                                    instance_token=instance_token, rule_revision=int(collection["rule_revision"]),
                                    exclusions_revision=int(collection["exclusions_revision"]),
@@ -2112,7 +2134,7 @@ async def get_photo_smart_assets(request: Request, smart_id: int,
         return result
     stale_browse = info["collection"]["freshness"] in {"STALE", "REFRESHING"}
     if stale_browse:
-        if not info.get("build_id"):
+        if rule["request"].get("tag_filter") or not info.get("build_id"):
             return {"collection": collection, "assets": [], "has_more": False, "next_cursor": None,
                     "freshness": collection["freshness"], "coverage": "BOUNDED",
                     "refresh_required": True}
@@ -2150,7 +2172,8 @@ async def get_photo_smart_assets(request: Request, smart_id: int,
     read = _memory_disconnectable_read if position_summary or seek_position is not None else run_catalog_read
     target = request if position_summary or seek_position is not None else service.catalog
     return await read(target, photo_smart_collections.ranked_assets_page,
-        service.media_cache(), smart_id, instance_token=instance_token, limit=limit, cursor=cursor, order=order,
+        service.media_cache(), smart_id, tag_cache=_smart_tag_cache(service.catalog),
+        instance_token=instance_token, limit=limit, cursor=cursor, order=order,
         before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
         seek_date=seek_date, navigation_range=navigation_range, position_summary=position_summary,
         position_metadata=position_metadata, seek_position=seek_position, position_revision=position_revision,
@@ -2179,11 +2202,15 @@ async def save_photo_smart_collection_static(payload: PhotoSmartSaveStaticReques
     if replay is not None:
         return replay
     info = await run_catalog_read(service.catalog, photo_smart_collections.detail, smart_id,
-                                  instance_token=payload.instance_token)
+                                  tag_cache=_smart_tag_cache(service.catalog), instance_token=payload.instance_token)
     collection, rule = info["collection"], info["rule"]
     if int(collection["revision"]) != int(payload.expected_revision):
         raise ApiError("PHOTO_SMART_REVISION_CONFLICT", "智能合集已变化，请刷新后另存", status=409)
     execution_kind = str(collection["execution_kind"])
+    tagged = bool(rule["request"].get("tag_filter"))
+    if tagged and (collection["freshness"] == "TAG_UNAVAILABLE"
+                   or (execution_kind != "FILTER" and collection["freshness"] != "CURRENT")):
+        raise ApiError("TAG_FILTER_STALE", collection.get("tag_notice") or "标签合集结果需要更新后才能另存", status=409)
     if collection.get("strong_match_rebuild_required"):
         raise ApiError("PHOTO_SMART_STRONG_MATCH_REBUILD_REQUIRED",
                        "需要重新生成高度匹配结果后才能另存", status=409)
@@ -2249,8 +2276,10 @@ async def save_photo_smart_collection_static(payload: PhotoSmartSaveStaticReques
         ordered = await run_catalog_read(
             service.catalog, photo_smart_collections.ranked_assets_for_static_save,
             service.media_cache(), smart_id, instance_token=payload.instance_token,
-            order=payload.order, eligible_asset_ids=eligible_ids,
+            order=payload.order, eligible_asset_ids=eligible_ids, tag_cache=_smart_tag_cache(service.catalog),
         )
+        if tagged and ordered.get("freshness") != "CURRENT":
+            raise ApiError("TAG_FILTER_STALE", "标签合集结果已变化，请更新后另存", status=409)
         eligible_ids = [int(asset["asset_id"]) for asset in ordered["assets"]]
     source_hash = hashlib.sha256(json.dumps(
         [int(smart_id), payload.instance_token, int(payload.expected_revision)], separators=(",", ":"),
@@ -2267,8 +2296,9 @@ async def save_photo_smart_collection_static(payload: PhotoSmartSaveStaticReques
     expected_place_scope = None if not isinstance(place_scope, dict) else (
         int(place_scope["suggestion_revision"]), place_scope.get("package_revision")
     )
-    return photo_collections.create_collection(
-        service.catalog, payload.name, payload.create_request_id, source_hash=source_hash,
+    return await context.run_foreground_write(
+        "photo_collection_create", name=payload.name, request_id=payload.create_request_id, source_hash=source_hash,
+        expected_tag_filter=_confirmed_tag_filter(validation_state) if tagged else None,
         asset_ids=eligible_ids, request_payload_hash=payload_hash,
         auth_session_hash=auth_hash,
         expected_catalog_filter_revision=(None if validation_state is None else
@@ -2463,8 +2493,9 @@ async def create_photo_collection_from_search(payload: PhotoCollectionFromSearch
     source_identity = hashlib.sha256(json.dumps(
         ["photo_collection_search", token_hash], separators=(",", ":")
     ).encode()).hexdigest()
-    return photo_collections.create_collection(
-        context.service().catalog, payload.name, payload.create_request_id,
+    return await context.run_foreground_write(
+        "photo_collection_create", name=payload.name, request_id=payload.create_request_id,
+        expected_tag_filter=source["payload"].get("tag_filter"),
         source_hash=source_identity, asset_ids=ids,
         request_payload_hash=photo_collections.create_request_payload_hash(payload.name, source_identity),
         auth_session_hash=hashlib.sha256(auth_session_id.encode()).hexdigest(),
@@ -2591,8 +2622,10 @@ async def append_photo_collection_from_search(payload: PhotoCollectionAppendFrom
         collection_id, payload.instance_token, payload.source_token,
         payload.mode, payload.confirm_truncated,
     )
-    return photo_collections.edit_members(
-        service.catalog, collection_id, ids, action="add", instance_token=payload.instance_token,
+    return await context.run_foreground_write(
+        "photo_collection_members", collection_id=collection_id, asset_ids=ids,
+        expected_tag_filter=source["payload"].get("tag_filter"),
+        action="add", instance_token=payload.instance_token,
         expected_revision=payload.expected_revision, max_batch=5000,
         expected_catalog_filter_revision=None if expected_catalog_revision is None else int(expected_catalog_revision),
         expected_favorites_revision=None if expected_favorites_revision is None else int(expected_favorites_revision),
@@ -2763,6 +2796,7 @@ def _tag_error(exc: ValueError) -> ApiError:
         message = {
             "personal tag name already exists": "个人标签名称已存在，请检查启用和已停用的标签。",
             "pin limit": "最多置顶 6 个主题，请先取消一个置顶。",
+            "tag references changed": "引用此标签的智能合集已变化，请重新确认后停用。",
             "wrong library": "图库已切换，请重新打开照片。",
             "asset unavailable or being cleaned": "部分照片已不可用，本次修改未保存。",
         }.get(str(exc), "标签或照片状态已变化，请重新读取后再试。")
@@ -2777,10 +2811,13 @@ async def tag_options(
     after: int = Query(default=0, ge=0, le=9223372036854775807),
     limit: int = Query(default=50, ge=1, le=100),
     inactive: bool = False,
+    for_search: bool = False,
 ) -> dict[str, Any]:
     from photo_search.tags.edit import options
 
     _require_tag_preview()
+    if inactive and for_search:
+        raise ApiError("TAG_FILTER_INVALID", "不能搜索已停用的标签", status=422)
     return await _memory_disconnectable_read(
         request,
         options,
@@ -2789,7 +2826,25 @@ async def tag_options(
         after=after,
         limit=limit,
         inactive=inactive,
+        for_search=for_search,
     )
+
+
+@router.get("/tags/{tag_id}/references")
+async def tag_references(
+    request: Request, tag_id: int, library_id: str = Query(min_length=1, max_length=200)
+) -> dict[str, Any]:
+    from photo_search.tags.edit import references
+
+    _require_tag_preview()
+    if not 1 <= tag_id <= 9223372036854775807:
+        raise ApiError("TAG_INVALID", "标签编号无效", status=422)
+    try:
+        return await _memory_disconnectable_read(
+            request, references, map_memory_busy=False, library_id=library_id, tag_id=tag_id
+        )
+    except ValueError as exc:
+        raise _tag_error(exc) from exc
 
 
 @router.get("/tags/assets/{asset_id}")
@@ -5451,7 +5506,8 @@ def _search_session_time_validated_worker(catalog: Any, session_id: str, *, cont
                                           **parameters: Any) -> dict[str, Any]:
     validated = _validate_asset_session_query(catalog, session_id, context)
     return _search_session_time_worker(catalog, session_id, sessions=context.search_sessions,
-        data_root=context.service().data_root, asset_query_validated=validated, **parameters)
+        data_root=context.service().data_root, cache_owner=context.service().catalog,
+        asset_query_validated=validated, **parameters)
 
 
 @router.get("/search/sessions/{session_id}/rank-window")
@@ -5475,12 +5531,13 @@ def _search_session_rank_worker(
 ) -> dict[str, Any]:
     validated = _validate_asset_session_query(catalog, session_id, context)
     return _search_session_time_worker(catalog, session_id, sessions=context.search_sessions,
-        data_root=context.service().data_root, limit=limit, cursor=None,
+        data_root=context.service().data_root, cache_owner=context.service().catalog, limit=limit, cursor=None,
         include_locations=include_locations, rank_window=rank_window, asset_query_validated=validated)
 
 
 def _search_session_time_worker(
     catalog: Any, session_id: str, *, sessions: Any, data_root: Path, limit: int,
+    cache_owner: Any,
     cursor: str | None, include_locations: bool = False,
     rank_window: tuple[str | None, str | None, str | None, str | None] | None = None,
     time_boundary: tuple[str | None, str | None, str | None] = (None, None, None),
@@ -5616,7 +5673,16 @@ def _search_session_time_worker(
                 or int(current_photo_collection["revision"]) != int(expected_photo_collection[2])):
             raise ApiError("PHOTO_COLLECTION_REVISION_STALE", "照片合集已变化，请重新搜索", status=409,
                            details={"reason": "PHOTO_COLLECTION_REVISION_CHANGED"})
+    tag_filter = session.extra.get("tag_filter")
+    if tag_filter is not None:
+        from photo_search.tags.browse import cache_for
+        from photo_search.tags.search import resolve as resolve_tags
+
+        tag_cache = cache_for(cache_owner)
+        tag_before = tag_cache.before_snapshot()
     with catalog.read_snapshot() as conn:
+        if tag_filter is not None:
+            resolve_tags(conn, tag_filter, cache=tag_cache, before=tag_before)
         if favorites_revision is not None:
             from photo_search.favorites import _revision
 
@@ -5955,7 +6021,9 @@ async def post_place_aware_search(
     source_mode = result.pop("photo_collection_source_mode", None)
     auth_session_id = request.cookies.get(SESSION_COOKIE)
     if source_mode and auth_session_id and payload.cursor is None:
-        source_payload = payload.model_dump(mode="json")
+        source_payload = payload.model_dump(mode="json", exclude={"tag_filter"})
+        if payload.tag_filter is not None:
+            source_payload["tag_filter"] = _confirmed_tag_filter(result)
         # The picker revision protects a click on a stale directory. Saved rules
         # revalidate their place identity and must not freeze that transient guard.
         source_payload["manual_place_revision"] = None
@@ -6038,8 +6106,44 @@ async def post_filter_search_window(
     return result
 
 
+def _confirmed_tag_filter(result: dict[str, Any]) -> dict[str, Any]:
+    echo = result.get("tag_filter")
+    if not isinstance(echo, dict) or not echo.get("fingerprint"):
+        raise ApiError("TAG_FILTER_STALE", "标签条件未确认，请重新搜索", status=409)
+    return {key: value for key, value in echo.items() if key != "items"}
+
+
+def _read_tag_filter(catalog: Any, context: ApiContext, value: dict[str, Any]):
+    from photo_search.tags.browse import cache_for
+    from photo_search.tags.search import resolve
+
+    cache = cache_for(context.service().catalog)
+    before = cache.before_snapshot()
+    with catalog.read_snapshot() as db:
+        return resolve(db, value, cache=cache, before=before)
+
+
 def _place_aware_search_worker(
+    catalog: Any, payload: PlaceAwareSearchRequestModel, *, context: ApiContext, **options: Any,
+) -> dict[str, Any]:
+    if payload.tag_filter is None:
+        return _execute_place_aware_search(catalog, payload, context=context, **options)
+
+    # Resolve before interpreting the query, including ambiguity/choice responses.
+    # Recheck after retrieval without holding a read transaction during inference.
+    sql, params, echo = _read_tag_filter(catalog, context, payload.tag_filter.model_dump(exclude_none=True))
+    binding = {key: value for key, value in echo.items() if key != "items" and value is not None}
+    result = _execute_place_aware_search(
+        catalog, payload, context=context, tag_scope=(sql, params, binding), **options,
+    )
+    _read_tag_filter(catalog, context, binding)
+    result["tag_filter"] = echo
+    return result
+
+
+def _execute_place_aware_search(
     catalog: Any, payload: PlaceAwareSearchRequestModel, *, context: ApiContext, data_root: Path,
+    tag_scope: tuple[str, tuple[Any, ...], dict[str, Any]] | None = None,
     filter_statistics: bool = True,
     filter_exclusion_smart_id: int | None = None,
     filter_order: str = "asset_id",
@@ -6672,7 +6776,12 @@ def _place_aware_search_worker(
         search_time_parameters += photo_collection_parameters
         search_time_identity += ("photo_collection", photo_collection_scope["photo_collection_id"],
                                  photo_collection_scope["instance_token"], photo_collection_scope["revision"])
-    values = payload.model_dump(exclude={"original_query", "content_query", "place_kind", "place_key", "place_cancelled", "manual_place_override", "manual_place_revision", "manual_person_override", "manual_source_override", "manual_time_override", "manual_time_basis", "manual_capture_status", "manual_library_from", "manual_library_to_exclusive", "effective_from", "effective_to_exclusive", "intent_plan", "search_scope", "favorites_only"})
+    if tag_scope is not None:
+        tag_sql, tag_parameters, tag_binding = tag_scope
+        search_time_sql = f"({search_time_sql}) AND ({tag_sql})" if search_time_sql else tag_sql
+        search_time_parameters += tag_parameters
+        search_time_identity += ("tag_filter", tag_binding["fingerprint"])
+    values = payload.model_dump(exclude={"original_query", "content_query", "place_kind", "place_key", "place_cancelled", "manual_place_override", "manual_place_revision", "manual_person_override", "manual_source_override", "manual_time_override", "manual_time_basis", "manual_capture_status", "manual_library_from", "manual_library_to_exclusive", "effective_from", "effective_to_exclusive", "intent_plan", "search_scope", "favorites_only", "tag_filter"})
     values["text"] = query_text
     if intent_plan is not None:
         for bound in ("capture_from", "capture_to_exclusive"):
@@ -6827,6 +6936,7 @@ def _place_aware_search_worker(
             reranker=None if text_mode else context.reranker(),
             album_asset_ids=None if place_membership_sql is not None else album_ids,
             album_scope_revision=session_revision or None,
+            session_extra={"tag_filter": tag_binding} if tag_scope is not None else None,
             collection_id=None if collection_scope is None else collection_scope["collection_id"],
             album_membership_sql=place_membership_sql,
             album_membership_parameters=place_membership_parameters,
@@ -7828,6 +7938,9 @@ def _search_image_worker(
         body,
         max_body_bytes=DEFAULT_LIMITS.max_body_bytes,
     )
+    unexpected_files = sorted(set(form.files) - {"image"})
+    if unexpected_files:
+        raise search_fail("this endpoint does not define those multipart fields", fields=unexpected_files)
     upload = form.files.get("image")
     if upload is None:
         raise search_fail(

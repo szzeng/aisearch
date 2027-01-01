@@ -71,6 +71,9 @@ def rule_from_search(source: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(submitted, dict) or not isinstance(confirmed, dict):
         raise _fail("无法恢复服务端确认的搜索规则，请重新搜索后保存", code="PHOTO_SMART_RULE_UNRECOVERABLE")
     payload = PlaceAwareSearchRequestModel.model_validate(submitted)
+    if payload.tag_filter is not None and not payload.tag_filter.fingerprint:
+        raise _fail("标签条件缺少已确认版本，请重新搜索", code="PHOTO_SMART_RULE_UNRECOVERABLE")
+    tag_filter = payload.tag_filter
     execution_mode = confirmed.get("mode")
     retrieval_mode = confirmed.get("retrieval_mode")
     confirmed_plan = confirmed.get("intent_plan")
@@ -92,7 +95,7 @@ def rule_from_search(source: dict[str, Any]) -> dict[str, Any]:
     else:
         raise _fail("搜索执行路径无法恢复，请重新搜索后保存", code="PHOTO_SMART_RULE_UNRECOVERABLE")
 
-    values = payload.model_dump(exclude={"request_id", "search_session_id", "cursor"})
+    values = payload.model_dump(exclude={"request_id", "search_session_id", "cursor", "tag_filter"})
     if retrieval_mode == "combined":
         if confirmed_plan is not None:
             if not isinstance(confirmed_plan, dict):
@@ -108,7 +111,10 @@ def rule_from_search(source: dict[str, Any]) -> dict[str, Any]:
             values["text"] = query
     values["request_id"] = "photo-smart-frozen-rule"
     payload = PlaceAwareSearchRequestModel.model_validate(values)
-    values = payload.model_dump(exclude={"request_id", "search_session_id", "cursor"})
+    values = payload.model_dump(exclude={"request_id", "search_session_id", "cursor", "tag_filter"})
+    # Keep only the normalized stable scope, never the source session fingerprint.
+    if tag_filter is not None:
+        values["tag_filter"] = tag_filter.model_dump(exclude={"fingerprint"})
     # Re-evaluation always follows the confirmed structured request, never a browser SQL fragment.
     return {
         "version": 1,
@@ -192,7 +198,8 @@ def select_strong_match_candidates(session: Any) -> list[int]:
     return [int(entry.asset_id) for entry in session.entries if int(entry.asset_id) in matches]
 
 
-def dependency_signature(connection: Any, rule: dict[str, Any]) -> tuple[str, bool, dict[str, Any] | None]:
+def dependency_signature(connection: Any, rule: dict[str, Any], *, tag_cache: Any = None,
+                         tag_before: Any = None, tag_echo: dict[str, Any] | None = None) -> tuple[str, bool, dict[str, Any] | None]:
     from photo_search.places.revision import read_filter_revision, read_suggestion_revision
     from photo_search.search.tokens import FTS_GENERATION_ID, TOKENIZER_VERSION
 
@@ -260,6 +267,14 @@ def dependency_signature(connection: Any, rule: dict[str, Any]) -> tuple[str, bo
                 active_binding if kind == "COMBINED" else None,
                 text_profile_semantics if kind == "TEXT" else None, taken_revision,
                 place_identity, strong_match_policy_identity(rule), rule.get("execution_kind")]
+    tag_filter = (rule.get("request") or {}).get("tag_filter")
+    if tag_filter is not None:
+        from photo_search.tags.search import resolve
+
+        if tag_echo is None:
+            _, _, tag_echo = resolve(connection, tag_filter, dependency=True,
+                                      cache=tag_cache, before=tag_before)
+        identity.append(["tag_filter", tag_echo["fingerprint"]])
     signature = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return signature, bool((pending_text if kind in {"TEXT", "COMBINED"} else False) or
                            (pending_vectors if kind == "COMBINED" else False)), active_binding
@@ -310,6 +325,8 @@ def _summary(collection: Any, cache: Any, current_signature: str | None = None) 
     if policy_mismatch:
         freshness = ("REFRESHING" if cache["refresh_status"] in {"QUEUED", "RUNNING"}
                      else STRONG_MATCH_REBUILD_REQUIRED)
+    rule = json.loads(collection["rule_json"])
+    stale_tags = freshness != "CURRENT" and (rule.get("request") or {}).get("tag_filter") is not None
     return {
         "smart_id": int(collection["smart_id"]),
         "instance_token": str(collection["instance_token"]),
@@ -319,10 +336,10 @@ def _summary(collection: Any, cache: Any, current_signature: str | None = None) 
         "rule_revision": int(collection["rule_revision"]),
         "exclusions_revision": int(collection["exclusions_revision"]),
         "build_id": None if cache is None else cache["build_id"],
-        "rule_summary": str(json.loads(collection["rule_json"]).get("display_query") or "筛选条件"),
-        "candidate_count": (None if policy_mismatch else
+        "rule_summary": str(rule.get("display_query") or "筛选条件"),
+        "candidate_count": (None if policy_mismatch or stale_tags else
                             0 if cache is None else int(cache["candidate_count"])),
-        "truncated": False if cache is None else bool(cache["truncated"]),
+        "truncated": False if cache is None or stale_tags else bool(cache["truncated"]),
         "indexing": False if cache is None else bool(cache["indexing"]),
         "refreshed_at_ms": None if cache is None or cache["refreshed_at_ms"] is None else int(cache["refreshed_at_ms"]),
         "freshness": freshness,
@@ -374,9 +391,14 @@ def list_collections(catalog: Any, *, limit: int = 20, cursor: str | None = None
         # The directory is deliberately metadata-only; exact environment freshness is
         # checked once on detail entry, never via one signature query per listed rule.
         for item, row in zip(items, rows, strict=True):
+            # The directory does not resolve every tag scope, so it cannot prove a
+            # cached member or count is still valid after a label correction.
+            has_tags = (json.loads(row["rule_json"]).get("request") or {}).get("tag_filter") is not None
+            if has_tags:
+                item.update(candidate_count=None, truncated=False)
             item["cover_asset_id"] = (
                 int(row["cached_cover_asset_id"])
-                if row["cached_cover_asset_id"] is not None
+                if row["cached_cover_asset_id"] is not None and not has_tags
                 and item["freshness"] not in {"STALE", STRONG_MATCH_REBUILD_REQUIRED}
                 and row["cache_rule_revision"] == row["rule_revision"]
                 else None
@@ -389,7 +411,8 @@ def list_collections(catalog: Any, *, limit: int = 20, cursor: str | None = None
 
 
 def create_collection(catalog: Any, name: Any, request_id: str, rule: dict[str, Any],
-                      *, request_hash: str, auth_hash: str, source_hash: str) -> dict[str, Any]:
+                      *, request_hash: str, auth_hash: str, source_hash: str,
+                      expected_tag_filter: dict[str, Any] | None = None) -> dict[str, Any]:
     display, key = _name(name)
     rule_json, digest = _rule_hash(rule)
     if len(request_id) > 128 or not request_id.strip():
@@ -400,6 +423,9 @@ def create_collection(catalog: Any, name: Any, request_id: str, rule: dict[str, 
             if str(old["create_request_hash"]) != request_hash or str(old["create_auth_hash"]) != auth_hash or str(old["create_source_hash"]) != source_hash:
                 raise _fail("同一创建请求键不能用于不同内容", status=409, code="PHOTO_SMART_IDEMPOTENCY_CONFLICT")
             return {"collection": _summary(old, _cache(catalog, int(old["smart_id"]))), "reused": True}
+        from photo_search.tags.search import verify_source
+
+        verify_source(connection, expected_tag_filter)
         now = catalog.now_ms()
         token = secrets.token_hex(16)
         try:
@@ -419,22 +445,53 @@ def create_collection(catalog: Any, name: Any, request_id: str, rule: dict[str, 
         return {"collection": _summary(row, None), "reused": False}
 
 
-def detail(catalog: Any, smart_id: int, *, instance_token: str | None = None) -> dict[str, Any]:
+def detail(catalog: Any, smart_id: int, *, instance_token: str | None = None,
+           tag_cache: Any = None) -> dict[str, Any]:
+    tag_before = tag_cache.before_snapshot() if tag_cache is not None else None
     with catalog.read_snapshot():
         row = _get(catalog, smart_id, instance_token)
         cache = _cache(catalog, smart_id)
         rule = json.loads(row["rule_json"])
-        signature, indexing, current_profile = dependency_signature(catalog.connection, rule)
-        summary = _summary(row, cache, signature)
+        tag_items = []
+        try:
+            tag_echo = None
+            tag_filter = (rule.get("request") or {}).get("tag_filter")
+            if tag_filter is not None:
+                from photo_search.tags.search import resolve
+
+                _, _, tag_echo = resolve(catalog.connection, tag_filter, dependency=True,
+                                         cache=tag_cache, before=tag_before)
+                tag_items = tag_echo["items"]
+            signature, indexing, current_profile = dependency_signature(
+                catalog.connection, rule, tag_cache=tag_cache, tag_before=tag_before, tag_echo=tag_echo)
+            summary = _summary(row, cache, signature)
+        except ApiError as error:
+            if error.code != "TAG_FILTER_STALE":
+                raise
+            from photo_search.tags import library_identity, preview_enabled
+
+            if tag_filter and preview_enabled() and tag_filter["library_id"] == library_identity(catalog.connection):
+                ids = sorted(set(tag_filter["include_ids"] + tag_filter["exclude_ids"] +
+                                 ([tag_filter["fixed_id"]] if tag_filter["fixed_id"] else [])))
+                marks = ",".join("?" for _ in ids)
+                tag_items = [dict(item) for item in catalog.read_all(
+                    f"SELECT tag_id,name,kind FROM tags WHERE tag_id IN ({marks}) ORDER BY tag_id", ids)]
+            summary = _summary(row, cache)
+            summary.update(freshness="TAG_UNAVAILABLE", candidate_count=None,
+                           tag_notice=error.message + "。请恢复标签或重新搜索后替换规则。")
+            indexing, current_profile = False, None
         pinned = rule.get("search_binding") if str(row["execution_kind"]) == "COMBINED" else None
-        if pinned and (current_profile is None or any(
+        if summary["freshness"] != "TAG_UNAVAILABLE" and pinned and (current_profile is None or any(
                 pinned.get(key) != current_profile.get(key) for key in
                 ("profile_id", "space_id", "image_generation_id", "dimension"))):
             summary["freshness"] = "MODEL_REBIND_REQUIRED"
+        if tag_filter and summary["freshness"] != "CURRENT":
+            summary.update(candidate_count=None, truncated=False)
         return {"collection": summary, "rule": {
             "version": int(row["rule_version"]), "execution_kind": str(row["execution_kind"]),
             "display_query": rule.get("display_query"), "content_query": rule.get("content_query"),
             "request": rule.get("request"), "confirmed_scope": rule.get("confirmed_scope"),
+            "tag_items": tag_items,
         }, "build_id": None if cache is None else cache["build_id"],
         "current_search_binding": current_profile, "indexing": indexing}
 
@@ -483,7 +540,7 @@ def replay_rule_replacement(catalog: Any, request_id: str, *, smart_id: int,
 
 def replace_rule(catalog: Any, smart_id: int, *, instance_token: str, expected_revision: int,
                  rule: dict[str, Any], request_id: str, auth_hash: str,
-                 request_hash: str) -> dict[str, Any]:
+                 request_hash: str, expected_tag_filter: dict[str, Any] | None = None) -> dict[str, Any]:
     rule_json, digest = _rule_hash(rule)
     with catalog.write() as connection:
         existing = connection.execute("SELECT smart_id,auth_hash,request_hash,result_json FROM photo_smart_rule_replacements WHERE request_id=?",
@@ -492,6 +549,9 @@ def replace_rule(catalog: Any, smart_id: int, *, instance_token: str, expected_r
             if int(existing["smart_id"]) != int(smart_id) or str(existing["auth_hash"]) != auth_hash or str(existing["request_hash"]) != request_hash:
                 raise _fail("同一替换请求键不能用于不同内容", status=409, code="PHOTO_SMART_IDEMPOTENCY_CONFLICT")
             return json.loads(existing["result_json"])
+        from photo_search.tags.search import verify_source
+
+        verify_source(connection, expected_tag_filter)
         collection = _get(catalog, smart_id, instance_token)
         if int(collection["revision"]) != int(expected_revision):
             raise _fail("智能合集已变化，请刷新", status=409, code="PHOTO_SMART_REVISION_CONFLICT")
@@ -517,6 +577,7 @@ def publish_candidates(catalog: Any, smart_id: int, asset_ids: list[int], *, sig
                        expected_rule_revision: int | None = None,
                        lease_owner: str | None = None,
                        refresh_id: str | None = None,
+                       expected_tag_fingerprint: str | None = None,
                        match_session: Any | None = None) -> dict[str, Any]:
     """Atomically replace one bounded derived snapshot; no long computation holds this write."""
     if len(asset_ids) > MAX_CANDIDATES or len(set(asset_ids)) != len(asset_ids):
@@ -550,8 +611,15 @@ def publish_candidates(catalog: Any, smart_id: int, asset_ids: list[int], *, sig
         if expected_rule_revision is not None and int(collection["rule_revision"]) != int(expected_rule_revision):
             raise _fail("智能合集规则在刷新期间已变化，旧结果未发布", status=409,
                         code="PHOTO_SMART_RULE_CHANGED")
-        current_signature, current_indexing, _ = dependency_signature(connection, rule)
-        if current_signature != signature:
+        tag_filter = (rule.get("request") or {}).get("tag_filter")
+        tag_echo = None
+        if tag_filter is not None:
+            from photo_search.tags.search import resolve
+
+            _, _, tag_echo = resolve(connection, tag_filter, dependency=True)
+        current_signature, current_indexing, _ = dependency_signature(connection, rule, tag_echo=tag_echo)
+        if (current_signature != signature or
+                (tag_echo is not None and tag_echo["source_fingerprint"] != expected_tag_fingerprint)):
             raise _fail("搜索依赖在刷新期间已变化，旧结果未发布", status=409,
                         code="PHOTO_SMART_DEPENDENCY_CHANGED")
         indexing = bool(indexing or current_indexing)
@@ -692,7 +760,7 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
                          before_anchor: str | None = None, seek_date: str | None = None,
                          navigation_range: bool = False, position_summary: bool = False,
                          position_metadata: bool = False, seek_position: int | None = None,
-                         position_revision: str | None = None) -> dict[str, Any]:
+                         position_revision: str | None = None, tag_cache: Any = None) -> dict[str, Any]:
     from photo_search.api.queries import (
         locations_by_asset,
         summarize_asset,
@@ -703,6 +771,7 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
     limit = max(1, min(int(limit), int(limit_ceiling)))
     if order not in {"rank", "capture_desc", "effective_desc"}:
         raise _fail("智能合集排序无效")
+    tag_before = tag_cache.before_snapshot() if tag_cache is not None else None
     with catalog.read_snapshot():
         collection = _get(catalog, smart_id, instance_token)
         state = _cache(catalog, smart_id)
@@ -710,17 +779,20 @@ def _ranked_assets_query(catalog: Any, cache: Any, smart_id: int, *, instance_to
             return {"collection": _summary(collection, state), "assets": [], "has_more": False,
                     "next_cursor": None, "freshness": "NO_CACHE", "coverage": "BOUNDED"}
         rule = json.loads(collection["rule_json"])
-        signature, indexing, _ = dependency_signature(catalog.connection, rule)
+        signature, indexing, _ = dependency_signature(catalog.connection, rule, tag_cache=tag_cache,
+                                                      tag_before=tag_before)
         freshness = _freshness(collection, state, signature)
         if _strong_match_rebuild_required(collection, state):
             return {"collection": _summary(collection, state, signature), "assets": [],
                     "has_more": False, "next_cursor": None,
                     "freshness": STRONG_MATCH_REBUILD_REQUIRED, "coverage": "BOUNDED",
                     "refresh_required": True}
-        if freshness != "CURRENT" and eligible_asset_ids is None:
-            return {"collection": _summary(collection, state, signature), "assets": [], "has_more": False,
+        tagged = (rule.get("request") or {}).get("tag_filter") is not None
+        if freshness != "CURRENT" and (eligible_asset_ids is None or tagged):
+            summary = _summary(collection, state, signature)
+            return {"collection": summary, "assets": [], "has_more": False,
                     "next_cursor": None, "freshness": freshness,
-                    "coverage": "INDEXING" if indexing else ("TRUNCATED" if state["truncated"] else "BOUNDED"),
+                    "coverage": "INDEXING" if indexing else ("TRUNCATED" if summary["truncated"] else "BOUNDED"),
                     "refresh_required": True}
         build_id = str(state["build_id"])
         eligible = None if eligible_asset_ids is None else sorted({int(value) for value in eligible_asset_ids})
@@ -939,21 +1011,23 @@ def ranked_assets_page(catalog: Any, cache: Any, smart_id: int, *, instance_toke
                        before_cursor: str | None = None, anchor: str | None = None,
                        before_anchor: str | None = None, seek_date: str | None = None,
                        navigation_range: bool = False, position_summary: bool = False, position_metadata: bool = False,
-                       seek_position: int | None = None, position_revision: str | None = None) -> dict[str, Any]:
+                       seek_position: int | None = None, position_revision: str | None = None,
+                       tag_cache: Any = None) -> dict[str, Any]:
     """Read one UI page; the public browsing contract is capped at 50 assets."""
     return _ranked_assets_query(catalog, cache, smart_id, instance_token=instance_token,
         limit=limit, cursor=cursor, order=order, eligible_asset_ids=eligible_asset_ids,
         limit_ceiling=MAX_PAGE, before_cursor=before_cursor, anchor=anchor, before_anchor=before_anchor,
         seek_date=seek_date, navigation_range=navigation_range, position_summary=position_summary,
-        position_metadata=position_metadata, seek_position=seek_position, position_revision=position_revision)
+        position_metadata=position_metadata, seek_position=seek_position, position_revision=position_revision,
+        tag_cache=tag_cache)
 
 
 def ranked_assets_for_static_save(catalog: Any, cache: Any, smart_id: int, *, instance_token: str,
-                                  order: str, eligible_asset_ids: list[int]) -> dict[str, Any]:
+                                  order: str, eligible_asset_ids: list[int], tag_cache: Any = None) -> dict[str, Any]:
     """Read one validated published snapshot for save-static, bounded by cache capacity."""
     result = _ranked_assets_query(catalog, cache, smart_id, instance_token=instance_token,
         limit=MAX_CANDIDATES, cursor=None, order=order, eligible_asset_ids=eligible_asset_ids,
-        limit_ceiling=MAX_CANDIDATES)
+        limit_ceiling=MAX_CANDIDATES, tag_cache=tag_cache)
     if result.get("has_more"):
         raise _fail("智能合集候选超过可保存上限，请刷新后重试", status=409,
                     code="PHOTO_SMART_STATIC_TOO_LARGE")
@@ -1109,9 +1183,11 @@ class SmartRefreshRunner:
         self._tasks: dict[int, dict[str, Any]] = {}
         self._shutdown_futures: list[Future[Any]] = []
 
-    def submit(self, smart_id: int, *, instance_token: str, manual: bool = False) -> dict[str, Any]:
+    def submit(self, smart_id: int, *, instance_token: str, manual: bool = False,
+               catalog: Any = None) -> dict[str, Any]:
         smart_id = int(smart_id)
-        catalog = self.context.service().catalog
+        if catalog is None:
+            catalog = self.context.service().catalog
         # Validate ownership before exposing an existing task or queue saturation.
         # The request is validated again inside request_refresh before state changes.
         _get(catalog, smart_id, instance_token)
@@ -1260,6 +1336,7 @@ class SmartRefreshRunner:
             session_indexing, session_truncated = session_coverage(session)
             publish_candidates(catalog, smart_id, ids, signature=signature_before,
                                 truncated=session_truncated, indexing=bool(indexing or session_indexing),
+                                expected_tag_fingerprint=(result.get("tag_filter") or {}).get("fingerprint"),
                                 expected_rule_revision=rule_revision, lease_owner=owner,
                                 refresh_id=refresh_id,
                                 match_session=session if str(collection["execution_kind"]) == "COMBINED" else None)

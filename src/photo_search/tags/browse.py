@@ -213,6 +213,31 @@ def _normalize(value):
     return unicodedata.normalize("NFKC", value).strip().casefold()
 
 
+def publication_state(db, ids=None):
+    """Read active rule metadata only. Never inspect photo membership for picker eligibility."""
+    restriction = "" if ids is None else " WHERE r.tag_id IN (" + ",".join("?" for _ in ids) + ")"
+    rows = db.execute(
+        f"""
+        SELECT r.tag_id, b.batch_id, p.package_id, b.generation_id, b.space_id, b.processor_id,
+          EXISTS (SELECT 1 FROM active_search_profile ap
+            JOIN search_profiles sp ON sp.profile_id=ap.profile_id
+            JOIN index_generations g ON g.generation_id=sp.image_generation_id AND g.space_id=sp.space_id
+              AND g.processor_id=sp.embedding_processor_id
+            WHERE ap.state_id=1 AND g.state='READY' AND g.is_active=1
+              AND g.generation_id=b.generation_id AND g.space_id=b.space_id AND g.processor_id=b.processor_id)
+        FROM (SELECT 1) {_PUBLISHED_RULE} {restriction}
+    """,
+        tuple(ids or ()),
+    )
+    published, incompatible = {}, set()
+    for row in rows:
+        if row[-1]:
+            published[row[0]] = list(row[1:-1])
+        else:
+            incompatible.add(row[0])
+    return published, incompatible
+
+
 def _progress(db, identity, details):
     state = db.execute(
         "SELECT enabled,paused FROM tag_incremental_state WHERE singleton=1"
@@ -353,18 +378,7 @@ def directory(
             if tag_cache
             else _summaries(db, all_rows, manual_only)
         )
-        incompatible = {
-            r[0]
-            for r in db.execute(f"""
-          SELECT r.tag_id FROM (SELECT 1) {_PUBLISHED_RULE}
-          WHERE NOT EXISTS (SELECT 1 FROM active_search_profile ap
-            JOIN search_profiles sp ON sp.profile_id=ap.profile_id
-            JOIN index_generations g ON g.generation_id=sp.image_generation_id AND g.space_id=sp.space_id
-              AND g.processor_id=sp.embedding_processor_id
-            WHERE ap.state_id=1 AND g.state='READY' AND g.is_active=1
-              AND g.generation_id=b.generation_id AND g.space_id=b.space_id AND g.processor_id=b.processor_id)
-        """)
-        }
+        published, incompatible = publication_state(db)
         items_by_id = {}
         for row in all_rows:
             count, cover, digest = summaries[row["tag_id"]]
@@ -376,6 +390,8 @@ def directory(
                 "member_version": row["member_version"],
                 "pinned": row["tag_id"] in pinned,
                 "automatic_unavailable": row["tag_id"] in incompatible,
+                "searchable": not manual_only
+                and (row["kind"] == "PERSONAL" or row["tag_id"] in published),
                 "category": row["category"],
                 "count": count,
                 "cover_asset_id": None if row["category"] == "截图与资料" else cover,

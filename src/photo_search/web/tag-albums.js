@@ -277,6 +277,16 @@
       item.automatic_unavailable ? "当前模型与已发布的结果不兼容，自动结果暂不可用。当前仅显示人工加入的照片。" :
       "包含自动识别和人工加入的照片，识别可能尚未覆盖全部照片。";
     el("manual").hidden = item.kind !== "SYSTEM";
+    const search = el("search");
+    search.hidden = Boolean(item.manual_only || item.automatic_unavailable || item.searchable === false);
+    if (!search.hidden) {
+      const url = new URL("/search", location.href);
+      url.searchParams.set("tag_id", item.tag_id);
+      url.searchParams.set("tag_library", library);
+      const generation = new URLSearchParams(location.search).get("mws_generation");
+      if (generation) url.searchParams.set("mws_generation", generation);
+      search.href = url.pathname + url.search;
+    }
     el("manual").textContent = item.manual_only ? "查看完整主题" : "仅看人工加入";
     el("detail").querySelector(".photo-selection").hidden = !item.count;
     if (item.count) {
@@ -314,6 +324,7 @@
     el("directory").hidden = true;
     el("detail").hidden = false;
     el("detail-title").textContent = "";
+    el("search").hidden = true;
     el("manual").hidden = true;
     el("detail").querySelector(".photo-selection").hidden = true;
     el("detail-scope").textContent = "正在刷新主题范围…";
