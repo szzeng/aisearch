@@ -1,0 +1,38 @@
+.photo-tags-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(85vh, 760px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: var(--shadow-soft);
+}
+.photo-tags-dialog[open] { display: flex; flex-direction: column; }
+.photo-tags-dialog::backdrop { background: rgb(0 0 0 / 48%); }
+.photo-tags-dialog h2 { margin: 0; font-size: 1.2rem; }
+.photo-tags-controls, .photo-tags-footer, .photo-tags-actions, .photo-info-tags p {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.photo-tags-controls input { flex: 1 1 180px; min-width: 0; }
+.photo-tags-list { overflow-y: auto; min-height: 6rem; margin-bottom: var(--space-2); }
+.photo-tags-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  border-bottom: 1px solid var(--line);
+  padding: var(--space-2) 0;
+}
+.photo-tags-row > span, .photo-info-tags { overflow-wrap: anywhere; }
+.photo-tags-actions { flex-shrink: 0; }
+.photo-tags-dialog button { cursor: pointer; }
+.photo-tags-footer { justify-content: flex-end; }
+@media (max-width: 520px) {
+  .photo-tags-row { align-items: flex-start; flex-direction: column; }
+  .photo-tags-dialog { padding: var(--space-2); }
+}

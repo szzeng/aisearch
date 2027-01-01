@@ -477,6 +477,47 @@ class FavoriteWriteResponse(BaseModel):
     favorites_revision: int
 
 
+class TagWriteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    library_id: str = Field(min_length=1, max_length=200)
+    request_id: str = Field(min_length=1, max_length=200)
+
+
+class TagCreateRequest(TagWriteRequest):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class TagTargetRequest(TagWriteRequest):
+    tag_id: int = Field(ge=1, le=2**63 - 1)
+    expected_version: int = Field(ge=0, lt=2**63 - 1)
+
+
+class TagUpdateRequest(TagTargetRequest):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    active: bool | None = None
+    pinned: bool | None = None
+
+    @field_validator("name", "active", "pinned")
+    @classmethod
+    def reject_null_change(cls, value):
+        if value is None:
+            raise ValueError("provide a non-null change")
+        return value
+
+
+class TagDecisionRequest(TagTargetRequest):
+    asset_ids: list[int] = Field(min_length=1, max_length=100)
+    action: Literal["INCLUDE", "EXCLUDE", "RESTORE"]
+
+    @field_validator("asset_ids")
+    @classmethod
+    def unique_assets(cls, ids: list[int]) -> list[int]:
+        if len(set(ids)) != len(ids) or any(not 1 <= i < 2**63 for i in ids):
+            raise ValueError("asset_ids must be distinct valid IDs")
+        return ids
+
+
 class FavoriteBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

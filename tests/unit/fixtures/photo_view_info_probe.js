@@ -88,6 +88,13 @@ const context={document,window,setTimeout:()=>0,clearTimeout:()=>{},BMap,BMAP_NO
     faceWrites.push({url,options}); if (holdFaceWrite) await new Promise(resolve=>{releaseFaceWrite=resolve;}); return faceWriteStatus===200 ? ok({changed:1,operation_type:"FACE_MAPPING"}) : {ok:false,status:faceWriteStatus,json:async()=>({code:"SYNTHETIC_WRITE_FAILURE"})};
   }
   fetches.push(url);
+  if (url.startsWith("/api/v1/tags/assets/777?")) {
+    const next = url.includes("after=2");
+    return ok({library_id:"library", next_after:next?null:2, items:next ?
+      [{tag_id:3, name:"旅行", kind:"PERSONAL", source:"USER"}] :
+      [{tag_id:1, name:"海边", kind:"SYSTEM", source:"MACHINE"},
+       {tag_id:2, name:"山", kind:"SYSTEM", source:"USER", decision:"EXCLUDE"}]});
+  }
   if(url==="/api/v1/assets/201") { await new Promise(r=>{releaseDetail=r;}); return ok(detail(201)); }
   if (/\/assets\/903\/ocr-text\?full=true$/.test(url)) return ok({status:"available",text:"完整识别文字",truncated:false});
   if (/\/assets\/904\/ocr-text\?full=true$/.test(url)) return new Promise(resolve=>{releaseFullOcr=()=>resolve(ok({status:"available",text:"旧照片全文",truncated:false}));});
@@ -502,6 +509,67 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
     else if(how==="escape") probe.dialog.fire("keydown",{key:"Escape",target:probe.dialog,preventDefault(){}});
     else probe.dialog.fire("click",{target:probe.dialog,clientX:-1,clientY:10});
     assert.deepEqual(closed,["135"],how+" closes once with the final viewed asset");
+  }
+  {
+    const tagsHost = new Element("aside"); document.body.append(tagsHost);
+    let editArgs;
+    window.PhotoTags = {
+      edit(ids, options) { editArgs = {ids, options}; },
+      correction(item, asset, library) {
+        assert.equal(library, "library"); assert.equal(asset, 777);
+        const control = new Element("button"); control.textContent = "纠正" + item.name; return control;
+      }
+    };
+    window.location.search = "?mws_generation=123";
+    const tagsInfo = window.AIPhotoInfo.render(tagsHost, 777, {detail:detail(777)});
+    await flush(); await flush();
+    assert.match(tagsHost.textContent, /海边自动识别纠正海边山已排除/);
+    assert.equal(all(tagsHost,n=>n.tagName==="a" && n.textContent==="海边")[0].href,
+      "/?view=themes&tag=1&library=library&mws_generation=123");
+    all(tagsHost,n=>n.textContent==="加载更多标签")[0].click(); await flush();
+    assert.match(tagsHost.textContent, /旅行我的标签/);
+    all(tagsHost,n=>n.textContent==="编辑标签")[0].click();
+    assert.equal(String(editArgs.ids), "777"); assert.equal(editArgs.options.libraryId, "library");
+    for (const fn of windowEvents["photo-tags-changed"]) fn({detail:{libraryId:"library", assetIds:[777]}});
+    await flush();
+    assert.doesNotMatch(tagsHost.textContent, /旅行我的标签/);
+    tagsInfo.dispose(); tagsHost.remove();
+    assert.equal(editArgs.options.isCurrent(), false);
+    assert.equal(windowEvents["photo-tags-changed"].size, 0);
+    const fetchBeforeTags = context.fetch;
+    let releaseTag, tagWriteCount = 0;
+    context.fetch = async (url, options) => {
+      if (url.startsWith("/api/v1/tags/options?")) return ok({library_id:"library",items:[]});
+      if (url !== "/api/v1/tags/decide") return fetchBeforeTags(url, options);
+      tagWriteCount++;
+      await new Promise(resolve => {releaseTag = resolve;});
+      return ok({tag_id:1, member_version:1});
+    };
+    context.CustomEvent = class { constructor(type, init) { this.type=type; this.detail=init.detail; } };
+    window.dispatchEvent = event => { for (const fn of windowEvents[event.type] || []) fn(event); };
+    window.confirm = () => true;
+    vm.runInContext(fs.readFileSync("src/photo_search/web/tag-editor.js","utf8"),context);
+    const guarded = window.AIPhotoInfo.open(777, {history:false});
+    await flush(); await flush();
+    const inViewer = text => all(guarded.dialog,n=>n.textContent===text)[0];
+    inViewer("移出主题").click();
+    inViewer("恢复自动").click();
+    assert.equal(tagWriteCount, 1);
+    let blockedLink = false;
+    inViewer("海边").fire("click",{preventDefault(){blockedLink=true;}});
+    assert.ok(blockedLink);
+    guarded.close();
+    assert.ok(guarded.dialog.open, "pending tag write blocks viewer dismissal");
+    releaseTag(); await flush(); await flush();
+    inViewer("编辑标签").click();
+    const nested = all(document.body,n=>n.className==="photo-tags-dialog")[0];
+    guarded.close();
+    assert.ok(nested.open && guarded.dialog.open, "editing keeps the source viewer alive");
+    nested.close(); guarded.close();
+    assert.equal(guarded.dialog.open, false);
+    context.fetch = fetchBeforeTags;
+    delete window.PhotoTags; delete window.location.search;
+    delete window.confirm; delete context.CustomEvent; delete window.dispatchEvent;
   }
   const host=new Element("aside"); document.body.append(host); let chosen=0;
   let first=context.window.AIPhotoInfo.render(host,101,{onPerson:id=>{chosen=id;}});
@@ -1041,4 +1109,5 @@ const flush=()=>new Promise(setImmediate), all=(root,fn)=>{const out=[];function
   assert.equal(changing.dialog.open,true,"the viewer remains available beneath the details route for Back");
   assert.equal(popstateListeners.size,1,"the viewer retains its history listener so Back can restore it");
   assert.equal(historyBacks,detailNavigationBacks,"entering details does not consume the viewer history entry");
+  console.log("photo detail probe complete");
 })().catch(error=>{console.error(error);process.exitCode=1;});

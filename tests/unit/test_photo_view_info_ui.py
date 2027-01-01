@@ -21,6 +21,7 @@ def test_photo_info_renders_paths_people_gps_and_releases_stale_maps() -> None:
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
+    assert "photo detail probe complete" in result.stdout
 
 
 def test_all_photo_pages_load_the_versioned_shared_viewer() -> None:

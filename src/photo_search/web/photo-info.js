@@ -733,6 +733,59 @@
       }
       addField(list, "相机", taken && taken.camera);
       content.append(list);
+      if (window.PhotoTags) {
+        var tagSection = node("section", undefined, "photo-info-tags"), tagRows = node("div"), tagStatus = node("p", "", "hint");
+        var tagSeq = 0, tagLibrary = null, tagAfter = null;
+        var tagMore = node("button", "加载更多标签"); tagMore.type = "button"; tagMore.hidden = true;
+        var tagEdit = node("button", "编辑标签"); tagEdit.type = "button"; tagEdit.disabled = true;
+        tagSection.append(node("h3", "标签"), tagStatus, tagRows, tagMore, tagEdit); content.append(tagSection);
+        function setTagSaving(saving) {
+          if (!current() || (saving && state.tagSaving)) return false;
+          state.tagSaving = saving;
+          tagEdit.disabled = saving || !tagLibrary;
+          tagMore.disabled = saving;
+          if (saving) tagStatus.textContent = "正在保存…";
+          return true;
+        }
+        function loadTags(reset) {
+          var turn = ++tagSeq, cursor = reset ? 0 : tagAfter;
+          if (reset) { tagRows.replaceChildren(); tagLibrary = null; tagEdit.disabled = true; }
+          tagMore.hidden = true; tagStatus.textContent = "正在读取标签…";
+          request("/tags/assets/" + encodeURIComponent(assetId) + "?after=" + encodeURIComponent(cursor) + "&limit=50", state.readController && state.readController.signal).then(function (page) {
+            if (!current() || turn !== tagSeq) return;
+            if (tagLibrary && String(tagLibrary) !== String(page.library_id)) { tagStatus.textContent = "图库已变化，请重新打开照片。"; return; }
+            tagLibrary = page.library_id; tagEdit.disabled = state.tagSaving || !tagLibrary;
+            (page.items || []).forEach(function (item) {
+              var row = node("p"), link = node("a", item.name);
+              link.addEventListener("click", function (event) {
+                if (mount.isNavigationBlocked()) event.preventDefault();
+              });
+              link.href = "/?view=themes&tag=" + encodeURIComponent(item.tag_id) + "&library=" + encodeURIComponent(tagLibrary);
+              var generation = String((window.location && window.location.search) || "").match(/(?:^|[?&])mws_generation=([^&]*)/);
+              if (generation && generation[1]) link.href += "&mws_generation=" + generation[1];
+              var source = item.decision === "EXCLUDE" ? "已排除" : item.kind !== "SYSTEM" ?
+                "我的标签" : item.source === "USER" ? "人工加入" : "自动识别";
+              row.append(link, node("span", source, "hint"),
+                window.PhotoTags.correction(item, assetId, tagLibrary, current, tagStatus, setTagSaving));
+              tagRows.append(row);
+            });
+            tagAfter = page.next_after; tagMore.hidden = tagAfter == null;
+            tagStatus.textContent = tagRows.children.length ? "" : "这张照片还没有标签。";
+          }).catch(function () { if (current() && turn === tagSeq) tagStatus.textContent = "标签暂时无法读取。"; });
+        }
+        tagMore.addEventListener("click", function () { if (tagAfter != null) loadTags(false); });
+        tagEdit.addEventListener("click", function () {
+          if (current() && !state.tagSaving && window.PhotoTags) {
+            state.tagEditor = window.PhotoTags.edit([assetId], {libraryId:tagLibrary, isCurrent:current});
+          }
+        });
+        state.onTagsChanged = function (event) {
+          var d = event.detail || {};
+          if (d.stale) return;
+          if (current() && (!tagLibrary || String(d.libraryId) === String(tagLibrary)) && (!d.assetIds || !d.assetIds.length || d.assetIds.some(function (id) { return String(id) === String(assetId); }))) loadTags(true);
+        };
+        window.addEventListener("photo-tags-changed", state.onTagsChanged); loadTags(true);
+      }
       var pathSection = node("section", undefined, "photo-info-paths"); pathSection.append(node("h3", "文件位置"));
       var locations = (detail.locations || []).slice().sort(function (a, b) { return (a.availability === "PRESENT" ? 0 : 1) - (b.availability === "PRESENT" ? 0 : 1); });
       if (!locations.length) pathSection.append(node("p", "没有登记文件位置。", "hint"));
@@ -894,8 +947,15 @@
       if (!state.map || !state.map.getCenter || !state.map.getZoom) return null;
       var center = state.map.getCenter(), zoom = Number(state.map.getZoom());
       return center && [Number(center.lng), Number(center.lat), zoom].every(Number.isFinite) ? {engine:state.mapEngine,lng:Number(center.lng),lat:Number(center.lat),zoom:zoom} : null;
-    }, isNavigationBlocked: function () { return state.faceWrites > 0 || state.faceUncertain || state.scopeUncertain; }, dispose: function (preserveReverse) {
-      state.active = false; state.seq++; if (state.readController) state.readController.abort();
+    }, isNavigationBlocked: function () {
+      return Boolean(state.tagSaving || (state.tagEditor && state.tagEditor.open) ||
+        state.faceWrites > 0 || state.faceUncertain || state.scopeUncertain);
+    }, dispose: function (preserveReverse) {
+      state.active = false;
+      state.seq++;
+      if (state.tagEditor && state.tagEditor.open) state.tagEditor.close();
+      if (state.onTagsChanged) window.removeEventListener("photo-tags-changed", state.onTagsChanged);
+      if (state.readController) state.readController.abort();
       if (state.disposeOcr) state.disposeOcr(); disposeMap(state, preserveReverse);
       if (mounts.get(host) === mount) mounts.delete(host);
     } };

@@ -27,7 +27,7 @@ const document = {
   createElement:() => new Element(), createElementNS:() => new Element(), querySelector:() => null
 };
 let active = true, focused, mounted, viewer, restored, resets = 0, disposed = 0, pending, postpone = false;
-let count = 96;
+let count = 96, pin = false, located, manager;
 const location = new URL("http://127.0.0.1/?view=themes");
 const history = {
   pushState(state, _, url) { this.state = state; location.href = url; },
@@ -36,17 +36,25 @@ const history = {
 };
 const events = {}, requests = [];
 const navigation = {
-  bind(v) { assert.equal(v,viewer); }, valid:() => true, current:() => ({asset_id:2,anchor:"two"}), dispose() {}
+  bind(v) { assert.equal(v,viewer); }, valid:() => true, current:() => ({asset_id:2,anchor:"two"}), dispose() {},
+  getWindow:() => [1,2,3].map(asset_id=>({asset_id}))
 };
 const window = {
   scrollY:240, scrollTo(_x,y) { this.scrollY = y; }, addEventListener(name, fn) { events[name] = fn; },
   PhotoBatchSelect:{create:() => ({reset() { resets++; }})},
-  AIPhotoInfo:{open(id,options) { viewer = {id,options}; return viewer; }},
+  PhotoTags:{manage(id) { manager=id; }},
+  AIPhotoInfo:{open(id,options) {
+    viewer = {id,options,setNavigationEnabled(a,b){this.blocked=!a&&!b;},setNote(note){this.note=note;}};
+    return viewer;
+  }},
   PhotoTimeline:{
     mount(options) {
       mounted = options;
       return {
         dispose() { disposed++; }, viewerNavigation:() => navigation,
+        snapshot:()=>({assetId:"2",timeBasis:"capture",year:2026,month:3,anchor:"obsolete"}),
+        locateScope:async (scope,target,filters)=>{located={scope,target,filters};return {};},
+        viewerFocusTarget:()=>new Element(),
         restoreViewerAsset(id, anchor) { restored = [id,anchor]; return true; }
       };
     },
@@ -64,7 +72,7 @@ async function fetch(url,{signal}) {
     {tag_id:2,name:"文档",category:"截图与资料",kind:"SYSTEM",count:2,cover_asset_id:42},
     {tag_id:3,name:"旅行",kind:"PERSONAL",count:0,tag_key:"own"}];
   const items = p.has("tag_id") || p.has("query") && p.get("query") ? [beach] : rows;
-  return {ok:true,json:async() => ({library_id:"L",library_name:"合成库",items,
+  return {ok:true,json:async() => ({library_id:"L",library_name:"合成库",items,pinned_items:pin?[rows[2]]:[],
     progress:{total:96,covered:0,confirmed:0,waiting:1,failed:0,run_missing:0,run_failed:0}})};
 }
 const context = {window,document,history,location,URL,URLSearchParams,AbortController,fetch,
@@ -127,4 +135,47 @@ const tick = () => new Promise(resolve=>setImmediate(resolve));
   await app.enter();
   assert.match(el("detail-scope").textContent,/其他图库/);
   assert.equal(disposed,3);
+  location.search = "?view=themes&tag=1&library=wrong&mws_generation=7";
+  history.state = {};
+  el("back").events.click();
+  await tick();
+  assert.equal(location.search, "?view=themes&mws_generation=7");
+  el("query").value = "";
+  await app.enter();
+  el("manage").events.click();
+  assert.equal(manager,"L");
+  const changed = detail => events["photo-tags-changed"]({detail});
+  pin = true;
+  changed({libraryId:"L",tagId:3,action:"PINNED",assetIds:[]});
+  await tick();
+  assert.equal(cards()[0].dataset.tagId,"3","empty personal pin comes before common system themes");
+  cards().find(card=>card.dataset.tagId==="1").events.click();
+  mounted.adapter.onOpen({asset_id:2});
+  count = 94;
+  changed({libraryId:"other",tagId:1,assetIds:[2],action:"EXCLUDE"});
+  const resetsBeforeLate = resets;
+  changed({libraryId:"L",tagId:1,assetIds:[2],action:"EXCLUDE",stale:true});
+  assert.equal(resets, resetsBeforeLate);
+  assert.equal(viewer.blocked,undefined);
+  changed({libraryId:"L",tagId:1,assetIds:[2],action:"EXCLUDE"});
+  assert.ok(viewer.blocked && viewer.note);
+  viewer.options.onClose();
+  await tick();
+  assert.equal(located.scope.tag_key,"full94");
+  assert.equal(located.target,"3");
+  assert.equal(located.filters.month,3);
+  assert.equal(located.filters.anchor,undefined);
+  mounted.adapter.onOpen({asset_id:2});
+  el("timeline").querySelectorAll = () => [1,2,3,4].map(assetId=>({dataset:{assetId}}));
+  changed({libraryId:"L",tagId:1,assetIds:[2],action:"EXCLUDE"});
+  changed({libraryId:"L",tagId:1,assetIds:[1,3],action:"EXCLUDE"});
+  viewer.options.onClose();
+  await tick();
+  assert.equal(located.target, "4", "keep the next mounted neighbor after multiple corrections");
+  count=0;
+  changed({libraryId:"L",tagId:1,assetIds:[2,3],action:"EXCLUDE"});
+  await tick();
+  assert.match(el("timeline").textContent,/暂无照片/);
+  assert.equal(disposed,6);
+  console.log("theme controller complete");
 })().catch(e => {console.error(e); process.exitCode=1;});

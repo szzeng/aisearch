@@ -18,8 +18,33 @@ from photo_search.catalog.video import media_location_sql
 
 
 def preview_enabled() -> bool:
-    """D1 is an internal, read-only preview independent of recognition settings."""
-    return os.environ.get("PHOTO_SEARCH_TAGS_PREVIEW") == "1"
+    """The D2 manual feature is independent of automatic recognition."""
+    return os.environ.get("PHOTO_SEARCH_TAGS_PREVIEW", "1") == "1"
+
+
+_PIN_KEY = "tag_pinned_ids"
+
+
+def pins(db: sqlite3.Connection) -> list[int]:
+    row = db.execute("SELECT value FROM metadata WHERE key=?", (_PIN_KEY,)).fetchone()
+    if row is None:
+        return []
+    value = json.loads(row[0])
+    if (
+        not isinstance(value, list)
+        or len(value) > 6
+        or any(type(x) is not int or not 1 <= x < 2**63 for x in value)
+        or len(set(value)) != len(value)
+    ):
+        raise ValueError("主题置顶数据无效")
+    return value
+
+
+def _save_pins(db: sqlite3.Connection, value: list[int]) -> None:
+    db.execute(
+        "INSERT INTO metadata(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (_PIN_KEY, json.dumps(value)),
+    )
 
 
 class TagConflict(ValueError):
@@ -100,6 +125,10 @@ def update_personal(
                 raise TagConflict("personal tag name already exists") from exc
         if active is not None:
             db.execute("UPDATE tags SET active=? WHERE tag_id=?", (int(active), tag_id))
+            if not active:
+                pinned = pins(db)
+                if tag_id in pinned:
+                    _save_pins(db, [i for i in pinned if i != tag_id])
         db.execute("UPDATE tags SET member_version=member_version+1 WHERE tag_id=?", (tag_id,))
         result = expected_version + 1
         db.execute("INSERT INTO tag_requests VALUES (?,?,?)", (request_id, payload, result))

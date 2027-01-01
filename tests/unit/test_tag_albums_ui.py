@@ -4,4 +4,10 @@ import subprocess
 
 
 def test_preview_controller_navigation_and_cancellation():
-    subprocess.run(["node", "tests/unit/fixtures/tag_albums_probe.js"], check=True, timeout=15)
+    result = subprocess.run(
+        ["node", "tests/unit/fixtures/tag_albums_probe.js"],
+        check=True,
+        stdout=subprocess.PIPE,
+        timeout=15,
+    )
+    assert b"theme controller complete" in result.stdout

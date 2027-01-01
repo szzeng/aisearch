@@ -1,11 +1,12 @@
-/* Internal, read-only album preview. All member reads use a server-bound snapshot. */
+/* All album reads use a server-bound snapshot. Edits invalidate the affected scope. */
 (function () {
   "use strict";
   if (document.documentElement.dataset.tagsPreview !== "1") return;
 
   const el = id => document.getElementById("themes-" + id);
   let config, timeline, selection, library, timer, controller, progressController;
-  let items = [], cursor, query = "", loaded = false, selected, origin, scroll = 0;
+  let items = [], pinned = [], cursor, query = "", loaded = false, selected, origin, scroll = 0;
+  let viewerSession = null;
   const expanded = new Set();
 
   function node(tag, className, text) {
@@ -34,6 +35,8 @@
   }
 
   function disposeDetail() {
+    if (viewerSession) viewerSession.navigation.dispose();
+    viewerSession = null;
     if (timeline) timeline.dispose();
     timeline = null;
     if (selection) selection.reset();
@@ -128,7 +131,8 @@
     const root = el("groups");
     root.replaceChildren();
     const system = items.filter(i => i.kind === "SYSTEM");
-    const common = system.filter(i => i.count).sort((a,b) => b.count - a.count).slice(0, 6);
+    const common = pinned.concat(system.filter(i => i.count && !i.pinned)
+      .sort((a,b) => b.count - a.count)).slice(0, 6);
     if (!query && common.length) group("常用", common);
     const personal = items.filter(i => i.kind === "PERSONAL");
     if (personal.length) group("我的标签", personal);
@@ -156,9 +160,11 @@
       const body = await api(cursor ? {query, cursor} : {query}, owner);
       if (!body) return;
       items = append ? items.concat(body.items) : body.items;
+      if (!append) pinned = body.pinned_items || [];
       cursor = body.next_cursor;
       loaded = true;
       el("library").textContent = body.library_name || "当前图库";
+      el("manage").disabled = false;
       const p = body.progress;
       const stages = {NOT_STARTED:"尚未识别", READY:"等待识别", RUNNING:"识别中", RETRY:"等待重试",
         BLOCKED:"识别受阻", PAUSED:"识别已暂停", CANCELLED:"识别已取消", PUBLISHED:"上次识别"};
@@ -178,6 +184,58 @@
     }
   }
 
+  function returnPosition(change) {
+    let saved = viewerSession && viewerSession.restore;
+    if (!saved) {
+      const view = timeline.snapshot();
+      const navigation = viewerSession && viewerSession.navigation;
+      const current = navigation && navigation.current();
+      const id = String(current ? current.asset_id : view.assetId);
+      const cards = Array.from(el("timeline").querySelectorAll(".photo-timeline__item[data-asset-id]"),
+        card => String(card.dataset.assetId));
+      const neighbors = navigation ? navigation.getWindow().map(item => String(item.asset_id)) : [];
+      function nearby(ids) {
+        const index = ids.indexOf(id);
+        return ids.slice(index + 1).concat(ids.slice(0, Math.max(0, index)).reverse());
+      }
+      saved = {view, id, candidates: [...new Set([...nearby(neighbors), ...nearby(cards)])],
+        removed: new Set()};
+    }
+    const removed = change.action === "EXCLUDE" ||
+      (change.action === "RESTORE" && (selected.manual_only || selected.kind === "PERSONAL"));
+    for (const id of change.assetIds.map(String)) {
+      if (removed) saved.removed.add(id);
+      else saved.removed.delete(id);
+    }
+    const targets = [saved.id, ...saved.candidates].filter(id => !saved.removed.has(id) && /^\d+$/.test(id));
+    saved.target = targets[0];
+    saved.fallback = targets[1];
+    return saved;
+  }
+
+  function onChange(event) {
+    const change = event.detail;
+    if (!change || change.libraryId !== library) return;
+    if (change.stale) { loaded = false; return; }
+    // For membership edits to this album, enter() refreshes its card in place.
+    if (!selected || selected.tag_id !== change.tagId || !change.assetIds.length) loaded = false;
+    if (!config.isActive()) return;
+    if (!el("directory").hidden) {
+      load(false);
+      return;
+    }
+    if (!selected || selected.tag_id !== change.tagId || !timeline) return;
+    const restore = returnPosition(change);
+    if (viewerSession) {
+      if (viewerSession.restore) return;
+      // Keep the open image, but never step through a now obsolete window.
+      viewerSession.restore = restore;
+      viewerSession.navigation.dispose();
+      viewerSession.viewer.setNavigationEnabled(false, false);
+      viewerSession.viewer.setNote("主题已更新，关闭后返回最新照片列表。");
+    } else resolve(selected.manual_only, restore);
+  }
+
   function openViewer(asset) {
     const owner = timeline;
     const navigation = owner.viewerNavigation(asset);
@@ -187,6 +245,12 @@
       returnFocus: id => owner.viewerFocusTarget(id),
       onFavoriteChanged: (_id, result) => window.PhotoFavorites.applyChange(el("timeline"), result),
       onClose() {
+        const session = viewerSession;
+        if (session && session.navigation === navigation) viewerSession = null;
+        if (session && session.navigation === navigation && session.restore && timeline === owner && config.isActive()) {
+          resolve(selected.manual_only, session.restore);
+          return;
+        }
         const last = navigation && navigation.current();
         const valid = navigation && navigation.valid();
         if (navigation) navigation.dispose();
@@ -196,10 +260,13 @@
           timeline === owner && config.isActive() && !document.querySelector("dialog.photo-viewer-dialog[open]"));
       }
     });
-    if (navigation) navigation.bind(viewer);
+    if (navigation) {
+      viewerSession = {viewer, navigation};
+      navigation.bind(viewer);
+    }
   }
 
-  function show(item) {
+  function show(item, restore) {
     cancel();
     disposeDetail();
     selected = item;
@@ -213,16 +280,33 @@
     el("manual").textContent = item.manual_only ? "查看完整主题" : "仅看人工加入";
     el("detail").querySelector(".photo-selection").hidden = !item.count;
     if (item.count) {
+      const scope = {kind:"tag", tag_key:item.tag_key};
+      const view = restore && restore.view;
+      const filters = view && {timeBasis:view.timeBasis, groupBy:view.groupBy,
+        year:view.year, month:view.month, bucket:view.bucket};
       timeline = window.PhotoTimeline.mount({
-        host: el("timeline"), scope: {kind:"tag", tag_key:item.tag_key}, dateNavigation: true,
+        host: el("timeline"), scope, dateNavigation: true, restoreView: filters,
+        deferInitialLoad: Boolean(restore && restore.target),
         adapter: {renderAsset: config.renderAsset, onOpen: openViewer, onRangeChange: () => selection.reset()}
       });
+      if (restore && restore.target) {
+        const owner = timeline;
+        const locate = async (target, fallback) => {
+          const page = await owner.locateScope(scope, target, filters);
+          if (!page || owner !== timeline || !config.isActive()) return;
+          const card = owner.viewerFocusTarget(target);
+          if (card) card.focus({preventScroll:true});
+          else if (fallback) await locate(fallback, null);
+        };
+        locate(restore.target, restore.fallback);
+        return;
+      }
     } else el("timeline").textContent = "当前范围暂无照片。";
     window.scrollTo(0, 0);
     el("detail-title").focus({preventScroll:true});
   }
 
-  async function resolve(manual) {
+  async function resolve(manual, restore) {
     cancel();
     disposeDetail();
     const params = new URLSearchParams(location.search);
@@ -242,7 +326,7 @@
       if (manual) url.searchParams.set("manual","1");
       else url.searchParams.delete("manual");
       history.replaceState(history.state, "", url);
-      show(item);
+      show(item, restore);
     } catch (error) {
       if (!owner.signal.aborted) el("detail-scope").textContent = error.message;
     }
@@ -266,10 +350,12 @@
         const body = await api({tag_id:previous.tag_id}, owner);
         if (!body) return;
         const index = items.findIndex(i => i.tag_id === previous.tag_id);
+        const pinIndex = pinned.findIndex(i => i.tag_id === previous.tag_id);
+        if (pinIndex !== -1) pinned[pinIndex] = body.items[0];
         if (index !== -1 && items[index].tag_key !== body.items[0].tag_key) {
           items[index] = body.items[0];
           render();
-        }
+        } else if (pinIndex !== -1) render();
       } catch (error) {
         if (owner.signal.aborted) return;
         await load(false, false);
@@ -296,10 +382,12 @@
       all: el("select-all"), invert: el("select-invert"), clear: el("select-clear"),
       add: el("select-add"), remove: el("select-remove")
     }, null, {
-      subtree:true, observeElements:[el("timeline")], invalidateRoots:[el("timeline")],
+      subtree:true, tagLibraryId:() => library, observeElements:[el("timeline")], invalidateRoots:[el("timeline")],
       currentItems: () => Array.from(el("timeline").querySelectorAll(".photo-timeline__item[data-asset-id]"))
     });
     window.addEventListener("pagehide", () => { if (config.isActive()) leave(); });
+    window.addEventListener("photo-tags-changed", onChange);
+    el("manage").addEventListener("click", () => window.PhotoTags.manage(library));
     window.addEventListener("pageshow", e => { if (e.persisted && config.isActive()) enter(); });
     el("progress").addEventListener("toggle", progress);
     el("query").addEventListener("input", () => {
@@ -315,7 +403,9 @@
     el("back").addEventListener("click", () => {
       if (history.state && history.state.fromThemes) history.back();
       else {
-        history.replaceState({}, "", "/?view=themes");
+        const url = new URL(location.href);
+        for (const key of ["tag", "library", "manual"]) url.searchParams.delete(key);
+        history.replaceState(history.state, "", url);
         enter();
       }
     });

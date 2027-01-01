@@ -14,7 +14,7 @@ from typing import Any
 from photo_search.api.errors import ApiError
 from photo_search.catalog.image_policy import image_location_sql
 from photo_search.catalog.sqlite_io import _readonly_uri
-from photo_search.tags import _MACHINE_MATCH, _PUBLISHED_RULE, _VISIBLE, library_identity
+from photo_search.tags import _MACHINE_MATCH, _PUBLISHED_RULE, _VISIBLE, library_identity, pins
 
 # Search hints only. The canonical keys and display order live in the catalog.
 _ALIASES = {
@@ -336,10 +336,22 @@ def directory(
                 or query in _normalize(r["name"])
                 or any(query in _normalize(a) for a in _ALIASES.get(r["system_key"], ()))
             ] + personal[:limit]
+        pinned = pins(db)
+        pinned_rows = []
+        if tag_id is None and cursor is None and not query and pinned:
+            marks = ",".join("?" for _ in pinned)
+            by_id = {
+                r["tag_id"]: r
+                for r in db.execute(
+                    f"SELECT * FROM tags WHERE active=1 AND tag_id IN ({marks})", pinned
+                )
+            }
+            pinned_rows = [by_id[x] for x in pinned if x in by_id]
+        all_rows = list({r["tag_id"]: r for r in rows + pinned_rows}.values())
         summaries = (
-            tag_cache.read(db, rows, manual_only, before)
+            tag_cache.read(db, all_rows, manual_only, before)
             if tag_cache
-            else _summaries(db, rows, manual_only)
+            else _summaries(db, all_rows, manual_only)
         )
         incompatible = {
             r[0]
@@ -353,25 +365,31 @@ def directory(
               AND g.generation_id=b.generation_id AND g.space_id=b.space_id AND g.processor_id=b.processor_id)
         """)
         }
-        items = []
-        for row in rows:
+        items_by_id = {}
+        for row in all_rows:
             count, cover, digest = summaries[row["tag_id"]]
-            items.append(
-                {
-                    "tag_id": row["tag_id"],
-                    "name": row["name"],
-                    "kind": row["kind"],
-                    "automatic_unavailable": row["tag_id"] in incompatible,
-                    "category": row["category"],
-                    "count": count,
-                    "cover_asset_id": None if row["category"] == "截图与资料" else cover,
-                    "tag_key": _key(identity, row, manual_only, digest),
-                    "manual_only": manual_only,
-                }
-            )
+            items_by_id[row["tag_id"]] = {
+                "tag_id": row["tag_id"],
+                "name": row["name"],
+                "kind": row["kind"],
+                "active": bool(row["active"]),
+                "member_version": row["member_version"],
+                "pinned": row["tag_id"] in pinned,
+                "automatic_unavailable": row["tag_id"] in incompatible,
+                "category": row["category"],
+                "count": count,
+                "cover_asset_id": None if row["category"] == "截图与资料" else cover,
+                "tag_key": _key(identity, row, manual_only, digest),
+                "manual_only": manual_only,
+            }
         return {
             "library_id": identity,
-            "items": items,
+            "items": [items_by_id[r["tag_id"]] for r in rows],
+            **(
+                {"pinned_items": [items_by_id[r["tag_id"]] for r in pinned_rows]}
+                if tag_id is None and cursor is None and not query
+                else {}
+            ),
             "next_cursor": next_cursor,
             "progress": progress,
         }

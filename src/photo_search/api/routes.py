@@ -170,6 +170,10 @@ from photo_search.api.models import (
     SourceSummary,
     SourceSummaryResponse,
     StatsResponse,
+    TagCreateRequest,
+    TagDecisionRequest,
+    TagUpdateRequest,
+    TagWriteRequest,
 )
 from photo_search.api.queries import (
     OCR_TEXT_MAX_BYTES,
@@ -2724,7 +2728,7 @@ def _tag_read_options(service: Any, kind: str) -> dict[str, Any]:
     return {"tag_cache": cache_for(service.catalog)} if preview_enabled() else {}
 
 
-@router.get("/tags", summary="Read-only tag directory (internal preview)")
+@router.get("/tags", summary="Photo tag directory")
 async def list_tag_directory(request: Request, query: str = Query(default="", max_length=100),
                              cursor: str | None = Query(default=None, max_length=2048),
                              limit: int = Query(default=50, ge=1, le=100),
@@ -2743,6 +2747,94 @@ async def list_tag_directory(request: Request, query: str = Query(default="", ma
         return body
     body["library_name"] = getattr(request.app.state, "workspace_name", "")
     return body
+
+
+def _require_tag_preview() -> None:
+    from photo_search.tags import preview_enabled
+
+    if not preview_enabled():
+        raise ApiError("TAG_PREVIEW_DISABLED", "主题功能未启用", status=404)
+
+
+def _tag_error(exc: ValueError) -> ApiError:
+    from photo_search.tags import TagConflict
+
+    if isinstance(exc, TagConflict):
+        message = {
+            "personal tag name already exists": "个人标签名称已存在，请检查启用和已停用的标签。",
+            "pin limit": "最多置顶 6 个主题，请先取消一个置顶。",
+            "wrong library": "图库已切换，请重新打开照片。",
+            "asset unavailable or being cleaned": "部分照片已不可用，本次修改未保存。",
+        }.get(str(exc), "标签或照片状态已变化，请重新读取后再试。")
+        return ApiError("TAG_CONFLICT", message, status=409)
+    return ApiError("TAG_INVALID", "主题请求无效，请检查后重试。", status=422)
+
+
+@router.get("/tags/options")
+async def tag_options(
+    request: Request,
+    query: str = Query(default="", max_length=100),
+    after: int = Query(default=0, ge=0, le=9223372036854775807),
+    limit: int = Query(default=50, ge=1, le=100),
+    inactive: bool = False,
+) -> dict[str, Any]:
+    from photo_search.tags.edit import options
+
+    _require_tag_preview()
+    return await _memory_disconnectable_read(
+        request,
+        options,
+        map_memory_busy=False,
+        search=query,
+        after=after,
+        limit=limit,
+        inactive=inactive,
+    )
+
+
+@router.get("/tags/assets/{asset_id}")
+async def tag_asset(
+    request: Request,
+    asset_id: int,
+    after: int = Query(default=0, ge=0, le=9223372036854775807),
+    limit: int = Query(default=50, ge=1, le=100),
+) -> dict[str, Any]:
+    from photo_search.tags.edit import asset_tags
+
+    _require_tag_preview()
+    if not 1 <= asset_id <= 9223372036854775807:
+        raise ApiError("TAG_INVALID", "照片编号无效", status=422)
+    try:
+        return await _memory_disconnectable_read(
+            request, asset_tags, map_memory_busy=False, asset_id=asset_id, after=after, limit=limit
+        )
+    except ValueError as exc:
+        raise _tag_error(exc) from exc
+
+
+async def _tag_write(request: Request, operation: str, payload: TagWriteRequest) -> dict[str, Any]:
+    _require_tag_preview()
+    try:
+        return await context_of(request).run_foreground_write(
+            operation, **payload.model_dump(exclude_none=True)
+        )
+    except ValueError as exc:
+        raise _tag_error(exc) from exc
+
+
+@router.post("/tags/create")
+async def create_tag(request: Request, payload: TagCreateRequest) -> dict[str, Any]:
+    return await _tag_write(request, "tag_create", payload)
+
+
+@router.post("/tags/update")
+async def update_tag(request: Request, payload: TagUpdateRequest) -> dict[str, Any]:
+    return await _tag_write(request, "tag_update", payload)
+
+
+@router.post("/tags/decide")
+async def decide_tag(request: Request, payload: TagDecisionRequest) -> dict[str, Any]:
+    return await _tag_write(request, "tag_decide", payload)
 
 
 @router.get("/timeline/assets", summary="Read-only, scope-bound timeline page")

@@ -57,6 +57,36 @@ function loadHelper({ document, fetch }) {
   return { api: window, observers };
 }
 
+function tagBatchProbe() {
+  const document = { addEventListener() {}, querySelector() { return null; }, createElement: name => new FakeNode(name) };
+  const {api} = loadHelper({document});
+  const root = new FakeRoot(document), controls = fakeControls(), edits = [];
+  controls.toolbar = new FakeNode("div");
+  api.PhotoTags = {edit(ids, options) { edits.push({ids,options}); }};
+  for (let i=1; i<=101; i++) {
+    const tile = new FakeNode("div");
+    tile.dataset.assetId = String(i);
+    root.appendChild(tile);
+  }
+  const selection = api.PhotoBatchSelect.create(root, controls, null, {tagLibraryId: () => "library"});
+  const button = controls.toolbar.children.find(child => child.textContent === "编辑标签");
+  assert.equal(button.disabled, true);
+  controls.toggle.handlers.click[0]();
+  controls.all.handlers.click[0]();
+  button.handlers.click[0]();
+  assert.equal(edits.length, 0);
+  assert.match(controls.count.textContent, /100/);
+  assert.equal(selection.selected.size, 101);
+  root.handlers.click[0]({target:root.children[100],preventDefault(){},stopPropagation(){},stopImmediatePropagation(){}});
+  root.children.splice(0,50);
+  button.handlers.click[0]();
+  assert.deepEqual(Array.from(edits[0].ids),Array.from({length:100},(_,i)=>i+1));
+  assert.equal(edits[0].options.libraryId,"library");
+  assert.equal(edits[0].options.isCurrent(),true);
+  selection.reset();
+  assert.equal(edits[0].options.isCurrent(),false);
+}
+
 async function selectionLimitProbe() {
   const document = { addEventListener() {}, querySelector() { return null; }, createElement: (name) => new FakeNode(name) };
   const { api } = loadHelper({ document, fetch: async () => { throw new Error("unexpected fetch"); } });
@@ -271,6 +301,7 @@ async function focusablePendingProbe() {
   await viewerChangeProbe();
   await focusablePendingProbe();
   await selectionLimitProbe();
+  tagBatchProbe();
   await nestedWindowSelectionProbe();
   await timelineSelectionProbe();
   await batchInvalidatesMountedTimelineProbe();

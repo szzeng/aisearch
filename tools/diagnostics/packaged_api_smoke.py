@@ -656,9 +656,17 @@ def run_smoke(
                 {'enabled', 'latitude', 'longitude', 'radius_km', 'revision'} <= set(event_home.json()) and
                 invalid_radius.status_code == 422 and 'photo-events-home-settings' in shell.text)
             timeline_script = client.get("/web/photo-timeline.js")
+            tags_enabled = os.environ.get("PHOTO_SEARCH_TAGS_PREVIEW", "1") == "1"
             checks["tag_preview_assets"] = (
                 client.get("/web/tag-albums.js").status_code == 200
                 and client.get("/web/tag-albums.css").status_code == 200
+                and client.get("/web/tag-editor.js").status_code == 200
+                and client.get("/web/tag-editor.css").status_code == 200
+                and all((marker in shell.text) == tags_enabled for marker in (
+                    'data-shell-page="themes"', 'id="themes-manage"', "tag-editor.js",
+                    "tag-editor.css", "tag-albums.js", "tag-albums.css",
+                ))
+                and client.get("/api/v1/tags/options?limit=1").status_code == (200 if tags_enabled else 404)
                 and "tag_key" in timeline_script.text
             )
             issue_response = client.get("/api/v1/media/display-issues")

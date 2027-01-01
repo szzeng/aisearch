@@ -14,7 +14,7 @@ from tests.integration.test_auto_tags_runs import SPACE, finish, runner, seed, t
 
 def test_preview_shell_and_authenticated_routes(api_env, monkeypatch):
     async def check(client):
-        monkeypatch.delenv("PHOTO_SEARCH_TAGS_PREVIEW", raising=False)
+        monkeypatch.setenv("PHOTO_SEARCH_TAGS_PREVIEW", "0")
         shell = (await client.get("/")).text
         assert (
             "view-themes" not in shell and "tag-albums" not in shell and "?view=themes" not in shell
@@ -22,20 +22,23 @@ def test_preview_shell_and_authenticated_routes(api_env, monkeypatch):
         assert (await client.get("/api/v1/tags")).status_code in (401, 403)
         await api_env.authenticate(client)
         assert (await client.get("/api/v1/tags")).status_code == 404
+        assert "tag-editor" not in shell
         for endpoint in ("assets", "periods"):
             assert (
                 await client.get(f"/api/v1/timeline/{endpoint}?kind=tag&tag_key=x")
             ).status_code == 404
-        monkeypatch.setenv("PHOTO_SEARCH_TAGS_PREVIEW", "1")
+        monkeypatch.delenv("PHOTO_SEARCH_TAGS_PREVIEW", raising=False)
         for path in ("/", "/web/index.html", "/places", "/persons", "/map", "/search"):
             html = (await client.get(path)).text
+            assert html.index("tag-editor.js") < html.index("photo-info.js")
+            assert "tag-editor.css" in html
             assert html.count('data-shell-page="themes"') == 1
             assert html.index('data-shell-page="places"') < html.index('data-shell-page="themes"')
             if path in ("/", "/web/index.html"):
                 assert 'data-tags-preview="1"' in html and 'id="view-themes"' in html
                 assert html.index("tag-albums.js") < html.index("/web/app.js")
                 assert "tag-albums.css" in html
-        for asset in ("tag-albums.css", "tag-albums.js"):
+        for asset in ("tag-albums.css", "tag-albums.js", "tag-editor.js", "tag-editor.css"):
             assert (await client.get("/web/" + asset)).status_code == 200
         response = await client.get("/api/v1/tags")
         assert response.status_code == 200, response.text

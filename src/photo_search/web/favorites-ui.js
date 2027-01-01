@@ -213,6 +213,32 @@
     var selectionEpoch = 0;
     var state = { root: root, controls: controls, ids: new Set(), anchor: null, active: false, busy: false, observer: null, message: "" };
     selectionRoots.set(root, state);
+    var tagButton = null;
+    if (window.PhotoTags) {
+      tagButton = document.createElement("button");
+      tagButton.type = "button";
+      tagButton.textContent = "编辑标签";
+      tagButton.title = "每次可为 1 至 100 项编辑一个标签";
+      controls.toolbar.appendChild(tagButton);
+      tagButton.addEventListener("click", function () {
+        if (!state.active || state.busy || !state.ids.size) return;
+        if (state.ids.size > 100) {
+          state.message = "一次最多编辑 100 项的标签，已保留全部选择。请减少选择后再试。";
+          sync();
+          return;
+        }
+        var epoch = selectionEpoch, ids = Array.from(state.ids);
+        window.PhotoTags.edit(ids.map(Number), {
+          libraryId: options && options.tagLibraryId ? options.tagLibraryId() : undefined,
+          isCurrent: function () {
+            return epoch === selectionEpoch && state.active && !state.busy && !root.hidden &&
+              root.isConnected !== false && state.ids.size === ids.length && ids.every(function (id) {
+                return state.ids.has(id);
+              });
+          }
+        });
+      });
+    }
     var exportButton = null;
     if (window.PhotoExport) {
       exportButton = document.createElement("button"); exportButton.type = "button";
@@ -270,6 +296,7 @@
         button.disabled = state.busy || ((button === controls.add || button === controls.remove) && state.ids.size === 0);
       });
       controls.toggle.disabled = state.busy;
+      if (tagButton) tagButton.disabled = state.busy || !state.ids.size;
       if (exportButton) exportButton.disabled = state.busy || state.ids.size === 0;
       if (options && typeof options.onSelectionChange === "function") options.onSelectionChange(state.ids.size);
     }
