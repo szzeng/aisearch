@@ -280,40 +280,46 @@ class IncrementalRunner:
             self._locator = None
 
     def configure(self, *, enabled, paused=False):
+        with self.catalog.write() as db:
+            self._configure_in(db, enabled=enabled, paused=paused)
+
+    def _configure_in(self, db, *, enabled, paused=False):
         if type(enabled) is not bool or type(paused) is not bool:
             raise ValueError("expected boolean settings")
-        with self.catalog.write() as db:
-            if library_identity(db) != self.identity:
-                raise TagConflict("wrong library")
-            old = db.execute(
-                "SELECT enabled FROM tag_incremental_state WHERE singleton=1"
-            ).fetchone()[0]
-            if enabled and not old:
-                upper = db.execute("SELECT COALESCE(MAX(asset_id),0) FROM assets").fetchone()[0]
-                db.execute(
-                    """UPDATE tag_incremental_state SET enabled=1,paused=?,lease_token=NULL,
-                           lease_until=NULL,reconcile_cursor=0,reconcile_upper=? WHERE singleton=1""",
-                    (int(paused), upper),
-                )
-            else:
-                db.execute(
-                    """UPDATE tag_incremental_state SET enabled=?,paused=?,lease_token=NULL,
-                           lease_until=NULL WHERE singleton=1""",
-                    (int(enabled), int(paused)),
-                )
+        if library_identity(db) != self.identity:
+            raise TagConflict("wrong library")
+        old = db.execute("SELECT enabled FROM tag_incremental_state WHERE singleton=1").fetchone()[
+            0
+        ]
+        if enabled and not old:
+            upper = db.execute("SELECT COALESCE(MAX(asset_id),0) FROM assets").fetchone()[0]
+            db.execute(
+                """UPDATE tag_incremental_state SET enabled=1,paused=?,lease_token=NULL,
+                       lease_until=NULL,reconcile_cursor=0,reconcile_upper=? WHERE singleton=1""",
+                (int(paused), upper),
+            )
+        else:
+            db.execute(
+                """UPDATE tag_incremental_state SET enabled=?,paused=?,lease_token=NULL,
+                       lease_until=NULL WHERE singleton=1""",
+                (int(enabled), int(paused)),
+            )
 
     def retry(self, *, limit=256):
+        with self.catalog.write() as db:
+            return self._retry_in(db, limit=limit)
+
+    def _retry_in(self, db, *, limit=256):
         if type(limit) is not int or not 1 <= limit <= 1024:
             raise ValueError("expected retry limit 1..1024")
-        with self.catalog.write() as db:
-            if library_identity(db) != self.identity:
-                raise TagConflict("wrong library")
-            return db.execute(
-                """UPDATE tag_incremental_queue SET attempts=0,run_after=0,error=NULL,token=lower(hex(randomblob(16)))
-                WHERE asset_id IN (SELECT asset_id FROM tag_incremental_queue
-                WHERE run_after>0 AND error IS NOT NULL ORDER BY run_after,asset_id LIMIT ?)""",
-                (limit,),
-            ).rowcount
+        if library_identity(db) != self.identity:
+            raise TagConflict("wrong library")
+        return db.execute(
+            """UPDATE tag_incremental_queue SET attempts=0,run_after=0,error=NULL,token=lower(hex(randomblob(16)))
+            WHERE asset_id IN (SELECT asset_id FROM tag_incremental_queue
+            WHERE run_after>0 AND error IS NOT NULL ORDER BY run_after,asset_id LIMIT ?)""",
+            (limit,),
+        ).rowcount
 
     def run_once(self) -> bool:
         """Advance one page or queue batch. False tells the caller to yield or wait."""

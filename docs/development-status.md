@@ -120,7 +120,7 @@
 
 - **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。
 ## 2. 当前任务
-- 暂无进行中的编码任务。主题已接入人物、地点、事件与回忆，CLI 验证完成，真实页面交互仍待验。
+- 暂无进行中的编码任务。自动识别管理已实施，保持关闭，真实页面及多图库联合评测待验。
 ## 3. 已确认待办
 - **P4-AUTO-TAGS-A — PAUSED**。用户选定[精简词库 v3](plans/P4-AUTO-TAGS-ZH-V3.md)的 10 类、65 项。已约定复用向量、批量补算和日常增量，未上线。A4 判断已收齐，A5 定向 21 项通过，105 项人工判断暂缓。等用户加入其他图库后继续联合评测。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
 - **P4-PHOTO-MEMORIES-TIMELINE-A — 必要验收待确认**：用户反馈浏览器检查可以，但覆盖未逐项说明；真实应用退出检查仍待确认。见[任务卡](tasks/P4-PHOTO-MEMORIES-TIMELINE-A.md)及[报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
@@ -138,11 +138,11 @@
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务
+- 2027-01-01 | P4-AUTO-TAGS-M1 | 主题页管理首次整理和日常补标，正式规则为空，保持关闭。CLI 组合去重 493 项通过，主代理按用户要求亲自复核。页面待验。[任务卡](tasks/P4-AUTO-TAGS-M1.md) · [报告](reports/P4-AUTO-TAGS-M1.md)
 - 2027-01-01 | P4-AUTO-TAGS-F2 | 精彩事件主题与封面建议、跨年主题回忆。CLI 组合去重 737 项通过，主代理按用户要求独立复核。真实页面待验。[任务卡](tasks/P4-AUTO-TAGS-F2.md) · [报告](reports/P4-AUTO-TAGS-F2.md)
 - 2027-01-01 | P4-AUTO-TAGS-F1 | 单人物与地点相册内按主题筛选，展开时统计前 12 项。CLI 定向 752 项通过，独立 Sol / low 复看无阻断。页面待验。[任务卡](tasks/P4-AUTO-TAGS-F1.md) · [报告](reports/P4-AUTO-TAGS-F1.md)
 - 2027-01-01 | P4-AUTO-TAGS-E2 | 标签智能规则、过期保护、静态保存与停用引用确认。CLI 定向组合 966 项通过，独立 Sol / low 复看无阻断。页面待验。[任务卡](tasks/P4-AUTO-TAGS-E2.md) · [报告及搜索耗时](reports/P4-AUTO-TAGS-E2.md)
 - 2027-01-01 | P4-AUTO-TAGS-E1 | 主题内搜索、标签交并差和会话失效。定向组合 1205 项通过，独立 Sol / low 复看完成。页面待验。[任务卡](tasks/P4-AUTO-TAGS-E1.md) · [报告](reports/P4-AUTO-TAGS-E1.md)
-- 2027-01-01 | P4-AUTO-TAGS-D2 | 默认开放主题浏览、人工纠正、批量编辑与个人标签管理。自动识别仍关闭。CLI 定向组合 707 项通过，独立 Sol / low 复看无阻断。真实页面待验。[任务卡](tasks/P4-AUTO-TAGS-D2.md) · [报告](reports/P4-AUTO-TAGS-D2.md)
 ## 6. 文档与历史入口
 - 入口规则：[AGENTS.md](../AGENTS.md)；新会话按 `AGENTS.md → docs/development-status.md → 当前任务卡` 阅读。
 - 规范：[架构 V3.0](../个人图片搜索系统_V3.0_开发主架构.md) · [执行策略 V3.1](../个人图片搜索系统_V3.1_Codex_DeepSeek_开发执行策略.md) · [测试](testing.md) · [性能](performance.md) · [数据库迁移](database-migrations.md)。

@@ -7244,7 +7244,7 @@
       }).filter(function (item) { return item.dataset && item.dataset.assetId; });
     }});
 
-    if (window.TagAlbums) window.TagAlbums.init({renderAsset:timelineRenderAsset, isActive:function () { return state.currentView === "themes"; }});
+    if (window.TagAlbums) window.TagAlbums.init({renderAsset:timelineRenderAsset, request:request, isActive:function () { return state.currentView === "themes"; }});
 
     bindBrowseSearch();
 

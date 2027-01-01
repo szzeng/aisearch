@@ -7,6 +7,7 @@
   let config, timeline, selection, library, timer, controller, progressController;
   let items = [], pinned = [], cursor, query = "", loaded = false, selected, origin, scroll = 0;
   let viewerSession = null;
+  let recognitionController, recognitionTimer, recognitionEpoch = 0, recognitionBusy = false, wasRunning = false;
   const expanded = new Set();
 
   function node(tag, className, text) {
@@ -28,7 +29,17 @@
     return body;
   }
 
+  function stopRecognition() {
+    recognitionEpoch++;
+    clearTimeout(recognitionTimer);
+    if (recognitionController) recognitionController.abort();
+    recognitionController = null;
+    el("recognition-status").textContent = "";
+    el("recognition-actions").replaceChildren();
+  }
+
   function cancel() {
+    stopRecognition();
     clearTimeout(timer);
     if (controller) controller.abort();
     if (progressController) progressController.abort();
@@ -45,7 +56,8 @@
 
   async function progress() {
     if (progressController) progressController.abort();
-    if (!el("progress").open || el("directory").hidden) return;
+    if (!el("progress").open || el("directory").hidden) { stopRecognition(); return; }
+    recognition();
     const owner = progressController = new AbortController();
     el("progress-detail").textContent = "正在统计覆盖情况…";
     try {
@@ -59,6 +71,151 @@
       ].join(" · ");
     } catch (error) {
       if (!owner.signal.aborted) el("progress-detail").textContent = error.message;
+    }
+  }
+
+  const recognitionActions = [
+    ["start", "首次整理"], ["rebuild", "重新整理"], ["pause", "暂停整理"],
+    ["resume", "继续整理"], ["retry", "重试整理"], ["cancel", "取消整理"],
+    ["enable", "开启自动补标"], ["disable", "关闭自动补标"],
+    ["pause_incremental", "暂停自动补标"], ["resume_incremental", "继续自动补标"],
+    ["retry_incremental", "重试自动补标"]
+  ];
+  const runStates = {READY:"等待整理", RUNNING:"整理中", RETRY:"等待重试", BLOCKED:"整理受阻",
+    PAUSED:"整理已暂停", CANCELLED:"整理已取消", PUBLISHED:"整理已完成", FAILED:"整理失败"};
+
+  function recognitionVisible(epoch) {
+    return epoch === recognitionEpoch && config.isActive() && el("progress").open && !el("directory").hidden;
+  }
+
+  function recognitionMessage(error) {
+    return error && error.message || "暂时无法读取自动识别状态，请重新展开重试。";
+  }
+
+  function progressSummary(status, run) {
+    const stage = status.indexed ? (runStates[run.state] || "尚未识别") + " · 已处理 " + run.processed + " 项" :
+      "尚未建立可用的千问索引";
+    el("progress-summary").textContent = stage + " · " +
+      (status.enabled ? (status.paused ? "增量已暂停" : "增量已开启") : "增量未开启") + " · 查看覆盖与管理自动识别";
+  }
+
+  async function recognition() {
+    if (!config.request || !library || !el("progress").open || el("directory").hidden) return;
+    if (recognitionController) recognitionController.abort();
+    clearTimeout(recognitionTimer);
+    const epoch = ++recognitionEpoch;
+    const owner = recognitionController = new AbortController();
+    try {
+      const response = await config.request("/tags/recognition", {signal:owner.signal});
+      if (!recognitionVisible(epoch) || owner.signal.aborted) return;
+      const body = response.body;
+      if (!body || body.library_id !== library) throw new Error("图库已切换，请重新打开主题。");
+      const run = body.run;
+      if (run) progressSummary(body, run);
+      const info = [body.enabled ? (body.paused ? "自动补标已暂停" : "自动补标已开启") : "自动补标未开启",
+        body.indexed ? "已有可用索引" : "没有可用索引", "可用规则 " + body.approved_count + " 项",
+        "已发布主题 " + body.published_count + " 项"];
+      if (run) info.push((runStates[run.state] || run.state) + " · 阶段 " + ({PREPARE:"准备", SCAN:"识别", VERIFY:"校验"}[run.phase] || run.phase) +
+        " · 已处理 " + run.processed + " 项 · 缺少向量 " + run.missing + " 项 · 失败 " + run.failed +
+        " 项 · 本次规则 " + run.rule_count + " 项");
+      if (body.reason) info.push(body.reason);
+      el("recognition-status").textContent = info.join("；");
+      const available = new Set(body.actions || []);
+      const manual = ["start", "rebuild", "pause", "resume", "retry", "cancel"];
+      const manualAllowed = manual.filter(action => available.has(action) &&
+        !(action === "rebuild" && !body.published_count && available.has("start")));
+      const shown = new Set(manualAllowed.length ? manualAllowed : [body.published_count ? "rebuild" : "start"]);
+      if (body.enabled) {
+        shown.add("disable");
+        for (const action of ["pause_incremental", "resume_incremental", "retry_incremental"]) {
+          if (available.has(action)) shown.add(action);
+        }
+      } else shown.add("enable");
+      const buttons = recognitionActions.filter(([action]) => shown.has(action)).map(([action, label]) => {
+        const button = node("button", "", action === "start" && body.published_count ? "补充整理" : label);
+        button.type = "button";
+        button.disabled = recognitionBusy || !available.has(action);
+        if (button.disabled) button.title = body.reason || "当前状态不可执行此操作";
+        button.addEventListener("click", () => controlRecognition(action, body, epoch));
+        return button;
+      });
+      const actions = el("recognition-actions");
+      const focused = Array.from(actions.children).find(button => button === document.activeElement);
+      actions.replaceChildren(...buttons);
+      if (focused) {
+        const next = buttons.find(button => button.textContent === focused.textContent && !button.disabled);
+        (next || el("progress-summary")).focus({preventScroll:true});
+      }
+      const running = Boolean(run && ["READY", "RUNNING", "RETRY"].includes(run.state));
+      if (wasRunning && !running) {
+        wasRunning = false;
+        await load(false);
+        return;
+      }
+      wasRunning = running;
+      if (running) {
+        recognitionTimer = setTimeout(() => { if (recognitionVisible(epoch)) recognition(); }, 10000);
+      }
+    } catch (error) {
+      if (recognitionVisible(epoch) && !owner.signal.aborted) {
+        el("recognition-status").textContent = recognitionMessage(error);
+        const retry = node("button", "", "重新读取状态");
+        retry.type = "button";
+        retry.addEventListener("click", recognition);
+        el("recognition-actions").replaceChildren(retry);
+      }
+    }
+  }
+
+  async function controlRecognition(action, body, epoch) {
+    if (recognitionBusy || !recognitionVisible(epoch) || !(body.actions || []).includes(action)) return;
+    const confirmations = {start:body.published_count ? "确认整理本图库中新增或有变化的识别规则？" :
+      "确认首次整理本图库中已有可用索引的照片？", rebuild:"确认重新整理？已有人工标签和已发布结果会保留。",
+      enable:"确认开启日常自动补标？"};
+    if (confirmations[action] && !window.confirm(confirmations[action])) return;
+    recognitionBusy = true;
+    for (const button of el("recognition-actions").children) button.disabled = true;
+    clearTimeout(recognitionTimer);
+    const payload = {library_id:body.library_id, revision:body.revision,
+      request_id:window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() :
+        Date.now().toString(36) + "-" + Math.random().toString(36).slice(2), action};
+    if (["pause", "resume", "retry", "cancel"].includes(action)) {
+      if (!body.run || !body.run.batch_id) { recognitionBusy = false; return recognition(); }
+      payload.batch_id = body.run.batch_id;
+    }
+    await sendRecognition(payload, epoch);
+  }
+
+  async function sendRecognition(payload, epoch) {
+    try {
+      await config.request("/tags/recognition", {method:"POST", body:payload});
+      recognitionBusy = false;
+      if (recognitionVisible(epoch)) {
+        wasRunning = false;
+        await load(false);
+      } else if (recognitionVisible(recognitionEpoch)) await recognition();
+    } catch (error) {
+      recognitionBusy = false;
+      if (recognitionVisible(epoch)) {
+        el("recognition-status").textContent = recognitionMessage(error);
+        const refresh = node("button", "", "重新读取状态");
+        refresh.type = "button";
+        refresh.addEventListener("click", recognition);
+        const retry = node("button", "", "重试刚才的操作");
+        retry.type = "button";
+        retry.addEventListener("click", () => {
+          if (recognitionBusy || !recognitionVisible(epoch)) return;
+          recognitionBusy = true;
+          retry.disabled = true;
+          refresh.disabled = true;
+          sendRecognition(payload, epoch);
+        });
+        if (error && error.status === 409) el("recognition-actions").replaceChildren(refresh);
+        else el("recognition-actions").replaceChildren(refresh, retry);
+      } else if (recognitionVisible(recognitionEpoch)) {
+        // A reopened panel may have rendered disabled buttons during the old POST.
+        await recognition();
+      }
     }
   }
 
@@ -165,13 +322,7 @@
       loaded = true;
       el("library").textContent = body.library_name || "当前图库";
       el("manage").disabled = false;
-      const p = body.progress;
-      const stages = {NOT_STARTED:"尚未识别", READY:"等待识别", RUNNING:"识别中", RETRY:"等待重试",
-        BLOCKED:"识别受阻", PAUSED:"识别已暂停", CANCELLED:"识别已取消", PUBLISHED:"上次识别"};
-      const stage = p.indexed ? (stages[p.state] || "主题识别") + " · 已处理 " + p.processed + " 项" :
-        "尚未建立可用的千问索引";
-      el("progress-summary").textContent = stage + " · " +
-        (p.enabled ? (p.paused ? "增量已暂停" : "增量已开启") : "增量未开启") + " · 查看覆盖";
+      progressSummary(body.progress, body.progress);
       render();
       if (updateProgress && el("progress").open) progress();
     } catch (error) {
@@ -428,6 +579,7 @@
     cancel();
     disposeDetail();
     loaded = false;
+    wasRunning = false;
   }
   window.TagAlbums = {init, enter, leave};
 })();

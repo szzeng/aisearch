@@ -46,6 +46,7 @@ _CATALOG_OPERATIONS = {
     "tag_create": ("tags.edit", "create"),
     "tag_update": ("tags.edit", "update"),
     "tag_decide": ("tags.edit", "decision"),
+    "tag_recognition": ("tags.recognition", "control"),
     "source_statistics_reserve": ("source_statistics", "reserve"),
     "source_statistics_save": ("source_statistics", "save"),
     "effective_time_backfill_batch": ("taken_time.effective_catalog", "run_background_batch"),

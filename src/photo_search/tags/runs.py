@@ -201,6 +201,10 @@ class TagRunner:
 
     def start(self, space: Space, rules: list[Rule], *, force: bool = False) -> str:
         """Create a manual run. An unchanged selection is a no-op unless forced."""
+        with self.catalog.write() as db:
+            return self._start(db, space, rules, force=force)
+
+    def _start(self, db, space: Space, rules: list[Rule], *, force: bool = False) -> str:
         if (
             not 1 <= len(rules) <= 128
             or len({r.system_key for r in rules}) != len(rules)
@@ -208,65 +212,62 @@ class TagRunner:
         ):
             raise ValueError("invalid selection or too many prototypes")
         specs = {rule.system_key: rule.serialize() for rule in rules}
-        with self.catalog.write() as db:
-            _check_library(db, self.identity)
-            if space != _space(db):
-                raise TagConflict("rule space differs from the active image generation")
-            if db.execute(
-                "SELECT 1 FROM tag_runs WHERE library_id=? AND state NOT IN ('CANCELLED','PUBLISHED')",
-                (self.identity,),
-            ).fetchone():
-                raise TagConflict("finish or cancel the active run first")
-            run_id = uuid4().hex
-            chosen = {}
-            entries = []
-            for key, rule in specs.items():
-                row = db.execute(_PRIOR + " WHERE t.system_key=?", (key,)).fetchone()
-                if not row or not row["active"] or row["kind"] != "SYSTEM":
-                    raise TagConflict("inactive or unknown system tag")
-                tag = row["tag_id"]
-                if (
-                    not force
-                    and row["enabled"]
-                    and row["package_enabled"]
-                    and row["definition_version"] == row["rule_definition"]
-                    and row["state"] == "PUBLISHED"
-                    and row["rule_version"] == row["batch_version"]
-                    and (row["generation_id"], row["space_id"], row["processor_id"])
-                    == (space.generation_id, space.space_id, space.processor_id)
-                    and db.execute(
-                        "SELECT 1 FROM tag_run_rules WHERE batch_id=? AND tag_id=? AND rule_json=?",
-                        (row["published_batch_id"], tag, rule),
-                    ).fetchone()
-                ):
-                    continue
-                chosen[tag] = rule
-                entries.append(
-                    (run_id, tag, row["definition_version"], rule, json.dumps(tuple(row)))
-                )
-            if not chosen:
-                return ""
-            # Revoke a consumer that may be computing outside its transaction.
-            db.execute(
-                "UPDATE tag_incremental_state SET lease_token=NULL,lease_until=NULL WHERE singleton=1"
-            )
-            version = _version(chosen, space)
-            db.execute("INSERT INTO tag_rule_packages VALUES(?,?,0)", (run_id, version))
-            db.execute(
-                "INSERT INTO tag_batches VALUES(?,?,'STAGING',?,?,?,?)",
-                (run_id, run_id, version, space.space_id, space.generation_id, space.processor_id),
-            )
-            db.execute(
-                """INSERT INTO tag_runs(batch_id,library_id,dimension,state,phase,upper_id)
-                          VALUES(?,?,?,'READY','PREPARE',?)""",
-                (run_id, self.identity, space.dimension, _upper(db)),
-            )
-            db.executemany(
-                """INSERT INTO tag_run_rules
-                (batch_id,tag_id,definition_version,rule_json,prior_json) VALUES(?,?,?,?,?)""",
-                entries,
-            )
-            return run_id
+        _check_library(db, self.identity)
+        if space != _space(db):
+            raise TagConflict("rule space differs from the active image generation")
+        if db.execute(
+            "SELECT 1 FROM tag_runs WHERE library_id=? AND state NOT IN ('CANCELLED','PUBLISHED')",
+            (self.identity,),
+        ).fetchone():
+            raise TagConflict("finish or cancel the active run first")
+        run_id = uuid4().hex
+        chosen = {}
+        entries = []
+        for key, rule in specs.items():
+            row = db.execute(_PRIOR + " WHERE t.system_key=?", (key,)).fetchone()
+            if not row or not row["active"] or row["kind"] != "SYSTEM":
+                raise TagConflict("inactive or unknown system tag")
+            tag = row["tag_id"]
+            if (
+                not force
+                and row["enabled"]
+                and row["package_enabled"]
+                and row["definition_version"] == row["rule_definition"]
+                and row["state"] == "PUBLISHED"
+                and row["rule_version"] == row["batch_version"]
+                and (row["generation_id"], row["space_id"], row["processor_id"])
+                == (space.generation_id, space.space_id, space.processor_id)
+                and db.execute(
+                    "SELECT 1 FROM tag_run_rules WHERE batch_id=? AND tag_id=? AND rule_json=?",
+                    (row["published_batch_id"], tag, rule),
+                ).fetchone()
+            ):
+                continue
+            chosen[tag] = rule
+            entries.append((run_id, tag, row["definition_version"], rule, json.dumps(tuple(row))))
+        if not chosen:
+            return ""
+        # Revoke a consumer that may be computing outside its transaction.
+        db.execute(
+            "UPDATE tag_incremental_state SET lease_token=NULL,lease_until=NULL WHERE singleton=1"
+        )
+        version = _version(chosen, space)
+        db.execute("INSERT INTO tag_rule_packages VALUES(?,?,0)", (run_id, version))
+        db.execute(
+            "INSERT INTO tag_batches VALUES(?,?,'STAGING',?,?,?,?)",
+            (run_id, run_id, version, space.space_id, space.generation_id, space.processor_id),
+        )
+        db.execute(
+            """INSERT INTO tag_runs(batch_id,library_id,dimension,state,phase,upper_id)
+                      VALUES(?,?,?,'READY','PREPARE',?)""",
+            (run_id, self.identity, space.dimension, _upper(db)),
+        )
+        db.executemany(
+            """INSERT INTO tag_run_rules
+            (batch_id,tag_id,definition_version,rule_json,prior_json) VALUES(?,?,?,?,?)""",
+            entries,
+        )
+        return run_id
 
     def _get(self, db, run_id):
         _check_library(db, self.identity)
@@ -325,38 +326,41 @@ class TagRunner:
 
     def _control(self, run_id, allowed, state):
         with self.catalog.write() as db:
-            row = self._get(db, run_id)
-            if row["state"] == state:
-                return
-            if row["state"] not in allowed:
-                raise TagConflict("invalid tag run transition")
-            db.execute(
-                """UPDATE tag_runs SET state=?,lease_token=NULL,lease_until=NULL,
-                attempts=0,run_after=0,error=NULL WHERE batch_id=?""",
-                (state, run_id),
-            )
-            if state == "CANCELLED":
-                db.execute(
-                    "UPDATE tag_batches SET state='FAILED' WHERE batch_id=? AND state='STAGING'",
-                    (run_id,),
-                )
-            elif row["state"] == "BLOCKED":
-                # A failed first preparation has no staged photo coverage to
-                # reuse. Let an explicitly retried encoder supply corrected output.
-                if (
-                    row["phase"] == "PREPARE"
-                    and not db.execute(
-                        "SELECT 1 FROM tag_coverage WHERE batch_id=? LIMIT 1", (run_id,)
-                    ).fetchone()
-                ):
-                    db.execute("UPDATE tag_run_rules SET failure=NULL WHERE batch_id=?", (run_id,))
-                db.execute(
-                    """UPDATE tag_runs SET phase='PREPARE',cursor_id=0,processed=0,restarts=0,
-                    missing=0,failed=0 WHERE batch_id=?""",
-                    (run_id,),
-                )
+            self._control_in(db, run_id, allowed, state)
         self.close()
         self._verified = None
+
+    def _control_in(self, db, run_id, allowed, state):
+        row = self._get(db, run_id)
+        if row["state"] == state:
+            return
+        if row["state"] not in allowed:
+            raise TagConflict("invalid tag run transition")
+        db.execute(
+            """UPDATE tag_runs SET state=?,lease_token=NULL,lease_until=NULL,
+            attempts=0,run_after=0,error=NULL WHERE batch_id=?""",
+            (state, run_id),
+        )
+        if state == "CANCELLED":
+            db.execute(
+                "UPDATE tag_batches SET state='FAILED' WHERE batch_id=? AND state='STAGING'",
+                (run_id,),
+            )
+        elif row["state"] == "BLOCKED":
+            # A failed first preparation has no staged photo coverage to
+            # reuse. Let an explicitly retried encoder supply corrected output.
+            if (
+                row["phase"] == "PREPARE"
+                and not db.execute(
+                    "SELECT 1 FROM tag_coverage WHERE batch_id=? LIMIT 1", (run_id,)
+                ).fetchone()
+            ):
+                db.execute("UPDATE tag_run_rules SET failure=NULL WHERE batch_id=?", (run_id,))
+            db.execute(
+                """UPDATE tag_runs SET phase='PREPARE',cursor_id=0,processed=0,restarts=0,
+                missing=0,failed=0 WHERE batch_id=?""",
+                (run_id,),
+            )
 
     def close(self):
         """Release any transient Lance locator without changing persisted state."""

@@ -377,28 +377,64 @@ class ApiContext:
             )
         return self._runner
 
-    def start_tag_incremental_after_lock(self) -> None:
-        """Leave ordinary startup model-free and thread-free for disabled libraries."""
+    def start_tag_incremental_after_lock(self) -> bool:
+        """Wake tag maintenance only while the data-root lease is held."""
         if not self.data_root_lease_held:
-            return
+            return False
         try:
             catalog = self.service().catalog
-            row = catalog.read_one(
-                "SELECT identity FROM tag_library_identity WHERE EXISTS "
-                "(SELECT 1 FROM tag_incremental_state WHERE singleton=1 AND enabled=1)"
-            )
-            if row is None:
-                return
-            from photo_search.api.tag_incremental_worker import TagIncrementalWorker
-
             with self._lifecycle_lock:
-                if self._closed or self._tag_worker is not None:
-                    return
-                worker = TagIncrementalWorker(catalog, row[0], self.shutdown_requested)
-                worker.start()
+                if self._closed or self.shutdown_requested.is_set():
+                    return False
+                if self._tag_worker is not None:
+                    self._tag_worker.wake()
+                    return True
+                with catalog.read_snapshot() as db:
+                    row = db.execute("SELECT identity FROM tag_library_identity").fetchone()
+                    if row is None:
+                        return True
+                    identity = row[0]
+                    state = db.execute(
+                        "SELECT enabled,paused FROM tag_incremental_state WHERE singleton=1"
+                    ).fetchone()
+                    active = db.execute(
+                        "SELECT batch_id FROM tag_runs WHERE library_id=? AND "
+                        "state NOT IN ('CANCELLED','PUBLISHED') AND "
+                        "state IN ('READY','RUNNING','RETRY')", (identity,)
+                    ).fetchone()
+                    if not (state and state[0] and not state[1]):
+                        if not active:
+                            return True
+                        from photo_search.tags import recognition
+
+                        if not recognition.can_drive(db, active[0]):
+                            return True
+                from photo_search.api.tag_incremental_worker import TagIncrementalWorker
+
+                worker = TagIncrementalWorker(
+                    catalog, identity, self.shutdown_requested, self._lifecycle_lock,
+                    self._retire_tag_worker,
+                )
                 self._tag_worker = worker
+                try:
+                    worker.start()
+                except Exception:
+                    self._tag_worker = None
+                    raise
+                return True
         except Exception:
             logger.warning("incremental tag startup deferred", exc_info=True)
+            return False
+
+    def _retire_tag_worker(self, worker) -> bool:
+        with self._lifecycle_lock:
+            if self._closed:
+                return True
+            if worker._wake.is_set():
+                return False
+            if self._tag_worker is worker:
+                self._tag_worker = None
+            return True
 
     def start_place_cover_warming(self) -> None:
         """Warm the current first-screen album covers without blocking API or scan work."""

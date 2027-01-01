@@ -62,3 +62,7 @@
   .themes-heading label { width: 100%; }
   .themes-heading input { flex: 1; min-width: 0; }
 }
+
+.themes-recognition { margin-top: var(--space-2); }
+.themes-recognition p { overflow-wrap: anywhere; }
+.themes-recognition-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }

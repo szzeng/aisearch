@@ -172,6 +172,7 @@ from photo_search.api.models import (
     StatsResponse,
     TagCreateRequest,
     TagDecisionRequest,
+    TagRecognitionRequest,
     TagUpdateRequest,
     TagWriteRequest,
 )
@@ -2846,6 +2847,51 @@ async def tag_options(
         inactive=inactive,
         for_search=for_search,
     )
+
+
+@router.get("/tags/recognition", summary="Read automatic recognition status without loading a model")
+async def tag_recognition_status(request: Request) -> dict[str, Any]:
+    _require_tag_preview()
+    from photo_search.tags.recognition import status
+
+    return await _memory_disconnectable_read(request, status, map_memory_busy=False)
+
+
+@router.post("/tags/recognition", summary="Control a library's recognition jobs")
+async def control_tag_recognition(request: Request, payload: TagRecognitionRequest) -> dict[str, Any]:
+    _require_tag_preview()
+    context = context_of(request)
+    if not context.data_root_lease_held:
+        raise ApiError("TAG_CONTROL_UNAVAILABLE", "图库尚未就绪，请稍后重试。", status=503)
+
+    async def submit_and_wake() -> dict[str, Any]:
+        try:
+            result = await context.run_foreground_write(
+                "tag_recognition", **payload.model_dump(exclude_none=True)
+            )
+        except ValueError as exc:
+            from photo_search.tags import TagConflict
+
+            if isinstance(exc, TagConflict):
+                raise ApiError(
+                    "TAG_RECOGNITION_CONFLICT", "图库、识别规则或任务状态已变化，请刷新后重试。", status=409
+                ) from exc
+            raise _tag_error(exc) from exc
+        if not context.start_tag_incremental_after_lock():
+            raise ApiError(
+                "TAG_WORKER_UNAVAILABLE",
+                "操作已保存，后台任务暂未唤醒。请重试刚才的操作或重新启动应用。",
+                status=503,
+            )
+        return result
+
+    # A disconnect between the durable write and the wake-up must not strand a run.
+    work = asyncio.create_task(submit_and_wake())
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await _drain_cancelled_task(work)
+        raise
 
 
 @router.get("/tags/{tag_id}/references")

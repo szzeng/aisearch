@@ -9,7 +9,16 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from photo_search.search.contracts import (
     DEFAULT_PAGE_SIZE,
@@ -486,6 +495,24 @@ class TagWriteRequest(BaseModel):
 
 class TagCreateRequest(TagWriteRequest):
     name: str = Field(min_length=1, max_length=100)
+
+
+class TagRecognitionRequest(TagWriteRequest):
+    revision: str = Field(pattern="^[0-9a-f]{64}$")
+    action: Literal[
+        "start", "rebuild", "pause", "resume", "retry", "cancel",
+        "enable", "disable", "pause_incremental", "resume_incremental", "retry_incremental",
+    ]
+    batch_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def require_target_batch(self) -> TagRecognitionRequest:
+        if self.action in {"pause", "resume", "retry", "cancel"}:
+            if self.batch_id is None:
+                raise ValueError("an existing run is required")
+        elif "batch_id" in self.model_fields_set:
+            raise ValueError("this operation does not target an existing run")
+        return self
 
 
 class TagTargetRequest(TagWriteRequest):

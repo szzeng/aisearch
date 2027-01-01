@@ -657,6 +657,17 @@ def run_smoke(
                 invalid_radius.status_code == 422 and 'photo-events-home-settings' in shell.text)
             timeline_script = client.get("/web/photo-timeline.js")
             tags_enabled = os.environ.get("PHOTO_SEARCH_TAGS_PREVIEW", "1") == "1"
+            recognition = client.get("/api/v1/tags/recognition")
+            checks["tag_recognition_contract"] = (
+                recognition.status_code == (200 if tags_enabled else 404)
+                and ('id="themes-recognition"' in shell.text) == tags_enabled
+                and "/tags/recognition" in client.get("/web/tag-albums.js").text
+                and (not tags_enabled or (
+                    recognition.json().get("enabled") is False
+                    and recognition.json().get("run") is None
+                    and {"library_id", "revision", "actions", "approved_count"} <= recognition.json().keys()
+                ))
+            )
             memory_themes = client.get("/api/v1/memories/themes")
             event_themes = client.get("/api/v1/memories/events/packaged-smoke/themes")
             checks["tag_memory_api_contract"] = (
@@ -1473,6 +1484,8 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("theme preview assets")
     if not checks.get("tag_memory_api_contract"):
         problems.append("memory and event theme contracts")
+    if not checks.get("tag_recognition_contract"):
+        problems.append("automatic tag recognition controls")
     if not checks.get("display_issues_contract"):
         problems.append("display issues API and browser entry")
     if not checks.get("photo_export_contract"):
