@@ -44,6 +44,9 @@ progress{width:100%;height:9px;display:block;margin:10px 0 0}b,.num{font-variant
 .custom .tags button{max-width:100%;overflow-wrap:anywhere;background:var(--light)}
 .custom [role=alert]{color:#923b1a;font-size:13px}
 .custom .sub{font-size:13px}
+.first-look{width:100%;font:inherit;padding:10px;border:1px solid var(--line);border-radius:8px;resize:vertical}
+.recalled{overflow-wrap:anywhere;color:var(--mute)}
+@media(min-width:801px){.review>.frame{position:sticky;top:16px}}
 .toolbar{gap:14px;margin-bottom:14px}.toolbar label{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 input[type=range]{width:min(300px,52vw)}input[type=checkbox]{width:17px;height:17px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:13px;margin-top:18px}
@@ -82,6 +85,8 @@ const key='photo-tag-pilot-'+D.key;
 const empty=()=>({key:D.key, answers:{},checks:{},cuts:D.cuts.map(r=>r.slice()),pos:[0,0]});
 const marks=new Set(['yes','no','unsure']);
 const followup=D.stage==='A5', defaultMethod=followup?4:2;
+const v3=D.stage==='V3';
+if(v3)document.querySelector('.brand .note').textContent='V3 · '+D.names.length+' 个主题';
 if(followup)document.querySelector('.brand .note').textContent='A5 · 本地';
 const suggestions=i=>D.names.map((_,j)=>j).filter(j=>D.scores[i][defaultMethod][j]>=D.cuts[defaultMethod][j]);
 const normalizeName=v=>v.normalize('NFKC').trim().replace(/\s+/gu,' ');
@@ -103,7 +108,10 @@ function valid(s){
  return obj(s)&&s.key===D.key&&obj(s.answers)&&obj(s.checks)&&
  Object.entries(s.answers).every(([k,v])=>index(k,D.tasks.length)&&marks.has(v))&&
  Object.entries(s.checks).every(([k,v])=>index(k,D.random.length)&&obj(v)&&
- Object.keys(v).every(f=>['done','tags','unknown','custom'].includes(f))&&typeof v.done==='boolean'&&obj(v.tags)&&
+ Object.keys(v).every(f=>['done','tags','unknown','custom'].includes(f)||(v3&&['note','revealed'].includes(f)))&&typeof v.done==='boolean'&&obj(v.tags)&&
+ (!v3||((typeof v.note==='string'&&v.note.length<=120&&typeof v.revealed==='boolean'&&
+   (v.revealed||(!v.done&&!Object.keys(v.tags).length&&!v.custom?.length)))||
+   (v.unknown&&!Object.hasOwn(v,'note')&&!Object.hasOwn(v,'revealed'))))&&
  (!Object.hasOwn(v,'custom')||validCustom(v.custom))&&
  (!Object.hasOwn(v,'unknown')||typeof v.unknown==='boolean')&&
  (v.unknown?v.done&&!Object.keys(v.tags).length&&!v.custom?.length:!v.done||suggestions(D.random[k]).every(j=>marks.has(v.tags[j])))&&
@@ -157,7 +165,7 @@ function answer(v){
 }
 function review(whole,count){
  const n=(whole?D.random:D.tasks).length,p=state.pos[tab],task=D.tasks[p],i=whole?D.random[p]:task[0];
- head(whole?'整图检查':'逐张判断',whole?'随机样本 · 检查误标和遗漏':followup?'10 个主题 · '+n+' 次新判断 · 分数已隐藏':'10 个主题 · 每类 20 次 · 分数已隐藏');
+ head(whole?'整图检查':'逐张判断',whole?'随机样本 · 检查误标和遗漏':v3?D.names.length+' 个主题 · '+n+' 次判断 · 分数已隐藏':followup?'10 个主题 · '+n+' 次新判断 · 分数已隐藏':'10 个主题 · 每类 20 次 · 分数已隐藏');
  ready=false;
  const view=$('view');view.className='review';
  const controls=[];
@@ -174,6 +182,7 @@ function review(whole,count){
  if(!whole){
  const name=D.names[task[1]],label=followup&&['建筑','山景','河流'].includes(name)?name+'（含清晰可辨的背景）':name,v=state.answers[p];
  $('question').innerHTML='<h2>画面中有「'+label+'」吗？</h2><p>按画面实际内容判断。看不清、无法区分或缩略图缺失时，选“不确定”。</p><small>'+(v?'当前判断 · '+({yes:'有',no:'没有',unsure:'不确定'})[v]+'，可重新选择':'选择后自动跳到下一条未完成项')+'</small>';
+ if(v3)$('question').querySelector('p').textContent=D.tips[task[1]]+' 看不清时选“不确定”。';
  $('choices').className='answer';
  [['yes','有','←'],['no','没有','→'],['unsure','不确定','↓']].forEach(([value,name,k])=>{
  const btn=document.createElement('button');btn.innerHTML=name+' <span class="key">'+k+'</span>';btn.onclick=()=>answer(value);
@@ -182,7 +191,28 @@ function review(whole,count){
  });
  }else{
  const item=state.checks[p]||{done:false,tags:{}},suggested=suggestions(i),tags={...item.tags},custom=[...(item.custom||[])];
+ if(v3&&!item.revealed&&!item.unknown){
+   $('question').innerHTML='<h2>你会用什么词找这张照片？</h2><p>先凭印象写几个词，再看候选。可以留空，请勿填写隐私信息。</p>';
+   $('choices').innerHTML='<textarea id="recall" aria-label="第一印象" class="first-look" rows="2" maxlength="120"></textarea><div class="actions"><button id="reveal" class="primary">查看候选</button><button id="unclear">看不清</button></div>';
+   const recall=$('recall');
+   recall.value=item.note||'';
+   enable(recall);enable($('reveal'));
+   const record=revealed=>{state.checks[p]={done:false,tags:{},note:recall.value,revealed};save()};
+   recall.oninput=()=>record(false);
+   $('reveal').onclick=()=>{if(ready){record(true);render()}};
+   $('unclear').onclick=()=>{
+     if(recall.value.trim()&&!confirm('标为看不清会清除此图的描述，继续吗？'))return;
+     state.checks[p]={done:true,unknown:true,tags:{}};next();
+   };
+   return;
+ }
+ const first=v3?{note:item.note||'',revealed:true}:{};
  $('question').innerHTML='<h2>检查这张照片的主题</h2><p>逐项判断初始候选。发现遗漏时，点“补充主题”。</p>';
+ if(v3){
+   const note=document.createElement('p');note.className='recalled';
+   note.textContent=(first.note?'第一印象 · '+first.note+'。':'')+'未选的主题不会自动计为否定。日出、日落无法确定晨昏时选“不确定”。';
+   $('question').append(note);
+ }
  $('choices').innerHTML='<div id="list"></div><div class="actions"><button id="all"></button><button id="finish" class="primary">确认并继续</button><button id="unknown">看不清</button></div><p class="hint" id="info"></p><div class="tags" id="tags"></div>'+
  '<div class="custom"><label for="extraName"><b>其他主题</b> <span class="sub">词库外的内容，可逐个补充</span></label>'+
  '<div class="buttons"><input id="extraName" autocomplete="off" placeholder="例如 钓鱼，回车添加"><button id="addName">添加</button></div>'+
@@ -193,7 +223,7 @@ function review(whole,count){
  finish.disabled=!ready||missing>0;
  $('info').textContent=missing?'还需判断 '+missing+' 个候选主题。':state.checks[p]?.done?(state.checks[p].unknown?'本项已标记为看不清。':'本项已确认。'):'没有遗漏就可以确认。';
  };
- function draft(){state.checks[p]={done:false,tags,custom};save();refresh()}
+ function draft(){state.checks[p]={...first,done:false,tags,custom};save();refresh()}
  const input=$('extraName'),add=$('addName'),msg=$('nameError');
  enable(input);enable(add);
  function drawNames(){
@@ -238,10 +268,10 @@ function review(whole,count){
  $('all').textContent=showAll?'收起':'补充主题';$('all').onclick=()=>{
    const pending=input.value;showAll=!showAll;render();$('extraName').value=pending;
  };
- finish.onclick=()=>{if(!finish.disabled&&(!input.value.trim()||appendName())){state.checks[p]={done:true,tags,custom};next()}};
+ finish.onclick=()=>{if(!finish.disabled&&(!input.value.trim()||appendName())){state.checks[p]={...first,done:true,tags,custom};next()}};
  refresh();
  $('unknown').onclick=()=>{
-   if((custom.length||input.value.trim()||Object.keys(tags).length)&&!confirm('标记为看不清将清除此图已填的判断和补充主题，继续吗？'))return;
+   if((first.note||custom.length||input.value.trim()||Object.keys(tags).length)&&!confirm('标记为看不清将清除此图已填的判断和补充主题，继续吗？'))return;
    state.checks[p]={tags:{},unknown:true,done:true};next()
  };
  }
@@ -320,13 +350,14 @@ function compare(){
 }
 function resultData(){
  return {...state,stage:D.stage||'A4',counts:counts(),topics:D.names,methods:D.methods,
+ ...(v3?{topicIds:D.ids}:{}),
  judgments:D.tasks.map(([i,j,b],k)=>({photo:i+1,topic:D.names[j],band:b,answer:state.answers[k]||null})),
  pictures:D.random.map((i,k)=>({photo:i+1,review:state.checks[k]||null}))};
 }
 function download(){
  const result=resultData();
  const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
- const a=document.createElement('a');a.href=url;a.download=(followup?'标签快检-A5-':'标签快检-')+D.key.slice(0,8)+'-'+counts().join('-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ const a=document.createElement('a');a.href=url;a.download=(v3?'标签快检-V3-':followup?'标签快检-A5-':'标签快检-')+D.key.slice(0,8)+'-'+counts().join('-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 $('export').onclick=download;
 $('import').onclick=()=>$('file').click();
