@@ -426,6 +426,7 @@
     el("detail-title").textContent = item.name + " · " + item.count + " 项";
     el("detail-scope").textContent = item.manual_only || item.kind === "PERSONAL" ? "仅含人工加入的照片" :
       item.automatic_unavailable ? "当前模型与已发布的结果不兼容，自动结果暂不可用。当前仅显示人工加入的照片。" :
+      item.searchable === false ? "该主题暂无自动识别结果，当前仅显示人工加入的照片。" :
       "包含自动识别和人工加入的照片，识别可能尚未覆盖全部照片。";
     el("manual").hidden = item.kind !== "SYSTEM";
     const search = el("search");

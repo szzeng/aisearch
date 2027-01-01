@@ -61,12 +61,14 @@ const window = {
     recheckReturn(owner,id,result,valid) { assert.ok(result && valid()); }
   }
 };
+let published = true, incompatible = false;
 async function fetch(url,{signal}) {
   const p = new URL(url,location).searchParams;
   requests.push({p,signal});
   if (postpone) await new Promise(resolve => { pending = resolve; });
   const manual = p.get("manual_only") === "true";
   const beach = {tag_id:1,name:"海边",category:"风光",kind:"SYSTEM",count,cover_asset_id:1,
+    searchable:published && !manual && !incompatible,automatic_unavailable:incompatible,
     manual_only:manual,tag_key:manual?"manual":"full"+count};
   const rows = [beach,
     {tag_id:2,name:"文档",category:"截图与资料",kind:"SYSTEM",count:2,cover_asset_id:42},
@@ -181,5 +183,18 @@ const tick = () => new Promise(resolve=>setImmediate(resolve));
   await tick();
   assert.match(el("timeline").textContent,/暂无照片/);
   assert.equal(disposed,6);
+  count = 2;
+  published = false;
+  await el("refresh").events.click();
+  assert.equal(el("search").hidden, true);
+  assert.match(el("detail-scope").textContent,/暂无自动识别结果.*仅显示人工加入/);
+  incompatible = true;
+  await el("refresh").events.click();
+  assert.match(el("detail-scope").textContent,/不兼容/);
+  incompatible = false;
+  published = true;
+  await el("refresh").events.click();
+  assert.equal(el("search").hidden, false);
+  assert.match(el("detail-scope").textContent,/包含自动识别和人工加入/);
   console.log("theme controller complete");
 })().catch(e => {console.error(e); process.exitCode=1;});
