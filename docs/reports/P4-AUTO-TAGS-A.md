@@ -1,6 +1,40 @@
 # P4-AUTO-TAGS-A · 千问自动标签快检
 
-2027-01-01 · 第 66 项「美女」专项已分析首轮 32 项、第二轮盲测 49 项及其中 13 张误收的补充原因。多图库联合评测仍暂停。见[任务卡](../tasks/P4-AUTO-TAGS-A.md)、[V3 词库](../plans/P4-AUTO-TAGS-ZH-V3.md)、[评测程序](../../tools/evaluation/auto_tags_v3.py)及[中文描述和判断提示](../../tools/evaluation/auto_tags_v3.txt)。
+2027-01-01 · 第 66 项「美女」专项已完成 81 张历史判断和 13 项补充原因的离线验证。暂不启用个性化重排。多图库联合评测仍暂停。见[任务卡](../tasks/P4-AUTO-TAGS-A.md)、[V3 词库](../plans/P4-AUTO-TAGS-ZH-V3.md)、[评测程序](../../tools/evaluation/auto_tags_v3.py)及[中文描述和判断提示](../../tools/evaluation/auto_tags_v3.txt)。
+
+## T161 个人偏好离线验证
+
+用户已决定暂停个性化优化。以下后续建议仅供恢复时参考，原词仍为试验基准，正式自动识别保持关闭。
+
+**当前没有证据表明在相同候选数量下能提高识别准确度。** [离线程序](../../tools/evaluation/auto_tags_t161_preference.py)只读复用 4,329 个 1,024 维向量。按冻结页面、映射、题号、阈值和双份答案绑定三份导出，摘要记录本次输入，未预存答卷内容摘要。60 个正例和 7 个偏好反例参与对照。7 个反例互相最高余弦 0.719，与正例最高约 0.832。无成年女性 1 张、原因不确定 5 张和未补问的否定 8 张不参与偏好学习。
+
+原词前 432 张包含全部 67 个偏好样本。池外 8 张未补问的否定记未入选。两轮互换，测首轮参考 34 正 2 反，测第二轮参考 26 正 5 反。被测照片及余弦 ≥0.97 的近邻不能作参考。固定参考及其近邻原先的入选状态，按可重排候选的标准差归一后加权，每次仍取 216 张。下表合计两轮各自留出的照片，每张只计一次。单独做正反例逐对留出检验，打平计半分，池外若存在偏好样本则拒绝该检验。
+
+| 方法 | 已确认正例入选 | 偏好误收 | 原因不确定入选 | 正例排在反例之前 |
+|---|---:|---:|---:|---:|
+| 原词 | 42 | 4 | 3 | 223/420 |
+| 原词加正负平均相似度差 × 0.25（主方案） | 40 | 4 | 3 | 238/420 |
+| 同上 × 0.50 | 37 | 5 | 2 | 249/420 |
+| 原词加最近正反例相似度差 × 0.25 | 40 | 4 | 1 | 254/420 |
+| 仅加正例信号 | 42 | 4 | 2 | 220/420 |
+| 仅减反例信号 | 41 | 5 | 3 | 230/420 |
+
+主方案相对原词新增 2 张、漏掉 4 张已确认正例。最近正反例法在配对上较好，收紧近邻排除到 0.90 后仅保留 37 个正例、误收 4 个。20 次分层七折中两档排除界限下均无任何一种方案在同次分组同时保留至少 42 个正例且偏好误收少于 4 个。各折、各次分组与配对都共享样本，无法看作独立观测或一张全库名单。历史样本按原方法富集，反例仅来自曾经入选的否定，不能外推全库准确率或认定模型无法学习偏好。后续宜先积累不同场景的高分偏好反例，再用新照片盲测。
+
+实测及复核均未读取原图、缩略图内容或修改真实图库、正式开关及权重。首轮合成测试 57 通过、1 失败，原因是夹具内所有候选均有标注，部分折没有可交换名额。两侧增加未标注候选，保留原完美信号断言，另测无可换名额；复跑 58 项通过，补七折覆盖后 59 项通过，无错误、失败或跳过。Ruff、差异检查通过。独立 Sol / low 源码复核无阻断。另用逐个向量直接计算及独立排序核对两档界限、六种方法、两轮选片和配对结果一致。不涉及产品或 UI，不触发全仓或浏览器验证。
+
+本地明细及原始指标位于 `test-results/auto-tags-a/v3-t161-preference-8tsuoo_a/`，首次结果在 `v3-t161-preference-jzdensqt/`，补七折前后原指标相同。JUnit 依次为 `test-results/t161-preference.xml`、`t161-preference-final.xml` 和 `t161-preference-7fold.xml`。按只读授权在静止库复现，`$downloads` 为三份导出所在目录。
+
+```powershell
+$env:UV_CACHE_DIR="$PWD\.uv-cache"
+$env:TEMP="$PWD\.tmp"
+$env:TMP=$env:TEMP
+$env:OPENBLAS_NUM_THREADS="1"
+$root=Join-Path (Split-Path -Parent $PWD.Path) "PhotoSearchData"
+$p="test-results/auto-tags-a"
+uv run --no-sync python -B -m tools.evaluation.auto_tags_t161_preference --data-root $root --a4 $p/run-zty9u1mm --a5 $p/followup-d08lngsw --first $p/v3-nn1xzh9z --second $p/v3-r2-o8hwbyo3 --t161 $p/v3-t161-19dw772n --blind $p/v3-t161-r2-svvchmou --reasons $p/v3-t161-reasons-9ebzgj38 --one "$downloads/标签快检-T161-3063c198-32.json" --two "$downloads/标签快检-T161-R2-9eea1183-49.json" --extra "$downloads/标签补充-T161-3598b3ef-13.json"
+uv run --no-sync python -B -m pytest -q tests/unit/test_auto_tags.py tests/unit/test_auto_tags_v3.py tests/unit/test_auto_tags_v3_round2.py tests/unit/test_auto_tags_t161.py tests/unit/test_auto_tags_t161_blind.py tests/unit/test_auto_tags_t161_reasons.py tests/unit/test_auto_tags_t161_preference.py --basetemp=.pytest-tmp/t161-preference --junitxml=test-results/t161-preference-7fold.xml
+```
 
 ## T161 美女 · 误收原因分析
 
