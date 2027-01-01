@@ -1,6 +1,8 @@
 # P4-AUTO-TAGS-A · 千问自动标签快检
 
-2027-01-01 · 第 66 项「美女」专项已完成 81 张历史判断和 13 项补充原因的离线验证。暂不启用个性化重排。多图库联合评测仍暂停。见[任务卡](../tasks/P4-AUTO-TAGS-A.md)、[V3 词库](../plans/P4-AUTO-TAGS-ZH-V3.md)、[评测程序](../../tools/evaluation/auto_tags_v3.py)及[中文描述和判断提示](../../tools/evaluation/auto_tags_v3.txt)。
+2027-01-01 · [原 65 项综合评测与逐项优化决策](P4-AUTO-TAGS-V3-DECISIONS.md) · [逐项证据附表](P4-AUTO-TAGS-V3-EVIDENCE.md) · [任务卡](../tasks/P4-AUTO-TAGS-A.md) · [V3 词库](../plans/P4-AUTO-TAGS-ZH-V3.md) · [评测程序](../../tools/evaluation/auto_tags_v3.py) · [中文描述和判断提示](../../tools/evaluation/auto_tags_v3.txt)
+
+原 65 项的两轮单库回看已完成。42 张随机整图的已知正例找回 44/71 → 53/71，已知误收 13 → 6，新版还有 9 个候选未判。建议先复验 5 项、优先修正 10 项。没有主题满足独立验收样本要求。T161 专项单列，个性化优化和多库联合评测仍暂停。
 
 ## T161 个人偏好离线验证
 

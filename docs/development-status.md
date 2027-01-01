@@ -137,7 +137,7 @@
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务
-- 2027-01-01 | P4-AUTO-TAGS-A · T161 | 个人偏好离线验证完成。主方案命中正例 40 张、偏好误收 4 张，原词 42 / 4，暂不采用重排。定向 59 项通过，独立复核完成。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
+- 2027-01-01 | P4-AUTO-TAGS-A | [原 65 项逐标签决策](reports/P4-AUTO-TAGS-V3-DECISIONS.md)及[证据附表](reports/P4-AUTO-TAGS-V3-EVIDENCE.md)已完成。建议优先复验 5 项、修正 10 项，尚无主题通过独立验收。[T161 偏好试验](reports/P4-AUTO-TAGS-A.md)另列，保留原词基准。
 - 2027-01-01 | P4-AUTO-TAGS-M1 | 主题页管理首次整理和日常补标，正式规则为空，保持关闭。CLI 组合去重 493 项通过，主代理按用户要求亲自复核。页面待验。[任务卡](tasks/P4-AUTO-TAGS-M1.md) · [报告](reports/P4-AUTO-TAGS-M1.md)
 - 2027-01-01 | P4-AUTO-TAGS-F2 | 精彩事件主题与封面建议、跨年主题回忆。CLI 组合去重 737 项通过，主代理按用户要求独立复核。真实页面待验。[任务卡](tasks/P4-AUTO-TAGS-F2.md) · [报告](reports/P4-AUTO-TAGS-F2.md)
 - 2027-01-01 | P4-AUTO-TAGS-F1 | 单人物与地点相册内按主题筛选，展开时统计前 12 项。CLI 定向 752 项通过，独立 Sol / low 复看无阻断。页面待验。[任务卡](tasks/P4-AUTO-TAGS-F1.md) · [报告](reports/P4-AUTO-TAGS-F1.md)
