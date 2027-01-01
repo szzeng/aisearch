@@ -55,6 +55,7 @@ class SummaryCache:
         self.db = None
         self.closed = False
         self.entries = OrderedDict()
+        self.album_entries = OrderedDict()
 
     def close(self):
         with self.lock:
@@ -62,6 +63,7 @@ class SummaryCache:
                 self.db.close()
             self.closed = True
             self.entries.clear()
+            self.album_entries.clear()
 
     def _version(self):
         if self.closed:
@@ -78,6 +80,23 @@ class SummaryCache:
     def before_snapshot(self):
         with self.lock:
             return self._version()
+
+    def read_album(self, key, before, calculate):
+        """Cache only bounded album summaries against a bracketed snapshot."""
+        with self.lock:
+            stable = before is not None and before == self._version()
+            cache_key = (before, key)
+            if stable and cache_key in self.album_entries:
+                self.album_entries.move_to_end(cache_key)
+                return self.album_entries[cache_key]
+        result = calculate()
+        with self.lock:
+            if stable and before == self._version():
+                self.album_entries[cache_key] = result
+                self.album_entries.move_to_end(cache_key)
+                while len(self.album_entries) > 64:
+                    self.album_entries.popitem(last=False)
+        return result
 
     def read(self, db, rows, manual, before):
         with self.lock:
@@ -134,22 +153,35 @@ def _decode(value: str) -> list:
         raise _error("无效的主题范围", 422) from exc
 
 
-def _members(ids, manual):
-    """The two branches are disjoint: a manual decision masks every machine row."""
-    marks = ",".join("?" for _ in ids)
-    user = f"""SELECT candidate.tag_id, candidate.asset_id FROM asset_tags candidate
-      JOIN assets a ON a.asset_id=candidate.asset_id JOIN tags t ON t.tag_id=candidate.tag_id
-      WHERE candidate.tag_id IN ({marks}) AND t.active=1 AND candidate.source='USER'
+def _membership_rows(source, restriction, *, manual=False, asset_first=False):
+    """Shared effective membership rules; callers supply only internal SQL fragments."""
+    user = f"""SELECT candidate.tag_id, candidate.asset_id FROM {source}
+      JOIN tags t ON t.tag_id=candidate.tag_id
+      WHERE ({restriction}) AND t.active=1 AND candidate.source='USER'
       AND candidate.batch_id IS NULL AND candidate.decision='INCLUDE' AND {_VISIBLE}"""
     if manual:
-        return user, ids
-    machine = f"""SELECT candidate.tag_id, candidate.asset_id FROM asset_tags candidate
-      JOIN assets a ON a.asset_id=candidate.asset_id {_PUBLISHED_RULE}
-      JOIN tag_coverage c ON c.asset_id=a.asset_id AND c.package_id=p.package_id
+        return user
+    # An album already supplies the assets. Do not drive this branch from
+    # all COMPLETE coverage rows in a published batch.
+    coverage_join = "CROSS JOIN" if asset_first else "JOIN"
+    machine = f"""SELECT candidate.tag_id, candidate.asset_id FROM {source}
+      {_PUBLISHED_RULE}
+      {coverage_join} tag_coverage c ON c.asset_id=a.asset_id AND c.package_id=p.package_id
         AND c.batch_id=b.batch_id AND c.status='COMPLETE'
-      WHERE candidate.tag_id IN ({marks}) AND candidate.tag_id=r.tag_id AND candidate.source='MACHINE'
+      WHERE ({restriction}) AND candidate.tag_id=r.tag_id AND candidate.source='MACHINE'
       AND candidate.batch_id=b.batch_id AND {_VISIBLE} AND {_MACHINE_MATCH}"""
-    return user + " UNION ALL " + machine, ids + ids
+    # A manual decision masks every machine row.
+    return user + " UNION ALL " + machine
+
+
+def _members(ids, manual):
+    marks = ",".join("?" for _ in ids)
+    sql = _membership_rows(
+        "asset_tags candidate JOIN assets a ON a.asset_id=candidate.asset_id",
+        f"candidate.tag_id IN ({marks})",
+        manual=manual,
+    )
+    return sql, ids if manual else ids + ids
 
 
 def _summaries(db, rows, manual):
@@ -213,18 +245,21 @@ def _normalize(value):
     return unicodedata.normalize("NFKC", value).strip().casefold()
 
 
+_COMPATIBLE_BATCH = """EXISTS (SELECT 1 FROM active_search_profile ap
+            JOIN search_profiles sp ON sp.profile_id=ap.profile_id
+            JOIN index_generations g ON g.generation_id=sp.image_generation_id AND g.space_id=sp.space_id
+              AND g.processor_id=sp.embedding_processor_id
+            WHERE ap.state_id=1 AND g.state='READY' AND g.is_active=1
+              AND g.generation_id=b.generation_id AND g.space_id=b.space_id AND g.processor_id=b.processor_id)"""
+
+
 def publication_state(db, ids=None):
     """Read active rule metadata only. Never inspect photo membership for picker eligibility."""
     restriction = "" if ids is None else " WHERE r.tag_id IN (" + ",".join("?" for _ in ids) + ")"
     rows = db.execute(
         f"""
         SELECT r.tag_id, b.batch_id, p.package_id, b.generation_id, b.space_id, b.processor_id,
-          EXISTS (SELECT 1 FROM active_search_profile ap
-            JOIN search_profiles sp ON sp.profile_id=ap.profile_id
-            JOIN index_generations g ON g.generation_id=sp.image_generation_id AND g.space_id=sp.space_id
-              AND g.processor_id=sp.embedding_processor_id
-            WHERE ap.state_id=1 AND g.state='READY' AND g.is_active=1
-              AND g.generation_id=b.generation_id AND g.space_id=b.space_id AND g.processor_id=b.processor_id)
+          {_COMPATIBLE_BATCH}
         FROM (SELECT 1) {_PUBLISHED_RULE} {restriction}
     """,
         tuple(ids or ()),

@@ -3,7 +3,7 @@
   "use strict";
   var api, isCurrent, makeNavigation, state = { active:false, version:0, controller:null, timer:null,
     result:null, event:null, items:[], cursor:null, pageCursor:null, history:[], lastDay:null, observer:null, autoRemaining:4, peopleMap:{}, peopleNext:null, peoplePending:false, ignoredOpen:false, ignoredCursor:null, ignoredBusy:false, ignoredEvent:null, ignoredAssetCursor:null, ignoredItems:[], timelineMount:null, timelineKey:null, peopleTimer:null, peopleController:null, loading:false, scroll:0, requestId:null, scanning:false, scanEpoch:0, scanPaused:false, olderPending:false, verified:false, viewer:null };
-  var pauseChain = Promise.resolve();
+  var pauseChain = Promise.resolve(), eventThemePanel = null;
   function id(name) { return document.getElementById("photo-events-" + name); }
   function syncRebuildButton() {
     var busy = state.scanning || state.rebuildPending;
@@ -37,6 +37,7 @@
     if (state.peopleController) state.peopleController.abort(); state.peopleController = null;
   }
   function stop() {
+    if (eventThemePanel) eventThemePanel.reset();
     if (state.scanning) stopScan(false);
     if (state.timelineMount && state.timelineMount.suspend) state.timelineMount.suspend();
     pausePeople();
@@ -492,9 +493,16 @@
     id("cover").setAttribute("aria-pressed", state.coverMode ? "true" : "false");
   }
   function mutationPending(pending) {
+    if (pending && eventThemePanel) eventThemePanel.reset();
     if (pending) pausePeople();
     state.actionPending = pending;
     if (!pending && state.peoplePending) loadMorePeople(state.version);
+    if (!pending && eventThemePanel && state.active && state.verified && state.event) {
+      var eventId = state.event;
+      eventThemePanel.start(api, "/memories/events/" + encodeURIComponent(eventId) + "/themes", function () {
+        return viewerValid(eventId) && !state.actionPending;
+      }, makeNavigation);
+    }
     id("save").disabled = id("cover").disabled = id("delete").disabled = pending || !state.verified;
     id("more").disabled = id("previous").disabled = id("first").disabled = pending || !state.verified;
   }
@@ -965,6 +973,9 @@
         id("more").hidden = id("previous").hidden = id("first").hidden = true;
         returnStale(); return;
       }
+      if (eventId && eventThemePanel) eventThemePanel.start(api, "/memories/events/" + encodeURIComponent(eventId) + "/themes", function () {
+        return viewerValid(eventId) && !state.actionPending;
+      }, makeNavigation);
       if (eventId && sameDetail) {
         var current = body.event; state.detailEvent = current;
         showEventTitle(current);
@@ -1026,6 +1037,7 @@
     }
   });
   document.addEventListener("DOMContentLoaded", function () {
+    if (window.PhotoMemoriesUI && window.PhotoMemoriesUI.themePanel) eventThemePanel = window.PhotoMemoriesUI.themePanel(id("themes"), id("themes-content"));
     function showHomeSetting(setting) {
       id("home-current").textContent = setting.enabled ? "当前坐标：" + setting.latitude + ", " + setting.longitude : "尚未设置常住地";
       id("home-radius").value = setting.radius_km;

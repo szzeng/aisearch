@@ -171,11 +171,22 @@
       bucket: restore.timeBasis && restore.timeBasis !== (options.timeBasis || restore.timeBasis || preferences.timeBasis) ? "all" : restoreBucket,
       year: restore.year === null || restore.year === undefined ? null : Number(restore.year),
       month: restore.month === null || restore.month === undefined ? null : Number(restore.month),
-      scope: options.scope || { kind: "all" },
+      scope: Object.assign({}, options.scope || { kind: "all" }),
       scopeViews: {},
       seekYear: null, seekMonth: null,
       observer: null, request: null, periodsController: null, pagingPromise: null, localRecovery: null, returnEpoch: 0, returnPosition: null, protectedId: null, viewerRestore: false, restoredAssetId: options.returnAssetId || restore.assetId || null,
     };
+    function albumIdentity(scope) {
+      if (scope.kind === "person") return JSON.stringify(["person", String(scope.person_id)]);
+      if (scope.kind === "place") return JSON.stringify(["place", String(scope.place_kind), String(scope.place_key)]);
+      return null;
+    }
+    var albumTag = null;
+    if (options.albumTags === true && restore.albumTag && restore.albumTag.key &&
+        restore.albumTag.identity === albumIdentity(state.scope)) {
+      albumTag = Object.assign({}, restore.albumTag);
+      state.scope.album_tag_key = albumTag.key;
+    } else delete state.scope.album_tag_key;
     // A return already has the applied bucket, including "estimated" within
     // a custom date range. Only new ranges need the default bucket.
     if (!searchReturn && (state.scope.capture_from || state.scope.capture_to_exclusive)) {
@@ -247,6 +258,20 @@
     controls.append(basis);
     if (options.timeHelp) controls.append(options.timeHelp);
     controls.append(grouping, year, month, filter, jump, summaryRetry);
+    var albumTags = null, albumTagSummary = null, albumTagList = null, albumTagStatus = null;
+    var albumTagController = null, albumTagGeneration = 0, albumTagStale = Boolean(albumTag && (albumTag.stale ||
+      !document.documentElement || !document.documentElement.dataset || document.documentElement.dataset.tagsPreview !== "1"));
+    if (albumTagStale && albumTag) albumTag.stale = true;
+    if (options.albumTags === true && document.documentElement && document.documentElement.dataset && document.documentElement.dataset.tagsPreview === "1") {
+      albumTags = element("details", "photo-timeline__album-tags");
+      albumTagSummary = element("summary", "", "筛选主题");
+      albumTagStatus = element("p", "photo-timeline__album-tags-status", "按整个相册统计；自动识别覆盖有限。");
+      albumTagStatus.setAttribute("role", "status");
+      albumTagList = element("div", "photo-timeline__album-tags-list");
+      albumTags.append(albumTagSummary, albumTagStatus, albumTagList);
+      controls.append(albumTags);
+      if (albumTag) albumTagSummary.textContent = "筛选主题：" + albumTag.name;
+    }
     host.replaceChildren(controls, bucketGroup, summaryStatus, status, previous, groups, sentinel, retry, next);
     if (issuesPanel) host.append(issuesPanel);
     var positionRange = null;
@@ -256,7 +281,7 @@
       params.delete("seek_year"); params.delete("seek_month"); params.set("seek_position", String(value));
       params.set("position_revision", String(positionRange.position_revision));
       params.set("position_read_version", String(positionRange.read_version)); params.set("limit", String(limit));
-      var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), signal) : apiFetch(API + "/timeline/assets?" + params.toString(), signal);
+      var request = pageRequest(params, signal);
       return Promise.resolve(request).then(function (body) {
         if (state.disposed || state.suspended || signal.aborted || generation !== state.generation ||
             revision === null || String(responseRevision(body)) !== String(revision) || !sameReadVersion(body) ||
@@ -280,7 +305,7 @@
         var generation = state.generation, revision = state.assetsRevision;
         var params = scopeParams(); params.delete("seek_year"); params.delete("seek_month"); params.set("seek_date", value);
         if (positionEnabled) params.set("position_metadata", "true");
-        var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), signal) : apiFetch(API + "/timeline/assets?" + params.toString(), signal);
+        var request = pageRequest(params, signal);
         return Promise.resolve(request).then(function (body) {
           if (state.disposed || state.suspended || signal.aborted || generation !== state.generation ||
               revision === null || (String(responseRevision(body)) !== String(revision) || !sameReadVersion(body)) || !sameReadVersion(body) ||
@@ -291,13 +316,13 @@
       }, previewDate:function (value, signal) {
         var generation = state.generation, revision = state.assetsRevision, params = scopeParams();
         params.delete("seek_year"); params.delete("seek_month"); params.set("seek_date", value); params.set("limit", "6");
-        var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), signal) : apiFetch(API + "/timeline/assets?" + params.toString(), signal);
+        var request = pageRequest(params, signal);
         return Promise.resolve(request).then(function (body) {
           if (state.disposed || state.suspended || signal.aborted || generation !== state.generation ||
               revision === null || (String(responseRevision(body)) !== String(revision) || !sameReadVersion(body)) || !sameReadVersion(body)) return [];
           return (body.assets || []).map(function (item) { return {url:API + "/storage/library-retention/assets/" + encodeURIComponent(item.asset_id) + "/cached-thumbnail"}; });
         });
-      }, onError:function (error) { setMessage("日期定位失败：" + error.message, true); }}) : null;
+      }, onError:function (error) { if (!albumTagStale) setMessage("日期定位失败：" + error.message, true); }}) : null;
     var navigationRangeController = null;
     if (options.simple) { controls.hidden = true; bucketGroup.hidden = true; summaryStatus.hidden = true; controls.style.display = "none"; bucketGroup.style.display = "none"; }
 
@@ -308,13 +333,127 @@
       if (issuesButton) issuesButton.hidden = locked || state.scope.directory_path != null;
       year.hidden = locked; month.hidden = locked; filter.hidden = locked; jump.hidden = locked;
       if (locked) summaryRetry.hidden = true; summaryStatus.hidden = locked || Boolean(options.simple);
+      if (albumTags) albumTags.hidden = !albumTagsEnabled();
     }
     updateContextControls();
+    if (albumTagStale) setMessage(albumTagsEnabled() ? "主题内容已变化，请重新选择主题或清除筛选。" :
+      "主题功能已关闭，请重新开启后选择主题或清除筛选。", true);
+
+    function albumTagsEnabled() {
+      return Boolean(albumTags && document.documentElement && document.documentElement.dataset &&
+        document.documentElement.dataset.tagsPreview === "1" &&
+        (state.scope.kind === "person" || state.scope.kind === "place"));
+    }
+    function cancelAlbumTags() {
+      albumTagGeneration += 1;
+      if (albumTagController) albumTagController.abort();
+      albumTagController = null;
+    }
+    function updateAlbumTagSummary(name) {
+      if (albumTagSummary) albumTagSummary.textContent = name ? "筛选主题：" + name : "筛选主题";
+    }
+    function applyAlbumTag(key, name, item, libraryId) {
+      cancelAlbumTags(); albumTagStale = false;
+      if (key) {
+        state.scope.album_tag_key = key;
+        albumTag = {key:key, name:name, identity:albumIdentity(state.scope), tagId:item.tag_id, libraryId:libraryId};
+      } else { delete state.scope.album_tag_key; albumTag = null; }
+      updateAlbumTagSummary(name);
+      albumTags.open = false;
+      state.seekYear = null; state.seekMonth = null;
+      state.restoredAssetId = null;
+      reset(); loadPeriodsWithYear();
+    }
+    function appendAlbumTagClear() {
+      if (!state.scope.album_tag_key) return;
+      var clear = element("button", "", "清除主题筛选"); clear.type = "button";
+      clear.addEventListener("click", function () { applyAlbumTag(null, null); }); albumTagList.append(clear);
+    }
+    function loadAlbumTags() {
+      if (!albumTagsEnabled() || state.disposed || state.suspended) return;
+      cancelAlbumTags();
+      var generation = albumTagGeneration;
+      var controller = typeof AbortController === "function" ? new AbortController() : null;
+      albumTagController = controller;
+      var params = new URLSearchParams({kind:state.scope.kind});
+      if (state.scope.kind === "person") params.set("person_id", String(state.scope.person_id));
+      else { params.set("place_kind", String(state.scope.place_kind)); params.set("place_key", String(state.scope.place_key)); }
+      albumTagList.replaceChildren(); appendAlbumTagClear();
+      albumTagStatus.textContent = "正在按整个相册统计主题…";
+      apiFetch(API + "/timeline/album-tags?" + params.toString(), controller && controller.signal).then(function (body) {
+        if (state.disposed || state.suspended || generation !== albumTagGeneration || !albumTagsEnabled() || !albumTags.open) return;
+        albumTagStatus.textContent = "按整个相册统计；自动识别覆盖有限。";
+        var items = Array.isArray(body.items) ? body.items.slice(0, 12) : [];
+        items.forEach(function (item) {
+          var button = element("button", "", String(item.name) + " · " + String(item.count));
+          button.type = "button"; button.setAttribute("aria-pressed", String(item.album_tag_key === state.scope.album_tag_key && !albumTagStale));
+          button.addEventListener("click", function () { applyAlbumTag(item.album_tag_key, item.name, item, body.library_id); });
+          albumTagList.append(button);
+        });
+        if (!items.length) albumTagStatus.textContent += " 暂无可选主题。";
+      }).catch(function (error) {
+        if (state.disposed || generation !== albumTagGeneration) return;
+        albumTagStatus.textContent = "主题统计暂不可用：" + error.message + "；关闭后重新展开可重试。";
+      }).finally(function () { if (albumTagController === controller) albumTagController = null; });
+    }
+    if (albumTags) albumTags.addEventListener("toggle", function () {
+      if (albumTags.open) loadAlbumTags(); else cancelAlbumTags();
+    });
+    function invalidateAlbumTag() {
+      if (!state.scope.album_tag_key) return;
+      albumTagStale = true; if (albumTag) albumTag.stale = true;
+      state.generation += 1; state.periodsGeneration += 1; state.returnEpoch += 1;
+      if (state.request && state.request.controller) state.request.controller.abort();
+      if (state.periodsController) state.periodsController.abort();
+      if (navigationRangeController) navigationRangeController.abort();
+      if (state.localRecovery && state.localRecovery.controller) state.localRecovery.controller.abort();
+      state.request = null; state.periodsController = null; navigationRangeController = null;
+      state.localRecovery = null; state.pagingPromise = null; viewerRecovery = null;
+      cancelCoarseContinuation();
+      positionRange = null; if (navigation) navigation.update(null);
+      state.busy = false; state.initialPending = false; state.periodsPending = false;
+      state.cursor = null; state.previousCursor = null; state.hasMore = false;
+      state.pageNumber = 0; state.earliestPageNumber = 1;
+      state.pages = []; state.active = []; state.detailCache = []; state.anchorCache = [];
+      state.positionFirst = null; state.positionNext = null;
+      state.assetsRevision = null; state.assetsReadVersion = null; state.periodsRevision = null;
+      state.returnPosition = null; state.protectedId = null; state.viewerRestore = false;
+      groups.replaceChildren(); next.hidden = true; previous.hidden = true; retry.hidden = true; summaryRetry.hidden = true;
+      summaryStatus.textContent = "";
+      setMessage(albumTagsEnabled() ? "主题内容已变化，请重新选择主题或清除筛选。" :
+        "主题功能已关闭，请重新开启后选择主题或清除筛选。", true);
+    }
+    function tagFilterBlocked() {
+      if (state.scope.album_tag_key && !albumTagsEnabled() && !albumTagStale) invalidateAlbumTag();
+      return Boolean(state.scope.album_tag_key && albumTagStale);
+    }
+    function pageRequest(params, signal) {
+      if (tagFilterBlocked()) return Promise.reject(new Error("主题筛选已失效，请重新选择或清除。"));
+      var generation = state.generation, key = state.scope.album_tag_key;
+      var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), signal) :
+        apiFetch(API + "/timeline/assets?" + params.toString(), signal);
+      if (!key) return request;
+      return Promise.resolve(request).catch(function (error) {
+        if (!state.disposed && generation === state.generation && state.scope.album_tag_key === key &&
+            error && (error.code === "TAG_SCOPE_STALE" || error.code === "TAG_PREVIEW_DISABLED")) invalidateAlbumTag();
+        throw error;
+      });
+    }
+    function onAlbumTagsChanged(event) {
+      if (!albumTags) return;
+      var detail = event && event.detail || {};
+      if (albumTag && detail.libraryId != null && albumTag.libraryId != null && String(detail.libraryId) !== String(albumTag.libraryId)) return;
+      var affectsSelected = !albumTag || detail.tagId == null || albumTag.tagId == null || String(detail.tagId) === String(albumTag.tagId);
+      cancelAlbumTags();
+      if (state.scope.album_tag_key && affectsSelected) invalidateAlbumTag();
+      if (albumTags.open) loadAlbumTags();
+    }
+    if (albumTags && window.addEventListener) window.addEventListener("photo-tags-changed", onAlbumTagsChanged);
 
     function scopeParams() {
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis,
         group_by: state.group, bucket: state.bucket, limit: String(PAGE_SIZE) });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "tag_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "effective_from", "effective_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "tag_key", "album_tag_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "effective_from", "effective_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (state.year !== null) params.set("year", String(state.year));
@@ -333,7 +472,7 @@
       var value = scope || {};
       return JSON.stringify([value.kind || "all", value.source_id || "", value.person_id || "", value.collection_id || "",
         value.photo_collection_id || "", value.photo_collection_instance || "", value.photo_collection_revision || "",
-        value.place_kind || "", value.place_key || "", value.tag_key || "", value.media_type || "all",
+        value.place_kind || "", value.place_key || "", value.tag_key || "", value.album_tag_key || "", value.media_type || "all",
         value.memory_range || "", value.capture_from || "", value.capture_to_exclusive || "", value.effective_from || "", value.effective_to_exclusive || "", value.directory_path == null ? null : value.directory_path, Boolean(value.include_descendants), value.video_codec || "all",
         value.duration_min_ms == null ? "" : value.duration_min_ms,
         value.duration_max_ms == null ? "" : value.duration_max_ms, value.resolution || "all"]);
@@ -534,6 +673,7 @@
     }
 
     function loadPeriods(selectedYear) {
+      if (tagFilterBlocked()) return Promise.resolve();
       if (options.simple) { state.periodsPending = false; return Promise.resolve(); }
       if (state.disposed || state.suspended) { state.periodsPending = true; return Promise.resolve(); }
       state.periodsPending = true;
@@ -541,7 +681,7 @@
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       state.periodsController = controller;
       var params = new URLSearchParams({ kind: state.scope.kind || "all", time_basis: state.basis });
-      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "tag_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "effective_from", "effective_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
+      ["source_id", "person_id", "collection_id", "photo_collection_id", "photo_collection_instance", "photo_collection_revision", "place_kind", "place_key", "tag_key", "album_tag_key", "media_type", "memory_range", "capture_from", "capture_to_exclusive", "effective_from", "effective_to_exclusive", "directory_path", "include_descendants", "video_codec", "duration_min_ms", "duration_max_ms", "resolution"].forEach(function (key) {
         if (state.scope[key] !== undefined && state.scope[key] !== null) params.set(key, String(state.scope[key]));
       });
       if (selectedYear) params.set("year", String(selectedYear));
@@ -582,6 +722,9 @@
         }
         if (typeof adapter.onPeriods === "function") adapter.onPeriods(body, state.scope);
       }).catch(function (error) {
+        if (!state.disposed && generation === state.periodsGeneration && error && (error.code === "TAG_SCOPE_STALE" || error.code === "TAG_PREVIEW_DISABLED") && state.scope.album_tag_key) {
+          invalidateAlbumTag(); return;
+        }
         if (!state.disposed && generation === state.periodsGeneration) {
           state.periodsPending = false;
           summaryRetry.hidden = false;
@@ -865,7 +1008,7 @@
     }
 
     function fetchNext(automatic) {
-      if (state.disposed || state.suspended || state.issuesMode || state.busy || !state.hasMore || (automatic === true && !continuationAllowed)) return Promise.resolve(null);
+      if (state.disposed || state.suspended || tagFilterBlocked() || state.issuesMode || state.busy || !state.hasMore || (automatic === true && !continuationAllowed)) return Promise.resolve(null);
       if (automatic === true && state.localRecovery && state.localRecovery.promise) {
         var deferredGeneration = state.generation;
         return state.localRecovery.promise.then(function () {
@@ -879,7 +1022,7 @@
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       state.request = { controller: controller, replacingPage: null };
       if (typeof adapter.onRequest === "function") adapter.onRequest(Object.fromEntries(params.entries()));
-      var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) : apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
+      var request = pageRequest(params, controller && controller.signal);
       var paging = Promise.resolve(request).then(function (body) {
         if (!state.disposed && generation === state.generation && pagingRevision !== null &&
             (String(responseRevision(body)) !== String(pagingRevision) || !sameReadVersion(body))) {
@@ -919,7 +1062,7 @@
     }
 
     function reset(keepAnchor, openingParams, viewerRestore, preparedBody) {
-      if (state.disposed || state.suspended) return Promise.resolve(null);
+      if (state.disposed || state.suspended || tagFilterBlocked()) return Promise.resolve(null);
       // Only a retry of the same initial request can inherit a pending return.
       if (searchReturn && state.generation && (!state.initialPending || openingParams !== state.lastOpenParams)) {
         searchReturn = null;
@@ -963,7 +1106,7 @@
       state.request.controller = controller;
       state.busy = true;
       if (typeof adapter.onRequest === "function") adapter.onRequest(Object.fromEntries(params.entries()));
-      var request = preparedBody ? Promise.resolve(preparedBody) : adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) : apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
+      var request = preparedBody ? Promise.resolve(preparedBody) : pageRequest(params, controller && controller.signal);
       return Promise.resolve(request).then(function (body) {
         if (state.disposed || state.suspended || generation !== state.generation) return null;
         state.initialPending = false;
@@ -1031,7 +1174,7 @@
           var rangeParams = scopeParams(); rangeParams.delete("seek_year"); rangeParams.delete("seek_month"); rangeParams.set("navigation_range", "true");
           if (positionEnabled) rangeParams.set("position_summary", "true");
           var rangeController = new AbortController(); navigationRangeController = rangeController;
-          var rangeRequest = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(rangeParams.entries()), rangeController.signal) : apiFetch(API + "/timeline/assets?" + rangeParams.toString(), rangeController.signal);
+          var rangeRequest = pageRequest(rangeParams, rangeController.signal);
           Promise.resolve(rangeRequest).then(function (range) {
             if (!state.disposed && !state.suspended && generation === state.generation && !rangeController.signal.aborted &&
                 String(responseRevision(range)) === String(state.assetsRevision) && sameReadVersion(range)) { positionRange = range.position_months ? range : null; navigation.update(range); onScroll(); }
@@ -1180,7 +1323,7 @@
       return { top: rect.top, bottom: rect.bottom };
     }
     function maybeFetchVisibleSentinel() {
-      if (state.disposed || state.suspended || state.issuesMode || state.busy || !state.cursor ||
+      if (state.disposed || state.suspended || tagFilterBlocked() || state.issuesMode || state.busy || !state.cursor ||
           !continuationAllowed || state.failed || state.stalePaused || !state.hasMore ||
           !sentinel.getBoundingClientRect || (sentinel.getClientRects && !sentinel.getClientRects().length)) return;
       var rect = sentinel.getBoundingClientRect(), view = viewport();
@@ -1271,8 +1414,7 @@
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       var local = { controller: controller, descriptor: part, promise: null, automatic: true };
       state.localRecovery = local;
-      var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) :
-        apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
+      var request = pageRequest(params, controller && controller.signal);
       local.promise = Promise.resolve(request).then(function (body) {
         if (state.disposed || local.cancelled || generation !== state.generation || epoch !== state.returnEpoch || state.localRecovery !== local || state.stalePaused) return;
         var rows = body.assets || [];
@@ -1360,7 +1502,7 @@
         direction = current > lastScroll ? 1 : -1; attempted.clear(); coarseAttempts = 0;
       }
       lastScroll = current;
-      if (direction < 0 && state.previousCursor && !state.busy && groups.getBoundingClientRect().top >= viewport().top - 900) previous.click();
+      if (!tagFilterBlocked() && direction < 0 && state.previousCursor && !state.busy && groups.getBoundingClientRect().top >= viewport().top - 900) previous.click();
       if (!state.busy && typeof adapter.onScroll === "function") adapter.onScroll({ host: host, state: state, reset: reset });
       scheduleCheck();
       maybeFetchVisibleSentinel();
@@ -1382,6 +1524,14 @@
       scrollFrame = null;
       if (resizeFrame !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(resizeFrame);
       resizeFrame = null;
+    }
+    var albumTagSwitchObserver = null;
+    if (albumTags && typeof MutationObserver === "function") {
+      albumTagSwitchObserver = new MutationObserver(function () {
+        updateContextControls();
+        if (!albumTagsEnabled() && state.scope.album_tag_key && !albumTagStale) invalidateAlbumTag();
+      });
+      albumTagSwitchObserver.observe(document.documentElement, {attributes:true, attributeFilter:["data-tags-preview"]});
     }
     attachListeners();
     if (!options.deferInitialLoad) {
@@ -1470,8 +1620,7 @@
         params.set(step < 0 ? "before_cursor" : "cursor", entries[step < 0 ? 0 : entries.length - 1].anchor);
         controller = typeof AbortController === "function" ? new AbortController() : null;
         try {
-          var data = adapter.fetchPage ? await adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) :
-            await apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
+          var data = await pageRequest(params, controller && controller.signal);
           if (requestLifecycle !== lifecycle || !valid()) return;
           if ((String(responseRevision(data)) !== String(revision) || !sameReadVersion(data))) { var stale = new Error("照片范围已变化"); stale.status = 409; throw stale; }
           var rows = data.assets || [];
@@ -1502,8 +1651,7 @@
         params.set(step < 0 ? "before_cursor" : "cursor", anchor);
         var data;
         try {
-          data = adapter.fetchPage ? await adapter.fetchPage(Object.fromEntries(params.entries()), signal) :
-            await apiFetch(API + "/timeline/assets?" + params.toString(), signal);
+          data = await pageRequest(params, signal);
         } catch (error) {
           if (!signal.aborted && (invalid || (requestLifecycle === lifecycle && (!valid() || binding() !== originalBinding)))) throw staleThumbnailScope();
           if (!signal.aborted && requestLifecycle === lifecycle && valid() && error &&
@@ -1597,14 +1745,14 @@
     }
 
     previous.addEventListener("click", function () {
-      if (!state.previousCursor || state.busy || state.disposed || state.suspended) return;
+      if (!state.previousCursor || state.busy || state.disposed || state.suspended || tagFilterBlocked()) return;
       var generation = state.generation, revision = state.assetsRevision;
       var params = scopeParams(); params.delete("seek_year"); params.delete("seek_month");
       params.set("before_cursor", state.previousCursor);
       state.busy = true; previous.disabled = true;
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       state.request = {controller:controller};
-      var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) : apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
+      var request = pageRequest(params, controller && controller.signal);
       Promise.resolve(request).then(function (body) {
         if (state.disposed || generation !== state.generation) return;
         if ((String(responseRevision(body)) !== String(revision) || !sameReadVersion(body))) throw new Error("照片范围已变化，请重新定位。");
@@ -1648,7 +1796,13 @@
 
     var timelineApi = {
       locateScope: function(scope, assetId, restoreView) {
-        saveScopeView(); state.scope = Object.assign({}, scope || {kind:"all"}); updateContextControls();
+        saveScopeView(); cancelAlbumTags(); albumTagStale = false; albumTag = null; if (albumTags) albumTags.open = false; updateAlbumTagSummary(null); state.scope = Object.assign({}, scope || {kind:"all"}); updateContextControls();
+        if (options.albumTags === true && restoreView && restoreView.albumTag && restoreView.albumTag.key &&
+            restoreView.albumTag.identity === albumIdentity(state.scope)) {
+          albumTag = Object.assign({}, restoreView.albumTag);
+          state.scope.album_tag_key = albumTag.key; albumTagStale = Boolean(albumTag.stale); updateAlbumTagSummary(albumTag.name);
+          if (albumTagStale || !albumTagsEnabled()) invalidateAlbumTag();
+        } else delete state.scope.album_tag_key;
         var validView = restoreView && ["capture", "effective", "library"].indexOf(restoreView.timeBasis) >= 0;
         state.basis = validView ? restoreView.timeBasis : "effective"; basis.value = state.basis;
         state.group = validView && ["day", "month", "year"].indexOf(restoreView.groupBy) >= 0 ? restoreView.groupBy : state.group;
@@ -1684,8 +1838,10 @@
       setScope: function (scope, anchor, assetId) {
         leaveIssues();
         saveScopeView();
+        cancelAlbumTags(); albumTagStale = false; albumTag = null; if (albumTags) albumTags.open = false; updateAlbumTagSummary(null);
         var wasContextTime = Boolean(state.scope.context_time);
         state.scope = Object.assign({}, scope || { kind: "all" });
+        delete state.scope.album_tag_key;
         if (wasContextTime && !state.scope.context_time) { var prefs = readPreferences(); state.basis = prefs.timeBasis; state.group = prefs.groupBy; basis.value = state.basis; grouping.value = state.group; }
         updateContextControls();
         if (state.scope.capture_from || state.scope.capture_to_exclusive) {
@@ -1716,7 +1872,7 @@
       setReturnAnchor: function (assetId, anchor) { state.viewerRestore = false; state.restoredAssetId = assetId || null; return reset(anchor); },
       viewerFocusTarget: viewerFocusTarget,
       restoreViewerAsset: function restoreViewerAsset(assetId, anchor, automatic) {
-        if (state.disposed || state.suspended) return Promise.resolve(null);
+        if (state.disposed || state.suspended || tagFilterBlocked()) return Promise.resolve(null);
         var id = String(assetId || "");
         if (!/^\d+$/.test(id)) return Promise.resolve(null);
         var previousRecovery = viewerRecovery;
@@ -1767,8 +1923,7 @@
           var controller = typeof AbortController === "function" ? new AbortController() : null;
           var local = { controller: controller, promise: null, id: id, descriptor: descriptor };
           state.localRecovery = local;
-          var request = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(params.entries()), controller && controller.signal) :
-            apiFetch(API + "/timeline/assets?" + params.toString(), controller && controller.signal);
+          var request = pageRequest(params, controller && controller.signal);
           local.promise = Promise.resolve(request).then(function (body) {
             if (state.disposed || generation !== state.generation || restoreEpoch !== state.returnEpoch || state.localRecovery !== local || state.stalePaused) return null;
             var rows = body.assets || [];
@@ -1865,6 +2020,7 @@
       suspend: function () {
         if (state.disposed || state.suspended) return;
         leaveIssues();
+        cancelAlbumTags(); if (albumTags) albumTags.open = false;
         state.suspended = true; state.generation += 1; state.periodsGeneration += 1; state.returnEpoch += 1;
         if (state.returnPosition) state.returnPosition.generation = state.generation;
         if (state.periodsController) state.periodsController.abort();
@@ -1880,6 +2036,7 @@
         if (state.disposed || !state.suspended) return;
         state.suspended = false; continuationAllowed = true; attempted.clear(); coarseAttempts = 0;
         lastScroll = scrollPosition(); attachListeners();
+        if (tagFilterBlocked()) return;
         if (!deferLoad && state.initialPending) reset(new URLSearchParams(state.lastOpenParams).get("anchor"), state.lastOpenParams);
         if (!deferLoad && state.periodsPending) loadPeriodsWithYear();
         if (!deferLoad && !state.initialPending && navigation && state.assetsRevision !== null) {
@@ -1887,7 +2044,7 @@
           resumeParams.delete("seek_year"); resumeParams.delete("seek_month"); resumeParams.set("navigation_range", "true");
           if (positionEnabled) resumeParams.set("position_summary", "true");
           var resumeController = new AbortController(); navigationRangeController = resumeController;
-          var resumeRequest = adapter.fetchPage ? adapter.fetchPage(Object.fromEntries(resumeParams.entries()), resumeController.signal) : apiFetch(API + "/timeline/assets?" + resumeParams.toString(), resumeController.signal);
+          var resumeRequest = pageRequest(resumeParams, resumeController.signal);
           Promise.resolve(resumeRequest).then(function (range) {
             if (!state.disposed && !state.suspended && resumeGeneration === state.generation && !resumeController.signal.aborted &&
                 String(responseRevision(range)) === String(state.assetsRevision) && sameReadVersion(range)) { positionRange = range.position_months ? range : null; navigation.update(range); onScroll(); }
@@ -1899,6 +2056,8 @@
         if (state.disposed) return;
         if (issuesTimer !== null) clearTimeout(issuesTimer);
         if (issuesController) issuesController.abort();
+        cancelAlbumTags(); if (albumTagSwitchObserver) albumTagSwitchObserver.disconnect();
+        if (albumTags && window.removeEventListener) window.removeEventListener("photo-tags-changed", onAlbumTagsChanged);
         state.disposed = true; state.periodsGeneration += 1; state.generation += 1;
         if (state.periodsController) state.periodsController.abort();
         if (navigationRangeController) navigationRangeController.abort();
@@ -1917,6 +2076,7 @@
         timeBasis: state.basis, groupBy: state.group, bucket: state.bucket, year: state.year, month: state.month,
         catalogFilterRevision: state.assetsRevision, readVersion: state.assetsReadVersion,
         assetTop: visible && visible.top, issuesMode: state.issuesMode,
+        albumTag: albumTag && Object.assign({}, albumTag),
         scope: Object.assign({}, state.scope),
         anchor: visible && visible.anchor || null, assetId: visible && visible.assetId || null,
         activePages: state.active.length, detailPages: state.detailCache.length,

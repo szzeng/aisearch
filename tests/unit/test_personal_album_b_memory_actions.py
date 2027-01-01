@@ -11,8 +11,8 @@ let source=fs.readFileSync('src/photo_search/web/app.js','utf8').replace('  if (
  '  globalThis.ui={state,memoryCardViewAll,memoryCardSave,setElements(v){els=v},setRequest(v){request=v}};\n  if (document.readyState === "loading")');
 vm.createContext(context);vm.runInContext(source,context);const ui=context.ui;
 const card={memory_type:'day',year:2020},item={dataset:{memoryKey:'day-2020'}},button={disabled:false};
-const els={memoriesList:{children:[item]},memoriesStatus:{textContent:''}};ui.setElements(els);
-ui.state.currentView='memories';Object.assign(ui.state.memories,{section:'day',revision:'rev',previewTarget:null});
+const els={memoriesList:{children:[item],setAttribute(){},replaceChildren(){this.children=[]}},memoriesStatus:{textContent:''},memoriesSectionDay:{setAttribute(){}},memoriesSectionMonth:{setAttribute(){}},memoriesSectionDescription:{},memoriesBack:{},memoriesRetry:{}};ui.setElements(els);
+ui.state.currentView='memories';Object.assign(ui.state.memories,{section:'day',revision:'rev',renderedSection:'day',renderedRevision:'rev',previewTarget:null});
 const ready={status:'READY',title:'回忆',assets:[{asset_id:7}],all_range:{capture_from:'2020-02-29',capture_to_exclusive:'2020-03-01'}};
 ui.setRequest((path,opts)=>{calls.push({path,opts});return opts.method==="POST"?Promise.resolve({body:{}}):Promise.resolve({body:ready})});
 const flush=async()=>{for(let i=0;i<5;i++)await new Promise(setImmediate)};

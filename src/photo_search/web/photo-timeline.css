@@ -350,3 +350,34 @@
     transition: none;
   }
 }
+.photo-timeline__album-tags {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.photo-timeline__album-tags summary {
+  min-height: 2.5rem;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--line, #d9dedb);
+  border-radius: var(--radius);
+  gap: .45rem;
+  cursor: pointer;
+}
+.photo-timeline__album-tags summary::after {
+  content: "";
+  width: .35rem;
+  height: .35rem;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-.1rem) rotate(45deg);
+  flex: none;
+}
+.photo-timeline__album-tags[open] summary::after { transform: translateY(.1rem) rotate(225deg); }
+.photo-timeline__album-tags summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.photo-timeline__album-tags-status { margin: 0.5rem 0; color: var(--fg-muted, #5f7068); font-size: 0.82rem; }
+.photo-timeline__album-tags-list { display: flex; flex-wrap: wrap; gap: 0.4rem; max-width: 34rem; }
+.photo-timeline__album-tags-list button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.photo-timeline__album-tags-list button[aria-pressed="true"] { border-color: var(--accent); background: var(--tint); }

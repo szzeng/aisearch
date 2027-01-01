@@ -1574,6 +1574,14 @@ async def get_memory_preview(
     )
 
 
+@router.get("/memories/themes", summary="Read sampled themes across years")
+async def memory_themes(request: Request) -> dict[str, Any]:
+    from photo_search.tags.memories import memory_themes as read_memory_themes
+
+    _require_tag_preview()
+    return await _memory_disconnectable_read(request, read_memory_themes)
+
+
 @router.get("/memories/events", summary="Read discovered photo events")
 async def list_photo_events(request: Request, verify: bool = Query(default=False)) -> dict[str, Any]:
     return await _memory_disconnectable_read(request, context_of(request).photo_events().run, action="read",
@@ -1666,6 +1674,16 @@ async def suppressed_photo_event_assets(request: Request, event_id: str,
 async def keep_suppressed_photo_event(request: Request, event_id: str) -> dict[str, Any]:
     context = context_of(request)
     return await context.run_foreground_write("photo_event_keep", discovery=context.photo_events(), event_id=event_id)
+
+
+@router.get("/memories/events/{event_id}/themes", summary="Read themes in a photo event")
+async def event_themes(request: Request, event_id: str) -> dict[str, Any]:
+    from photo_search.tags.memories import event_themes as read_event_themes
+
+    _require_tag_preview()
+    return await _memory_disconnectable_read(
+        request, read_event_themes, discovery=context_of(request).photo_events(), event_id=event_id
+    )
 
 
 @router.get("/memories/events/{event_id}", summary="Read a photo event")
@@ -2752,8 +2770,8 @@ async def read_random_photo_summaries(
     return {"assets": assets, "requested_count": len(asset_ids), "skipped_count": len(asset_ids) - len(assets)}
 
 
-def _tag_read_options(service: Any, kind: str) -> dict[str, Any]:
-    if kind != "tag":
+def _tag_read_options(service: Any, kind: str, album_tag_key: str | None) -> dict[str, Any]:
+    if kind != "tag" and album_tag_key is None:
         return {}
     from photo_search.tags import preview_enabled
     from photo_search.tags.browse import cache_for
@@ -2892,6 +2910,28 @@ async def decide_tag(request: Request, payload: TagDecisionRequest) -> dict[str,
     return await _tag_write(request, "tag_decide", payload)
 
 
+@router.get("/timeline/album-tags", summary="Frequent tags within a person or place album")
+async def get_timeline_album_tags(
+    request: Request,
+    kind: Literal["person", "place"],
+    person_id: int | None = Query(default=None, ge=1, le=9223372036854775807),
+    place_kind: Literal["city", "province", "district", "country"] | None = None,
+    place_key: str | None = Query(default=None, min_length=1, max_length=256),
+) -> dict[str, Any]:
+    from photo_search.tags.browse import cache_for
+
+    _require_tag_preview()
+    allowed = {"kind", "person_id", "place_kind", "place_key", "mws_generation"}
+    if any(k not in allowed or len(request.query_params.getlist(k)) != 1 for k in request.query_params):
+        raise ApiError(VALIDATION_ERROR, "请选择单个人物或地点相册", status=422)
+    service = service_of(request)
+    return await _memory_disconnectable_read(
+        request, timeline_queries.album_tags, map_memory_busy=False,
+        kind=kind, person_id=person_id, place_kind=place_kind, place_key=place_key,
+        data_root=service.data_root, tag_cache=cache_for(service.catalog),
+    )
+
+
 @router.get("/timeline/assets", summary="Read-only, scope-bound timeline page")
 async def list_timeline_assets(
     request: Request,
@@ -2901,7 +2941,7 @@ async def list_timeline_assets(
     directory_path: str | None = Query(default=None, max_length=4096),
     include_descendants: bool = False,
     target_asset_id: int | None = Query(default=None, ge=1, le=9223372036854775807),
-    person_id: int | None = Query(default=None, ge=1),
+    person_id: int | None = Query(default=None, ge=1, le=9223372036854775807),
     collection_id: int | None = Query(default=None, ge=1),
     photo_collection_id: int | None = Query(default=None, ge=1),
     photo_collection_instance: str | None = Query(default=None, min_length=1, max_length=128),
@@ -2909,6 +2949,7 @@ async def list_timeline_assets(
     place_kind: Literal["city", "province", "district", "country"] | None = None,
     place_key: str | None = Query(default=None, min_length=1, max_length=256),
     tag_key: str | None = Query(default=None, min_length=1, max_length=2048),
+    album_tag_key: str | None = Query(default=None, min_length=1, max_length=2048),
     media_type: Literal["all", "photo", "video"] = "all",
     memory_range: bool = False,
     capture_from: str | None = None,
@@ -2941,7 +2982,7 @@ async def list_timeline_assets(
 ) -> dict[str, Any]:
     service = service_of(request)
     memory_read = memory_type is not None or memory_range
-    disconnectable = kind == "tag" or memory_read or seek_position is not None or position_summary or (
+    disconnectable = kind == "tag" or album_tag_key is not None or memory_read or seek_position is not None or position_summary or (
         time_basis == "effective" and position_metadata)
     read = _memory_disconnectable_read if disconnectable else run_catalog_read
     target = request if disconnectable else service.catalog
@@ -2960,7 +3001,8 @@ async def list_timeline_assets(
         place_kind=place_kind,
         place_key=place_key,
         tag_key=tag_key,
-        **_tag_read_options(service, kind),
+        album_tag_key=album_tag_key,
+        **_tag_read_options(service, kind, album_tag_key),
         data_root=service.data_root,
         media_type=media_type,
         memory_range=memory_range, capture_from=capture_from, capture_to_exclusive=capture_to_exclusive,
@@ -2995,7 +3037,7 @@ async def get_timeline_periods(
     source_id: int | None = Query(default=None, ge=1),
     directory_path: str | None = Query(default=None, max_length=4096),
     include_descendants: bool = False,
-    person_id: int | None = Query(default=None, ge=1),
+    person_id: int | None = Query(default=None, ge=1, le=9223372036854775807),
     collection_id: int | None = Query(default=None, ge=1),
     photo_collection_id: int | None = Query(default=None, ge=1),
     photo_collection_instance: str | None = Query(default=None, min_length=1, max_length=128),
@@ -3003,6 +3045,7 @@ async def get_timeline_periods(
     place_kind: Literal["city", "province", "district", "country"] | None = None,
     place_key: str | None = Query(default=None, min_length=1, max_length=256),
     tag_key: str | None = Query(default=None, min_length=1, max_length=2048),
+    album_tag_key: str | None = Query(default=None, min_length=1, max_length=2048),
     media_type: Literal["all", "photo", "video"] = "all",
     memory_range: bool = False,
     capture_from: str | None = None,
@@ -3017,7 +3060,7 @@ async def get_timeline_periods(
     year: int | None = Query(default=None, ge=1, le=9999),
 ) -> dict[str, Any]:
     service = service_of(request)
-    disconnectable = kind == "tag" or memory_range or time_basis == "effective"
+    disconnectable = kind == "tag" or album_tag_key is not None or memory_range or time_basis == "effective"
     read = _memory_disconnectable_read if disconnectable else run_catalog_read
     target = request if disconnectable else service.catalog
     return await read(
@@ -3034,7 +3077,8 @@ async def get_timeline_periods(
         place_kind=place_kind,
         place_key=place_key,
         tag_key=tag_key,
-        **_tag_read_options(service, kind),
+        album_tag_key=album_tag_key,
+        **_tag_read_options(service, kind, album_tag_key),
         data_root=service.data_root,
         media_type=media_type,
         memory_range=memory_range, capture_from=capture_from, capture_to_exclusive=capture_to_exclusive,

@@ -742,6 +742,8 @@ const state={localRecovery:null,stalePaused:false,generation:1,returnEpoch:1,ass
 const ctx={state,groups:{querySelectorAll:()=>[block]},viewport:()=>({top:0,bottom:500}),scopeParams:()=>new URLSearchParams(),
  PAGE_SIZE:50,AbortController,adapter:{fetchPage:params=>{captured=params;return new Promise(()=>{})}},Promise};
 const source=fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8");vm.createContext(ctx);
+ctx.state.scope=ctx.state.scope||{kind:"all"};
+vm.runInContext(source.slice(source.indexOf("    function tagFilterBlocked()"),source.indexOf("    function onAlbumTagsChanged(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function recoverCoarse("),source.indexOf("    function onScroll()")),ctx);
 ctx.recoverCoarse(part,1);assert.equal(captured.before_anchor,"a500","downward drag in the last part uses its end");
 state.localRecovery=null;top=-100;captured=null;ctx.recoverCoarse(part,-1);assert.equal(captured.anchor,"a1","upward drag in the first part uses its start");
@@ -882,6 +884,8 @@ const ctx={window,groups,spacerFor,state,viewerRecovery:null,scrollFrame:null,co
   const start=params.anchor?Number(params.anchor.slice(1)):Number(params.cursor.slice(1))+1;inflight--;return {catalog_filter_revision:1,assets:Array.from({length:50},(_,i)=>({asset_id:start+i,anchor:"a"+(start+i)}))}}},
  renderPage:()=>({section:{getBoundingClientRect:()=>({height:100})}}),trimPages(){},coalesceSpacers(){},setMessage(){},retry:{},next:{}};
 const source=fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8");vm.createContext(ctx);
+ctx.state.scope=ctx.state.scope||{kind:"all"};
+vm.runInContext(source.slice(source.indexOf("    function tagFilterBlocked()"),source.indexOf("    function onAlbumTagsChanged(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function sameReadVersion("),source.indexOf("    function updateMonths(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function cancelCoarseContinuation()"),source.indexOf("    function scrollPosition()")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function pageAt("),source.indexOf("    function gridColumn(")),ctx);
@@ -911,6 +915,8 @@ const ctx={state,groups:{querySelectorAll:()=>[block]},viewport:()=>({top:0,bott
  window:{clearTimeout(){},setTimeout(){return 1}},rearmTimer:null,continuationEpoch:0,continuationTimer:null,burstStartDistance:null,continuationAllowed:true,
  coalesceSpacers(){},scheduleCheck(){},setMessage(){errors++}};
 const source=fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8");vm.createContext(ctx);
+ctx.state.scope=ctx.state.scope||{kind:"all"};
+vm.runInContext(source.slice(source.indexOf("    function tagFilterBlocked()"),source.indexOf("    function onAlbumTagsChanged(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function cancelCoarseContinuation()"),source.indexOf("    function scrollPosition()")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function recoverCoarse("),source.indexOf("    function onScroll()")),ctx);
 (async()=>{ctx.recoverCoarse(part,1);let pending=state.localRecovery.promise;ctx.onUserInput();assert(aborted);assert(state.localRecovery.cancelled);
@@ -932,6 +938,8 @@ const ctx={state,continuationAllowed:true,next:{},retry:{},scopeParams:()=>new U
  adapter:{fetchPage:async()=>{calls++;return {catalog_filter_revision:1,assets:[]}}},responseRevision:b=>b.catalog_filter_revision,
  appendPage:()=>null,scheduleCheck(){},maybeFetchVisibleSentinel(){},setMessage(){}};
 const source=fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8");vm.createContext(ctx);
+ctx.state.scope=ctx.state.scope||{kind:"all"};
+vm.runInContext(source.slice(source.indexOf("    function tagFilterBlocked()"),source.indexOf("    function onAlbumTagsChanged(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function sameReadVersion("),source.indexOf("    function updateMonths(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function fetchNext("),source.indexOf("    function reset(")),ctx);
 (async()=>{const waiting=ctx.fetchNext(true);await Promise.resolve();assert.equal(calls,0);
@@ -1010,6 +1018,8 @@ const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");let requ
  scrollPosition:()=>10,cancelCoarseContinuation(){cancelled++},cancelAutomaticRecovery(){},adapter:{},host:{},reset(){},scheduleCheck(){},
  fetchNext(auto){assert.equal(auto,true);requested++}};
 const source=fs.readFileSync("src/photo_search/web/photo-timeline.js","utf8");vm.createContext(ctx);
+ctx.state.scope=ctx.state.scope||{kind:"all"};
+vm.runInContext(source.slice(source.indexOf("    function tagFilterBlocked()"),source.indexOf("    function onAlbumTagsChanged(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function maybeFetchVisibleSentinel()"),source.indexOf("    function scrollByAmount(")),ctx);
 vm.runInContext(source.slice(source.indexOf("    function syncNavigation()"),source.indexOf("    function onResize()")),ctx);
 ctx.onScroll();assert.equal(cancelled,1);assert.equal(requested,1,"observer visibility retained across cancellation and scroll");

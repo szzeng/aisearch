@@ -4764,7 +4764,9 @@
     }
   }
 
+  var memoryThemePanel = null;
   function cancelMemoryRequests() {
+    if (memoryThemePanel) memoryThemePanel.reset();
     if (window.PhotoEventsUI) window.PhotoEventsUI.stop();
     clearTimeout(state.memories.nextTimer);
     state.memories.nextTimer = null;
@@ -5782,6 +5784,9 @@
       loadMemoryPreview(type, year);
     }
     else {
+      if (memoryThemePanel) memoryThemePanel.start(request, "/memories/themes", function () {
+        return state.currentView === "memories" && state.memories.section !== "events" && state.memories.activeMode === "cards" && !state.memories.previewTarget;
+      }, loadedViewerNavigation);
       state.memories.previewRequestVersion += 1;
       state.memories.preview = null;
       state.memories.previewTarget = null;
@@ -7282,6 +7287,7 @@
     });
     document.getElementById("memories-mode-cards").addEventListener("click", function () { setMemoryMode("cards"); });
     document.getElementById("memories-mode-timeline").addEventListener("click", function () { setMemoryMode("timeline"); });
+    if (window.PhotoMemoriesUI && window.PhotoMemoriesUI.themePanel) memoryThemePanel = window.PhotoMemoriesUI.themePanel(document.getElementById("memories-themes"), document.getElementById("memories-themes-content"));
     els.memoriesSectionDay.addEventListener("click", function () { setMemorySection("day"); });
     els.memoriesSectionMonth.addEventListener("click", function () { setMemorySection("month"); });
     document.getElementById("memories-section-events").addEventListener("click", function () { setMemorySection("events"); });

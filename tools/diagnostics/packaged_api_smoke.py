@@ -657,6 +657,16 @@ def run_smoke(
                 invalid_radius.status_code == 422 and 'photo-events-home-settings' in shell.text)
             timeline_script = client.get("/web/photo-timeline.js")
             tags_enabled = os.environ.get("PHOTO_SEARCH_TAGS_PREVIEW", "1") == "1"
+            memory_themes = client.get("/api/v1/memories/themes")
+            event_themes = client.get("/api/v1/memories/events/packaged-smoke/themes")
+            checks["tag_memory_api_contract"] = (
+                memory_themes.status_code == (200 if tags_enabled else 404)
+                and (not tags_enabled or {"library_id", "items"} <= set(memory_themes.json()))
+                and event_themes.status_code == (409 if tags_enabled else 404)
+                and 'id="memories-themes"' in shell.text
+                and 'id="photo-events-themes"' in shell.text
+                and "themePanel" in client.get("/web/memories.js").text
+            )
             checks["tag_preview_assets"] = (
                 client.get("/web/tag-albums.js").status_code == 200
                 and client.get("/web/tag-albums.css").status_code == 200
@@ -669,6 +679,10 @@ def run_smoke(
                 and client.get("/api/v1/tags/options?limit=1").status_code == (200 if tags_enabled else 404)
                 and client.get("/api/v1/tags/1/references?library_id=invalid").status_code == (409 if tags_enabled else 404)
                 and "tag_key" in timeline_script.text
+                and "album_tag_key" in timeline_script.text
+                and "albumTags: true" in client.get("/web/persons-albums.js").text
+                and "albumTags: true" in client.get("/web/places-albums.js").text
+                and client.get("/api/v1/timeline/album-tags?kind=person").status_code == (422 if tags_enabled else 404)
             )
             issue_response = client.get("/api/v1/media/display-issues")
             checks["display_issues_contract"] = (
@@ -1457,6 +1471,8 @@ def summarize(report: dict[str, Any]) -> list[str]:
         problems.append("photo event home base API contract")
     if not checks.get("tag_preview_assets"):
         problems.append("theme preview assets")
+    if not checks.get("tag_memory_api_contract"):
+        problems.append("memory and event theme contracts")
     if not checks.get("display_issues_contract"):
         problems.append("display issues API and browser entry")
     if not checks.get("photo_export_contract"):

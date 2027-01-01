@@ -87,7 +87,7 @@
     const wrap = node("span", undefined, "pa-picture " + (className || ""));
     const fallback = node("span", url ? "正在加载图片…" : "没有可用人脸", "pa-image-fallback");
     wrap.append(fallback);
-    if (url && /^\/api\/v1\/(faces\/[a-f0-9]{64}\/thumbnail|assets\/\d+\/(thumbnail|preview))$/.test(url)) {
+    if (url && /^\/api\/v1\/(faces\/[a-f0-9]{64}\/thumbnail|assets\/\d+\/(thumbnail|preview)|storage\/library-retention\/assets\/\d+\/cached-thumbnail)$/.test(url)) {
       const img = node("img"); img.alt = label; img.loading = priority ? "eager" : "lazy";
       if (priority) img.fetchPriority = "high";
       img.addEventListener("load", () => wrap.classList.add("pa-image-ready"));
@@ -2452,7 +2452,7 @@
         window.history.replaceState(historyState, "", window.location.href);
         contextView = contextView.view;
       } else contextView = null;
-      state.timeline = window.PhotoTimeline.mount({ host: $("timeline"), scope, restoreView: contextView,
+      state.timeline = window.PhotoTimeline.mount({ host: $("timeline"), scope, albumTags: true, restoreView: contextView,
         timeBasis: preferences && preferences.timeBasis, groupBy: preferences && preferences.groupBy,
         adapter: {
         positionNavigation: true,
@@ -2505,7 +2505,8 @@
           const id = Number(item.asset_id);
           const card = button("", event => preview(id, event.currentTarget, null, item), "pa-photo-card");
           card.setAttribute("aria-label", "查看照片 " + id);
-          const photo = picture(photoURL(id, "thumbnail"), "照片 " + id, "pa-photo");
+          const cached = "/api/v1/storage/library-retention/assets/" + id + "/cached-thumbnail";
+          const photo = picture(item.thumbnail_url === cached ? cached : photoURL(id, "thumbnail"), "照片 " + id, "pa-photo");
           card.append(photo);
           if (window.AIPhotoInfo && window.AIPhotoInfo.decorateThumbnail)
             window.AIPhotoInfo.decorateThumbnail(photo, photo.querySelector ? photo.querySelector("img") : null, Object.assign({}, item, {asset_id:id}), true);

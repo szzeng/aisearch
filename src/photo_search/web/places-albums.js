@@ -129,6 +129,7 @@
     albumViews[key] = {
       revision: snapshot.catalogFilterRevision === undefined ? null : snapshot.catalogFilterRevision,
       timeBasis: snapshot.timeBasis, groupBy: snapshot.groupBy, bucket: snapshot.bucket,
+      albumTag: snapshot.albumTag || null,
       year: snapshot.year, month: snapshot.month, anchor: snapshot.anchor || null, assetId: snapshot.assetId || null,
     };
     albumViewOrder = albumViewOrder.filter(function (item) { return item !== key; });
@@ -261,12 +262,16 @@
       window.history.replaceState(updatedHistory, "", window.location.href);
     }
     timeline = window.PhotoTimeline.mount({
-      host: photos,
+      host: photos, albumTags: true,
       scope: { kind: "place", place_kind: album.kind, place_key: String(album.key) },
       restoreView: restore,
       adapter: {
         onPage: function (body) {
           if (generation !== detailGeneration || !current || current.kind !== album.kind || String(current.key) !== String(album.key)) return;
+          if (body.scope && body.scope.album_tag_key) {
+            detailStatus.textContent = "";
+            return;
+          }
           var counts = body.counts || {};
           var effective = counts.effective_total;
           if (effective !== undefined && String(effective) !== String(album.total)) {
@@ -280,7 +285,9 @@
           if (window.AIPhotoInfo && window.AIPhotoInfo.wholeCard) window.AIPhotoInfo.wholeCard(card, view);
           view.setAttribute("aria-label", "查看照片 " + item.asset_id);
           var image = el("img"); image.loading = "lazy"; image.decoding = "async"; image.alt = "";
-          image.src = api + "/assets/" + encodeURIComponent(item.asset_id) + "/thumbnail?verify_original=0";
+          var cached = api + "/storage/library-retention/assets/" + encodeURIComponent(item.asset_id) + "/cached-thumbnail";
+          image.src = item.thumbnail_url === cached ? cached :
+            api + "/assets/" + encodeURIComponent(item.asset_id) + "/thumbnail?verify_original=0";
           view.appendChild(window.AIPhotoInfo && window.AIPhotoInfo.thumbnailFrame ? window.AIPhotoInfo.thumbnailFrame(image, item) : image);
           view.addEventListener("click", function () { showPreview(item.asset_id, view, item); });
           card.appendChild(view);

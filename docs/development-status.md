@@ -120,7 +120,7 @@
 
 - **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。
 ## 2. 当前任务
-- 暂无进行中的编码任务。标签搜索与合集已完成 CLI 验证，桌面与窄窗交互仍待验。
+- 暂无进行中的编码任务。主题已接入人物、地点、事件与回忆，CLI 验证完成，真实页面交互仍待验。
 ## 3. 已确认待办
 - **P4-AUTO-TAGS-A — PAUSED**。用户选定[精简词库 v3](plans/P4-AUTO-TAGS-ZH-V3.md)的 10 类、65 项。已约定复用向量、批量补算和日常增量，未上线。A4 判断已收齐，A5 定向 21 项通过，105 项人工判断暂缓。等用户加入其他图库后继续联合评测。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
 - **P4-PHOTO-MEMORIES-TIMELINE-A — 必要验收待确认**：用户反馈浏览器检查可以，但覆盖未逐项说明；真实应用退出检查仍待确认。见[任务卡](tasks/P4-PHOTO-MEMORIES-TIMELINE-A.md)及[报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
@@ -134,15 +134,15 @@
 | 搜索与自适应页面 | 搜索意图浏览器验收仍待完成；响应式页面极端深滚动及修复后浏览器观察仍待完成。[搜索](reports/P4-SEARCH-INTENT-ROBUSTNESS-A.md) · [布局](reports/P4-UI-RESPONSIVE-LAYOUT-A.md) |
 | 图库维护与清理 | 个人相册管理 C 仍有浏览器/触发原因及符号链接权限边界待核实；清理兼容任务中的地点与人物关联范围未完成，人工保护仍优先。[任务卡](tasks/P4-UI-PERSONAL-ALBUM-SIMPLIFY-C.md) · [清理任务卡](tasks/P4-LIBRARY-RETENTION-UX-COMPAT-A.md) |
 | 人脸索引与旧历史数据 | 旧人工保留细节脸可能持续待处理；撤销精简后的真实旧撤销数据兼容及历史引用保护仍未证实，浏览器验收待完成。[人脸索引报告](reports/P4-FACE-INDEX-STATUS-RECOVERY-A.md) · [撤销历史报告](reports/P4-UNDO-SIMPLIFY-A.md) |
-| 历史回归失败 | C2 组合验证保留回忆卡片、扫描搜索版本、候选索引恢复 3 项失败，均已在 `66b74c80` 复现。[对照报告](reports/P4-AUTO-TAGS-C2.md)。原发布契约终审仍待完成。 |
+| 历史回归失败 | [C2 对照报告](reports/P4-AUTO-TAGS-C2.md)中的回忆卡片测试桩已在 [F2](reports/P4-AUTO-TAGS-F2.md) 修复并通过。扫描搜索版本、候选索引恢复 2 项历史失败仍待处理，原发布契约终审待完成。 |
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 
 ## 5. 最近完成的任务
+- 2027-01-01 | P4-AUTO-TAGS-F2 | 精彩事件主题与封面建议、跨年主题回忆。CLI 组合去重 737 项通过，主代理按用户要求独立复核。真实页面待验。[任务卡](tasks/P4-AUTO-TAGS-F2.md) · [报告](reports/P4-AUTO-TAGS-F2.md)
+- 2027-01-01 | P4-AUTO-TAGS-F1 | 单人物与地点相册内按主题筛选，展开时统计前 12 项。CLI 定向 752 项通过，独立 Sol / low 复看无阻断。页面待验。[任务卡](tasks/P4-AUTO-TAGS-F1.md) · [报告](reports/P4-AUTO-TAGS-F1.md)
 - 2027-01-01 | P4-AUTO-TAGS-E2 | 标签智能规则、过期保护、静态保存与停用引用确认。CLI 定向组合 966 项通过，独立 Sol / low 复看无阻断。页面待验。[任务卡](tasks/P4-AUTO-TAGS-E2.md) · [报告及搜索耗时](reports/P4-AUTO-TAGS-E2.md)
 - 2027-01-01 | P4-AUTO-TAGS-E1 | 主题内搜索、标签交并差和会话失效。定向组合 1205 项通过，独立 Sol / low 复看完成。页面待验。[任务卡](tasks/P4-AUTO-TAGS-E1.md) · [报告](reports/P4-AUTO-TAGS-E1.md)
 - 2027-01-01 | P4-AUTO-TAGS-D2 | 默认开放主题浏览、人工纠正、批量编辑与个人标签管理。自动识别仍关闭。CLI 定向组合 707 项通过，独立 Sol / low 复看无阻断。真实页面待验。[任务卡](tasks/P4-AUTO-TAGS-D2.md) · [报告](reports/P4-AUTO-TAGS-D2.md)
-- 2027-01-01 | P4-AUTO-TAGS-D1 | 「地点」旁的「主题」目录和时间轴已实现，预览开关由 D2 接续。CLI 定向组合 447 项通过，独立 Sol / low 复看无阻断。桌面、窄窗与真实交互待验。[任务卡](tasks/P4-AUTO-TAGS-D1.md) · [报告](reports/P4-AUTO-TAGS-D1.md)
-- 2027-01-01 | P4-AUTO-TAGS-C2 | 向量确认后补齐、OCR 依赖与停机恢复完成，默认关闭。最终定向 591 通过，独立 Sol / low 复看无阻断。组合 5,759 通过、3 项基线失败、51 跳过。[任务卡](tasks/P4-AUTO-TAGS-C2.md) · [报告](reports/P4-AUTO-TAGS-C2.md)
 ## 6. 文档与历史入口
 - 入口规则：[AGENTS.md](../AGENTS.md)；新会话按 `AGENTS.md → docs/development-status.md → 当前任务卡` 阅读。
 - 规范：[架构 V3.0](../个人图片搜索系统_V3.0_开发主架构.md) · [执行策略 V3.1](../个人图片搜索系统_V3.1_Codex_DeepSeek_开发执行策略.md) · [测试](testing.md) · [性能](performance.md) · [数据库迁移](database-migrations.md)。
