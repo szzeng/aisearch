@@ -682,6 +682,7 @@ def run_smoke(
                 and (not tags_enabled or (
                     recognition.json().get("enabled") is False
                     and type(recognition.json().get("trial_enabled")) is bool
+                    and recognition.json().get("manual_trial_512") is False
                     and recognition.json().get("run") is None
                     and {"library_id", "revision", "actions", "approved_count"} <= recognition.json().keys()
                     and _initial_tag_selection(recognition.json())

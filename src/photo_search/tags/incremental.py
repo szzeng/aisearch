@@ -14,6 +14,7 @@ from photo_search.tags.evidence import evaluate, read_ocr
 from photo_search.tags.runs import _cached, _combine, _input_rows, _page, _space
 from photo_search.tags.scoring import LanceReader, _unit, score
 from photo_search.tags.trial_context import read_context
+from photo_search.tags.trial_rules import manual_trial_512
 from photo_search.tags.trial_scoring import dependent as trial_dependent
 from photo_search.tags.trial_scoring import score_rules
 
@@ -293,6 +294,13 @@ class IncrementalRunner:
     def _configure_in(self, db, *, enabled, paused=False):
         if type(enabled) is not bool or type(paused) is not bool:
             raise ValueError("expected boolean settings")
+        if enabled:
+            try:
+                active_space = _space(db)
+            except TagConflict:
+                active_space = None
+            if manual_trial_512(active_space):
+                raise TagConflict("512D trial permits manual recognition only")
         if library_identity(db) != self.identity:
             raise TagConflict("wrong library")
         old = db.execute("SELECT enabled FROM tag_incremental_state WHERE singleton=1").fetchone()[
@@ -362,6 +370,8 @@ class IncrementalRunner:
                 space = _space(db)
             except TagConflict:
                 return False
+            if manual_trial_512(space):
+                return False
             plan = _plan(db, space)
             if not plan:
                 return False
@@ -373,6 +383,8 @@ class IncrementalRunner:
             return self._advance(space, plan)
 
     def _advance(self, space, plan):
+        if manual_trial_512(space):
+            return False
         now = self.catalog.lease_now_ms()
         token = uuid4().hex
         with self.catalog.write() as db:
@@ -431,7 +443,11 @@ class IncrementalRunner:
                 if not self._owns(db, token):
                     self._release(db, token)
                     return False
-                if (trial and not trial_allowed(db)) or _space(db) != space or _plan(db, space) != plan:
+                if (
+                    (trial and not trial_allowed(db))
+                    or _space(db) != space
+                    or _plan(db, space) != plan
+                ):
                     self._release(db, token)
                     return False
                 current = _inputs(db, space, ids)

@@ -134,7 +134,8 @@
       const run = body.run;
       if (run) progressSummary(body, run);
       const info = [body.trial_enabled ? "识别试用已开启" : "识别试用未开启",
-        body.enabled ? (body.paused ? "自动补标已暂停" : "自动补标已开启") : "自动补标未开启",
+        body.manual_trial_512 ? "512D 仅支持手动整理，暂用原分数线" :
+          body.enabled ? (body.paused ? "自动补标已暂停" : "自动补标已开启") : "自动补标未开启",
         body.indexed ? "已有可用索引" : "没有可用索引", "可用规则 " + body.approved_count + " 项",
         "已发布主题 " + body.published_count + " 项"];
       if (run) info.push((runStates[run.state] || run.state) + " · 阶段 " + ({PREPARE:"准备", SCAN:"识别", VERIFY:"校验"}[run.phase] || run.phase) +
@@ -154,7 +155,7 @@
         for (const action of ["pause_incremental", "resume_incremental", "retry_incremental"]) {
           if (available.has(action)) shown.add(action);
         }
-      } else shown.add("enable");
+      } else if (!body.manual_trial_512) shown.add("enable");
       const buttons = recognitionActions.filter(([action]) => shown.has(action)).map(([action, label]) => {
         const button = node("button", "", action === "start" && body.published_count ? "补充整理" : label);
         button.type = "button";

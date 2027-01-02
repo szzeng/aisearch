@@ -8,6 +8,16 @@ from photo_search.tags.runs import Rule
 
 SPACE_ID = "qwen3-vl-embedding-2b-1024d-exif-v2:1237b99d2555ff26"
 PROCESSOR_ID = "qwen3-vl-embedding-2b-1024d-exif-v2@9f2f7e710d6d"
+MANUAL_512_BINDINGS = frozenset(
+    {
+        ("qwen3-vl-embedding-2b:753345e04eeac275", "qwen3-vl-embedding-2b@9f2f7e710d6d", 512),
+        (
+            "qwen3-vl-embedding-2b-exif-v2:e32b91ab5b58c4ea",
+            "qwen3-vl-embedding-2b-exif-v2@9f2f7e710d6d",
+            512,
+        ),
+    }
+)
 _PREFIX = (
     "Retrieve images from a personal album that visually match the user's description, "
     "focusing on the main subject, objects, actions and scene.\n"
@@ -241,12 +251,32 @@ _COMPOSITE = {
 AVAILABLE_KEYS = frozenset(_PRIMARY)
 
 
+def manual_trial_512(space) -> bool:
+    return (
+        space is not None
+        and (space.space_id, space.processor_id, space.dimension) in MANUAL_512_BINDINGS
+    )
+
+
+def supported_keys(space) -> frozenset[str]:
+    if manual_trial_512(space):
+        return AVAILABLE_KEYS
+    if space is not None and (space.space_id, space.processor_id, space.dimension) == (
+        SPACE_ID,
+        PROCESSOR_ID,
+        1024,
+    ):
+        return AVAILABLE_KEYS
+    return frozenset()
+
+
 def rules_for(space) -> tuple[Rule, ...]:
-    """Build independent immutable prompt tuples for the pinned 1024d profile only."""
-    if (space.space_id, space.processor_id, space.dimension) != (SPACE_ID, PROCESSOR_ID, 1024):
-        return ()
+    """Use frozen descriptions and cuts, provisionally for the 512D manual trial."""
+    available = supported_keys(space)
     rules = []
     for key, (cut, primary) in _PRIMARY.items():
+        if key not in available:
+            continue
         texts = list(primary)
         trial = None
         if key in _COMPOSITE:

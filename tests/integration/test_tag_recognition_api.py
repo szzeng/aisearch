@@ -152,19 +152,27 @@ def test_select_topics_without_an_index_or_worker(api_env, monkeypatch):
     api_env.scenario(scenario)
 
 
-def test_one_trial_topic_through_http_and_worker(api_env, monkeypatch):
-    from tests.integration.test_tag_personal_trial import SPACE as trial_space
-    from tests.integration.test_tag_personal_trial import Encoder
+@pytest.mark.parametrize("manual_512", [False, True])
+def test_one_trial_topic_through_http_and_worker(api_env, monkeypatch, manual_512):
+    from photo_search.tags.trial_rules import MANUAL_512_BINDINGS
+    from tests.integration.test_tag_personal_trial import SPACE as trial_1024
+
+    trial_space = (
+        type(trial_1024)("gen", *sorted(MANUAL_512_BINDINGS)[0]) if manual_512 else trial_1024
+    )
 
     seed(api_env.data_root, space=trial_space)
     monkeypatch.delenv("PHOTO_SEARCH_TAGS_TRIAL", raising=False)
     original = TagRunner.__init__
     encoded = []
 
-    class RecordingEncoder(Encoder):
+    class RecordingEncoder:
+        def __init__(self, _root, space):
+            assert space == trial_space
+
         def encode(self, prompts):
             encoded.extend(prompts)
-            return super().encode(prompts)
+            return {prompt: [1.0] + [0.0] * (trial_space.dimension - 1) for prompt in prompts}
 
     def fake_init(self, *args, **kwargs):
         original(self, *args, **{**kwargs, "encoder_factory": RecordingEncoder})
@@ -175,16 +183,17 @@ def test_one_trial_topic_through_http_and_worker(api_env, monkeypatch):
         async with api_env.app.router.lifespan_context(api_env.app):
             headers = api_env.post_headers(await api_env.authenticate(client))
 
-            async def submit(action, request_id, **kwargs):
+            async def submit(action, request_id, *, expected=200, **kwargs):
                 payload = {**command(await status(client), action, request_id), **kwargs}
                 response = await client.post(PATH, headers=headers, json=payload)
-                assert response.status_code == 200, response.text
+                assert response.status_code == expected, response.text
 
             await submit("select", "one", selected_keys=["T161"])
             assert (await status(client))["actions"] == ["enable_trial"]
             await submit("enable_trial", "try")
             chosen = await status(client)
             assert chosen["trial_enabled"] and chosen["approved_count"] == 1
+            assert chosen["manual_trial_512"] is manual_512
             assert "start" in chosen["actions"] and not chosen["enabled"] and chosen["run"] is None
             assert not encoded and api_env.context._tag_worker is None
             await submit("start", "go")
@@ -192,10 +201,10 @@ def test_one_trial_topic_through_http_and_worker(api_env, monkeypatch):
             await until(lambda: cat.read_one("SELECT state FROM tag_runs")[0] == "PUBLISHED")
             assert len(encoded) == 1 and encoded[0].endswith("美女")
             ready = await status(client)
-            assert not ready["enabled"] and "enable" in ready["actions"]
+            assert not ready["enabled"] and ("enable" in ready["actions"]) is not manual_512
             assert [i["key"] for i in ready["selection"]["items"] if i["published"]] == ["T161"]
-            await submit("enable", "daily")
-            assert (await status(client))["enabled"]
+            await submit("enable", "daily", expected=409 if manual_512 else 200)
+            assert (await status(client))["enabled"] is not manual_512
             await submit("disable_trial", "stop-trial")
             disabled = await status(client)
             assert not disabled["trial_enabled"] and not disabled["enabled"]

@@ -18,7 +18,12 @@ from photo_search.tags import (
 )
 from photo_search.tags.incremental import IncrementalRunner, _plan
 from photo_search.tags.runs import Rule, TagRunner, _space
-from photo_search.tags.trial_rules import AVAILABLE_KEYS, rules_for
+from photo_search.tags.trial_rules import (
+    AVAILABLE_KEYS,
+    manual_trial_512,
+    rules_for,
+    supported_keys,
+)
 
 _SELECTION_KEY = "tag_trial_selected_keys"
 
@@ -67,6 +72,12 @@ def approved_rules(space, db=None) -> tuple[Rule, ...]:
 
 def incremental_allowed(db) -> bool:
     """Respect trial withdrawal on restart, without changing legacy library settings."""
+    try:
+        space = _space(db)
+    except TagConflict:
+        space = None
+    if manual_trial_512(space):
+        return False
     if not db.execute(
         """SELECT 1 FROM tag_rules r JOIN tag_run_rules rr
            ON rr.batch_id=r.published_batch_id AND rr.tag_id=r.tag_id
@@ -74,7 +85,8 @@ def incremental_allowed(db) -> bool:
     ).fetchone():
         return True
     try:
-        space = _space(db)
+        if space is None:
+            return False
         allowed = _approved(db, space)
         if not allowed:
             return False
@@ -147,6 +159,7 @@ def _snapshot(db):
         published = _plan(db, space)
     except (TagConflict, ValueError):
         pass
+    manual_512 = manual_trial_512(space)
     topics = db.execute(
         """SELECT tag_id,system_key,name,category,active FROM tags
         WHERE system_key IS NOT NULL AND kind='SYSTEM' ORDER BY sort_order,system_key"""
@@ -201,18 +214,19 @@ def _snapshot(db):
         actions.append("rebuild")
     if enabled:
         actions.append("disable")
-        if paused and matching:
+        if paused and matching and not manual_512:
             actions.append("resume_incremental")
-        elif not paused:
+        elif not paused and not manual_512:
             actions.append("pause_incremental")
         if (
             matching
+            and not manual_512
             and db.execute(
                 "SELECT 1 FROM tag_incremental_queue WHERE run_after>0 AND error IS NOT NULL LIMIT 1"
             ).fetchone()
         ):
             actions.append("retry_incremental")
-    elif matching:
+    elif matching and not manual_512:
         actions.append("enable")
     reason = (
         "请先选择要识别的主题"
@@ -221,7 +235,11 @@ def _snapshot(db):
         if space is None
         else "请先开启识别试用"
         if not trial_enabled and not usable
-        else "当前索引或时间规则不符合试用要求"
+        else "当前搜索索引尚无对应的试用规则"
+        if not usable and not supported_keys(space)
+        else "当前拍摄时间规则尚未就绪"
+        if not usable and not trial_allowed(db)
+        else "当前没有可用的试用主题"
         if not usable
         else "当前任务规则或图片索引已变化，请取消后重新整理"
         if run and not can_drive(db, run["batch_id"])
@@ -237,6 +255,7 @@ def _snapshot(db):
         indexed=space is not None,
         approved_count=len(eligible),
         trial_enabled=trial_enabled,
+        manual_trial_512=manual_512,
         published_count=len(published),
         enabled=bool(enabled),
         paused=bool(paused),
@@ -353,10 +372,11 @@ def control(
         if action in ("enable_trial", "disable_trial"):
             _configure_trial(catalog, db, state, action == "enable_trial")
         elif action == "select":
-            previous = {i["key"] for i in state["selection"]["items"] if i["selected"]}
-            _save_selection(catalog, db, previous, selected)
+            _save_selection(catalog, db, _selection(db), selected)
         elif action in ("start", "rebuild"):
             space = _space(db)
+            if state["manual_trial_512"] and state["enabled"]:
+                IncrementalRunner(catalog)._configure_in(db, enabled=False)
             TagRunner(catalog, library_id)._start(
                 db, space, list(_selected_rules(db, space)), force=action == "rebuild"
             )

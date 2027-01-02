@@ -135,6 +135,7 @@
 | 历史回归失败 | [C2 对照报告](reports/P4-AUTO-TAGS-C2.md)中的回忆卡片测试桩已在 [F2](reports/P4-AUTO-TAGS-F2.md) 修复并通过。扫描搜索版本、候选索引恢复 2 项历史失败仍待处理，原发布契约终审待完成。 |
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 ## 5. 最近完成的任务
+- [千问 512D 手动试用](tasks/P4-AUTO-TAGS-512-TRIAL.md) · 复用原索引，开放 56 项既有规则，日常补标禁用。CLI 275 项通过，独立 Sol / low 复核完成。真实 512D 命中和页面待用户复验。
 - [大图库人脸建库](reports/P4-BUILD-FACE-INCREMENTAL.md) · Schema 59 增加两个索引，减少重复建议写入和代表脸全读。定向 325 通过，全仓组合 5,952 通过、51 跳过、2 失败均在旧版复现。
 - [识别试用开关](tasks/P4-AUTO-TAGS-TRIAL-SWITCH.md) · 主题管理区按库开启或关闭，关闭暂停整理和停用日常补标。CLI 272 项通过，独立 Sol / low 复核完成，隔离预览待浏览器复验。
 - [建库画面索引统计](reports/P4-BUILD-SEMANTIC-COUNT.md) · 改为按任务完整键查询。合成 23,761 项单次统计 125.89 秒降至 0.071 秒。CLI 189 项通过，独立 Sol / low 复核完成，另一台电脑实测与失败原因待验。
@@ -143,8 +144,6 @@
 - [主题目录](tasks/P4-AUTO-TAGS-DIRECTORY.md) · 按照片数排序，按网格列数收起为一行，按库记住展开状态。CLI 121 项通过，用户查看隔离预览后反馈「差不多了」。
 - 2027-01-02 | [P4-AUTO-TAGS-G3](tasks/P4-AUTO-TAGS-G3.md) | 主题管理支持按库选择 56 项试用主题，保存不启动。隔离 CLI 组合去重 490 项通过，主代理亲自复核。自动识别保持关闭，真实页面待验。
 - 2027-01-02 | [P4-AUTO-TAGS-G1-G2](tasks/P4-AUTO-TAGS-G1-G2.md) | Schema 58 内置 66 项含「美女」。[56 项个人试用](plans/P4-AUTO-TAGS-FIRST-BATCH.md)已接入，默认关闭。CLI 受影响组合 627 通过，独立 Sol / low 复核完成。全仓两项历史失败在改动前复现，骑行混排线待校准。
-- 2027-01-01 | P4-AUTO-TAGS-UI-A · [M1 管理](reports/P4-AUTO-TAGS-M1.md)及主题流程 | 修正未发布主题的范围提示，隔离 CLI 80 项及串联检查 1 项通过。自动识别关闭，实际页面待验。[任务与报告](tasks/P4-AUTO-TAGS-UI-A.md)
-- 2027-01-01 | P4-AUTO-TAGS-A · 第三轮 | 9 项补评、16 项对照已回收。23 项变化全部有回答，含 2 项难判。建议只保留街景和山景旧版命中，演出维持第二版。未上线。[报告](reports/P4-AUTO-TAGS-A.md)
 - 2027-01-01 | [F1 人物与地点相册筛选](reports/P4-AUTO-TAGS-F1.md)、[F2 主题回忆](reports/P4-AUTO-TAGS-F2.md)、[E1 主题搜索](reports/P4-AUTO-TAGS-E1.md)、[E2 智能合集](reports/P4-AUTO-TAGS-E2.md) | CLI 分别 752、737、1205、966 项通过，复核完成，页面待验。
 ## 6. 文档与历史入口
 - 入口规则：[AGENTS.md](../AGENTS.md)；新会话按 `AGENTS.md → docs/development-status.md → 当前任务卡` 阅读。

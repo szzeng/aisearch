@@ -31,6 +31,13 @@ SPACE = Space("gen", SPACE_ID, PROCESSOR_ID, 1024)
 FLAG = "PHOTO_SEARCH_TAGS_TRIAL"
 
 
+@pytest.fixture(params=["qwen3-vl-embedding-2b", "qwen3-vl-embedding-2b-exif-v2"])
+def trial_512_space(request):
+    manifest = Path("tools/prepare_models/manifests") / f"{request.param}.json"
+    info = identity_of(read_manifest(manifest))
+    return Space("gen", info.space_id, info.processor_id, info.dimension)
+
+
 class Encoder:
     def __init__(self, root, space):
         assert space == SPACE
@@ -93,6 +100,134 @@ def test_trial_bindings_and_default_off(monkeypatch):
     assert by_key["T027"].threshold == 0.31579
     monkeypatch.setenv("PHOTO_SEARCH_TAGS_PREVIEW", "0")
     assert not recognition.approved_rules(SPACE)
+
+
+def test_512_manual_trial_reuses_index_and_frozen_cutoffs(tmp_path, monkeypatch, trial_512_space):
+    space = trial_512_space
+    rules = rules_for(space)
+    assert rules == rules_for(SPACE)
+    expected = {rule.system_key for rule in rules}
+    assert len(expected) == 56
+    for bad in (
+        replace(space, space_id=space.space_id + "-other"),
+        replace(space, processor_id=PROCESSOR_ID),
+        replace(space, dimension=1024),
+    ):
+        assert rules_for(bad) == ()
+    identity, _ = seed(tmp_path, space=space)
+    monkeypatch.delenv(FLAG, raising=False)
+    pages = []
+    encoded = []
+
+    class Reader(LanceReader):
+        def read(self, expected):
+            pages.append(dict(expected))
+            return super().read(expected)
+
+    class Encoder512:
+        def __init__(self, _root, space_in_use):
+            assert space_in_use == space
+
+        def encode(self, texts):
+            assert 1 <= len(texts) <= 32
+            encoded.extend(texts)
+            return {text: [1.0] + [0.0] * 511 for text in texts}
+
+    with Catalog.open(data_root=tmp_path) as cat:
+        with cat.write() as db:
+            db.execute("DELETE FROM metadata WHERE key=?", (RULES_VERSION_KEY,))
+        initial = recognition.status(cat)
+        assert initial["manual_trial_512"] and initial["indexed"]
+        assert initial["approved_count"] == 0 and initial["actions"] == ["enable_trial"]
+        assert {i["key"] for i in initial["selection"]["items"] if i["selected"]} == expected
+        control(cat, "enable_trial")
+        assert recognition.status(cat)["reason"] == "当前拍摄时间规则尚未就绪"
+        with cat.write() as db:
+            evening(db)
+            db.execute("DELETE FROM index_entries WHERE asset_id=3")
+            # An old daily setting from a previous search profile cannot run here.
+            db.execute("UPDATE tag_incremental_state SET enabled=1")
+        beauty = tag_id(cat, "T161")
+        decide(
+            cat,
+            identity,
+            request_id="manual-exclude-512",
+            tag_id=beauty,
+            asset_ids=[2],
+            action="EXCLUDE",
+            expected_version=0,
+        )
+        ready = recognition.status(cat)
+        assert ready["approved_count"] == 56 and "start" in ready["actions"]
+        assert "pause_incremental" not in ready["actions"]
+        assert not recognition.incremental_allowed(cat.connection)
+        with pytest.raises(ValueError, match="invalid trial selection"):
+            recognition.control(
+                cat,
+                library_id=identity,
+                revision=ready["revision"],
+                request_id="outside-512",
+                action="select",
+                selected_keys=["T123"],
+            )
+        before = cat.read_all("SELECT * FROM index_entries ORDER BY asset_id")
+        control(cat, "start")
+        active = recognition.status(cat)
+        batch = active["run"]["batch_id"]
+        assert not active["enabled"] and active["run"]["rule_count"] == 56
+        with closing(
+            TagRunner(cat, identity, encoder_factory=Encoder512, reader_factory=Reader)
+        ) as job:
+            done = finish(job, batch)
+        assert (done["state"], done["processed"], done["missing"], done["failed"]) == (
+            "PUBLISHED",
+            3,
+            1,
+            0,
+        )
+        assert pages == [{1: 1, 2: 1}]
+        assert len(encoded) == len(set(encoded)) == 187
+        assert cat.read_all("SELECT * FROM index_entries ORDER BY asset_id") == before
+        ready = recognition.status(cat)
+        assert ready["published_count"] == 56 and not ready["enabled"]
+        assert {i["key"] for i in ready["selection"]["items"] if i["published"]} == expected
+        assert "enable" not in ready["actions"] and "start" not in ready["actions"]
+        assert members(cat.connection, identity, beauty) == [1]
+        assert (
+            cat.read_one(
+                "SELECT decision FROM asset_tags WHERE tag_id=? AND asset_id=2 AND source='USER'",
+                (beauty,),
+            )[0]
+            == "EXCLUDE"
+        )
+        assert members(cat.connection, identity, tag_id(cat, "T036")) == [1]
+        with pytest.raises(TagConflict):
+            control(cat, "enable")
+        assert not recognition.incremental_allowed(cat.connection)
+        with closing(IncrementalRunner(cat, should_yield=lambda: False)) as daily:
+            with pytest.raises(TagConflict, match="manual recognition only"):
+                daily.configure(enabled=True)
+            with cat.write() as db:
+                db.execute("UPDATE tag_incremental_state SET enabled=1")
+            assert daily.run_once() is False
+            daily.configure(enabled=False)
+        fresh = recognition.status(cat)
+        recognition.control(
+            cat,
+            library_id=identity,
+            revision=fresh["revision"],
+            request_id="select-512",
+            action="select",
+            selected_keys=["T036", "T121", "T083", "T161"],
+        )
+        reduced = recognition.status(cat)
+        assert reduced["approved_count"] == reduced["published_count"] == 4
+        assert {i["key"] for i in reduced["selection"]["items"] if i["selected"]} == {
+            "T036",
+            "T121",
+            "T083",
+            "T161",
+        }
 
 
 def test_all_56_rules_publication_and_retraction(tmp_path, monkeypatch):
