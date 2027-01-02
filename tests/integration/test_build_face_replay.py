@@ -152,8 +152,8 @@ def test_deferred_build_keeps_settled_and_interrupted_results(api_env, monkeypat
         assert db.read_one("SELECT COUNT(*) FROM face_detail_association_queue")[0] == int(pending)
 
 
-@pytest.mark.parametrize("seed,reads", [(10, 1), (0, 3)])
-def test_mixed_queue_reuses_snapshot_only_without_suggestion_writes(api_env, monkeypatch, seed, reads):
+@pytest.mark.parametrize("seed", [10, 0])
+def test_mixed_queue_reuses_snapshot_and_skips_identical_suggestions(api_env, monkeypatch, seed):
     db = api_env.service.catalog
     assets = [row["asset_id"] for row in seed_library(
         api_env, {f"mix{i}.jpg": [] for i in range(9)}
@@ -174,9 +174,14 @@ def test_mixed_queue_reuses_snapshot_only_without_suggestion_writes(api_env, mon
 
     monkeypatch.setattr(FaceIndexCoordinator, "candidates", counted)
     assert _repeat(db, assets, monkeypatch)["association"] == len(assets)
-    assert len(calls) == reads
-    suggestions = db.read_one("SELECT COUNT(*) FROM face_person_links WHERE decision='SUGGESTED'")[0]
-    assert suggestions == (3 if seed == 0 else 0)
+    assert len(calls) == 1
+    sql = "SELECT * FROM face_person_links WHERE decision='SUGGESTED' ORDER BY face_id"
+    suggestions = db.read_all(sql)
+    assert len(suggestions) == (3 if seed == 0 else 0)
+    assert _repeat(db, assets, monkeypatch)["association"] == 3
+    assert len(calls) == 2
+    assert db.read_all(sql) == suggestions  # Includes the revision and update timestamp.
+
 
 def _add_confirmed_faces(conn, generation):
     """Populate one current, grouped face per synthetic detail document."""

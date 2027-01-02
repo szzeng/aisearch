@@ -99,7 +99,8 @@ from photo_search.catalog.errors import SCHEMA_INCONSISTENT, CatalogError
 # 0056 stages manual recognition runs and caches text prototypes.
 # 0057 tracks daily vector notifications and per-rule OCR bindings.
 # 0058 adds T161 and context invalidation for portrait and sunset trials.
-SUPPORTED_SCHEMA_VERSION = 58
+# 0059 adds face outbox revision and unfinished-generation indexes.
+SUPPORTED_SCHEMA_VERSION = 59
 SCHEMA_VERSION_KEY = "schema_version"
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

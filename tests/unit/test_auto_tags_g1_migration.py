@@ -76,7 +76,7 @@ def test_new_catalog_has_t161_and_reopens(tmp_path):
         assert catalog.read_one("SELECT enabled FROM tag_incremental_state")[0] == 0
         assert catalog.read_one("SELECT count(*) FROM tag_rules")[0] == 0
     with Catalog.open(data_root=root) as catalog:
-        assert catalog.schema_version == 58
+        assert catalog.schema_version == schema.SUPPORTED_SCHEMA_VERSION
         assert catalog.read_one("SELECT count(*) FROM tags WHERE kind='SYSTEM'")[0] == 66
 
 
@@ -94,12 +94,12 @@ def test_0058_upgrade_preserves_old_data_and_rolls_back(tmp_path, monkeypatch):
         assert exc.value.code == MIGRATION_FAILED
     _check(db, 57)
     result = migrate_database(db, data_root=root)
-    assert result.applied == (58,)
+    assert result.applied == (58, 59)
     assert result.backup_path is not None
     _check(result.backup_path, 57)
-    _check(db, 58)
+    _check(db, schema.SUPPORTED_SCHEMA_VERSION)
     with Catalog.open(data_root=root) as catalog:
-        assert catalog.schema_version == 58
+        assert catalog.schema_version == schema.SUPPORTED_SCHEMA_VERSION
     with monkeypatch.context() as previous:
         previous.setattr(schema, "SUPPORTED_SCHEMA_VERSION", 57)
         old = tmp_path / "migrations57"
@@ -111,4 +111,4 @@ def test_0058_upgrade_preserves_old_data_and_rolls_back(tmp_path, monkeypatch):
         with pytest.raises(CatalogError) as exc:
             migrate_database(db, data_root=root)
         assert exc.value.code == SCHEMA_TOO_NEW
-    _check(db, 58)
+    _check(db, schema.SUPPORTED_SCHEMA_VERSION)

@@ -442,7 +442,7 @@ class FaceIndexCoordinator:
         return False
 
     def _make_generation_ready(self, connection: sqlite3.Connection, *, now_ms: int) -> None:
-        # Probe only the two unfinished states via idx_face_index_outbox_pending.
+        # Probe only the two unfinished states for this generation.
         # This runs after *each* confirmation, including replays of old work.
         pending = connection.execute(
             "SELECT 1 FROM face_index_outbox WHERE generation_id = ? "
@@ -477,6 +477,10 @@ class FaceIndexCoordinator:
     # ------------------------------------------------------------------ candidates
     def candidates(self) -> list[Candidate]:
         """Confirmed representatives, with the bounded v1/v2 geometry compatibility bridge."""
+        return self._read_candidates()
+
+    def _read_candidates(self, person_ids: Sequence[int] = ()) -> list[Candidate]:
+        """Rank the same eligible faces for all people or a few unmerged people."""
         generation = self.active_generation()
         if generation is None:
             return []
@@ -530,14 +534,24 @@ class FaceIndexCoordinator:
         # Old publication flags only describe the size-ranked choice at that time.
         # Read a bounded pool of confirmed members so historical flags need no rebuild
         # and a smaller, different appearance can replace redundant large portraits.
+        source = (
+            "FROM face_candidates AS c "
+            "JOIN face_person_links AS l ON l.face_id = c.face_id AND l.decision = 'CONFIRMED' "
+        )
+        if person_ids:
+            slots = ",".join("?" for _ in person_ids)
+            source = (
+                "FROM face_person_links AS l INDEXED BY idx_face_person_links_person "
+                "CROSS JOIN face_candidates AS c ON c.face_id=l.face_id "
+                f"AND l.person_id IN ({slots}) AND l.decision='CONFIRMED' "
+            )
         rows = self.catalog.read_all(
             "WITH ranked AS (SELECT c.face_id, c.generation_id, l.person_id, "
             "f.asset_id, f.face_pixels, "
             "ROW_NUMBER() OVER (PARTITION BY l.person_id "
             "ORDER BY f.face_pixels DESC, c.face_id) AS pool_rank "
-            "FROM face_candidates AS c "
-            "JOIN face_person_links AS l ON l.face_id = c.face_id AND l.decision = 'CONFIRMED' "
-            "JOIN faces AS f ON f.face_id = c.face_id "
+            + source
+            + "JOIN faces AS f ON f.face_id = c.face_id "
             "JOIN assets AS a ON a.asset_id=f.asset_id AND a.state='ACTIVE' AND a.sha256=f.input_revision "
             "JOIN face_embeddings AS fe ON fe.face_id=f.face_id "
             "AND fe.processor_id='" + contract.FACE_PROCESSOR_ID + "' "
@@ -552,7 +566,7 @@ class FaceIndexCoordinator:
             "FROM ranked AS r JOIN face_candidates AS c "
             "ON c.face_id = r.face_id AND c.generation_id = r.generation_id "
             "WHERE r.pool_rank <= ? ORDER BY r.face_pixels DESC, r.face_id",
-            (*generation_ids, contract.REPRESENTATIVE_POOL_SIZE),
+            (*person_ids, *generation_ids, contract.REPRESENTATIVE_POOL_SIZE),
         )
         locked, excluded = blocked_face_links(self.catalog.connection)
         from photo_search.persons.identity import resolve_canonical_person_ids
@@ -694,16 +708,19 @@ def _suggest(
     similarity: float,
     reason: str,
     now_ms: int,
-) -> None:
-    connection.execute(
+    skip_identical: bool = False,
+) -> int:
+    return connection.execute(
         "INSERT INTO face_person_links(face_id, person_id, assignment_kind, decision, "
         "confidence, reason, revision, last_operation_id, created_at, updated_at) "
         "VALUES (?, ?, 'AUTO', 'SUGGESTED', ?, ?, 1, NULL, ?, ?) "
         "ON CONFLICT(face_id, person_id, assignment_kind) DO UPDATE SET "
         "confidence = excluded.confidence, reason = excluded.reason, "
-        "revision = face_person_links.revision + 1, updated_at = excluded.updated_at",
-        (str(face_id), int(person_id), float(similarity), str(reason), int(now_ms), int(now_ms)),
-    )
+        "revision = face_person_links.revision + 1, updated_at = excluded.updated_at "
+        "WHERE ?=0 OR (face_person_links.decision='SUGGESTED' AND "
+        "(face_person_links.confidence IS NOT excluded.confidence OR face_person_links.reason IS NOT excluded.reason))",
+        (str(face_id), int(person_id), float(similarity), str(reason), int(now_ms), int(now_ms), int(skip_identical)),
+    ).rowcount
 
 
 def _confirm(
@@ -849,6 +866,48 @@ def decide_for_face(
     return Decision("MERGE", person_id, similarity, None)
 
 
+def _refresh_published_people(
+    index: FaceIndexCoordinator, snapshot: _CandidateSnapshot,
+    outcome: Sequence[dict[str, Any]], published: int,
+) -> None:
+    """Carry a batch snapshot across only this photo's fully confirmed publications."""
+    if snapshot.candidates is None or snapshot.stamp is None:
+        return
+    changes = [d for d in outcome if d["action"] in ("NEW_GROUP", "MERGE")]
+    if not changes:
+        return
+    version, count = snapshot.stamp
+    snapshot.stamp = None  # A partial or unexpected publication requires a fresh read.
+    if len(changes) != published or published > _IN_CHUNK:
+        return
+    people = sorted({int(d["person_id"]) for d in changes})
+    faces = [d["face_id"] for d in changes]
+    with index.catalog._lock:
+        conn = index.catalog.connection
+        # Each event writes a claim, candidate, entry confirmation and receipt.
+        # Require the exact pending faces too: a different event can cost as many writes.
+        expected = (version, count + 4 * published)
+        if _candidate_stamp(conn) != expected:
+            return
+        marks = ",".join("?" for _ in faces)
+        confirmed = conn.execute(
+            "SELECT COUNT(*) FROM face_index_entries WHERE generation_id=? "
+            f"AND state='CONFIRMED' AND face_id IN ({marks})", (index.generation_id, *faces),
+        ).fetchone()[0]
+        if confirmed != published:
+            return
+        # Merged aliases can contribute other pools to the same canonical person.
+        slots = ",".join("?" for _ in people)
+        if conn.execute(f"SELECT 1 FROM persons WHERE merged_into IN ({slots}) LIMIT 1", people).fetchone():
+            return
+        fresh = index._read_candidates(people)
+        if _candidate_stamp(conn) != expected:
+            return
+        retained = [c for c in snapshot.candidates if c.person_id not in people]
+        snapshot.candidates = sorted(retained + fresh, key=lambda c: c.face_id)
+        snapshot.stamp = expected
+
+
 def reconcile(
     catalog: Catalog,
     *,
@@ -950,6 +1009,9 @@ def reconcile(
             )
             if publication_budget is not None:
                 publication_budget[0] -= published_count
+            if (snapshot is not None and spec_revision == contract.FACE_DETAIL_SPEC_REVISION
+                    and processed < int(limit) and processed + deferred < len(queued)):
+                _refresh_published_people(index, snapshot, outcome, published_count)
     return {
         "processed": processed,
         "deferred": deferred,
@@ -1187,6 +1249,8 @@ def _reconcile_asset(
             # same write transaction as association, leaving the queue intact on refusal.
             return None
         changes_before = connection.total_changes
+        suggestion_writes = 0
+        activated = 0
         deleted_queue = 0
         # Both human facts are read again *inside* the write transaction: the control and
         # denial tables are the authority, and the candidate set above was only a snapshot.
@@ -1223,11 +1287,11 @@ def _reconcile_asset(
         # Only an authorized, fully published source result may supersede old machine
         # occupancy. Human anchors remain authoritative, including a late human edit.
         if str(spec_revision) == contract.FACE_DETAIL_SPEC_REVISION:
-            connection.execute(
+            activated = connection.execute(
                 "UPDATE face_detail_auto_assets SET ready=1,updated_at=? WHERE asset_id=? AND ready=0 "
                 "AND input_revision=(SELECT sha256 FROM assets WHERE asset_id=?)",
                 (catalog.now_ms(), asset_id, asset_id),
-            )
+            ).rowcount
         # User permits old video detections to be replaced: do not let the old frame's
         # links look like a second face in the new HD frame during association.
         video_occupancy = ((" AND f.spec_revision='" + contract.FACE_VIDEO_HD_SPEC_REVISION + "'")
@@ -1347,13 +1411,14 @@ def _reconcile_asset(
                 changed.append(face_id)
             elif decision.action == "SUGGESTED":
                 person_id = int(decision.person_id or 0)
-                _suggest(
+                suggestion_writes += _suggest(
                     connection,
                     face_id=face_id,
                     person_id=person_id,
                     similarity=float(decision.similarity or 0.0),
                     reason=str(decision.reason),
                     now_ms=now_ms,
+                    skip_identical=detail_authorization is not None,
                 )
                 decisions.append(
                     {
@@ -1431,10 +1496,19 @@ def _reconcile_asset(
                 now_ms=catalog.now_ms(),
             )
         if snapshot is not None:
-            # One queue deletion cannot change representatives or human facts. Every
-            # other local write and every commit from another connection invalidates.
-            if (deleted_queue == 1 and connection.total_changes - changes_before == 1
-                    and (not decisions or detail_authorization is not None)
+            # Only account for known writes. Suggestions are not representatives.
+            # A new confirmation writes a link, event and pending entry. Its stamp
+            # expires on publication unless _refresh_published_people verifies it.
+            expected = 1
+            if detail_authorization is not None:
+                expected += activated + suggestion_writes + 3 * len(changed)
+                expected += sum(d["action"] == "NEW_GROUP" for d in decisions)
+            supersedes_history = activated and connection.execute(
+                "SELECT 1 FROM faces WHERE asset_id=? AND spec_revision<>? LIMIT 1",
+                (asset_id, spec_revision),
+            ).fetchone()
+            if (deleted_queue == 1 and connection.total_changes - changes_before == expected
+                    and not supersedes_history and (not decisions or detail_authorization is not None)
                     and (needs_candidates or snapshot.stamp == candidate_stamp)):
                 if needs_candidates:
                     snapshot.candidates = candidates
