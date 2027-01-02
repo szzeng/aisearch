@@ -117,6 +117,7 @@
 
 - **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。
 ## 2. 当前任务
+- [建库进度和本地诊断](tasks/P4-BUILD-DIAGNOSTICS.md) · 已实现，待页面验收。细分人脸和画面索引操作，按阶段记录耗时和异常。定向 423 项通过，独立 Sol / low 复看完成。内置浏览器不可用，桌面与窄屏待验。
 ## 3. 已确认待办
 - **P4-AUTO-TAGS-A — 联评暂停**。正式批准 0 项，自动识别关闭。不追加人工题，待其他图库加入后联评。仅暂停「美女」的个性化优化和 A5 旧题。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
 - **P4-PHOTO-MEMORIES-TIMELINE-A — 必要验收待确认**：用户反馈浏览器检查可以，但覆盖未逐项说明；真实应用退出检查仍待确认。见[任务卡](tasks/P4-PHOTO-MEMORIES-TIMELINE-A.md)及[报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。

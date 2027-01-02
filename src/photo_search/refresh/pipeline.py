@@ -350,6 +350,7 @@ def refresh_library(
         return status.snapshot()
 
     # ------------------------------------------------------------------ A. fast scan
+    status.log_stage("scan", "START")
     status.set_state("SCANNING")
     global_root_fingerprint = None
     if source_ids is None:
@@ -370,6 +371,7 @@ def refresh_library(
         source_index=1 if requested else None,
         source_total=len(requested) or None,
     )
+    failed_sources = 0
     for source_index, source_id in enumerate(requested, start=1):
         stopped = cancelled()
         if stopped is not None:
@@ -409,8 +411,11 @@ def refresh_library(
             pause_control=pause_control,
         )
         if outcome is None:
+            failed_sources += 1
             continue
         overflow = overflow or bool(outcome["delta_overflow"])
+    if build:
+        status.log_stage("scan", "DONE", counts={"sources_failed": failed_sources})
     # The following media preparation spans all selected sources.
     status.set_activity(phase="enrichment", detail="processing_images")
     stopped = cancelled()
@@ -423,6 +428,7 @@ def refresh_library(
         [int(value) for value in requested] if requested else [None]
     )
 
+    status.log_stage("live_photo", "START")
     status.set_activity(phase="enrichment", detail="processing_live_photos")
     # Discover derived Live Photo facts without creating ordinary video assets.
     from photo_search.refresh.live_photo import discover_apple_pairs, discover_google_jpegs
@@ -463,6 +469,7 @@ def refresh_library(
         return stopped
 
     # Prepare bounded MP4 facts/posters before the semantic selector sees them.
+    status.log_stage("video", "START")
     status.set_activity(phase="enrichment", detail="processing_video", completed=0)
     video = _video_stage(
         catalog, scopes=scopes, content_delta=content_delta, full=build or overflow,
@@ -476,6 +483,7 @@ def refresh_library(
 
     # ------------------------------------------------- B. search projection catch-up
     status.set_state("INDEXING")
+    status.log_stage("search_projection", "START")
     projection_cycle = f"semantic-prepare:{uuid.uuid4().hex}"
     status.set_activity(
         phase="semantic",
@@ -499,6 +507,7 @@ def refresh_library(
 
     # ------------------------------------------------ C. semantic (the SEARCH_READY gate)
     if build:
+        status.log_stage("semantic", "START")
         semantic = _semantic_build_stage(
             catalog,
             status,
@@ -1952,7 +1961,8 @@ def _semantic_build_stage_impl(
                         cursor = int(payload["after_asset_id"])
                         batches += 1
                         encoded += int(payload["targets"])
-                        backlog = _backlog_report(catalog, space_id, processor_id, scopes)
+                        with classification_operation("counting_backlog"):
+                            backlog = _backlog_report(catalog, space_id, processor_id, scopes)
                         semantic_total = backlog["backlog_total"]
                         semantic_completed = backlog["backlog_confirmed"]
                         status.set_activity(
@@ -2041,7 +2051,8 @@ def _semantic_build_stage_impl(
                     **_backlog_report(catalog, space_id, processor_id, scopes),
                     **_content_report(catalog, space_id, content_delta, spec),
                 }
-            backlog = _backlog_report(catalog, space_id, processor_id, scopes)
+            with classification_operation("counting_backlog"):
+                backlog = _backlog_report(catalog, space_id, processor_id, scopes)
             nothing_to_index = int(backlog["backlog_total"]) == 0
             return {
                 # "There is no image this index is about" is a terminal, honest answer - not a failure
@@ -2688,6 +2699,7 @@ def _stage(
     status: RefreshStatus, name: str, runner: Callable[[], dict[str, Any]]
 ) -> dict[str, Any]:
     """Run one enrichment stage; an unavailable or failing processor is reported, never fatal."""
+    status.log_stage(name, "START")
     started = time.perf_counter()
     try:
         payload = runner()

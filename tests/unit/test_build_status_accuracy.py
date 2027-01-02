@@ -122,6 +122,37 @@ assert.doesNotMatch(ui.refreshActivityText(status).join(" "), /暂未报告新�
 status.worker_alive=false; assert.match(ui.refreshActivityText(status).join(" "), /后台线程已退出/);
 status.worker_alive=true; status.progress_updated_at_ms=null; status.updated_at_ms=65000;
 assert.match(ui.refreshActivityText(status).join(" "), /暂未报告/);
+status = {mode:"build", running:true, worker_alive:true, progress_updated_at_ms:65000,
+ activity:{phase:"face", detail:"processing_faces", metric:"visited", completed:25, total:4683}};
+for (const [work, label] of Object.entries({checking_faces:"核对已有人脸识别结果",
+  associating_faces:"匹配人物归属", publishing_faces:"写入人脸索引", republishing_faces:"更新归组后的人脸索引"})) {
+  const publishing = work.includes("publishing");
+  Object.assign(status.activity, {work_state:work, metric:publishing ? null : "visited",
+    detail:publishing ? "preparing_index" : "processing_faces", total:publishing ? null : 4683});
+  text = ui.refreshActivityText(status).join(" ");
+  assert.ok(text.includes(label));
+  assert.match(text, publishing ? /已处理索引队列：25/ : /已检查照片：25.*候选照片：4683/);
+  assert.match(text, /尚未收到等待原因/);
+  assert.doesNotMatch(text, /检测和识别人脸|本轮已执行/);
+}
+status.activity = {phase:"semantic", detail:"encoding_images", work_state:"confirming",
+ current_operation:"counting_backlog", operation_started_at_ms:60000};
+text = ui.refreshActivityText(status).join(" ");
+assert.match(text, /正在统计画面索引覆盖和待处理任务.*当前操作已持续：40 秒.*当前操作尚未返回/);
+assert.doesNotMatch(text, /正在写入和确认索引|任务可能超时/);
+status.activity.operation_started_at_ms=99000;
+text = ui.refreshActivityText(status).join(" ");
+assert.match(text, /当前操作已持续：1 秒.*最近进度：35 秒前/);
+assert.doesNotMatch(text, /尚未返回|尚未收到等待原因|请检查运行状态/);
+status.activity.operation_started_at_ms=60000;
+for (const pause_state of ["PAUSED", "PAUSING"]) {
+  text = ui.refreshActivityText({...status, pause_state}).join(" ");
+  assert.doesNotMatch(text, /尚未返回|尚未收到等待原因|请检查运行状态/);
+}
+status.activity.waiting_reason="MODEL_RESOURCE";
+text = ui.refreshActivityText(status).join(" ");
+assert.match(text, /正在等待模型资源/);
+assert.doesNotMatch(text, /当前操作|尚未收到等待原因|请检查运行状态/);
 const provider={provider_id:"candidate",installed:true,index_state:"READY"};
 const area=elements["candidate-task-candidate"]=element();
 const active=elements["active-search-model"]=element(); active.textContent="当前搜索模型：active；有效向量：5";

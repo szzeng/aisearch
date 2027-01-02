@@ -475,7 +475,7 @@ def test_all_scope_build_is_queued_once_and_runs_after_active_build() -> None:
         refresher.close()
 
 
-def test_global_build_queues_behind_refresh_and_skips_if_library_became_empty() -> None:
+def test_global_build_queues_behind_refresh_and_skips_if_library_became_empty(tmp_path) -> None:
     gate = threading.Event()
     entered = threading.Event()
     calls = []
@@ -483,6 +483,7 @@ def test_global_build_queues_behind_refresh_and_skips_if_library_became_empty() 
     class Service:
         def __init__(self, source_count):
             self.source_count = source_count
+            self.data_root = tmp_path
 
         def list_sources(self):
             return [1] if self.source_count == 1 else []
@@ -514,6 +515,9 @@ def test_global_build_queues_behind_refresh_and_skips_if_library_became_empty() 
         assert calls == [(None, "refresh")]
         assert refresher.status()["state"] == "FAILED"
         assert refresher.status()["errors"][0]["code"] == "EMPTY_LIBRARY"
+        trace = (tmp_path / "runtime" / "build.log").read_text(encoding="utf-8")
+        assert trace.count("build START") == 1 and "scan START" not in trace
+        assert "code=EMPTY_LIBRARY" in trace and "build FAILED" in trace
     finally:
         gate.set()
         refresher.close()

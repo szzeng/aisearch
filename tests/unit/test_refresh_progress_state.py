@@ -5,6 +5,50 @@ from __future__ import annotations
 from photo_search.refresh.state import RefreshStatus
 
 
+def test_build_log_is_bounded_and_excludes_private_status(tmp_path):
+    status = RefreshStatus(refresh_id="private-id", source_ids=[123456], batch_size=1,
+                           started_at_ms=0, mode="build")
+    status.start_build_log(tmp_path)
+    status.log_stage("scan", "START")
+    status.log_stage("scan", "DONE", counts={"sources_failed": 15})
+    status.log_stage("semantic", "START")
+    for _ in range(15):
+        status.note_error(stage="semantic", code="MODEL_UNAVAILABLE",
+                          message="private/path.jpg cookie=secret", source_id=123456)
+    status.set_stage("semantic", {"state": "FAILED", "code": "bad/path.jpg", "backlog_failed": 2676,
+                                  "message": "private person", "blocked": "secret"})
+    status.finish(state="PARTIAL_FAILED", elapsed_ms=200)
+    log = tmp_path / "runtime" / "build.log"
+    text = log.read_text(encoding="utf-8")
+    assert text.count("code=MODEL_UNAVAILABLE") == 12
+    assert "sources_failed=15" in text
+    assert len(status.snapshot()["errors"]) == 15
+    assert "semantic FAILED elapsed_ms=" in text and "backlog_failed=2676" in text
+    assert "build PARTIAL_FAILED elapsed_ms=" in text
+    assert all(word not in text for word in ("123456", "private", "path.jpg", "secret"))
+    log.write_bytes(b"x" * (256 * 1024))
+    status.start_build_log(tmp_path)
+    assert "build START" in log.read_text(encoding="utf-8")
+    assert log.with_name("build.log.1").stat().st_size == 256 * 1024
+
+
+def test_daily_refresh_and_unwritable_diagnostics_do_not_affect_results(tmp_path):
+    for mode in ("refresh", "build"):
+        status = RefreshStatus(refresh_id="private", source_ids=None, batch_size=1,
+                               started_at_ms=0, mode=mode)
+        runtime = tmp_path / "runtime"
+        if mode == "build":
+            runtime.write_text("occupied", encoding="utf-8")
+        status.start_build_log(tmp_path)
+        status.set_stage("face", {"state": "OK"})
+        status.finish(state="COMPLETE", elapsed_ms=10)
+        assert status.snapshot()["state"] == "COMPLETE"
+        if mode == "refresh":
+            assert not runtime.exists()
+        else:
+            assert runtime.read_text(encoding="utf-8") == "occupied"
+
+
 def test_activity_tracks_real_counts_and_waiting_does_not_advance_progress_time() -> None:
     moments = iter((1000, 2000, 9000, 10000))
     status = RefreshStatus(

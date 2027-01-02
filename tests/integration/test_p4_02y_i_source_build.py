@@ -543,6 +543,12 @@ def test_a_build_catches_up_the_enrichment_backlog_even_with_no_delta(tmp_path: 
         status = run(env, mode="build", source_ids=[1])
 
         assert status["state"] == "COMPLETE"
+        trace = (env.data_root / "runtime" / "build.log").read_text(encoding="utf-8")
+        for stage in ("scan", "live_photo", "video", "search_projection", "semantic", "taken_time", "gps"):
+            assert trace.count(f" {stage} START ") == 1
+            assert f" {stage} {'DONE' if stage == 'scan' else status['stages'][stage]['state']} elapsed_ms=" in trace
+        assert " build COMPLETE elapsed_ms=" in trace
+        assert status["refresh_id"] not in trace and str(env.library) not in trace
         assert status["counters"]["content_delta_count"] == 0
         assert status["counters"]["hash_targets"] == 0
         assert status["stages"]["taken_time"]["new_jobs"] == 3
@@ -1550,6 +1556,18 @@ def test_encoding_activity_distinguishes_processing_from_confirmed_targets(
 
     env = RefreshEnv.build(tmp_path, photos=3, adapter=StubPinnedAdapter(), manifest=MANIFEST)
     original_activity = RefreshStatus.set_activity
+    original_operation = RefreshStatus.set_current_operation
+    counting = []
+
+    def operation(status, name):
+        before = status.snapshot()["progress_updated_at_ms"]
+        original_operation(status, name)
+        if name == "counting_backlog":
+            current = status.snapshot()
+            if current["activity"]["detail"] == "encoding_images":
+                counting.append((current["activity"]["current_operation"], before == current["progress_updated_at_ms"]))
+
+    monkeypatch.setattr(RefreshStatus, "set_current_operation", operation)
     snapshots = []
     def activity(status, **kwargs):
         original_activity(status, **kwargs)
@@ -1566,6 +1584,8 @@ def test_encoding_activity_distinguishes_processing_from_confirmed_targets(
         assert [item["processed"] for item in processed] == [1, 2, 3]
         assert all(item["run_confirmed"] == 0 and item["completed"] == 0 for item in processed)
         assert confirming and confirming[-1]["run_confirmed"] == 0
+        assert counting and all(item == ("counting_backlog", True) for item in counting)
+        assert "current_operation" not in complete[-1]
         assert complete[-1]["run_confirmed"] == complete[-1]["completed"] == 3
         assert complete[-1]["pending"] == 0 and complete[-1]["failed"] == 0
         assert result["search_ready"] is True

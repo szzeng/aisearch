@@ -245,6 +245,8 @@ class LibraryRefresher:
     ) -> None:
         try:
             self._service = self._service_factory()
+            if mode == "build":
+                status.start_build_log(getattr(self._service, "data_root", None))
             try:
                 from photo_search.source_statistics import invalidate_quickly
                 if not self._cancel.is_set() and hasattr(self._service, "catalog"):

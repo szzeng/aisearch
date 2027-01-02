@@ -9,9 +9,11 @@ tool and the tests all describe the same thing.
 from __future__ import annotations
 
 import copy
+import re
 import threading
 import time
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 #: ``IDLE`` is the state before the first refresh of a process; the rest are the stages of
@@ -75,6 +77,9 @@ class RefreshStatus:
         now_ms: int | None = None,
     ) -> None:
         self._lock = threading.Lock()
+        self._build_root: Path | None = None
+        self._stage_started = self._build_started = 0.0
+        self._logged_errors = 0
         self._now_ms = now_ms
         self._rate_sample: tuple[tuple[Any, ...], int, int] | None = None
         self._data: dict[str, Any] = {
@@ -99,6 +104,51 @@ class RefreshStatus:
         }
 
     # ------------------------------------------------------------------ writes
+    def start_build_log(self, root: Path | None) -> None:
+        if isinstance(root, Path) and self._data["mode"] == "build":
+            self._build_root = root
+            self._build_started = time.monotonic()
+            self.log_stage("build", "START")
+
+    def log_stage(self, stage: str, state: str, code: Any = None, *, counts: Mapping[str, Any] | None = None) -> None:
+        """Worker only. Never write a status snapshot, filename or exception message."""
+        if self._build_root is None:
+            return
+        try:
+            from photo_search.config import runtime_dir
+            from photo_search.storage import _safe_directory, _safe_file
+
+            now = time.monotonic()
+            if state == "START":
+                self._stage_started = now
+            started = self._build_started if stage == "build" else self._stage_started
+            if not re.fullmatch(r"[a-z_]{1,32}", stage) or not re.fullmatch(r"[A-Z_]{1,32}", state):
+                return
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            line = f"{stamp} {stage} {state} elapsed_ms={int((now - started) * 1000)}"
+            if isinstance(code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", code):
+                line += f" code={code}"
+            if counts:
+                for key in ("sources_failed", "failed_assets", "backlog_failed", "failed", "blocked"):
+                    value = counts.get(key)
+                    if type(value) is int and value > 0:
+                        line += f" {key}={value}"
+            folder = runtime_dir(self._build_root)
+            folder.mkdir(exist_ok=True)
+            if not _safe_directory(folder, self._build_root):
+                return
+            path = folder / "build.log"
+            info = _safe_file(path, self._build_root)
+            if info and info.st_nlink != 1:
+                return
+            if info and info.st_size >= 256 * 1024:
+                path.replace(folder / "build.log.1")
+                info = None
+            with path.open("a" if info else "x", encoding="utf-8") as stream:
+                stream.write(line + "\n")
+        except Exception:  # Diagnostics must never prevent a build or flood retries.
+            self._build_root = None
+
     def _touch(self, data: dict[str, Any]) -> None:
         if self._now_ms is not None:
             data["updated_at_ms"] = int(self._now_ms())
@@ -302,6 +352,8 @@ class RefreshStatus:
         with self._lock:
             self._data["stages"][str(name)] = dict(payload)
             self._touch(self._data)
+        self.log_stage(name, payload.get("state", "UNKNOWN"), payload.get("code") or payload.get("reason"),
+                       counts=payload)
 
     def set_failed_stages(self, names: Sequence[str]) -> None:
         """The stages (and stage-scoped reasons) that kept this run from being COMPLETE."""
@@ -321,6 +373,9 @@ class RefreshStatus:
         with self._lock:
             self._data["errors"].append(entry)
             self._touch(self._data)
+        if self._build_root is not None and self._logged_errors < 12:
+            self._logged_errors += 1
+            self.log_stage(stage, "ERROR", code)
 
     def mark_search_ready(self, *, basis: str, elapsed_ms: int) -> None:
         with self._lock:
@@ -351,6 +406,7 @@ class RefreshStatus:
             if self._now_ms is not None:
                 self._data["finished_at_ms"] = int(self._now_ms())
             self._data["updated_at_ms"] = int(self._data["finished_at_ms"] or self._data["updated_at_ms"])
+        self.log_stage("build", state)
 
 
 def idle_status(*, batch_size: int) -> dict[str, Any]:

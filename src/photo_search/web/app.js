@@ -2310,7 +2310,9 @@
         (waiting ? "正在等待模型资源" : (REFRESH_ACTIVITY_TITLE[activity.phase] || "")));
     if (!title) return null;
     var lines = [title];
-    if (status.pause_state === "PAUSING" || activity.phase === "face") {
+    var currentOperation = "";
+    if (status.pause_state === "PAUSING" || (!waiting && status.pause_state !== "PAUSED" &&
+        (activity.phase === "face" || (status.mode === "build" && activity.phase === "semantic" && activity.current_operation)))) {
       var operationText = {
         reading_candidate_page: "正在读取当前批次的候选照片。",
         checking_image_format: "正在检查当前照片格式。",
@@ -2318,14 +2320,14 @@
         checking_alternate_location: "正在检查照片副本。",
         registering_candidates: "正在登记当前批次的待编码任务。",
         marking_source_built: "正在记录来源的建库状态。",
-        counting_backlog: "正在统计待编码任务。",
+        counting_backlog: "正在统计画面索引覆盖和待处理任务。",
         resolving_source: "正在确认照片位置。", hashing_source: "正在校验照片内容。",
         decoding_image: "正在解码原图。", loading_model: "正在加载人脸模型。",
         detecting_faces: "正在检测人脸。", aligning_face: "正在人脸对齐。",
         recognizing_face: "正在提取人脸特征。", building_result: "正在整理识别结果。",
         submitting_result: "正在提交识别结果。"
       };
-      var currentOperation = operationText[activity.current_operation];
+      currentOperation = operationText[activity.current_operation];
       if (currentOperation) lines.push("当前操作：" + currentOperation);
       else if (status.pause_state === "PAUSING") lines.push("正在等待当前建库操作到达安全暂停点。");
       var operationStarted = Number(activity.operation_started_at_ms);
@@ -2334,7 +2336,13 @@
         lines.push("当前操作已持续：" + (operationSeconds >= 60 ? Math.floor(operationSeconds / 60) + " 分 " : "") + (operationSeconds % 60) + " 秒");
       }
     }
-    var detail = REFRESH_DETAIL_TEXT[activity.detail] || "";
+    var faceWork = activity.phase === "face" && ({
+      checking_faces: "核对已有人脸识别结果",
+      publishing_faces: "写入人脸索引",
+      associating_faces: "匹配人物归属",
+      republishing_faces: "更新归组后的人脸索引"
+    })[activity.work_state];
+    var detail = faceWork || REFRESH_DETAIL_TEXT[activity.detail] || "";
     if (!waiting && detail) lines.push("当前阶段：" + detail);
     var cp = status.mode === "build" && activity.phase === "semantic" && activity.detail === "classifying_images" && activity.classification_progress && typeof activity.classification_progress === "object" ? activity.classification_progress : null;
     if (cp && cp.invalidated) {
@@ -2352,7 +2360,8 @@
     var completed = Number(activity.completed);
     var total = Number(activity.total);
     if (!cp && isFinite(completed) && activity.completed !== null && activity.completed !== undefined) {
-      var countLabel = activity.metric === "visited" ? "已遍历资产：" :
+      var countLabel = faceWork && activity.metric === "visited" ? "已检查照片：" :
+        activity.metric === "visited" ? "已遍历资产：" :
         (activity.detail === "preparing_index" ? "已处理索引队列：" :
         (activity.detail === "processing_live_photos" ? "已检查位置：" :
         ((activity.detail === "classifying_images" || activity.detail === "rechecking_images") ? "已检查：" :
@@ -2371,7 +2380,7 @@
       if (activity.processed != null) lines.push("本轮已处理任务：" + Number(activity.processed));
       if (activity.current_task > 0) lines.push("正在处理本批第 " + Number(activity.current_task) + " 项" +
         (activity.batch_total > 0 ? " / " + Number(activity.batch_total) : ""));
-      if (activity.work_state === "confirming") lines.push("正在写入和确认索引");
+      if (activity.work_state === "confirming" && !currentOperation && !waiting && status.pause_state !== "PAUSED") lines.push("正在写入和确认索引");
       if (activity.pending != null) lines.push("待处理（最近统计）：" + Number(activity.pending));
       if (activity.failed != null && Number(activity.failed) > 0) lines.push("失败或受阻（最近统计）：" + Number(activity.failed));
     }
@@ -2395,7 +2404,7 @@
     var rate = Number(activity.rate_per_second), rateAt = Number(activity.rate_at_ms);
     if (!waiting && !(cp && cp.invalidated) && activity.work_state !== "confirming" && status.running && status.pause_state !== "PAUSED" && status.pause_state !== "PAUSING" &&
         isFinite(rate) && rate > 0 && rateAt > 0 && Date.now() - rateAt < 30000) {
-      lines.push((activity.detail === "encoding_images" ? "任务处理速度：" : "速度：") + (rate < 10 ? rate.toFixed(1) : Math.round(rate)) + (activity.metric === "visited" || activity.detail === "encoding_images" ? " 项/秒" : (activity.detail === "processing_video" ? " 个/秒" : " 张/秒")));
+      lines.push((activity.detail === "encoding_images" ? "任务处理速度：" : "速度：") + (rate < 10 ? rate.toFixed(1) : Math.round(rate)) + (activity.metric === "visited" || activity.detail === "encoding_images" || activity.detail === "preparing_index" ? " 项/秒" : (activity.detail === "processing_video" ? " 个/秒" : " 张/秒")));
     }
     lines.push("最近进度：" + refreshAgeText(status));
     if (waiting && status.pause_state !== "PAUSING" && status.pause_state !== "PAUSED") {
@@ -2405,10 +2414,14 @@
       Number(status.progress_updated_at_ms) > 0 &&
       Date.now() - Number(status.progress_updated_at_ms) >= 30000
     ) {
-      if (activity.phase === "face" && activity.current_operation) {
-        lines.push("当前操作尚未返回；暂未报告新的处理进度。");
-        if (Number(activity.task_started_at_ms) > 0 && Date.now() - Number(activity.task_started_at_ms) >= 120000)
+      if (currentOperation && operationStarted > 0 && Date.now() - operationStarted < 30000) {
+        return lines;
+      } else if (currentOperation) {
+        lines.push("当前操作尚未返回，暂未报告新的处理进度。");
+        if (activity.phase === "face" && Number(activity.task_started_at_ms) > 0 && Date.now() - Number(activity.task_started_at_ms) >= 120000)
           lines.push("任务可能超时，或原生调用尚未返回。");
+      } else if (faceWork || activity.work_state === "confirming") {
+        lines.push("当前步骤超过 30 秒未报告新进度，尚未收到等待原因。");
       } else lines.push("暂未报告新的处理进度，请检查运行状态。");
     }
     return lines;
