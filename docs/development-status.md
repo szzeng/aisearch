@@ -27,11 +27,8 @@
 - **P4-PHOTO-EVENTS-STABLE-WINDOW-A — IMPLEMENTED / VALIDATION PENDING**：90 天统计锚点持久化，兼容旧快照、未完成重放及确认重整；最终事件受影响组合 277 项通过，独立 Sol / low 复核及修复后复看完成；整理中禁用重整按钮，页面脚本 31 项通过；用户浏览器、真实图库及部分场景待验。[任务卡](tasks/P4-PHOTO-EVENTS-STABLE-WINDOW-A.md) · [报告](reports/P4-PHOTO-EVENTS-STABLE-WINDOW-A.md)。
 - **P4-VIDEO-BEIJING-TIME-B — IMPLEMENTED / VALIDATION PENDING**：启动后台自动修正旧视频、Schema 54 地图缓存和时间过渡处理已实施；完整回归先有 73 项失败，修正地点兼容后剩余 29 项均在基线复现。最终增量 547 通过、1 项基线失败；独立复核发现问题已修，末次复看因额度限制未完成，性能和用户浏览器待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-B.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-B.md)。
 - **P4-VIDEO-BEIJING-TIME-A — IMPLEMENTED / VALIDATION PENDING**：北京时间、分批位置修正和无效时间一致性已实施，独立 Sol / low 复核问题已修并复看；最终受影响 281 项通过，快速扫描 23 通过、1 项基线失败未关闭。历史全量 5455 通过、29 失败（基线全复现）、51 跳过；真实图库、浏览器及规模体验待验。[任务卡](tasks/P4-VIDEO-BEIJING-TIME-A.md) · [报告](reports/P4-VIDEO-BEIJING-TIME-A.md)。
-
 - **P4-PHOTO-VIEWER-RETURN-UNIFY-A — IN PROGRESS / VALIDATION PENDING**：公共查看器历史与时间轴返回及精彩事件分页上限修复已实施，独立 Sol / low 复核并修复；基线复现 7 项既有失败，增量 84 项通过；用户反馈浏览器简单测试 OK（覆盖未逐项说明）；完整组合和请求数对照仍待完成。[任务卡](tasks/P4-PHOTO-VIEWER-RETURN-UNIFY-A.md) · [报告](reports/P4-PHOTO-VIEWER-RETURN-UNIFY-A.md)。
-
 - **P4-PHOTO-EVENTS-INCREMENTAL-A — SIMPLIFIED / VALIDATION PENDING**：已过滤候选查看及恢复已接入，自动化和独立复核完成，用户浏览器待验；全相册视频时间问题待专项核查。按日期扫描、摘要复用、旧缓存保护、暂停及确认重整已接入；独立复核问题已修并复看，受影响组合及清理后增量通过。完整回归 5511 通过、33 失败、51 跳过：其中 29 项在隔离基线复现，3 项定向重跑通过，1 项测试清单已修复；未称全套通过。用户负责浏览器及真实图库验收，大图库内存和耗时未验证。[任务卡](tasks/P4-PHOTO-EVENTS-INCREMENTAL-A.md) · [报告](reports/P4-PHOTO-EVENTS-INCREMENTAL-A.md)。
-
 - **P4-PHOTO-EVENTS-ROUTINE-FILTER-A — IMPLEMENTED / VALIDATION PENDING**：按 90 天窗口整理全部历史、日常过滤和人工恢复已接入；188 项受影响测试及独立复核完成，用户浏览器和真实图库待验；16 MiB 缓存容量边界见报告，用户取消 30 万测试。[任务卡](tasks/P4-PHOTO-EVENTS-ROUTINE-FILTER-A.md) · [报告](reports/P4-PHOTO-EVENTS-ROUTINE-FILTER-A.md)。
 
 - **P4-PHOTO-DATE-NAVIGATION-A — REPAIR / USER VERIFICATION PENDING**：用户反馈精彩事件查看器退出后未定位当前照片；已调整焦点与返回复查，定向 27 项通过，待用户浏览器复测。[任务卡](tasks/P4-PHOTO-DATE-NAVIGATION-A.md) · [报告](reports/P4-PHOTO-DATE-NAVIGATION-A.md)。
@@ -136,6 +133,7 @@
 | 历史回归失败 | [C2 对照报告](reports/P4-AUTO-TAGS-C2.md)中的回忆卡片测试桩已在 [F2](reports/P4-AUTO-TAGS-F2.md) 修复并通过。扫描搜索版本、候选索引恢复 2 项历史失败仍待处理，原发布契约终审待完成。 |
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 ## 5. 最近完成的任务
+- [建库画面索引统计](reports/P4-BUILD-SEMANTIC-COUNT.md) · 改为按任务完整键查询。合成 23,761 项单次统计 125.89 秒降至 0.071 秒。CLI 189 项通过，独立 Sol / low 复核完成，另一台电脑实测与失败原因待验。
 - [首次整理覆盖修复](tasks/P4-AUTO-TAGS-UNCOVERED.md) · CLI 去重 291 项通过，独立 Sol / low 复核完成。默认图库原批次发布日落、云彩、骑行、美女，4,329 张有覆盖、1 张未覆盖、0 失败。日常补标关闭，用户查看浏览器结果后反馈「差不多了」。
 - [主题目录](tasks/P4-AUTO-TAGS-DIRECTORY.md) · 按照片数排序，按网格列数收起为一行，按库记住展开状态。CLI 121 项通过，用户查看隔离预览后反馈「差不多了」。
 - 2027-01-02 | [P4-AUTO-TAGS-G3](tasks/P4-AUTO-TAGS-G3.md) | 主题管理支持按库选择 56 项试用主题，保存不启动。隔离 CLI 组合去重 490 项通过，主代理亲自复核。自动识别保持关闭，真实页面待验。

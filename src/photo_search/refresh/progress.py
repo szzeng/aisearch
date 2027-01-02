@@ -210,14 +210,16 @@ def semantic_breakdown(
     """
     clause, parameters = _scope_clause(source_id, source_ids=source_ids)
     generation_id = generation_id_for(str(space_id), str(processor_id))
+    # Keep the job key indexable, as in semantic_selection. Casting subject_id
+    # to INTEGER can scan the processor's jobs once per asset and alias opaque IDs.
     row = catalog.read_one(
         f"WITH scope AS ({clause}), classified AS ("
         "SELECT a.asset_id, 0 AS confirmed, "
         f"j.state IN ({_placeholders(_REFUSED_JOB_STATES)}) AS failed, "
         f"j.state IN ({_placeholders(_LIVE_JOB_STATES)}) AS queued "
-        "FROM jobs AS j JOIN assets AS a ON a.asset_id = CAST(j.subject_id AS INTEGER) "
-        "AND a.sha256 = j.input_revision "
-        "JOIN scope AS s ON s.asset_id = a.asset_id "
+        "FROM scope AS s JOIN assets AS a ON a.asset_id = s.asset_id "
+        "JOIN jobs AS j ON j.subject_id = CAST(a.asset_id AS TEXT) "
+        "AND j.input_revision = a.sha256 "
         "WHERE j.subject_type = 'asset' AND j.task_type = ? AND j.processor_id = ? "
         "UNION ALL "
         "SELECT e.asset_id, 1, 0, 0 FROM index_entries AS e "
