@@ -23,9 +23,12 @@ from photo_search.config import catalog_db_path
 from photo_search.runtime.background_slot import BackgroundSlotBusy, foreground_model_waiting
 from photo_search.runtime.data_root_lease import DataRootLeaseBusy, acquire_tag_execution_lease
 from photo_search.search.tokens import index_text
-from photo_search.tags import TagConflict, _check_library
+from photo_search.tags import TagConflict, _check_library, trial_allowed
 from photo_search.tags.evidence import evaluate, read_ocr
-from photo_search.tags.scoring import LanceReader, QwenTextEncoder, Space, score
+from photo_search.tags.scoring import LanceReader, QwenTextEncoder, Space
+from photo_search.tags.trial_context import read_context
+from photo_search.tags.trial_scoring import dependent as trial_dependent
+from photo_search.tags.trial_scoring import score_rules, validate
 
 _DIMENSIONS = {
     "qwen3-vl-embedding-2b": 512,
@@ -45,6 +48,8 @@ class Rule:
     ocr_mode: str = "none"
     ocr_terms: tuple[str, ...] = ()
     visual_threshold: float | None = None
+    trial: dict | None = None
+    trial_pack: bool = False
 
     def serialize(self) -> str:
         if (
@@ -56,9 +61,7 @@ class Rule:
             or self.method not in ("mean", "max")
         ):
             raise ValueError("invalid prompts or cosine threshold")
-        # These two definitions require direction evidence, unavailable to visual v1.
-        if self.system_key in {"T123", "T036"}:
-            raise ValueError("sunrise/sunset require corroborating evidence")
+        validate(self.system_key, self.prompts, self.method, self.ocr_mode, self.trial)
         if self.ocr_mode not in ("none", "required", "optional"):
             raise ValueError("invalid OCR mode")
         extra = {}
@@ -87,6 +90,10 @@ class Rule:
                 extra["visual_threshold"] = float(self.visual_threshold)
         elif self.ocr_terms or self.visual_threshold is not None:
             raise ValueError("OCR options require an OCR mode")
+        if self.trial is not None:
+            extra["trial"] = self.trial
+        if self.trial_pack:
+            extra["trial_pack"] = "v3-r2-g2-1"
         return json.dumps(
             dict(
                 key=self.system_key,
@@ -167,7 +174,13 @@ def _check_plan(db, run, space):
         raise TagConflict("missing tag")
     if len(failed) == len(plan):
         raise TagConflict("no usable visual rules")
-    return {tag: json.loads(content) for tag, content in plan.items() if tag not in failed}
+    recipes = {tag: json.loads(content) for tag, content in plan.items()}
+    if any(r.get("trial_pack") for r in recipes.values()):
+        # The opt-in control accepts a complete package only. Never swap a
+        # subset of its published pointers after a late definition change.
+        if failed or not trial_allowed(db):
+            raise TagConflict("trial incomplete or no longer available")
+    return {tag: recipe for tag, recipe in recipes.items() if tag not in failed}
 
 
 class TagRunner:
@@ -212,6 +225,8 @@ class TagRunner:
         ):
             raise ValueError("invalid selection or too many prototypes")
         specs = {rule.system_key: rule.serialize() for rule in rules}
+        if any(rule.trial_pack for rule in rules) and not trial_allowed(db):
+            raise TagConflict("trial unavailable")
         _check_library(db, self.identity)
         if space != _space(db):
             raise TagConflict("rule space differs from the active image generation")
@@ -601,6 +616,9 @@ class TagRunner:
             current = self._current(db, run, space, token)
             if not current:
                 return
+            if failures and any(rule.get("trial_pack") for rule in current.values()):
+                self._stop(db, run, "incomplete trial text prototypes")
+                return
             db.executemany("INSERT INTO tag_text_cache VALUES(?,?,?,?,?)", rows)
             db.executemany(
                 "UPDATE tag_run_rules SET failure=? WHERE batch_id=? AND tag_id=?",
@@ -620,7 +638,9 @@ class TagRunner:
             end, inputs = _page(db, space, run["cursor_id"], run["upper_id"], size)
             covered = _coverage(db, run_id, inputs)
             dependent = {
-                tag for tag, rule in plan.items() if rule.get("ocr_mode", "none") != "none"
+                tag
+                for tag, rule in plan.items()
+                if rule.get("ocr_mode", "none") != "none" or trial_dependent(rule)
             }
             evidence_rows = _evidence_rows(db, run_id, inputs, dependent)
             work = {
@@ -629,7 +649,13 @@ class TagRunner:
                 if covered.get(i) != (*binding, "COMPLETE")
                 or any((i, tag) not in evidence_rows for tag in dependent)
             }
-            ocr = read_ocr(db, work) if dependent else {}
+            ocr = (
+                read_ocr(db, work)
+                if any(r.get("ocr_mode", "none") != "none" for r in plan.values())
+                else {}
+            )
+            context_keys = {r["key"] for r in plan.values() if trial_dependent(r)}
+            context = read_context(db, work, context_keys) if context_keys else {}
             expected = {i: v[2] for i, v in work.items() if v[1] is not None}
             if expected and (
                 self._prototypes is None
@@ -670,7 +696,7 @@ class TagRunner:
             if values.keys() != expected.keys():
                 raise ValueError("incomplete vector reader response")
             images = {i: v for i, v in values.items() if not isinstance(v, str)}
-            scores = score(images, self._prototypes[1])
+            scores = score_rules(images, self._prototypes[1], plan, context)
         hits = []
         coverage = []
         evidence_states = []
@@ -681,8 +707,12 @@ class TagRunner:
                 error = value
             else:
                 status, error = "COMPLETE", None
-                for tag, similarity in scores[asset].items():
-                    matched, state = evaluate(plan[tag], similarity, ocr.get(asset))
+                for tag, (similarity, trial_hit) in scores[asset].items():
+                    matched, state = (
+                        evaluate(plan[tag], similarity, ocr.get(asset))
+                        if trial_hit is None
+                        else (trial_hit, "READY")
+                    )
                     if tag in dependent:
                         evidence_states.append((asset, run_id, tag, state))
                     if matched:
@@ -695,8 +725,11 @@ class TagRunner:
             if (end, inputs) != _page(db, space, run["cursor_id"], run["upper_id"], size):
                 self._stop(db, run, "input changed while scoring", retry=True)
                 return
-            if dependent and ocr != read_ocr(db, work):
+            if ocr and ocr != read_ocr(db, work):
                 self._stop(db, run, "OCR changed while scoring", retry=True)
+                return
+            if context_keys and context != read_context(db, work, context_keys):
+                self._stop(db, run, "trial context changed while scoring", retry=True)
                 return
             db.executemany(
                 "DELETE FROM tag_ocr_evidence WHERE asset_id=? AND batch_id=?",
@@ -759,7 +792,11 @@ class TagRunner:
         upper = max(run["upper_id"], _upper(db))
         end, inputs = _page(db, space, cursor, upper, self.batch_size)
         covered = _coverage(db, run_id, inputs)
-        dependent = {tag for tag, rule in plan.items() if rule.get("ocr_mode", "none") != "none"}
+        dependent = {
+            tag
+            for tag, rule in plan.items()
+            if rule.get("ocr_mode", "none") != "none" or trial_dependent(rule)
+        }
         evidence_rows = _evidence_rows(db, run_id, inputs, dependent)
         if any(
             i not in covered
@@ -806,7 +843,15 @@ def _combine(plan, cache):
     result = {}
     for tag, rule in plan.items():
         vectors = [cache[p] for p in rule["prompts"]]
-        if rule["method"] == "visual-mean-v1":
+        if rule.get("trial"):
+            result[tag] = []
+            for start in range(0, len(vectors), 3):
+                mean = np.mean(vectors[start : start + 3], axis=0, dtype=np.float64)
+                norm = float(np.linalg.norm(mean))
+                if norm <= 1e-8:
+                    raise ValueError("opposing prompts have no valid mean")
+                result[tag].append((mean / norm).tolist())
+        elif rule["method"] == "visual-mean-v1":
             mean = np.mean(vectors, axis=0, dtype=np.float64)
             norm = float(np.linalg.norm(mean))
             if norm <= 1e-8:

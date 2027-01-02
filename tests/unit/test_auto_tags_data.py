@@ -45,11 +45,11 @@ def test_seed_and_manual_operations(db):
     catalog = db
     db = catalog.connection
     identity = library_identity(db)
-    assert db.execute("SELECT COUNT(*) FROM tags WHERE kind='SYSTEM'").fetchone()[0] == 65
+    assert db.execute("SELECT COUNT(*) FROM tags WHERE kind='SYSTEM'").fetchone()[0] == 66
     assert db.execute("SELECT COUNT(*) FROM tag_rule_packages").fetchone()[0] == 0
     catalog_tags = list_tags(db, identity)
     assert len({row["category"] for row in catalog_tags}) == 10
-    assert len({row["system_key"] for row in catalog_tags}) == 65
+    assert len({row["system_key"] for row in catalog_tags}) == 66
     assert list_tags(db, identity, after=catalog_tags[0]["tag_id"], limit=1) == catalog_tags[1:2]
     tag = db.execute("SELECT tag_id FROM tags WHERE system_key='T099'").fetchone()[0]
     assert (

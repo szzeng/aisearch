@@ -9,10 +9,13 @@ from photo_search.config import catalog_db_path
 from photo_search.indexing.store import ASSET_SCALAR_INDEX
 from photo_search.runtime.background_slot import foreground_model_waiting
 from photo_search.runtime.data_root_lease import DataRootLeaseBusy, acquire_tag_execution_lease
-from photo_search.tags import TagConflict, library_identity
+from photo_search.tags import TagConflict, library_identity, trial_allowed
 from photo_search.tags.evidence import evaluate, read_ocr
 from photo_search.tags.runs import _cached, _combine, _input_rows, _page, _space
 from photo_search.tags.scoring import LanceReader, _unit, score
+from photo_search.tags.trial_context import read_context
+from photo_search.tags.trial_scoring import dependent as trial_dependent
+from photo_search.tags.trial_scoring import score_rules
 
 
 class _YieldBatch(Exception):
@@ -171,7 +174,11 @@ def _needed(db, inputs, plan, recipes):
             params,
         )
     }
-    dependent = {tag for tag, r in recipes.items() if r.get("ocr_mode", "none") != "none"}
+    dependent = {
+        tag
+        for tag, r in recipes.items()
+        if r.get("ocr_mode", "none") != "none" or trial_dependent(r)
+    }
     evidence = set()
     if dependent:
         evidence = {
@@ -386,6 +393,9 @@ class IncrementalRunner:
             ):
                 return False
             recipes = {tag: json.loads(value[1]) for tag, value in plan.items()}
+            trial = any(rule.get("trial_pack") for rule in recipes.values())
+            if trial and not trial_allowed(db):
+                return False
             if state["reconcile_cursor"] is not None:
                 _reconcile(db, state, space, plan, recipes, self.batch_size)
             rows = db.execute(
@@ -412,18 +422,21 @@ class IncrementalRunner:
                     ],
                 )
                 prototypes = _prototypes(db, space, plan, recipes, needed)
-            outcomes, errors = self._score(space, inputs, needed, recipes, ocr, prototypes)
+                context_keys = {r["key"] for r in recipes.values() if trial_dependent(r)}
+                context = read_context(db, needed, context_keys) if context_keys else {}
+            outcomes, errors = self._score(space, inputs, needed, recipes, ocr, prototypes, context)
             if self.should_yield():
                 raise _YieldBatch
             with self.catalog.write() as db:
                 if not self._owns(db, token):
                     self._release(db, token)
                     return False
-                if _space(db) != space or _plan(db, space) != plan:
+                if (trial and not trial_allowed(db)) or _space(db) != space or _plan(db, space) != plan:
                     self._release(db, token)
                     return False
                 current = _inputs(db, space, ids)
                 current_ocr = read_ocr(db, ocr)
+                current_context = read_context(db, needed, context_keys) if context_keys else {}
                 changed = set()
                 for asset, queue_token, attempts in rows:
                     row = db.execute(
@@ -434,6 +447,7 @@ class IncrementalRunner:
                         or row[0] != queue_token
                         or current.get(asset) != inputs.get(asset)
                         or current_ocr.get(asset) != ocr.get(asset)
+                        or current_context.get(asset) != context.get(asset)
                     ):
                         continue
                     if asset in outcomes:
@@ -483,7 +497,7 @@ class IncrementalRunner:
             (token,),
         )
 
-    def _score(self, space, inputs, needed, recipes, ocr, prototypes):
+    def _score(self, space, inputs, needed, recipes, ocr, prototypes, context):
         """One sparse vector request, then group by the exact rules each asset needs."""
         expected = {i: inputs[i][2] for i, tags in needed.items() if tags & prototypes.keys()}
         vectors = {}
@@ -515,13 +529,23 @@ class IncrementalRunner:
             groups.setdefault(available, {})[asset] = vectors[asset]
         outcomes = {}
         for tags, images in groups.items():
-            scores = score(images, {tag: prototypes[tag] for tag in tags})
+            scores = score_rules(
+                images, {tag: prototypes[tag] for tag in tags}, recipes, context, scorer=score
+            )
             for asset, values in scores.items():
                 outcomes[asset] = {}
-                for tag, similarity in values.items():
+                for tag, (similarity, trial_hit) in values.items():
                     rule = recipes[tag]
-                    hit, state = evaluate(rule, similarity, ocr.get(asset))
-                    evidence = state if rule.get("ocr_mode", "none") != "none" else None
+                    hit, state = (
+                        evaluate(rule, similarity, ocr.get(asset))
+                        if trial_hit is None
+                        else (trial_hit, "READY")
+                    )
+                    evidence = (
+                        state
+                        if rule.get("ocr_mode", "none") != "none" or trial_dependent(rule)
+                        else None
+                    )
                     outcomes[asset][tag] = similarity, hit, evidence
         return outcomes, errors
 

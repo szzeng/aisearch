@@ -73,7 +73,10 @@ class TagIncrementalWorker:
                                 state = db.execute(
                                     "SELECT enabled,paused FROM tag_incremental_state WHERE singleton=1"
                                 ).fetchone()
-                                enabled = bool(state and state[0] and not state[1])
+                                enabled = bool(
+                                    state and state[0] and not state[1] and not batch
+                                    and recognition.incremental_allowed(db)
+                                )
                             if not batch and not enabled:
                                 break
                             progressed = False

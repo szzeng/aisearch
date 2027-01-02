@@ -43,7 +43,7 @@ def test_preview_shell_and_authenticated_routes(api_env, monkeypatch):
         response = await client.get("/api/v1/tags")
         assert response.status_code == 200, response.text
         body = response.json()
-        assert len(body["items"]) == 65 and len({x["category"] for x in body["items"]}) == 10
+        assert len(body["items"]) == 66 and len({x["category"] for x in body["items"]}) == 10
         assert not any(x["count"] for x in body["items"])
         assert not body["progress"]["indexed"]
         assert (await client.get("/api/v1/tags?progress_only=true")).json()["progress"][

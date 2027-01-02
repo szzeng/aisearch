@@ -42,12 +42,12 @@ class CountingReader(LanceReader):
         return super().read(expected)
 
 
-def seed(root: Path, *, clock=None) -> tuple[str, dict[int, dict]]:
+def seed(root: Path, *, clock=None, space=SPACE) -> tuple[str, dict[int, dict]]:
     generation = dict(
-        generation_id=SPACE.generation_id,
-        space_id=SPACE.space_id,
-        processor_id=SPACE.processor_id,
-        dimension=SPACE.dimension,
+        generation_id=space.generation_id,
+        space_id=space.space_id,
+        processor_id=space.processor_id,
+        dimension=space.dimension,
     )
     records = {}
     with Catalog.open(data_root=root, clock=clock) as catalog:
@@ -57,12 +57,12 @@ def seed(root: Path, *, clock=None) -> tuple[str, dict[int, dict]]:
             "INSERT INTO source_roots(display_name,root_path,status) VALUES ('x','x','ONLINE')"
         )
         db.execute(
-            "INSERT INTO index_generations VALUES ('gen',?,?,512,'READY',1,1,1)",
-            (SPACE.space_id, SPACE.processor_id),
+            "INSERT INTO index_generations VALUES ('gen',?,?,?,'READY',1,1,1)",
+            (space.space_id, space.processor_id, space.dimension),
         )
         db.execute(
             "INSERT INTO search_profiles VALUES ('profile',?,?,'gen','p','p','1','f',NULL,?,'runtime',1)",
-            (SPACE.processor_id, SPACE.space_id, '{"revision":"1","method":"x","parameters":{}}'),
+            (space.processor_id, space.space_id, '{"revision":"1","method":"x","parameters":{}}'),
         )
         db.execute("UPDATE active_search_profile SET profile_id='profile' WHERE state_id=1")
         for i, values in [(1, vector(1, 0)), (2, vector(0.6, 0.8)), (3, vector(0, 1))]:
@@ -76,14 +76,14 @@ def seed(root: Path, *, clock=None) -> tuple[str, dict[int, dict]]:
                 (f"{i}.jpg", str(i), i),
             )
             cursor = db.execute(
-                "INSERT INTO jobs(subject_type,subject_id,input_revision,task_type,processor_id,state,run_after,created_at,updated_at) VALUES ('asset',?,?,'embedding','proc','SUCCEEDED',1,1,1)",
-                (str(i), digest),
+                "INSERT INTO jobs(subject_type,subject_id,input_revision,task_type,processor_id,state,run_after,created_at,updated_at) VALUES ('asset',?,?,'embedding',?,'SUCCEEDED',1,1,1)",
+                (str(i), digest, space.processor_id),
             )
             db.execute(
                 "INSERT INTO artifacts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     f"a{i}",
-                    "proc",
+                    space.processor_id,
                     digest,
                     "embedding",
                     "embedding.v1",
@@ -91,8 +91,8 @@ def seed(root: Path, *, clock=None) -> tuple[str, dict[int, dict]]:
                     "a" * 64,
                     1,
                     f"a{i}",
-                    SPACE.space_id,
-                    512,
+                    space.space_id,
+                    space.dimension,
                     cursor.lastrowid,
                     "PUBLISHED",
                     1,
@@ -101,16 +101,16 @@ def seed(root: Path, *, clock=None) -> tuple[str, dict[int, dict]]:
             )
             db.execute(
                 "INSERT INTO index_entries VALUES (?,?, 'gen',?,1,1,'CONFIRMED')",
-                (SPACE.space_id, i, f"a{i}"),
+                (space.space_id, i, f"a{i}"),
             )
             records[i] = dict(
                 record_id=f"gen:{i}",
                 asset_id=i,
                 generation_id="gen",
-                space_id=SPACE.space_id,
+                space_id=space.space_id,
                 artifact_revision="embedding.v1",
                 projection_revision=1,
-                vector=values,
+                vector=values + [0.0] * (space.dimension - len(values)),
                 source_ids=[1],
                 visible=True,
             )

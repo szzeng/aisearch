@@ -1,7 +1,7 @@
 """Per-library manual tags and conservative published-member reads.
 
 All mutation entry points own an IMMEDIATE transaction and require a library token.
-The automatic processor is deliberately absent in this phase.
+Published automatic results are visible only while their inputs remain current.
 """
 
 from __future__ import annotations
@@ -16,11 +16,21 @@ from collections.abc import Sequence
 from photo_search.catalog.db import Catalog
 from photo_search.catalog.image_policy import image_location_sql
 from photo_search.catalog.video import media_location_sql
+from photo_search.taken_time.contract import RULES_VERSION, RULES_VERSION_KEY
 
 
 def preview_enabled() -> bool:
     """The D2 manual feature is independent of automatic recognition."""
     return os.environ.get("PHOTO_SEARCH_TAGS_PREVIEW", "1") == "1"
+
+
+def trial_requested() -> bool:
+    return preview_enabled() and os.environ.get("PHOTO_SEARCH_TAGS_TRIAL") == "1"
+
+
+def trial_allowed(db: sqlite3.Connection) -> bool:
+    """Check again under the claim/commit snapshot, including resumed work."""
+    return trial_requested() and bool(db.execute(f"SELECT {_TIME_TRUST}").fetchone()[0])
 
 
 _PIN_KEY = "tag_pinned_ids"
@@ -242,7 +252,11 @@ def decide(
 
 # The machine branch requires a matching current rule and confirmed active vector entry.
 # A future processor using additional evidence must extend the binding before publishing it.
-_CURRENT_CONTEXT = f"""EXISTS (
+# A clock rules change invalidates sunset globally. Check the single metadata
+# row at read time instead of rewriting all per-photo receipts on upgrade.
+_TIME_TRUST = f"""EXISTS (SELECT 1 FROM metadata WHERE key='{RULES_VERSION_KEY}'
+    AND value='{RULES_VERSION}')"""
+_CURRENT_CONTEXT = f"""(t.system_key<>'T036' OR {_TIME_TRUST}) AND EXISTS (
  SELECT 1 FROM index_generations g
  JOIN active_search_profile ap ON ap.state_id=1
  JOIN search_profiles sp ON sp.profile_id=ap.profile_id AND sp.space_id=g.space_id
@@ -267,11 +281,14 @@ _PUBLISHED_RULE = """JOIN tag_rules r ON r.enabled=1
  JOIN tag_rule_packages p ON p.package_id=r.package_id AND p.enabled=1
  JOIN tag_batches b ON b.batch_id=r.published_batch_id AND b.package_id=p.package_id
    AND b.rule_version=p.rule_version AND b.state='PUBLISHED'"""
+_NEEDS_EVIDENCE = """EXISTS (SELECT 1 FROM tag_run_rules rr
+    WHERE rr.batch_id=b.batch_id AND rr.tag_id=t.tag_id
+      AND (json_extract(rr.rule_json,'$.ocr_mode') IN ('required','optional')
+        OR (t.system_key IN ('T036','T152') AND json_extract(rr.rule_json,'$.trial') IS NOT NULL)))"""
 _MACHINE_MATCH = f"""NOT EXISTS (SELECT 1 FROM asset_tags u
  WHERE u.asset_id=a.asset_id AND u.tag_id=t.tag_id AND u.source='USER')
  AND {_CURRENT_CONTEXT} AND {_CURRENT_VECTOR}
- AND (NOT EXISTS (SELECT 1 FROM tag_run_rules rr WHERE rr.batch_id=b.batch_id AND rr.tag_id=t.tag_id
-      AND COALESCE(json_extract(rr.rule_json,'$.ocr_mode'),'none') IN ('required','optional'))
+ AND (NOT {_NEEDS_EVIDENCE}
    OR EXISTS (SELECT 1 FROM tag_ocr_evidence oe WHERE oe.asset_id=a.asset_id
       AND oe.batch_id=b.batch_id AND oe.tag_id=t.tag_id AND oe.state='READY'))"""
 _VISIBLE = f"""a.state='ACTIVE' AND EXISTS (SELECT 1 FROM file_locations l
@@ -398,8 +415,7 @@ def coverage_status(
     rows = db.execute(
         f"""SELECT a.asset_id,c.status,{_CURRENT_CONTEXT} AS current_context,
       {_CURRENT_VECTOR} AS current_vector,c.artifact_id,c.confirmation_revision,
-      CASE WHEN EXISTS (SELECT 1 FROM tag_run_rules rr WHERE rr.batch_id=b.batch_id AND rr.tag_id=t.tag_id
-          AND COALESCE(json_extract(rr.rule_json,'$.ocr_mode'),'none') IN ('required','optional'))
+      CASE WHEN {_NEEDS_EVIDENCE}
         THEN COALESCE((SELECT oe.state FROM tag_ocr_evidence oe WHERE oe.asset_id=a.asset_id
           AND oe.batch_id=b.batch_id AND oe.tag_id=t.tag_id),'STALE') ELSE 'READY' END AS evidence_state
       FROM assets a

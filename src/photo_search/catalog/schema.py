@@ -98,7 +98,8 @@ from photo_search.catalog.errors import SCHEMA_INCONSISTENT, CatalogError
 # 0055 adds inert tag definitions, protected decisions and recognition coverage.
 # 0056 stages manual recognition runs and caches text prototypes.
 # 0057 tracks daily vector notifications and per-rule OCR bindings.
-SUPPORTED_SCHEMA_VERSION = 57
+# 0058 adds T161 and context invalidation for portrait and sunset trials.
+SUPPORTED_SCHEMA_VERSION = 58
 SCHEMA_VERSION_KEY = "schema_version"
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

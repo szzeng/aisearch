@@ -402,11 +402,11 @@ class ApiContext:
                         "state NOT IN ('CANCELLED','PUBLISHED') AND "
                         "state IN ('READY','RUNNING','RETRY')", (identity,)
                     ).fetchone()
-                    if not (state and state[0] and not state[1]):
+                    from photo_search.tags import recognition
+
+                    if not (state and state[0] and not state[1] and recognition.incremental_allowed(db)):
                         if not active:
                             return True
-                        from photo_search.tags import recognition
-
                         if not recognition.can_drive(db, active[0]):
                             return True
                 from photo_search.api.tag_incremental_worker import TagIncrementalWorker

@@ -101,7 +101,8 @@ PLACE_LEGACY_MAX_FLOOR = 16
 # 0055 only adds tag definitions, decisions, and derived recognition state.
 # 0056 changes only tag staging, leases and text cache.
 # 0057 records incremental tag work and OCR bindings only.
-PLACE_COMPAT_REVIEWED_THROUGH = 57
+# 0058 changes tag data and evidence dependencies, not place package semantics.
+PLACE_COMPAT_REVIEWED_THROUGH = 58
 
 #: Earth radius used by the deterministic haversine distance, in metres.
 EARTH_RADIUS_M = 6371008.8

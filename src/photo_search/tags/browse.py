@@ -14,7 +14,14 @@ from typing import Any
 from photo_search.api.errors import ApiError
 from photo_search.catalog.image_policy import image_location_sql
 from photo_search.catalog.sqlite_io import _readonly_uri
-from photo_search.tags import _MACHINE_MATCH, _PUBLISHED_RULE, _VISIBLE, library_identity, pins
+from photo_search.tags import (
+    _MACHINE_MATCH,
+    _PUBLISHED_RULE,
+    _TIME_TRUST,
+    _VISIBLE,
+    library_identity,
+    pins,
+)
 
 # Search hints only. The canonical keys and display order live in the catalog.
 _ALIASES = {
@@ -245,7 +252,7 @@ def _normalize(value):
     return unicodedata.normalize("NFKC", value).strip().casefold()
 
 
-_COMPATIBLE_BATCH = """EXISTS (SELECT 1 FROM active_search_profile ap
+_COMPATIBLE_BATCH = f"""(t.system_key<>'T036' OR {_TIME_TRUST}) AND EXISTS (SELECT 1 FROM active_search_profile ap
             JOIN search_profiles sp ON sp.profile_id=ap.profile_id
             JOIN index_generations g ON g.generation_id=sp.image_generation_id AND g.space_id=sp.space_id
               AND g.processor_id=sp.embedding_processor_id
@@ -307,7 +314,7 @@ def _progress(db, identity, details):
         generation, space, processor, dimension = tuple(active) if active else (None,) * 4
         # A photo counts as processed when at least one current published rule
         # has valid coverage, including zero hits. Pending OCR is separate.
-        from photo_search.tags import _CURRENT_CONTEXT, _CURRENT_VECTOR
+        from photo_search.tags import _CURRENT_CONTEXT, _CURRENT_VECTOR, _NEEDS_EVIDENCE
 
         info["total"], info["confirmed"], info["covered"] = db.execute(
             f"""
@@ -315,8 +322,7 @@ def _progress(db, identity, details):
             SELECT 1 FROM tag_coverage c {_PUBLISHED_RULE}
             WHERE c.asset_id=a.asset_id AND c.batch_id=b.batch_id AND c.package_id=p.package_id
             AND c.status='COMPLETE' AND {_CURRENT_CONTEXT} AND {_CURRENT_VECTOR}
-            AND (NOT EXISTS (SELECT 1 FROM tag_run_rules tr WHERE tr.batch_id=b.batch_id AND tr.tag_id=t.tag_id
-                AND json_extract(tr.rule_json,'$.ocr_mode') IN ('optional','required'))
+            AND (NOT {_NEEDS_EVIDENCE}
               OR EXISTS (SELECT 1 FROM tag_ocr_evidence oe WHERE oe.asset_id=a.asset_id AND oe.batch_id=b.batch_id
                 AND oe.tag_id=t.tag_id AND oe.state='READY'))))
           FROM assets a LEFT JOIN index_entries e ON e.asset_id=a.asset_id AND e.generation_id=?

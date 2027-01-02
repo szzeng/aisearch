@@ -12,20 +12,50 @@ from photo_search.tags import (
     _request_payload,
     library_identity,
     preview_enabled,
+    trial_allowed,
+    trial_requested,
 )
 from photo_search.tags.incremental import IncrementalRunner, _plan
 from photo_search.tags.runs import Rule, TagRunner, _space
 
 
 def approved_rules(space) -> tuple[Rule, ...]:
-    """Server-controlled calibrated recipes; none have been approved yet."""
-    return ()
+    """Offer the trial for explicit manual start only. No production defaults."""
+    if not trial_requested():
+        return ()
+    from photo_search.tags.trial_rules import rules_for
+
+    return rules_for(space)
 
 
-def _approved(space):
+def incremental_allowed(db) -> bool:
+    """Respect trial withdrawal on restart, without changing legacy library settings."""
+    if not db.execute(
+        """SELECT 1 FROM tag_rules r JOIN tag_run_rules rr
+           ON rr.batch_id=r.published_batch_id AND rr.tag_id=r.tag_id
+           WHERE r.enabled=1 AND json_extract(rr.rule_json,'$.trial_pack') IS NOT NULL LIMIT 1"""
+    ).fetchone():
+        return True
+    try:
+        space = _space(db)
+        allowed = _approved(db, space)
+        if not allowed:
+            return False
+        published = _plan(db, space)
+        keys = dict(db.execute("SELECT tag_id,system_key FROM tags WHERE kind='SYSTEM'"))
+        return len(published) == len(allowed) and all(
+            allowed.get(keys.get(tag)) == recipe for tag, (_, recipe) in published.items()
+        )
+    except (TagConflict, ValueError):
+        return False
+
+
+def _approved(db, space):
     rules = approved_rules(space)
     if not isinstance(rules, tuple) or len(rules) > 128:
         raise TagConflict("invalid approved rules")
+    if any(r.trial_pack for r in rules) and not trial_allowed(db):
+        return {}
     result = {r.system_key: r.serialize() for r in rules}
     if len(result) != len(rules) or sum(len(r.prompts) for r in rules) > 512:
         raise TagConflict("invalid approved rules")
@@ -38,7 +68,7 @@ def can_drive(db, batch_id):
         return False
     try:
         space = _space(db)
-        approved = _approved(space)
+        approved = _approved(db, space)
         row = db.execute(
             """SELECT x.library_id,x.dimension,b.generation_id,b.space_id,b.processor_id
             FROM tag_runs x JOIN tag_batches b USING(batch_id) WHERE x.batch_id=?""",
@@ -79,7 +109,7 @@ def _snapshot(db):
     published = {}
     try:
         space = _space(db)
-        approved = _approved(space)
+        approved = _approved(db, space)
         published = _plan(db, space)
     except (TagConflict, ValueError):
         pass

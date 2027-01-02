@@ -268,7 +268,7 @@ def test_0055_tags_upgrade_rollback_and_reopen(tmp_path: Path, monkeypatch: pyte
     assert result.backup_path is not None
     verify_old(result.backup_path)
     with Catalog.open(data_root=root) as catalog:
-        assert catalog.read_one("SELECT COUNT(*) FROM tags WHERE kind='SYSTEM'")[0] == 65
+        assert catalog.read_one("SELECT COUNT(*) FROM tags WHERE kind='SYSTEM'")[0] == 66
         assert catalog.read_one("SELECT COUNT(*) FROM tag_rules")[0] == 0
         assert catalog.read_one("SELECT COUNT(*) FROM asset_tags")[0] == 0
         assert catalog.read_one("SELECT added_at_ms FROM asset_favorites WHERE asset_id=73")[0] == 123

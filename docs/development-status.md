@@ -3,7 +3,7 @@
 - **P4-MEMORIES-CACHE-IO-A — IMPLEMENTED / VALIDATION PENDING**。回忆缓存独立读写，慢盘不占公共目录线程。CLI 116 项通过，独立 Sol / low 复看完成，浏览器由用户验收。[任务卡](tasks/P4-MEMORIES-CACHE-IO-A.md) · [报告](reports/P4-MEMORIES-CACHE-IO-A.md)
 - **P4-HDD-GPU-RESPONSIVENESS-A — IMPLEMENTED / VALIDATION PENDING**。限制前台 GPU 等待并响应取消，隔离浏览媒体磁盘访问。CLI 组合 839 通过，4 项无权重跳过，1 项扩展失败在基线复现。独立 Sol / low 复看完成，浏览器由用户验收。[任务卡](tasks/P4-HDD-GPU-RESPONSIVENESS-A.md) · [报告](reports/P4-HDD-GPU-RESPONSIVENESS-A.md)
 - 复核路由：自 2026-12-19 起默认使用**独立子代理 Sol / low（Sol L）复核**，取代旧的 DS-H 等复核模型指定；风险范围和验收要求不变，历史及待完成证据不追认。详见[执行策略 V3.1](../个人图片搜索系统_V3.1_Codex_DeepSeek_开发执行策略.md)。
-- 源码发布准备：应用和包版本已改为 **0.8.5**，发布准备已提交并推送、尚未发布；当前工作区 Catalog Schema **57（隔离升级已验，未操作真实库）**，API **v1**。此前完整回归基线为 `c05228b`；多项改动已合入主分支，契约修订已于 `48f0708` 提交并推送，此前发布准备的完整回归按用户要求中止，正式发布仍待用户验收。
+- 源码发布准备：应用和包版本已改为 **0.8.5**，发布准备已提交并推送、尚未发布；当前工作区 Catalog Schema **58（隔离升级已验，未操作真实库）**，API **v1**。此前完整回归基线为 `c05228b`；多项改动已合入主分支，契约修订已于 `48f0708` 提交并推送，此前发布准备的完整回归按用户要求中止，正式发布仍待用户验收。
 - 发布状态：CHANGELOG 已准备 0.8.5 个人源码测试版，源码预发布尚未创建；用户反馈已测试脚本可以生成 Windows 发布包；产物对应提交、版本及冒烟覆盖尚未确认。0.8.0 发布报告记载 GitHub Release 页面待确认，详见[报告](reports/P4-RELEASE-080.md)。
 - 完整回归：2026-12-18 首轮 **4443 passed、102 failed、52 skipped**；后续基线加增量已复测关闭所有首轮失败，契约修订已有独立受影响面审查，聚焦复核已完成，指定模型审查仍待完成，详见[发布报告](reports/P4-RELEASE-085.md)。
 - 最近交接证据：时间轴定向组合 105/105，后续增量 5/5 和 6/6；更宽组合仍有 6 项未修改搜索测试桩失败，详见[时间轴报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
@@ -121,7 +121,7 @@
 - **P4-UI-FLAT-ICON-THEME-A — IMPLEMENTED / VALIDATION PENDING**：A 方案图标、双主题和三态外观选择已接入；CLI 定向 50 项通过，Sol 有界独立复核 PASS。待用户实际浏览器验收；扩大旧静态契约套件有 16 项失败待基线核对，详见[报告](reports/P4-UI-FLAT-ICON-THEME-A.md)。
 ## 2. 当前任务
 ## 3. 已确认待办
-- **P4-AUTO-TAGS-A — 联评暂停**。[个人试用计划](plans/P4-AUTO-TAGS-FIRST-BATCH.md)拟纳入 56 项，含 T161「美女」原词方案，仅暂停其个性化优化。已冻结通用候选规则 5 项，正式批准 0 项，自动识别关闭。不追加人工题，A5 仍暂停。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
+- **P4-AUTO-TAGS-A — 联评暂停**。正式批准 0 项，自动识别关闭。不追加人工题，待其他图库加入后联评。仅暂停「美女」的个性化优化和 A5 旧题。[任务卡](tasks/P4-AUTO-TAGS-A.md) · [报告](reports/P4-AUTO-TAGS-A.md)
 - **P4-PHOTO-MEMORIES-TIMELINE-A — 必要验收待确认**：用户反馈浏览器检查可以，但覆盖未逐项说明；真实应用退出检查仍待确认。见[任务卡](tasks/P4-PHOTO-MEMORIES-TIMELINE-A.md)及[报告](reports/P4-PHOTO-MEMORIES-TIMELINE-A.md)。
 
 ## 4. 已知问题与验证边界
@@ -136,9 +136,9 @@
 | 历史回归失败 | [C2 对照报告](reports/P4-AUTO-TAGS-C2.md)中的回忆卡片测试桩已在 [F2](reports/P4-AUTO-TAGS-F2.md) 修复并通过。扫描搜索版本、候选索引恢复 2 项历史失败仍待处理，原发布契约终审待完成。 |
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 ## 5. 最近完成的任务
+- 2027-01-02 | [P4-AUTO-TAGS-G1-G2](tasks/P4-AUTO-TAGS-G1-G2.md) | Schema 58 内置 66 项含「美女」。[56 项个人试用](plans/P4-AUTO-TAGS-FIRST-BATCH.md)已接入，默认关闭。CLI 受影响组合 627 通过，独立 Sol / low 复核完成。全仓两项历史失败在改动前复现，骑行混排线待校准。
 - 2027-01-01 | P4-AUTO-TAGS-UI-A · [M1 管理](reports/P4-AUTO-TAGS-M1.md)及主题流程 | 修正未发布主题的范围提示，隔离 CLI 80 项及串联检查 1 项通过。自动识别关闭，实际页面待验。[任务与报告](tasks/P4-AUTO-TAGS-UI-A.md)
 - 2027-01-01 | P4-AUTO-TAGS-A · 第三轮 | 9 项补评、16 项对照已回收。23 项变化全部有回答，含 2 项难判。建议只保留街景和山景旧版命中，演出维持第二版。未上线。[报告](reports/P4-AUTO-TAGS-A.md)
-- 2027-01-01 | P4-AUTO-TAGS-A | [原 65 项逐标签决策](reports/P4-AUTO-TAGS-V3-DECISIONS.md)及[证据附表](reports/P4-AUTO-TAGS-V3-EVIDENCE.md)已完成。建议优先复验 5 项、修正 10 项，尚无主题通过独立验收。[T161 偏好试验](reports/P4-AUTO-TAGS-A.md)另列，保留原词基准。
 - 2027-01-01 | P4-AUTO-TAGS-F2 | 精彩事件主题与封面建议、跨年主题回忆。CLI 组合去重 737 项通过，主代理按用户要求独立复核。真实页面待验。[任务卡](tasks/P4-AUTO-TAGS-F2.md) · [报告](reports/P4-AUTO-TAGS-F2.md)
 - 2027-01-01 | P4-AUTO-TAGS-F1 | 单人物与地点相册内按主题筛选，展开时统计前 12 项。CLI 定向 752 项通过，独立 Sol / low 复看无阻断。页面待验。[任务卡](tasks/P4-AUTO-TAGS-F1.md) · [报告](reports/P4-AUTO-TAGS-F1.md)
 - 2027-01-01 | P4-AUTO-TAGS-E2 | 标签智能规则、过期保护、静态保存与停用引用确认。CLI 定向组合 966 项通过，独立 Sol / low 复看无阻断。页面待验。[任务卡](tasks/P4-AUTO-TAGS-E2.md) · [报告及搜索耗时](reports/P4-AUTO-TAGS-E2.md)
