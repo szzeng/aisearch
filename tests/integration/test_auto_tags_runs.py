@@ -9,7 +9,7 @@ import pytest
 from photo_search.backup import create_backup, restore_backup
 from photo_search.catalog.db import Catalog
 from photo_search.indexing.store import LanceVectorIndex
-from photo_search.tags import create_personal, decide, library_identity, members
+from photo_search.tags import coverage_status, create_personal, decide, library_identity, members
 from photo_search.tags.runs import Rule, TagRunner
 from photo_search.tags.scoring import LanceReader, Space
 
@@ -211,7 +211,7 @@ def test_pause_reopen_missing_retry_and_new_system_topic(tmp_path: Path):
         job.resume(run_id)
         status = finish(job, run_id)
         assert status["state"] == "BLOCKED"
-        assert status["missing"] >= 1
+        assert (status["missing"], status["failed"]) == (0, 1)
         assert members(catalog.connection, identity, tag_id(catalog, "T166")) == []
     LanceVectorIndex(root / "vectors").upsert_batch(generation=generation, records=[records[2]])
     with Catalog.open(data_root=root) as catalog:
@@ -219,6 +219,85 @@ def test_pause_reopen_missing_retry_and_new_system_topic(tmp_path: Path):
         job.retry(run_id)
         assert finish(job, run_id)["state"] == "PUBLISHED"
         assert members(catalog.connection, identity, tag_id(catalog, "T166")) == [1, 2]
+
+
+@pytest.mark.parametrize("confirmation_arrives_before_publish", [False, True])
+def test_unindexed_photo_can_remain_uncovered(tmp_path: Path, confirmation_arrives_before_publish):
+    root = tmp_path / "data"
+    identity, _ = seed(root)
+    with Catalog.open(data_root=root) as catalog:
+        with catalog.write() as db:
+            db.execute("DELETE FROM index_entries WHERE asset_id=2")
+        job = runner(catalog, identity)
+        run = job.start(SPACE, [Rule("T099", ("one",), 0.5)])
+        while job.status(run)["phase"] != "VERIFY":
+            assert job.step(run)["state"] == "READY"
+        assert CountingReader.calls == [{1: 1}, {3: 1}]
+        assert catalog.read_one(
+            "SELECT status,error FROM tag_coverage WHERE batch_id=? AND asset_id=2", (run,)
+        )[:] == ("MISSING", "UNINDEXED")
+        if confirmation_arrives_before_publish:
+            with catalog.write() as db:
+                db.execute(
+                    "INSERT INTO index_entries VALUES (?,2,'gen','a2',1,1,'CONFIRMED')",
+                    (SPACE.space_id,),
+                )
+        status = finish(job, run)
+        assert status["state"] == "PUBLISHED" and status["failed"] == 0
+        assert status["missing"] == int(not confirmation_arrives_before_publish)
+        tag = tag_id(catalog, "T099")
+        assert members(catalog.connection, identity, tag) == (
+            [1, 2] if confirmation_arrives_before_publish else [1]
+        )
+        assert coverage_status(catalog.connection, identity, tag, [1, 2, 3]) == {
+            1: "COMPLETE",
+            2: "COMPLETE" if confirmation_arrives_before_publish else "MISSING",
+            3: "COMPLETE",
+        }
+        if confirmation_arrives_before_publish:
+            assert CountingReader.calls == [{1: 1}, {3: 1}, {2: 1}]
+
+
+@pytest.mark.parametrize("problem", ["pending repair", "wrong artifact", "legacy missing"])
+def test_abnormal_index_blocks_rebuild_even_with_a_separate_unindexed_photo(tmp_path, problem):
+    root = tmp_path / "data"
+    identity, _ = seed(root)
+    with Catalog.open(data_root=root) as catalog:
+        job = runner(catalog, identity)
+        rule = Rule("T099", ("one",), 0.5)
+        first = job.start(SPACE, [rule])
+        assert finish(job, first)["state"] == "PUBLISHED"
+        with catalog.write() as db:
+            db.execute("DELETE FROM index_entries WHERE asset_id=3")
+            if problem == "pending repair":
+                db.execute(
+                    "UPDATE index_entries SET state='PENDING_REPAIR',confirmed_at=NULL WHERE asset_id=2"
+                )
+            elif problem == "wrong artifact":
+                db.execute("UPDATE index_entries SET artifact_id='a3' WHERE asset_id=2")
+        if problem == "legacy missing":
+            LanceVectorIndex(root / "vectors").delete(
+                generation_id="gen", dimension=512, asset_id=2
+            )
+        rebuild = job.start(SPACE, [rule], force=True)
+        if problem == "legacy missing":
+            while job.status(rebuild)["phase"] != "VERIFY":
+                assert job.step(rebuild)["state"] == "READY"
+            with catalog.write() as db:
+                db.execute(
+                    "UPDATE tag_coverage SET status='MISSING' WHERE batch_id=? AND asset_id=2",
+                    (rebuild,),
+                )
+        status = finish(job, rebuild)
+        assert status["state"] == "BLOCKED"
+        assert (status["missing"], status["failed"]) == (1, 1)
+        assert (
+            catalog.read_one(
+                "SELECT published_batch_id FROM tag_rules WHERE tag_id=?",
+                (tag_id(catalog, "T099"),),
+            )[0]
+            == first
+        )
 
 
 def test_stopped_backup_restores_paused_job_and_continues(tmp_path: Path):

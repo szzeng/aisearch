@@ -26,6 +26,31 @@ def command(cat, action, request, *, state=None, **kwargs):
     )
 
 
+def test_four_trial_themes_publish_with_one_unindexed_photo(tmp_path, monkeypatch):
+    monkeypatch.setenv("PHOTO_SEARCH_TAGS_TRIAL", "1")
+    identity, _ = seed(tmp_path, space=SPACE)
+    with Catalog.open(data_root=tmp_path) as cat:
+        with cat.write() as db:
+            evening(db)
+            db.execute("DELETE FROM index_entries WHERE asset_id=3")
+        keys = ["T036", "T121", "T083", "T161"]
+        command(cat, "select", "scope", selected_keys=keys)
+        command(cat, "start", "start")
+        batch = recognition.status(cat)["run"]["batch_id"]
+        with closing(TagRunner(cat, identity, encoder_factory=Encoder)) as job:
+            run = finish(job, batch)
+        assert (run["state"], run["processed"], run["missing"], run["failed"]) == (
+            "PUBLISHED",
+            3,
+            1,
+            0,
+        )
+        after = recognition.status(cat)
+        assert not after["enabled"] and after["run"] is None
+        assert {i["key"] for i in after["selection"]["items"] if i["published"]} == set(keys)
+        assert members(cat.connection, identity, tag_id(cat, "T161")) == [1, 2]
+
+
 def test_selection_validation_replay_and_rollback(tmp_path, monkeypatch):
     seed(tmp_path, space=SPACE)
     monkeypatch.delenv("PHOTO_SEARCH_TAGS_TRIAL", raising=False)

@@ -56,7 +56,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   await el("progress").events.toggle(); await tick();
   assert.equal(statusCalls,1);
   assert.match(el("progress-detail").textContent,/未索引 2/);
-  assert.match(el("recognition-status").textContent,/已处理 3 项.*缺少向量 1 项.*失败 2 项/);
+  assert.match(el("recognition-status").textContent,/已处理 3 项.*未覆盖 1 项.*失败 2 项/);
   const button=name=>el("recognition-actions").children.find(b=>b.textContent===name);
   assert.equal(button("首次整理"),undefined);
   assert.equal(button("暂停整理").disabled,false);

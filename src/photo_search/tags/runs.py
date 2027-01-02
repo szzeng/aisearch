@@ -635,7 +635,7 @@ class TagRunner:
         run_id = run["batch_id"]
         size = min(self.batch_size, 2048 // len(plan))
         with self.catalog.read_snapshot() as db:
-            end, inputs = _page(db, space, run["cursor_id"], run["upper_id"], size)
+            end, inputs = _manual_page(db, space, run["cursor_id"], run["upper_id"], size)
             covered = _coverage(db, run_id, inputs)
             dependent = {
                 tag
@@ -703,8 +703,12 @@ class TagRunner:
         for asset, binding in work.items():
             value = values.get(asset, "MISSING")
             if isinstance(value, str):
-                status = "MISSING" if value == "MISSING" else "FAILED"
-                error = value
+                if binding[2] is None:
+                    status, error = "MISSING", "UNINDEXED"
+                elif binding[1] is None:
+                    status, error = "FAILED", "INVALID_INDEX_BINDING"
+                else:
+                    status, error = "FAILED", value
             else:
                 status, error = "COMPLETE", None
                 for tag, (similarity, trial_hit) in scores[asset].items():
@@ -722,7 +726,7 @@ class TagRunner:
             current_plan = self._current(db, run, space, token)
             if not current_plan:
                 return
-            if (end, inputs) != _page(db, space, run["cursor_id"], run["upper_id"], size):
+            if (end, inputs) != _manual_page(db, space, run["cursor_id"], run["upper_id"], size):
                 self._stop(db, run, "input changed while scoring", retry=True)
                 return
             if ocr and ocr != read_ocr(db, work):
@@ -790,7 +794,7 @@ class TagRunner:
         ):
             return
         upper = max(run["upper_id"], _upper(db))
-        end, inputs = _page(db, space, cursor, upper, self.batch_size)
+        end, inputs = _manual_page(db, space, cursor, upper, self.batch_size)
         covered = _coverage(db, run_id, inputs)
         dependent = {
             tag
@@ -820,10 +824,13 @@ class TagRunner:
             return
         count = (run["processed"] if cursor else 0) + len(inputs)
         missing = (run["missing"] if cursor else 0) + sum(
-            row[3] == "MISSING" for row in covered.values()
+            row[3] == "MISSING" and row[2] is None for row in covered.values()
         )
+        # Old in-flight runs recorded an absent Lance row as MISSING with a revision.
+        # That index entry still exists and must block publication.
         failed = (run["failed"] if cursor else 0) + sum(
-            row[3] == "FAILED" for row in covered.values()
+            row[3] == "FAILED" or (row[3] == "MISSING" and row[2] is not None)
+            for row in covered.values()
         )
         db.execute(
             "UPDATE tag_runs SET cursor_id=?,upper_id=?,processed=?,missing=?,failed=? WHERE batch_id=?",
@@ -833,7 +840,7 @@ class TagRunner:
             self._verified = (run_id, db.total_changes, stamp[2])
             return
         self._verified = None
-        if missing or failed:
+        if failed:
             self._stop(db, run, "incomplete inputs; retry after repair")
             return
         _publish(db, run_id, plan)
@@ -895,9 +902,8 @@ _INPUT_ROWS = f"""SELECT a.asset_id,a.sha256,
  ar.artifact_id,e.confirmation_revision
 FROM page a
 LEFT JOIN index_entries e ON e.space_id=? AND e.generation_id=? AND e.asset_id=a.asset_id
- AND e.state='CONFIRMED'
 LEFT JOIN artifacts ar ON ar.artifact_id=e.artifact_id AND ar.input_revision=a.sha256
- AND ar.artifact_type='embedding' AND ar.artifact_revision='embedding.v1'
+ AND e.state='CONFIRMED' AND ar.artifact_type='embedding' AND ar.artifact_revision='embedding.v1'
  AND ar.lifecycle_state='PUBLISHED' AND ar.space_id=e.space_id AND ar.processor_id=? AND ar.dimension=?
  AND EXISTS (SELECT 1 FROM jobs j WHERE j.job_id=ar.job_id
     AND j.subject_type='asset' AND j.subject_id=CAST(a.asset_id AS TEXT))
@@ -912,16 +918,22 @@ def _input_rows(db, space, selection, params):
     ).fetchall()
 
 
-def _page(db, space, after, upper, size):
+def _page(db, space, after, upper, size, *, keep_index_revision=False):
     rows = _input_rows(
         db, space, "asset_id>? AND asset_id<=? ORDER BY asset_id LIMIT ?", (after, upper, size)
     )
     end = rows[-1][0] if len(rows) == size else upper
     return end, {
-        i: (sha, artifact, revision if artifact else None)
+        i: (sha, artifact, revision if artifact or keep_index_revision else None)
         for i, sha, visible, artifact, revision in rows
         if visible
     }
+
+
+def _manual_page(db, space, after, upper, size):
+    # The raw revision is non-null for any entry in the active generation, even
+    # if its artifact cannot be used. Only the manual run needs that distinction.
+    return _page(db, space, after, upper, size, keep_index_revision=True)
 
 
 def _evidence_rows(db, run_id, inputs, dependent):

@@ -87,7 +87,7 @@
       el("progress-detail").textContent = [
         "至少完成一个主题的照片 " + p.covered + " / " + p.confirmed,
         "未索引 " + (p.total - p.confirmed), "增量等待 " + p.waiting, "增量失败 " + p.failed,
-        "上次任务缺少向量 " + p.run_missing, "上次任务失败 " + p.run_failed
+        "上次任务未覆盖 " + p.run_missing, "上次任务失败 " + p.run_failed
       ].join(" · ");
     } catch (error) {
       if (!owner.signal.aborted) el("progress-detail").textContent = error.message;
@@ -136,7 +136,7 @@
         body.indexed ? "已有可用索引" : "没有可用索引", "可用规则 " + body.approved_count + " 项",
         "已发布主题 " + body.published_count + " 项"];
       if (run) info.push((runStates[run.state] || run.state) + " · 阶段 " + ({PREPARE:"准备", SCAN:"识别", VERIFY:"校验"}[run.phase] || run.phase) +
-        " · 已处理 " + run.processed + " 项 · 缺少向量 " + run.missing + " 项 · 失败 " + run.failed +
+        " · 已处理 " + run.processed + " 项 · 未覆盖 " + run.missing + " 项 · 失败 " + run.failed +
         " 项 · 本次规则 " + run.rule_count + " 项");
       if (body.reason) info.push(body.reason);
       el("recognition-status").textContent = info.join("；");

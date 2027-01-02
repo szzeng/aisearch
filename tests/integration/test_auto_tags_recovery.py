@@ -302,12 +302,15 @@ def test_error_budget_and_incomplete_coverage(setup):
     with cat.write() as db:
         db.execute("UPDATE index_entries SET state='STALE',confirmed_at=NULL WHERE asset_id=1")
     status = finish(job, run)
-    assert status["state"] == "BLOCKED" and status["failed"] == status["missing"] == 1
+    assert status["state"] == "BLOCKED"
+    assert (status["failed"], status["missing"]) == (2, 0)
     assert not cat.read_one("SELECT 1 FROM tag_rules")
-    assert [r[0] for r in cat.read_all("SELECT status FROM tag_coverage ORDER BY asset_id")] == [
-        "MISSING",
-        "FAILED",
-        "COMPLETE",
+    assert [
+        tuple(r) for r in cat.read_all("SELECT status,error FROM tag_coverage ORDER BY asset_id")
+    ] == [
+        ("FAILED", "INVALID_INDEX_BINDING"),
+        ("FAILED", "DUPLICATE"),
+        ("COMPLETE", None),
     ]
     reader.read = original
     reader.calls.clear()
