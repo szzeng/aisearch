@@ -47,7 +47,7 @@ def test_unapproved_is_not_started_and_approved_run_completes(tmp_path, monkeypa
                 )[0]
                 == "READY"
             )
-            monkeypatch.setattr(recognition, "approved_rules", lambda space: (RULE,))
+            monkeypatch.setattr(recognition, "approved_rules", lambda space, db: (RULE,))
             with monkeypatch.context() as gate:
                 gate.setenv("PHOTO_SEARCH_TAGS_PREVIEW", "0")
                 api.start_tag_incremental_after_lock()
@@ -74,7 +74,7 @@ def test_unapproved_is_not_started_and_approved_run_completes(tmp_path, monkeypa
 def test_pause_during_batch_releases_worker_and_resume_wakes(tmp_path, monkeypatch):
     identity, batch = prepare(tmp_path)
     fake_encoder(monkeypatch)
-    monkeypatch.setattr(recognition, "approved_rules", lambda space: (RULE,))
+    monkeypatch.setattr(recognition, "approved_rules", lambda space, db: (RULE,))
     entered, release = threading.Event(), threading.Event()
     original = FakeEncoder.encode
 
@@ -117,7 +117,7 @@ def test_pause_during_batch_releases_worker_and_resume_wakes(tmp_path, monkeypat
 
 def test_reader_preparation_survives_unchanged_durable_state(tmp_path, monkeypatch):
     _, batch = prepare(tmp_path)
-    monkeypatch.setattr(recognition, "approved_rules", lambda space: (RULE,))
+    monkeypatch.setattr(recognition, "approved_rules", lambda space, db: (RULE,))
     original = TagRunner.__init__
     created = []
 
@@ -158,7 +158,7 @@ def test_reader_preparation_survives_unchanged_durable_state(tmp_path, monkeypat
 def test_resume_while_worker_is_retiring_preserves_wakeup(tmp_path, monkeypatch):
     identity, batch = prepare(tmp_path)
     fake_encoder(monkeypatch)
-    monkeypatch.setattr(recognition, "approved_rules", lambda space: (RULE,))
+    monkeypatch.setattr(recognition, "approved_rules", lambda space, db: (RULE,))
     entered, release, retiring, finish_retire = (threading.Event() for _ in range(4))
     original_encode = FakeEncoder.encode
 

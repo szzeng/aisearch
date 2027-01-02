@@ -95,6 +95,7 @@
   }
 
   const recognitionActions = [
+    ["enable_trial", "开启识别试用"], ["disable_trial", "关闭识别试用"],
     ["start", "首次整理"], ["rebuild", "重新整理"], ["pause", "暂停整理"],
     ["resume", "继续整理"], ["retry", "重试整理"], ["cancel", "取消整理"],
     ["enable", "开启自动补标"], ["disable", "关闭自动补标"],
@@ -132,7 +133,8 @@
       if (!body || body.library_id !== library) throw new Error("图库已切换，请重新打开主题。");
       const run = body.run;
       if (run) progressSummary(body, run);
-      const info = [body.enabled ? (body.paused ? "自动补标已暂停" : "自动补标已开启") : "自动补标未开启",
+      const info = [body.trial_enabled ? "识别试用已开启" : "识别试用未开启",
+        body.enabled ? (body.paused ? "自动补标已暂停" : "自动补标已开启") : "自动补标未开启",
         body.indexed ? "已有可用索引" : "没有可用索引", "可用规则 " + body.approved_count + " 项",
         "已发布主题 " + body.published_count + " 项"];
       if (run) info.push((runStates[run.state] || run.state) + " · 阶段 " + ({PREPARE:"准备", SCAN:"识别", VERIFY:"校验"}[run.phase] || run.phase) +
@@ -145,6 +147,8 @@
       const manualAllowed = manual.filter(action => available.has(action) &&
         !(action === "rebuild" && !body.published_count && available.has("start")));
       const shown = new Set(manualAllowed.length ? manualAllowed : [body.published_count ? "rebuild" : "start"]);
+      if (available.has("enable_trial")) shown.add("enable_trial");
+      if (available.has("disable_trial")) shown.add("disable_trial");
       if (body.enabled) {
         shown.add("disable");
         for (const action of ["pause_incremental", "resume_incremental", "retry_incremental"]) {
@@ -357,6 +361,9 @@
     const confirmations = {start:body.published_count ? "确认整理本图库中新增或有变化的识别规则？" :
       "确认首次整理本图库中已有可用索引的照片？", rebuild:"确认重新整理？已有人工标签和已发布结果会保留。",
       enable:"确认开启日常自动补标？"};
+    if (action === "disable_trial" && (body.run || body.enabled)) {
+      confirmations.disable_trial = "关闭试用会暂停正在进行的整理，并关闭自动补标。已发布的标签结果会保留。";
+    }
     if (confirmations[action] && !window.confirm(confirmations[action])) return;
     recognitionBusy = true;
     for (const button of el("recognition-actions").children) button.disabled = true;

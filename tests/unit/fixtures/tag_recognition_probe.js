@@ -37,6 +37,11 @@ async function request(path,options) {
       status.selection.items.forEach(item => { item.selected=options.body.selected_keys.includes(item.key); });
       status.revision="next";
     }
+    if (options.body.action === "enable_trial" || options.body.action === "disable_trial") {
+      status.trial_enabled=options.body.action === "enable_trial";
+      status.actions=status.trial_enabled ? ["disable_trial","start"] : ["enable_trial"];
+      status.approved_count=status.trial_enabled ? 1 : 0;
+    }
     return {body:{ok:true}};
   }
   statusCalls++;
@@ -145,6 +150,20 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   status.selection.editable=false; await el("progress").events.toggle(); await tick();
   assert.equal(input("T161").disabled,true);
   assert.ok(find("请先完成或取消当前整理，再修改选择。"));
+  status={...status,run:null,actions:["enable_trial"],trial_enabled:false,enabled:false,published_count:0};
+  delete status.selection;
+  await el("progress").events.toggle(); await tick();
+  const beforeTrial=posts.length;
+  assert.ok(button("首次整理").disabled);
+  await button("开启识别试用").events.click(); await tick();
+  assert.equal(posts.length,beforeTrial+1);
+  assert.equal(posts.at(-1).action,"enable_trial");
+  assert.ok(!button("首次整理").disabled);
+  assert.match(el("recognition-status").textContent,/识别试用已开启.*自动补标未开启/);
+  await button("关闭识别试用").events.click(); await tick();
+  assert.equal(posts.length,beforeTrial+2);
+  assert.equal(posts.at(-1).action,"disable_trial");
+  assert.ok(button("首次整理").disabled);
   pending=true; const delayed=el("progress").events.toggle(); await tick();
   el("progress").open=false; el("progress").events.toggle(); pending(); await delayed; await tick();
   assert.equal(el("recognition-actions").children.length,0);

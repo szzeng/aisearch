@@ -40,7 +40,8 @@ def test_no_default_automatic_work_or_client_rules(api_env, monkeypatch):
         assert (await client.get(PATH)).status_code == 401
         headers = api_env.post_headers(await api_env.authenticate(client))
         state = await status(client)
-        assert not state["enabled"] and state["run"] is None and state["actions"] == []
+        assert not state["enabled"] and state["run"] is None
+        assert not state["trial_enabled"] and state["actions"] == ["enable_trial"]
         assert not state["approved_count"] and not state["indexed"] and state["reason"]
         base = command(state, "start", "no-rules")
         assert (await client.post(PATH, json=base)).status_code == 403
@@ -92,7 +93,7 @@ def test_select_topics_without_an_index_or_worker(api_env, monkeypatch):
             initial = await status(client)
             assert _initial_tag_selection(initial)
             assert "selected_keys" in (await client.get("/web/tag-albums.js")).text
-            assert not initial["indexed"] and initial["actions"] == []
+            assert not initial["indexed"] and initial["actions"] == ["enable_trial"]
             base = command(initial, "select", "save-selection")
             save = {**base, "selected_keys": ["T161", "T036"]}
             assert (await client.post(PATH, json=save)).status_code == 403
@@ -136,7 +137,11 @@ def test_select_topics_without_an_index_or_worker(api_env, monkeypatch):
                 await post(save, 200)  # old replay cannot overwrite the later save
             after = await status(client)
             assert not any(item["selected"] for item in after["selection"]["items"])
-            assert after["run"] is None and not after["enabled"] and not after["actions"]
+            assert (
+                after["run"] is None
+                and not after["enabled"]
+                and after["actions"] == ["enable_trial"]
+            )
             assert api_env.context._tag_worker is None
             with api_env.service.catalog.write() as db:
                 db.execute("UPDATE metadata SET value='bad' WHERE key='tag_trial_selected_keys'")
@@ -152,7 +157,7 @@ def test_one_trial_topic_through_http_and_worker(api_env, monkeypatch):
     from tests.integration.test_tag_personal_trial import Encoder
 
     seed(api_env.data_root, space=trial_space)
-    monkeypatch.setenv("PHOTO_SEARCH_TAGS_TRIAL", "1")
+    monkeypatch.delenv("PHOTO_SEARCH_TAGS_TRIAL", raising=False)
     original = TagRunner.__init__
     encoded = []
 
@@ -176,8 +181,11 @@ def test_one_trial_topic_through_http_and_worker(api_env, monkeypatch):
                 assert response.status_code == 200, response.text
 
             await submit("select", "one", selected_keys=["T161"])
+            assert (await status(client))["actions"] == ["enable_trial"]
+            await submit("enable_trial", "try")
             chosen = await status(client)
-            assert chosen["approved_count"] == 1 and "start" in chosen["actions"]
+            assert chosen["trial_enabled"] and chosen["approved_count"] == 1
+            assert "start" in chosen["actions"] and not chosen["enabled"] and chosen["run"] is None
             assert not encoded and api_env.context._tag_worker is None
             await submit("start", "go")
             cat = api_env.service.catalog
@@ -188,9 +196,17 @@ def test_one_trial_topic_through_http_and_worker(api_env, monkeypatch):
             assert [i["key"] for i in ready["selection"]["items"] if i["published"]] == ["T161"]
             await submit("enable", "daily")
             assert (await status(client))["enabled"]
+            await submit("disable_trial", "stop-trial")
+            disabled = await status(client)
+            assert not disabled["trial_enabled"] and not disabled["enabled"]
+            assert disabled["actions"] == ["enable_trial"] and disabled["published_count"] == 1
+            await until(lambda: api_env.context._tag_worker is None)
+            await submit("enable_trial", "try-again")
+            assert not (await status(client))["enabled"] and api_env.context._tag_worker is None
             await submit("select", "none", selected_keys=[])
             empty = await status(client)
-            assert not empty["enabled"] and not empty["actions"] and not empty["published_count"]
+            assert not empty["enabled"] and empty["actions"] == ["disable_trial"]
+            assert not empty["published_count"]
             assert cat.read_one("SELECT COUNT(*) FROM tag_runs")[0] == 1
             await until(lambda: api_env.context._tag_worker is None)
 
@@ -230,7 +246,7 @@ def test_recognition_through_worker_and_request_replay(api_env, monkeypatch):
             monkeypatch.setattr(
                 recognition,
                 "approved_rules",
-                lambda s: (Rule("T099", ("music",), 0.75),) if s == SPACE else (),
+                lambda s, db: (Rule("T099", ("music",), 0.75),) if s == SPACE else (),
             )
             state = await status(client)
             assert "start" in state["actions"] and "enable" not in state["actions"]

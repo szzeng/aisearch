@@ -502,6 +502,7 @@ class TagRecognitionRequest(TagWriteRequest):
     action: Literal[
         "select", "start", "rebuild", "pause", "resume", "retry", "cancel",
         "enable", "disable", "pause_incremental", "resume_incremental", "retry_incremental",
+        "enable_trial", "disable_trial",
     ]
     batch_id: str | None = Field(default=None, min_length=1, max_length=128)
     selected_keys: list[Annotated[str, Field(pattern="^T[0-9]{3}$")]] | None = Field(

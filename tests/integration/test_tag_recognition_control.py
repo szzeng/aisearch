@@ -39,7 +39,7 @@ def test_empty_rules_and_disabled_feature(tmp_path, monkeypatch):
             for table in ("assets", "index_entries", "file_locations", "asset_tags", "tag_coverage")
         )
         assert state["indexed"] and state["approved_count"] == 0
-        assert not state["actions"] and not state["enabled"]
+        assert state["actions"] == ["enable_trial"] and not state["enabled"]
         with pytest.raises(TagConflict):
             command(catalog, "start", "empty", state=state)
         with pytest.raises(TagConflict):
@@ -65,7 +65,7 @@ def test_empty_rules_and_disabled_feature(tmp_path, monkeypatch):
 
 def test_run_controls_replay_and_late_requests(tmp_path, monkeypatch):
     identity, _ = seed(tmp_path / "data")
-    monkeypatch.setattr(recognition, "approved_rules", lambda space: (RULE,))
+    monkeypatch.setattr(recognition, "approved_rules", lambda space, db: (RULE,))
     with Catalog.open(data_root=tmp_path / "data") as catalog:
         initial = recognition.status(catalog)
         assert command(catalog, "start", "start", state=initial) == {"ok": True}
@@ -80,7 +80,7 @@ def test_run_controls_replay_and_late_requests(tmp_path, monkeypatch):
         command(catalog, "resume", "resume", batch_id=batch, state=paused)
         with pytest.raises(TagConflict):
             command(catalog, "pause", "late", batch_id=batch, state=state)
-        monkeypatch.setattr(recognition, "approved_rules", lambda space: ())
+        monkeypatch.setattr(recognition, "approved_rules", lambda space, db: ())
         assert not recognition.can_drive(catalog.connection, batch)
         state = recognition.status(catalog)
         assert "pause" in state["actions"] and "cancel" in state["actions"]
@@ -93,7 +93,7 @@ def test_run_controls_replay_and_late_requests(tmp_path, monkeypatch):
 
 def test_published_rules_gate_incremental_and_disable(tmp_path, monkeypatch):
     identity, _ = seed(tmp_path / "data")
-    monkeypatch.setattr(recognition, "approved_rules", lambda space: (RULE,))
+    monkeypatch.setattr(recognition, "approved_rules", lambda space, db: (RULE,))
     with Catalog.open(data_root=tmp_path / "data") as catalog:
         assert "enable" not in recognition.status(catalog)["actions"]
         job = runner(catalog, identity)
@@ -103,7 +103,7 @@ def test_published_rules_gate_incremental_and_disable(tmp_path, monkeypatch):
         assert state["published_count"] == 1 and "enable" in state["actions"]
         command(catalog, "enable", "enable", state=state)
         command(catalog, "pause_incremental", "inc-pause")
-        monkeypatch.setattr(recognition, "approved_rules", lambda space: ())
+        monkeypatch.setattr(recognition, "approved_rules", lambda space, db: ())
         state = recognition.status(catalog)
         assert "resume_incremental" not in state["actions"]
         assert "retry_incremental" not in state["actions"]
@@ -113,7 +113,7 @@ def test_published_rules_gate_incremental_and_disable(tmp_path, monkeypatch):
 
 def test_mismatched_publication_never_enables_and_rollback(tmp_path, monkeypatch):
     identity, _ = seed(tmp_path / "data")
-    monkeypatch.setattr(recognition, "approved_rules", lambda space: (RULE,))
+    monkeypatch.setattr(recognition, "approved_rules", lambda space, db: (RULE,))
     with Catalog.open(data_root=tmp_path / "data") as catalog:
         job = runner(catalog, identity)
         batch = job.start(SPACE, [Rule("T099", ("different",), 0.75)])
@@ -135,7 +135,7 @@ def test_mismatched_publication_never_enables_and_rollback(tmp_path, monkeypatch
 
 def test_running_progress_does_not_stale_control_revision(tmp_path, monkeypatch):
     seed(tmp_path / "data")
-    monkeypatch.setattr(recognition, "approved_rules", lambda space: (RULE,))
+    monkeypatch.setattr(recognition, "approved_rules", lambda space, db: (RULE,))
     with Catalog.open(data_root=tmp_path / "data") as catalog:
         command(catalog, "start", "start")
         state = recognition.status(catalog)
@@ -151,13 +151,13 @@ def test_running_progress_does_not_stale_control_revision(tmp_path, monkeypatch)
 
 def test_drive_requires_current_space_and_recipe(tmp_path, monkeypatch):
     seed(tmp_path / "data")
-    monkeypatch.setattr(recognition, "approved_rules", lambda space: (RULE,))
+    monkeypatch.setattr(recognition, "approved_rules", lambda space, db: (RULE,))
     with Catalog.open(data_root=tmp_path / "data") as catalog:
         command(catalog, "start", "start")
         batch = recognition.status(catalog)["run"]["batch_id"]
         assert recognition.can_drive(catalog.connection, batch)
         monkeypatch.setattr(
-            recognition, "approved_rules", lambda space: (Rule("T099", ("changed",), 0.75),)
+            recognition, "approved_rules", lambda space, db: (Rule("T099", ("changed",), 0.75),)
         )
         assert not recognition.can_drive(catalog.connection, batch)
         assert "任务规则" in recognition.status(catalog)["reason"]
@@ -169,7 +169,7 @@ def test_drive_requires_current_space_and_recipe(tmp_path, monkeypatch):
 
 def test_rebuild_retry_cancel_keeps_publication_and_retry_clears_error(tmp_path, monkeypatch):
     identity, _ = seed(tmp_path / "data")
-    monkeypatch.setattr(recognition, "approved_rules", lambda space: (RULE,))
+    monkeypatch.setattr(recognition, "approved_rules", lambda space, db: (RULE,))
     with Catalog.open(data_root=tmp_path / "data") as catalog:
         job = runner(catalog, identity)
         original = job.start(SPACE, [RULE])

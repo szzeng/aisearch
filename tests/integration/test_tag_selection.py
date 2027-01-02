@@ -26,6 +26,61 @@ def command(cat, action, request, *, state=None, **kwargs):
     )
 
 
+def test_trial_switch_pauses_inflight_work_and_isolated_per_library(tmp_path, monkeypatch):
+    monkeypatch.setenv("PHOTO_SEARCH_TAGS_TRIAL", "1")
+    first, other = tmp_path / "first", tmp_path / "other"
+    identity, _ = seed(first, space=SPACE)
+    seed(other, space=SPACE)
+    with Catalog.open(data_root=first) as cat:
+        with cat.write() as db:
+            evening(db)
+        command(cat, "select", "choose", selected_keys=["T161"])
+        command(cat, "start", "start")
+        initial = recognition.status(cat)
+        with closing(TagRunner(cat, identity, encoder_factory=Encoder)) as job:
+            assert finish(job, initial["run"]["batch_id"])["state"] == "PUBLISHED"
+            command(cat, "enable", "daily")
+            command(cat, "rebuild", "rebuild")
+            running = recognition.status(cat)
+            batch = running["run"]["batch_id"]
+            with cat.write() as db:
+                db.execute(
+                    "UPDATE tag_runs SET state='RUNNING',lease_token='work',lease_until=9999999999999 "
+                    "WHERE batch_id=?",
+                    (batch,),
+                )
+                db.execute(
+                    "UPDATE tag_incremental_state SET lease_token='day',lease_until=9999999999999"
+                )
+            command(cat, "disable_trial", "off", state=running)
+            stopped = recognition.status(cat)
+            assert (stopped["trial_enabled"], stopped["enabled"]) == (False, False)
+            assert stopped["run"]["state"] == "PAUSED" and "resume" not in stopped["actions"]
+            assert not recognition.can_drive(cat.connection, batch)
+            assert (
+                cat.read_one("SELECT lease_token FROM tag_runs WHERE batch_id=?", (batch,))[0]
+                is None
+            )
+            assert cat.read_one("SELECT lease_token FROM tag_incremental_state")[0] is None
+            assert members(cat.connection, identity, tag_id(cat, "T161")) == [1, 2]
+            command(cat, "disable_trial", "off", state=running)
+    with Catalog.open(data_root=other) as cat:
+        assert recognition.status(cat)["trial_enabled"]
+        with pytest.raises(TagConflict, match="wrong library"):
+            command(cat, "enable_trial", "cross-library", state=stopped)
+    with Catalog.open(data_root=first) as cat:
+        assert not recognition.status(cat)["trial_enabled"]
+        monkeypatch.delenv("PHOTO_SEARCH_TAGS_TRIAL", raising=False)
+        command(cat, "enable_trial", "on")
+        resumed = recognition.status(cat)
+        assert resumed["trial_enabled"] and not resumed["enabled"]
+        assert resumed["run"]["state"] == "PAUSED" and "resume" in resumed["actions"]
+        command(cat, "disable_trial", "off", state=running)
+        assert recognition.status(cat) == resumed
+        with pytest.raises(TagConflict, match="state changed"):
+            command(cat, "disable_trial", "old-revision", state=running)
+
+
 def test_four_trial_themes_publish_with_one_unindexed_photo(tmp_path, monkeypatch):
     monkeypatch.setenv("PHOTO_SEARCH_TAGS_TRIAL", "1")
     identity, _ = seed(tmp_path, space=SPACE)
@@ -119,7 +174,7 @@ def test_corrupt_selection_and_unfiltered_rule_guard(tmp_path, monkeypatch):
             recognition.status(cat)
         with cat.write() as db:
             db.execute("DELETE FROM metadata WHERE key='tag_trial_selected_keys'")
-        monkeypatch.setattr(recognition, "approved_rules", lambda space: [])
+        monkeypatch.setattr(recognition, "approved_rules", lambda space, db: [])
         assert recognition.status(cat)["approved_count"] == 0
         with pytest.raises(TagConflict, match="invalid approved rules"):
             recognition._selected_rules(cat.connection, SPACE)

@@ -24,13 +24,22 @@ def preview_enabled() -> bool:
     return os.environ.get("PHOTO_SEARCH_TAGS_PREVIEW", "1") == "1"
 
 
-def trial_requested() -> bool:
-    return preview_enabled() and os.environ.get("PHOTO_SEARCH_TAGS_TRIAL") == "1"
+TRIAL_ENABLED_KEY = "tag_trial_enabled"
+
+
+def trial_requested(db: sqlite3.Connection | None = None) -> bool:
+    if not preview_enabled():
+        return False
+    if db is not None:
+        row = db.execute("SELECT value FROM metadata WHERE key=?", (TRIAL_ENABLED_KEY,)).fetchone()
+        if row is not None:
+            return row[0] == "1"
+    return os.environ.get("PHOTO_SEARCH_TAGS_TRIAL") == "1"
 
 
 def trial_allowed(db: sqlite3.Connection) -> bool:
     """Check again under the claim/commit snapshot, including resumed work."""
-    return trial_requested() and bool(db.execute(f"SELECT {_TIME_TRUST}").fetchone()[0])
+    return trial_requested(db) and bool(db.execute(f"SELECT {_TIME_TRUST}").fetchone()[0])
 
 
 _PIN_KEY = "tag_pinned_ids"
@@ -157,7 +166,9 @@ def update_personal(
             raise TagConflict("tag unavailable or version changed")
         if active is False:
             refs = rule_references(db, identity, tag_id)
-            if (refs["count"] or reference_version is not None) and reference_version != refs["reference_version"]:
+            if (refs["count"] or reference_version is not None) and reference_version != refs[
+                "reference_version"
+            ]:
                 raise TagConflict("tag references changed")
         if name is not None:
             display, normalized = _name(name)

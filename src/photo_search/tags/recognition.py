@@ -6,6 +6,7 @@ import hashlib
 import json
 
 from photo_search.tags import (
+    TRIAL_ENABLED_KEY,
     TagConflict,
     _check_library,
     _replay,
@@ -46,7 +47,7 @@ def _selection(db):
 def _selected_rules(db, space, selected=None):
     if selected is None:
         selected = _selection(db)
-    rules = approved_rules(space)
+    rules = approved_rules(space, db)
     if (
         not isinstance(rules, tuple)
         or len(rules) > 128
@@ -57,9 +58,9 @@ def _selected_rules(db, space, selected=None):
     return tuple(rule for rule in rules if not rule.trial_pack or rule.system_key in selected)
 
 
-def approved_rules(space) -> tuple[Rule, ...]:
+def approved_rules(space, db=None) -> tuple[Rule, ...]:
     """Offer the trial for explicit manual start only. No production defaults."""
-    if not trial_requested():
+    if not trial_requested(db):
         return ()
     return rules_for(space)
 
@@ -126,6 +127,7 @@ def can_drive(db, batch_id):
 def _snapshot(db):
     identity = library_identity(db)
     selected = _selection(db)
+    trial_enabled = trial_requested(db)
     enabled, paused = db.execute(
         "SELECT enabled,paused FROM tag_incremental_state WHERE singleton=1"
     ).fetchone()
@@ -165,6 +167,7 @@ def _snapshot(db):
     version_data = [
         last_request,
         identity,
+        trial_enabled,
         bool(enabled),
         bool(paused),
         [space.generation_id, space.space_id, space.processor_id, space.dimension]
@@ -181,7 +184,7 @@ def _snapshot(db):
     revision = hashlib.sha256(
         json.dumps(version_data, ensure_ascii=False, sort_keys=True).encode()
     ).hexdigest()
-    actions = []
+    actions = ["disable_trial" if trial_enabled else "enable_trial"]
     usable = bool(eligible) and len(eligible) == len(approved)
     if run:
         state = run["state"]
@@ -216,7 +219,9 @@ def _snapshot(db):
         if not selected and not usable
         else "当前没有可用的图片索引"
         if space is None
-        else "当前没有可用的已批准识别规则"
+        else "请先开启识别试用"
+        if not trial_enabled and not usable
+        else "当前索引或时间规则不符合试用要求"
         if not usable
         else "当前任务规则或图片索引已变化，请取消后重新整理"
         if run and not can_drive(db, run["batch_id"])
@@ -231,6 +236,7 @@ def _snapshot(db):
         revision=revision,
         indexed=space is not None,
         approved_count=len(eligible),
+        trial_enabled=trial_enabled,
         published_count=len(published),
         enabled=bool(enabled),
         paused=bool(paused),
@@ -284,6 +290,20 @@ def _save_selection(catalog, db, previous, selected):
         )
 
 
+def _configure_trial(catalog, db, state, enabled):
+    db.execute(
+        """INSERT INTO metadata(key,value) VALUES (?,?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+        (TRIAL_ENABLED_KEY, "1" if enabled else "0"),
+    )
+    IncrementalRunner(catalog)._configure_in(db, enabled=False)
+    run = state["run"]
+    # Also fence a run left by a process started with the old environment flag.
+    active = {"READY", "RUNNING", "RETRY"}
+    if run and run["state"] in active:
+        TagRunner(catalog, state["library_id"])._control_in(db, run["batch_id"], active, "PAUSED")
+
+
 def control(
     catalog, *, library_id, revision, request_id, action, batch_id=None, selected_keys=None
 ):
@@ -299,6 +319,8 @@ def control(
         "resume_incremental",
         "retry_incremental",
         "select",
+        "enable_trial",
+        "disable_trial",
     }
     if not isinstance(action, str) or action not in all_actions or not isinstance(revision, str):
         raise ValueError("invalid recognition action")
@@ -328,7 +350,9 @@ def control(
             not state["run"] or state["run"]["batch_id"] != batch_id
         ):
             raise TagConflict("run changed")
-        if action == "select":
+        if action in ("enable_trial", "disable_trial"):
+            _configure_trial(catalog, db, state, action == "enable_trial")
+        elif action == "select":
             previous = {i["key"] for i in state["selection"]["items"] if i["selected"]}
             _save_selection(catalog, db, previous, selected)
         elif action in ("start", "rebuild"):

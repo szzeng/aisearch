@@ -678,8 +678,10 @@ def run_smoke(
                 and ('id="themes-recognition"' in shell.text) == tags_enabled
                 and "/tags/recognition" in tag_script
                 and "selected_keys" in tag_script
+                and "enable_trial" in tag_script
                 and (not tags_enabled or (
                     recognition.json().get("enabled") is False
+                    and type(recognition.json().get("trial_enabled")) is bool
                     and recognition.json().get("run") is None
                     and {"library_id", "revision", "actions", "approved_count"} <= recognition.json().keys()
                     and _initial_tag_selection(recognition.json())

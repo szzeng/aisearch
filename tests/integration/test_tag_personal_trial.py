@@ -109,7 +109,7 @@ def test_all_56_rules_publication_and_retraction(tmp_path, monkeypatch):
         db = cat.connection
         with cat.write():
             evening(db)
-        assert not recognition.status(cat)["actions"]
+        assert recognition.status(cat)["actions"] == ["enable_trial"]
         with pytest.raises(TagConflict):
             control(cat, "start")
         monkeypatch.setenv(FLAG, "1")

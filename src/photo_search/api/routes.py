@@ -2883,7 +2883,7 @@ async def control_tag_recognition(request: Request, payload: TagRecognitionReque
                     "TAG_RECOGNITION_CONFLICT", "图库、识别规则或任务状态已变化，请刷新后重试。", status=409
                 ) from exc
             raise _tag_error(exc) from exc
-        if payload.action == "select":
+        if payload.action in ("select", "enable_trial", "disable_trial"):
             # Configuration alone never starts a worker, including on request replay.
             return result
         if not context.start_tag_incremental_after_lock():
