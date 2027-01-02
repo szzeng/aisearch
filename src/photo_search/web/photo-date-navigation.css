@@ -1,10 +1,11 @@
 .photo-date-navigation {
   position: fixed;
-  top: min(6rem, 12vh);
+  --rail-top: max(0.5rem, var(--rail-anchor-top, 0px), calc(var(--app-sticky-header-height, 0px) + 0.5rem));
+  top: var(--rail-top);
   right: 1rem;
   z-index: 5;
   width: 2.5rem;
-  height: min(52vh, 25rem, calc(100vh - min(6rem, 12vh) - 0.5rem));
+  height: max(0px, min(52vh, 25rem, calc(100vh - var(--rail-top) - 0.5rem)));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -74,16 +75,14 @@
 .photo-date-navigation__ticks button { display: block; position: absolute; right: 0; min-height: 1.4rem; padding: 0.1rem 0.3rem; transform: translateY(-50%); border: 0; background: var(--panel, #fff); color: inherit; font: inherit; line-height: 1.2; cursor: pointer; pointer-events: auto; }
 /* Keep the rail and tick gutter through range loading and viewer suspend.
    The rail's hidden flag is transient. Removing the rail releases the space. */
-@media (min-width: 90rem) {
-  body.app-shell :is(.photo-timeline, #asset-grid, #result-grid, #pa-photos, #photo-smart-assets):has(> .photo-date-navigation) {
-    box-sizing: border-box;
-    padding-inline-end: 6.5rem;
-  }
-  body.app-shell .photo-date-navigation {
-    --rail-top: max(6rem, calc(var(--app-sticky-header-height, 0px) + .75rem));
-    top: var(--rail-top);
-    height: min(52vh, 25rem, calc(100vh - var(--rail-top) - .75rem));
-  }
+body.app-shell :is(#asset-grid, #result-grid, #pa-photos, #photo-smart-assets):has(> .photo-date-navigation),
+body.app-shell .photo-timeline:has(> .photo-date-navigation) > .photo-timeline__groups {
+  box-sizing: border-box;
+  padding-inline-end: var(--photo-date-rail-space, 6.5rem);
+}
+@media (max-width: 40rem) {
+  body.app-shell { --photo-date-rail-space: 5.25rem; }
+  .photo-date-navigation__ticks { width: 2.65rem; }
 }
 @media (max-width: 30rem) {
   .photo-date-navigation__panel { position: fixed; top: auto; right: auto; bottom: 1rem; left: 50%; transform: translateX(-50%); width: min(12rem, calc(100vw - 2rem)); }

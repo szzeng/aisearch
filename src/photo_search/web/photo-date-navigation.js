@@ -41,7 +41,11 @@
       if (disposed || !host.getBoundingClientRect || !rail.classList) return;
       var rect = host.getBoundingClientRect(), width = root.innerWidth, height = root.innerHeight;
       var left = Math.max(0, rect.left), right = Math.min(width, rect.right);
-      var top = Math.max(0, rect.top), bottom = Math.min(height, rect.bottom);
+      // In a timeline, the filter and status rows are above the photos.
+      // A plain photo window uses the top of its grid as the anchor.
+      var start = options.before && options.before.getBoundingClientRect
+        ? options.before.getBoundingClientRect().top : rect.top;
+      var top = Math.max(0, rect.top, start), bottom = Math.min(height, rect.bottom);
       for (var parent = host.parentElement; parent && root.getComputedStyle; parent = parent.parentElement) {
         var style = root.getComputedStyle(parent), clip = parent.getBoundingClientRect();
         if (/^(auto|scroll|hidden|clip)$/.test(style.overflowX)) { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
@@ -49,7 +53,10 @@
       }
       var visible = rect.width > 0 && rect.height > 0 && right > left && bottom > top;
       rail.classList.toggle("is-outside", !visible);
-      if (visible) rail.style.right = Math.max(0, width - right) + "px";
+      if (visible) {
+        rail.style.right = Math.max(0, width - right) + "px";
+        rail.style.setProperty("--rail-anchor-top", top + "px");
+      }
     }
     function scheduleLayout() {
       if (layoutFrame !== null || !root.requestAnimationFrame) return;
@@ -60,7 +67,10 @@
       root.addEventListener("resize", scheduleLayout);
     }
     var layoutObserver = root.ResizeObserver ? new root.ResizeObserver(scheduleLayout) : null;
-    if (layoutObserver) layoutObserver.observe(host);
+    if (layoutObserver) {
+      layoutObserver.observe(host);
+      if (options.before) layoutObserver.observe(options.before);
+    }
     function selectedAt(position) {
       if (positionRange) {
         var index = Number(position), months = positionRange.position_months || [];

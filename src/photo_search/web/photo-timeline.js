@@ -211,13 +211,18 @@
     var bucketGroup = element("div", "photo-timeline__buckets");
     bucketGroup.setAttribute("role", "group");
     bucketGroup.setAttribute("aria-label", "日期范围快捷入口");
-    var bucketButtons = {};
+    var bucketButtons = {}, bucketCounts = {};
     [["all", "全部照片"], ["capture", "明确拍摄时间"], ["estimated", "推定时间"], ["unknown", "未知时间"], ["pending", "时间待处理"], ["library", "按加入图库时间浏览"]].forEach(function (pair) {
-      var button = element("button", "photo-timeline__bucket", pair[1]);
+      var button = element("button", "photo-timeline__bucket");
+      var label = element("span", "photo-timeline__bucket-label", pair[1]);
+      var count = element("span", "photo-timeline__bucket-count");
+      count.hidden = true;
+      button.append(label, count);
       button.type = "button";
       button.dataset.bucket = pair[0];
       button.setAttribute("aria-pressed", "false");
       bucketButtons[pair[0]] = button;
+      bucketCounts[pair[0]] = count;
       bucketGroup.append(button);
     });
     var year = element("select", "photo-timeline__year"); year.setAttribute("aria-label", "筛选年份");
@@ -498,18 +503,19 @@
 
     function updateBucketButtons(counts) {
       var values = counts || {};
-      var total = values.effective_total;
-      var labels = {
-        all: "全部照片" + (total === undefined ? "" : " · " + total),
-        capture: "明确拍摄时间" + (values.trusted === undefined ? "" : " · " + values.trusted),
-        estimated: "推定时间" + (values.estimated === undefined ? "" : " · " + values.estimated),
-        unknown: "未知时间" + (values.unknown === undefined ? "" : " · " + values.unknown),
-        pending: "时间待处理" + (values.pending === undefined ? "" : " · " + values.pending),
-        library: "按加入图库时间浏览" + (total === undefined ? "" : " · " + total),
+      var totals = {
+        all: values.effective_total,
+        capture: values.trusted,
+        estimated: values.estimated,
+        unknown: values.unknown,
+        pending: values.pending,
+        library: values.effective_total
       };
       Object.keys(bucketButtons).forEach(function (key) {
         var button = bucketButtons[key];
-        button.textContent = labels[key];
+        var count = bucketCounts[key];
+        count.hidden = totals[key] === undefined;
+        count.textContent = count.hidden ? "" : "· " + totals[key];
         var active = !state.issuesMode && (key === "library" ? state.basis === "library" : state.basis !== "library" && state.bucket === key);
         button.hidden = key === "estimated" && state.basis !== "effective";
         button.disabled = state.timeOrganizing && state.basis === "effective" && (key === "estimated" || key === "unknown");

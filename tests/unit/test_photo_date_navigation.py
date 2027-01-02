@@ -11,30 +11,34 @@ def test_navigation_remains_visible_at_list_edges_and_tracks_owner():
     root = Path(__file__).resolve().parents[2]
     css = (root / "src/photo_search/web/photo-date-navigation.css").read_text(encoding="utf-8")
     assert "position: fixed" in css.split("}", 1)[0]
-    assert "calc(100vh - min(6rem, 12vh) - 0.5rem)" in css
+    assert "calc(100vh - var(--rail-top) - 0.5rem)" in css
+    assert "--rail-anchor-top" in css
     script = r'''
 const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
 class Node {
- constructor(){this.children=[];this.events={};this.attrs={};this.style={};this.hidden=false;this.value="";
+ constructor(){this.children=[];this.events={};this.attrs={};this.style={setProperty:(key,value)=>this.style[key]=value};this.hidden=false;this.value="";
   this.classes=new Set();this.classList={toggle:(name,on)=>on?this.classes.add(name):this.classes.delete(name)};}
  append(...x){this.children.push(...x)} prepend(x){this.children.unshift(x)} replaceChildren(){this.children=[]}
+ insertBefore(node,before){this.children.splice(this.children.indexOf(before),0,node)}
  querySelectorAll(){return []} remove(){this.removed=true} setAttribute(k,v){this.attrs[k]=v} addEventListener(k,v){this.events[k]=v}
 }
 let events={}, frames=new Map(), n=0, observer;
 const win={innerWidth:1200,innerHeight:800,addEventListener:(name,fn)=>events[name]=fn,
  removeEventListener:(name)=>delete events[name],requestAnimationFrame:fn=>{frames.set(++n,fn);return n},cancelAnimationFrame:id=>frames.delete(id),
- ResizeObserver:class {constructor(fn){this.notify=fn;observer=this} observe(node){this.node=node} disconnect(){this.disconnected=true}}};
+ ResizeObserver:class {constructor(fn){this.notify=fn;this.nodes=[];observer=this} observe(node){this.nodes.push(node)} disconnect(){this.disconnected=true}}};
 const context={window:win,document:{createElement:()=>new Node()},AbortController,Date,Promise,Number,Math};
 vm.runInNewContext(fs.readFileSync("src/photo_search/web/photo-date-navigation.js","utf8"),context);
 let rect={left:100,right:1100,top:100,bottom:3000,width:1000,height:2900};
 const host=new Node();host.getBoundingClientRect=()=>rect;
 const nav=win.PhotoDateNavigation.mount({host,seekDate:()=>{}});
-assert.equal(observer.node,host);
+assert.deepEqual(observer.nodes,[host]);
 function flush(){const pending=[...frames.values()];frames.clear();pending.forEach(fn=>fn())}
 nav.update({earliest:"2020-01-01",latest:"2024-01-01"});flush();
 assert.equal(nav.node.hidden,false);assert.equal(nav.node.classes.has("is-outside"),false);assert.equal(nav.node.style.right,"100px");
+assert.equal(nav.node.style["--rail-anchor-top"],"100px","window rail starts at its own grid");
 rect={...rect,top:-2800,bottom:200};events.scroll();flush();
 assert.equal(nav.node.classes.has("is-outside"),false,"the bottom remains visible");
+assert.equal(nav.node.style["--rail-anchor-top"],"0px");
 rect={...rect,top:-3200,bottom:-1};events.scroll();flush();assert(nav.node.classes.has("is-outside"));
 rect={...rect,top:100,bottom:200,width:1000,height:100};
 host.parentElement={parentElement:null,getBoundingClientRect:()=>({left:0,right:1200,top:300,bottom:600})};
@@ -44,6 +48,21 @@ host.parentElement=null;
 rect={...rect,top:10,bottom:700,width:1000,height:690};observer.notify();flush();assert(!nav.node.classes.has("is-outside"));
 rect={...rect,top:10,bottom:700,width:0,height:0};events.resize();flush();assert(nav.node.classes.has("is-outside"));
 nav.dispose();assert.equal(events.scroll,undefined);assert.equal(events.resize,undefined);assert(nav.node.removed);assert(observer.disconnected);
+// The theme, people and place timelines mount the same rail before their groups.
+const groups=new Node();let groupTop=345;
+groups.getBoundingClientRect=()=>({top:groupTop});
+host.append(groups);
+rect={...rect,top:70,bottom:900,width:1000,height:830};
+const timeline=win.PhotoDateNavigation.mount({host,before:groups,seekDate:()=>assert.fail("layout must not seek")});
+assert.deepEqual(observer.nodes,[host,groups]);
+timeline.update({earliest:"2020-01-01",latest:"2024-01-01"});flush();
+assert.equal(timeline.node.style["--rail-anchor-top"],"345px","rail starts below time filters");
+groupTop=805;events.resize();flush();
+assert(timeline.node.classes.has("is-outside"),"when wrapped filters fill the window the rail stays out of the way");
+groupTop=411;observer.notify();flush();
+assert(!timeline.node.classes.has("is-outside"));
+assert.equal(timeline.node.style["--rail-anchor-top"],"411px");
+timeline.dispose();
 '''
     result = subprocess.run([node, "-e", script], cwd=root, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr

@@ -40,6 +40,8 @@
   color: var(--fg, var(--fg));
 }
 
+.photo-timeline { min-inline-size: 0; }
+
 .photo-timeline__controls {
   display: flex;
   flex-wrap: wrap;
@@ -60,6 +62,14 @@
   font-size: 0.82rem;
 }
 
+.photo-timeline__controls > *,
+.photo-timeline__controls label > :is(input, select, button),
+.photo-timeline__buckets > * {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
 .photo-timeline__controls select,
 .photo-timeline__controls button,
 .photo-timeline__retry,
@@ -74,13 +84,21 @@
 }
 
 .photo-timeline__controls select {
-  min-width: 7.5rem;
+  min-inline-size: min(100%, 7.5rem);
 }
 
 .photo-timeline__controls button,
 .photo-timeline__retry,
 .photo-timeline__next {
   cursor: pointer;
+}
+
+.photo-timeline__controls button,
+.photo-timeline__buckets button,
+.photo-timeline__status,
+.photo-timeline__summary-status {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .photo-timeline__controls button:hover,
@@ -113,15 +131,29 @@
 }
 
 .photo-timeline__bucket {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0 0.35em;
   min-height: 2.3rem;
   border: 1px solid var(--line, var(--line));
   border-radius: 999px;
   padding: 0.38rem 0.75rem;
   color: var(--fg, var(--fg));
   background: var(--panel, #fff);
-  font: inherit;
-  font-size: 0.82rem;
+  font-family: "Microsoft YaHei", var(--font-ui, sans-serif);
+  font-size: var(--font-size-body, 0.875rem);
+  line-height: 1.25rem;
   cursor: pointer;
+}
+
+.photo-timeline__bucket[hidden],
+.photo-timeline__bucket-count[hidden] { display: none; }
+.photo-timeline__bucket-label { min-inline-size: 0; }
+.photo-timeline__bucket-count {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .photo-timeline__bucket:hover,
@@ -184,7 +216,7 @@
   .photo-timeline__controls .browse-time-policy { max-width: 44rem; }
   .photo-timeline__controls .browse-time-policy[open] { flex-basis: 100%; }
   .photo-timeline__year, .photo-timeline__filter { margin-inline-start: .5rem; }
-  .photo-timeline__filter, .photo-timeline__jump { min-width: 8em; }
+  .photo-timeline__filter, .photo-timeline__jump { min-inline-size: min(100%, 8em); }
   .photo-timeline__buckets { gap: .5rem; margin-bottom: .5rem; }
   .photo-timeline__summary-status { margin: 0 0 .5rem; overflow-wrap: anywhere; }
 }
@@ -328,6 +360,8 @@
     flex-wrap: wrap;
   }
 
+  .photo-timeline__controls select { min-inline-size: 0; }
+
   .photo-timeline__buckets {
     gap: 0.35rem;
   }
@@ -335,7 +369,6 @@
   .photo-timeline__bucket {
     min-height: 2.15rem;
     padding: 0.3rem 0.58rem;
-    font-size: 0.75rem;
   }
 
   .photo-timeline__groups:not([hidden]),

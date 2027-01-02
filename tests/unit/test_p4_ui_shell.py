@@ -237,10 +237,14 @@ def test_desktop_toolbar_keeps_labels_with_fields_and_preserves_tab_order() -> N
     assert "repeat(auto-fill, minmax(min(100%, 10rem), 1fr))" in css
 
 
-def test_desktop_date_gutter_survives_temporary_rail_hiding() -> None:
+def test_date_gutter_survives_temporary_rail_hiding_and_time_filters_wrap() -> None:
     css = (WEB / "photo-date-navigation.css").read_text(encoding="utf-8")
     assert ":has(> .photo-date-navigation)" in css
+    assert "> .photo-timeline__groups" in css
     assert "var(--app-sticky-header-height," in css
+    timeline = (WEB / "photo-timeline.css").read_text(encoding="utf-8")
+    assert ".photo-timeline__buckets > *" in timeline
+    assert ".photo-timeline__summary-status {\n  white-space: normal;\n  overflow-wrap: anywhere;" in timeline
     for name in ("index", "persons", "places", "search"):
         page = (WEB / f"{name}.html").read_text(encoding="utf-8")
         assert "/web/photo-date-navigation.css?v=" in page

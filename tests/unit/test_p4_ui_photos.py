@@ -298,12 +298,22 @@ const find=(selector)=>host.querySelector(selector);
   assert.equal(mount.snapshot().timeBasis,"library");
   assert.equal(mount.snapshot().groupBy,"month");
   assert.match(requests[0],/time_basis=library/);
+  const capture=find(".photo-timeline__bucket").parent.children.find(b=>b.dataset.bucket==="capture");
+  const captureLabel=capture.querySelector(".photo-timeline__bucket-label");
+  const captureCount=capture.querySelector(".photo-timeline__bucket-count");
+  assert.equal(captureLabel.textContent,"明确拍摄时间");
+  assert.equal(captureCount.textContent,"· 2");
+  assert.equal(captureCount.hidden,false);
   const unknown=find(".photo-timeline__bucket").parent.children.find(b=>b.dataset.bucket==="unknown");
   unknown.fire("click");await settle();
   const unknownHeading=host.querySelectorAll(".photo-timeline__heading").find(h=>h.textContent.includes("时间未知"));
   assert.ok(unknownHeading,"unknown effective times have their own group");
   assert.equal(mount.snapshot().timeBasis,"effective");
   assert.equal(mount.snapshot().bucket,"unknown");
+  assert.equal(capture.querySelector(".photo-timeline__bucket-label"),captureLabel);
+  assert.equal(capture.querySelector(".photo-timeline__bucket-count"),captureCount);
+  assert.equal(capture.children.length,2,"refresh keeps one label and one count");
+  assert.equal(unknown.querySelector(".photo-timeline__bucket-count").textContent,"· 0");
   assert.equal(JSON.parse(storage.get("photo-timeline.preferences.v1")).timeBasis,"effective");
   const pending=find(".photo-timeline__bucket").parent.children.find(b=>b.dataset.bucket==="pending");
   pending.fire("click");await settle();assert.equal(mount.snapshot().bucket,"pending");
@@ -508,7 +518,8 @@ const host=new Element();context.window.PhotoTimeline.mount({host,scope:{kind:"a
 const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();await new Promise(resolve=>setTimeout(resolve,0));};
 (async()=>{await settle();const retry=host.querySelector(".photo-timeline__summary-retry"),status=host.querySelector(".photo-timeline__summary-status");
   assert.equal(summaryCalls,1);assert.equal(retry.hidden,false);assert.match(status.textContent,/日期摘要暂不可用/);
-  const all=host.querySelectorAll(".photo-timeline__bucket").find(button=>button.dataset.bucket==="all");assert.doesNotMatch(all.textContent,/· 0$/);
+  const all=host.querySelectorAll(".photo-timeline__bucket").find(button=>button.dataset.bucket==="all");
+  assert.equal(all.querySelector(".photo-timeline__bucket-count").hidden,true);
   retry.fire("click");await settle();assert.equal(summaryCalls,2);assert.equal(retry.hidden,false);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
@@ -583,10 +594,14 @@ const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();await new Pro
 (async()=>{await settle();assert.equal(typeof releaseSummary,"function");releaseSummary();await settle();const summary=host.querySelector(".photo-timeline__summary-status"),summaryRetry=host.querySelector(".photo-timeline__summary-retry"),pageStatus=host.querySelector(".photo-timeline__status");
   assert.ok(summary.textContent.length>0);assert.equal(summaryRetry.hidden,false,"revision mismatch leaves summary retry available");
   assert.equal(pageStatus.classList.contains("is-error"),false,"summary revision mismatch does not masquerade as a photo page error");
-  const all=host.querySelectorAll(".photo-timeline__bucket").find(button=>button.dataset.bucket==="all");assert.doesNotMatch(all.textContent,/· 1$/,"mismatched counts are removed from scope controls");
+  const all=host.querySelectorAll(".photo-timeline__bucket").find(button=>button.dataset.bucket==="all");
+  const allCount=all.querySelector(".photo-timeline__bucket-count");
+  assert.equal(allCount.hidden,true,"mismatched counts are removed from scope controls");
   pageRevision=2;periodRevision=2;summaryRetry.fire("click");await settle();
   assert.equal(pageCalls,2,"revision mismatch retry refreshes the photo page");assert.equal(periodCalls,2,"revision mismatch retry refreshes the summary");
-  assert.equal(summaryRetry.hidden,true,"aligned retry clears the summary retry state");assert.match(all.textContent,/· 1$/,"aligned revision restores trusted counts");
+  assert.equal(summaryRetry.hidden,true,"aligned retry clears the summary retry state");
+  assert.equal(allCount.hidden,false);
+  assert.equal(allCount.textContent,"· 1","aligned revision restores trusted counts");
   const year=host.querySelector(".photo-timeline__year"),month=host.querySelector(".photo-timeline__month");
   year.value="2022";month.value="1";
   month.fire("change");
@@ -597,7 +612,8 @@ const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();await new Pro
   assert.equal(pageCalls,beforePages+1,"confirmed membership writes re-read the photo page");
   assert.equal(periodCalls,beforePeriods+2,"refresh reads scope totals and selected-year months");
   assert.equal(summaryRetry.hidden,true,"fresh empty album has no stale-summary warning");
-  assert.match(summary.textContent,/当前范围 0 张/);assert.match(all.textContent,/· 0$/);
+  assert.match(summary.textContent,/当前范围 0 张/);
+  assert.equal(allCount.textContent,"· 0");
   assert.equal(host.querySelectorAll(".photo-timeline__card").length,0);
   const lastPage=new URL(paths.filter(path=>path.includes("/assets?")).at(-1),"http://local");
   assert.equal(lastPage.searchParams.get("year"),"2022");assert.equal(lastPage.searchParams.get("month"),"1");
@@ -638,7 +654,8 @@ let releasePage;const host=new Element();context.window.PhotoTimeline.mount({hos
 const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();await new Promise(resolve=>setTimeout(resolve,0));};
 (async()=>{await settle();const summaryRetry=host.querySelector(".photo-timeline__summary-retry"),pageStatus=host.querySelector(".photo-timeline__status"),all=host.querySelectorAll(".photo-timeline__bucket").find(button=>button.dataset.bucket==="all");
   assert.equal(summaryRetry.hidden,false,"page response detects a conflict after summary has returned");assert.equal(pageStatus.classList.contains("is-error"),false);
-  assert.doesNotMatch(all.textContent,/· 1$/,"late conflicting page clears already rendered summary counts");
+  assert.equal(all.querySelector(".photo-timeline__bucket-count").hidden,true,
+    "late conflicting page clears already rendered summary counts");
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
     result = subprocess.run(
