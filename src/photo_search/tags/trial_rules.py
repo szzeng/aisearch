@@ -238,6 +238,9 @@ _COMPOSITE = {
 }
 
 
+AVAILABLE_KEYS = frozenset(_PRIMARY)
+
+
 def rules_for(space) -> tuple[Rule, ...]:
     """Build independent immutable prompt tuples for the pinned 1024d profile only."""
     if (space.space_id, space.processor_id, space.dimension) != (SPACE_ID, PROCESSOR_ID, 1024):

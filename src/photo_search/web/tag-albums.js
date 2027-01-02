@@ -8,6 +8,7 @@
   let items = [], pinned = [], cursor, query = "", loaded = false, selected, origin, scroll = 0;
   let viewerSession = null;
   let recognitionController, recognitionTimer, recognitionEpoch = 0, recognitionBusy = false, wasRunning = false;
+  let recognitionSelection = null;
   const expanded = new Set();
 
   function node(tag, className, text) {
@@ -36,6 +37,7 @@
     recognitionController = null;
     el("recognition-status").textContent = "";
     el("recognition-actions").replaceChildren();
+    el("recognition-selection").replaceChildren();
   }
 
   function cancel() {
@@ -134,6 +136,7 @@
       const buttons = recognitionActions.filter(([action]) => shown.has(action)).map(([action, label]) => {
         const button = node("button", "", action === "start" && body.published_count ? "补充整理" : label);
         button.type = "button";
+        button.dataset.action = action;
         button.disabled = recognitionBusy || !available.has(action);
         if (button.disabled) button.title = body.reason || "当前状态不可执行此操作";
         button.addEventListener("click", () => controlRecognition(action, body, epoch));
@@ -142,6 +145,8 @@
       const actions = el("recognition-actions");
       const focused = Array.from(actions.children).find(button => button === document.activeElement);
       actions.replaceChildren(...buttons);
+      if (recognitionSelection && recognitionSelection.library === library) recognitionSelection.stale = false;
+      renderRecognitionSelection(body, epoch);
       if (focused) {
         const next = buttons.find(button => button.textContent === focused.textContent && !button.disabled);
         (next || el("progress-summary")).focus({preventScroll:true});
@@ -158,6 +163,7 @@
       }
     } catch (error) {
       if (recognitionVisible(epoch) && !owner.signal.aborted) {
+        el("recognition-selection").replaceChildren();
         el("recognition-status").textContent = recognitionMessage(error);
         const retry = node("button", "", "重新读取状态");
         retry.type = "button";
@@ -167,8 +173,169 @@
     }
   }
 
+  function selectionKeys(items) {
+    return items.filter(item => item.available && item.selected).map(item => item.key).sort();
+  }
+
+  function sameKeys(a, b) {
+    return a.length === b.length && a.every((key, index) => key === b[index]);
+  }
+
+  const usesSelection = action => ["start", "rebuild", "enable", "resume_incremental", "retry_incremental"].includes(action);
+
+  function pendingSelection() {
+    const state = recognitionSelection;
+    return state && state.library === library && (state.stale || !sameKeys(state.saved, state.draft));
+  }
+
+  function syncSelectionActions(body) {
+    for (const button of el("recognition-actions").children) {
+      const action = button.dataset.action;
+      if (!usesSelection(action) || !(body.actions || []).includes(action)) continue;
+      button.disabled = recognitionBusy || pendingSelection();
+      button.title = pendingSelection() ? "请先保存或还原主题选择" : "";
+    }
+  }
+
+  function recognitionPayload(body, action) {
+    const request_id = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() :
+      Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+    return {library_id:body.library_id, revision:body.revision, request_id, action};
+  }
+
+  function renderRecognitionSelection(body, epoch, notice = "") {
+    const container = el("recognition-selection");
+    if (!body.selection || !Array.isArray(body.selection.items)) {
+      recognitionSelection = null;
+      container.replaceChildren();
+      return;
+    }
+    // A running batch has a read-only list. Keep it mounted while only counters change.
+    if (!body.selection.editable && container.children.length && recognitionSelection &&
+        recognitionSelection.readOnlyRevision === body.revision && recognitionSelection.library === body.library_id) return;
+    const incoming = selectionKeys(body.selection.items);
+    if (!recognitionSelection || recognitionSelection.library !== body.library_id) {
+      recognitionSelection = {library:body.library_id, saved:incoming, draft:incoming.slice(), open:false};
+    } else {
+      const dirty = !sameKeys(recognitionSelection.saved, recognitionSelection.draft);
+      if (!dirty) recognitionSelection.draft = incoming.slice();
+      else if (!sameKeys(recognitionSelection.saved, incoming)) notice = "其他操作已更改保存的选择，请核对当前勾选后再保存。";
+      recognitionSelection.saved = incoming;
+    }
+    const state = recognitionSelection;
+    state.readOnlyRevision = body.selection.editable ? null : body.revision;
+    syncSelectionActions(body);
+    const editable = body.selection.editable && !recognitionBusy && !state.stale;
+    const dirty = !sameKeys(state.saved, state.draft);
+    const details = node("details", "themes-selection");
+    details.open = state.open;
+    details.addEventListener("toggle", () => { state.open = details.open; });
+    const summary = node("summary", "", "选择自动识别主题 · 已选 " + state.draft.length + " 项" + (dirty ? " · 未保存" : ""));
+    details.append(summary);
+    details.append(node("p", "", "仅设置当前图库的试用范围。保存后不会开始整理，更改范围会关闭自动补标。"));
+    details.append(node("p", "", "取消勾选并保存后，自动识别结果将隐藏，手工标注保留。相关筛选和智能合集可能暂不可用。重新勾选后需手动整理。"));
+    if (!body.selection.editable) details.append(node("p", "", "请先完成或取消当前整理，再修改选择。"));
+    const controls = node("div", "themes-recognition-actions");
+    const choices = [
+      ["全选可用主题", body.selection.items.filter(item => item.available).map(item => item.key).sort()],
+      ["清空选择", []], ["还原选择", state.saved]
+    ];
+    for (const [label, keys] of choices) {
+      const button = node("button", "", label); button.type = "button"; button.disabled = !editable;
+      button.addEventListener("click", () => {
+        state.draft = keys.slice();
+        renderRecognitionSelection(body, epoch);
+      });
+      controls.append(button);
+    }
+    details.append(controls);
+    const groups = new Map();
+    for (const item of body.selection.items) {
+      if (!groups.has(item.category)) groups.set(item.category, []);
+      groups.get(item.category).push(item);
+    }
+    for (const [category, entries] of groups) {
+      const group = node("fieldset", "themes-selection-group");
+      group.append(node("legend", "", category));
+      const options = node("div", "themes-selection-options");
+      for (const item of entries) {
+        const label = node("label");
+        const input = node("input"); input.type = "checkbox"; input.value = item.key;
+        input.checked = state.draft.includes(item.key); input.disabled = !editable || !item.available;
+        input.addEventListener("change", () => {
+          const selected = new Set(state.draft);
+          if (input.checked) selected.add(item.key); else selected.delete(item.key);
+          state.draft = Array.from(selected).sort();
+          summary.textContent = "选择自动识别主题 · 已选 " + state.draft.length + " 项" +
+            (!sameKeys(state.saved, state.draft) ? " · 未保存" : "");
+          save.disabled = !editable || state.stale || sameKeys(state.saved, state.draft);
+          syncSelectionActions(body);
+          if (notice) renderRecognitionSelection(body, epoch, state.stale ? "状态已变化，请先重新读取选择。" : "");
+        });
+        label.append(input, node("span", "", item.name + (item.available ? "" : "（暂不可选）")));
+        options.append(label);
+      }
+      group.append(options); details.append(group);
+    }
+    const save = node("button", "", "保存选择"); save.type = "button"; save.disabled = !editable || state.stale || !dirty;
+    save.addEventListener("click", () => {
+      if (recognitionBusy || state.stale || !body.selection.editable || !recognitionVisible(epoch)) return;
+      return sendSelection({...recognitionPayload(body, "select"), selected_keys:state.draft.slice()}, body, epoch);
+    });
+    details.append(save);
+    if (notice) {
+      const message = node("p", "", notice);
+      message.setAttribute("role", "status");
+      details.append(message);
+    }
+    container.replaceChildren(details);
+  }
+
+  async function sendSelection(payload, body, epoch) {
+    recognitionBusy = true;
+    clearTimeout(recognitionTimer);
+    if (recognitionController) recognitionController.abort();
+    const buttons = Array.from(el("recognition-actions").children);
+    const disabled = buttons.map(button => button.disabled);
+    buttons.forEach(button => { button.disabled = true; });
+    renderRecognitionSelection(body, epoch);
+    try {
+      await config.request("/tags/recognition", {method:"POST", body:payload});
+      recognitionBusy = false;
+      if (recognitionSelection && recognitionSelection.library === payload.library_id) {
+        recognitionSelection.saved = payload.selected_keys.slice();
+        recognitionSelection.draft = payload.selected_keys.slice();
+      }
+      if (body.selection.items.some(item => item.published && item.selected && !payload.selected_keys.includes(item.key))) {
+        window.dispatchEvent(new CustomEvent("photo-tags-changed", {
+          detail:{libraryId:payload.library_id, assetIds:[], action:"select", stale:true}
+        }));
+      }
+      if (config.isActive() && library === payload.library_id && !el("directory").hidden) await load(false);
+      else if (recognitionVisible(recognitionEpoch)) await recognition();
+    } catch (error) {
+      recognitionBusy = false;
+      if (!recognitionVisible(epoch)) {
+        if (recognitionVisible(recognitionEpoch)) await recognition();
+        return;
+      }
+      buttons.forEach((button, index) => { button.disabled = disabled[index]; });
+      if (error && error.status === 409) recognitionSelection.stale = true;
+      renderRecognitionSelection(body, epoch, recognitionMessage(error));
+      const details = el("recognition-selection").children[0];
+      const refresh = node("button", "", "重新读取选择"); refresh.type = "button";
+      refresh.addEventListener("click", recognition); details.append(refresh);
+      if (!error || error.status !== 409) {
+        const retry = node("button", "", "重试保存"); retry.type = "button";
+        retry.addEventListener("click", () => { if (!recognitionBusy && recognitionVisible(epoch)) sendSelection(payload, body, epoch); });
+        details.append(retry);
+      }
+    }
+  }
+
   async function controlRecognition(action, body, epoch) {
     if (recognitionBusy || !recognitionVisible(epoch) || !(body.actions || []).includes(action)) return;
+    if (usesSelection(action) && pendingSelection()) return;
     const confirmations = {start:body.published_count ? "确认整理本图库中新增或有变化的识别规则？" :
       "确认首次整理本图库中已有可用索引的照片？", rebuild:"确认重新整理？已有人工标签和已发布结果会保留。",
       enable:"确认开启日常自动补标？"};
@@ -176,9 +343,7 @@
     recognitionBusy = true;
     for (const button of el("recognition-actions").children) button.disabled = true;
     clearTimeout(recognitionTimer);
-    const payload = {library_id:body.library_id, revision:body.revision,
-      request_id:window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() :
-        Date.now().toString(36) + "-" + Math.random().toString(36).slice(2), action};
+    const payload = recognitionPayload(body, action);
     if (["pause", "resume", "retry", "cancel"].includes(action)) {
       if (!body.run || !body.run.batch_id) { recognitionBusy = false; return recognition(); }
       payload.batch_id = body.run.batch_id;
@@ -203,8 +368,11 @@
         refresh.addEventListener("click", recognition);
         const retry = node("button", "", "重试刚才的操作");
         retry.type = "button";
+        retry.dataset.action = payload.action;
+        retry.disabled = usesSelection(payload.action) && pendingSelection();
         retry.addEventListener("click", () => {
           if (recognitionBusy || !recognitionVisible(epoch)) return;
+          if (usesSelection(payload.action) && pendingSelection()) return;
           recognitionBusy = true;
           retry.disabled = true;
           refresh.disabled = true;

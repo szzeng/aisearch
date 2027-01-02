@@ -12,7 +12,7 @@ from photo_search.tags import recognition
 from photo_search.tags.runs import Rule, TagRunner
 from tests.integration.test_auto_tags_lifecycle import until
 from tests.integration.test_auto_tags_runs import SPACE, FakeEncoder, seed
-from tools.diagnostics.packaged_api_smoke import summarize
+from tools.diagnostics.packaged_api_smoke import _initial_tag_selection, summarize
 
 PATH = "/api/v1/tags/recognition"
 
@@ -83,6 +83,120 @@ def test_no_default_automatic_work_or_client_rules(api_env, monkeypatch):
     api_env.scenario(scenario)
 
 
+def test_select_topics_without_an_index_or_worker(api_env, monkeypatch):
+    monkeypatch.delenv("PHOTO_SEARCH_TAGS_TRIAL", raising=False)
+
+    async def scenario(client):
+        async with api_env.app.router.lifespan_context(api_env.app):
+            headers = api_env.post_headers(await api_env.authenticate(client))
+            initial = await status(client)
+            assert _initial_tag_selection(initial)
+            assert "selected_keys" in (await client.get("/web/tag-albums.js")).text
+            assert not initial["indexed"] and initial["actions"] == []
+            base = command(initial, "select", "save-selection")
+            save = {**base, "selected_keys": ["T161", "T036"]}
+            assert (await client.post(PATH, json=save)).status_code == 403
+
+            async def post(payload, expected):
+                response = await client.post(PATH, headers=headers, json=payload)
+                assert response.status_code == expected, response.text
+
+            await post({**save, "library_id": "wrong"}, 409)
+            await post(base, 422)
+            for invalid in (
+                {"batch_id": None},
+                {"action": "enable"},
+                {"action": "start", "selected_keys": None},
+                {"threshold": 0},
+                {"selected_keys": None},
+                {"selected_keys": "T161"},
+                {"selected_keys": ["T161", "T161"]},
+                {"selected_keys": ["T161", 1]},
+                {"selected_keys": ["T161", "T032"]},  # deferred
+                {"selected_keys": ["T999"]},
+                {"selected_keys": [f"T{i:03d}" for i in range(129)]},
+            ):
+                await post({**save, **invalid}, 422)
+            assert await status(client) == initial
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    type(api_env.context),
+                    "start_tag_incremental_after_lock",
+                    lambda self: pytest.fail("selection tried to start worker"),
+                )
+                await post(save, 200)
+                await post(save, 200)
+                await post({**save, "selected_keys": []}, 409)
+                await post({**save, "request_id": "stale"}, 409)
+                current = await status(client)
+                items = current["selection"]["items"]
+                assert {item["key"] for item in items if item["selected"]} == {"T161", "T036"}
+                assert not _initial_tag_selection(current)
+                await post({**command(current, "select", "clear"), "selected_keys": []}, 200)
+                await post(save, 200)  # old replay cannot overwrite the later save
+            after = await status(client)
+            assert not any(item["selected"] for item in after["selection"]["items"])
+            assert after["run"] is None and not after["enabled"] and not after["actions"]
+            assert api_env.context._tag_worker is None
+            with api_env.service.catalog.write() as db:
+                db.execute("UPDATE metadata SET value='bad' WHERE key='tag_trial_selected_keys'")
+            broken = await client.get(PATH)
+            assert broken.status_code == 409
+            assert broken.json()["code"] == "TAG_RECOGNITION_CONFLICT"
+
+    api_env.scenario(scenario)
+
+
+def test_one_trial_topic_through_http_and_worker(api_env, monkeypatch):
+    from tests.integration.test_tag_personal_trial import SPACE as trial_space
+    from tests.integration.test_tag_personal_trial import Encoder
+
+    seed(api_env.data_root, space=trial_space)
+    monkeypatch.setenv("PHOTO_SEARCH_TAGS_TRIAL", "1")
+    original = TagRunner.__init__
+    encoded = []
+
+    class RecordingEncoder(Encoder):
+        def encode(self, prompts):
+            encoded.extend(prompts)
+            return super().encode(prompts)
+
+    def fake_init(self, *args, **kwargs):
+        original(self, *args, **{**kwargs, "encoder_factory": RecordingEncoder})
+
+    monkeypatch.setattr(TagRunner, "__init__", fake_init)
+
+    async def scenario(client):
+        async with api_env.app.router.lifespan_context(api_env.app):
+            headers = api_env.post_headers(await api_env.authenticate(client))
+
+            async def submit(action, request_id, **kwargs):
+                payload = {**command(await status(client), action, request_id), **kwargs}
+                response = await client.post(PATH, headers=headers, json=payload)
+                assert response.status_code == 200, response.text
+
+            await submit("select", "one", selected_keys=["T161"])
+            chosen = await status(client)
+            assert chosen["approved_count"] == 1 and "start" in chosen["actions"]
+            assert not encoded and api_env.context._tag_worker is None
+            await submit("start", "go")
+            cat = api_env.service.catalog
+            await until(lambda: cat.read_one("SELECT state FROM tag_runs")[0] == "PUBLISHED")
+            assert len(encoded) == 1 and encoded[0].endswith("美女")
+            ready = await status(client)
+            assert not ready["enabled"] and "enable" in ready["actions"]
+            assert [i["key"] for i in ready["selection"]["items"] if i["published"]] == ["T161"]
+            await submit("enable", "daily")
+            assert (await status(client))["enabled"]
+            await submit("select", "none", selected_keys=[])
+            empty = await status(client)
+            assert not empty["enabled"] and not empty["actions"] and not empty["published_count"]
+            assert cat.read_one("SELECT COUNT(*) FROM tag_runs")[0] == 1
+            await until(lambda: api_env.context._tag_worker is None)
+
+    api_env.scenario(scenario)
+
+
 def test_recognition_through_worker_and_request_replay(api_env, monkeypatch):
     identity, _ = seed(api_env.data_root)
     pending, release = threading.Event(), threading.Event()
@@ -143,6 +257,8 @@ def test_recognition_through_worker_and_request_replay(api_env, monkeypatch):
                 await post(pause)
                 paused = await status(client)
                 assert paused["run"]["state"] == "PAUSED"
+                assert not paused["selection"]["editable"]
+                await post({**command(paused, "select", "locked"), "selected_keys": []}, 409)
                 await post({**pause, "action": "cancel"}, 409)
                 await post({**start, "request_id": "late"}, 409)
             finally:

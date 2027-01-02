@@ -17,14 +17,50 @@ from photo_search.tags import (
 )
 from photo_search.tags.incremental import IncrementalRunner, _plan
 from photo_search.tags.runs import Rule, TagRunner, _space
+from photo_search.tags.trial_rules import AVAILABLE_KEYS, rules_for
+
+_SELECTION_KEY = "tag_trial_selected_keys"
+
+
+def _parse_selection(value):
+    if (
+        type(value) is not list
+        or any(type(key) is not str for key in value)
+        or len(value) != len(set(value))
+        or not set(value) <= AVAILABLE_KEYS
+    ):
+        raise ValueError("invalid trial selection")
+    return frozenset(value)
+
+
+def _selection(db):
+    row = db.execute("SELECT value FROM metadata WHERE key=?", (_SELECTION_KEY,)).fetchone()
+    if row is None:
+        return AVAILABLE_KEYS
+    try:
+        return _parse_selection(json.loads(row[0]))
+    except (TypeError, ValueError) as exc:
+        raise TagConflict("invalid trial selection") from exc
+
+
+def _selected_rules(db, space, selected=None):
+    if selected is None:
+        selected = _selection(db)
+    rules = approved_rules(space)
+    if (
+        not isinstance(rules, tuple)
+        or len(rules) > 128
+        or len({r.system_key for r in rules}) != len(rules)
+        or sum(len(r.prompts) for r in rules) > 512
+    ):
+        raise TagConflict("invalid approved rules")
+    return tuple(rule for rule in rules if not rule.trial_pack or rule.system_key in selected)
 
 
 def approved_rules(space) -> tuple[Rule, ...]:
     """Offer the trial for explicit manual start only. No production defaults."""
     if not trial_requested():
         return ()
-    from photo_search.tags.trial_rules import rules_for
-
     return rules_for(space)
 
 
@@ -50,16 +86,11 @@ def incremental_allowed(db) -> bool:
         return False
 
 
-def _approved(db, space):
-    rules = approved_rules(space)
-    if not isinstance(rules, tuple) or len(rules) > 128:
-        raise TagConflict("invalid approved rules")
+def _approved(db, space, selected=None):
+    rules = _selected_rules(db, space, selected)
     if any(r.trial_pack for r in rules) and not trial_allowed(db):
         return {}
-    result = {r.system_key: r.serialize() for r in rules}
-    if len(result) != len(rules) or sum(len(r.prompts) for r in rules) > 512:
-        raise TagConflict("invalid approved rules")
-    return result
+    return {r.system_key: r.serialize() for r in rules}
 
 
 def can_drive(db, batch_id):
@@ -94,6 +125,7 @@ def can_drive(db, batch_id):
 
 def _snapshot(db):
     identity = library_identity(db)
+    selected = _selection(db)
     enabled, paused = db.execute(
         "SELECT enabled,paused FROM tag_incremental_state WHERE singleton=1"
     ).fetchone()
@@ -109,17 +141,17 @@ def _snapshot(db):
     published = {}
     try:
         space = _space(db)
-        approved = _approved(db, space)
+        approved = _approved(db, space, selected)
         published = _plan(db, space)
     except (TagConflict, ValueError):
         pass
-    eligible = {}
-    if approved:
-        for tag_id, key in db.execute(
-            "SELECT tag_id,system_key FROM tags WHERE kind='SYSTEM' AND active=1"
-        ):
-            if key in approved:
-                eligible[tag_id] = approved[key]
+    topics = db.execute(
+        """SELECT tag_id,system_key,name,category,active FROM tags
+        WHERE system_key IS NOT NULL AND kind='SYSTEM' ORDER BY sort_order,system_key"""
+    ).fetchall()
+    eligible = {
+        tag_id: approved[key] for tag_id, key, _, _, active in topics if active and key in approved
+    }
     matching = (
         bool(eligible)
         and len(eligible) == len(approved)
@@ -141,6 +173,7 @@ def _snapshot(db):
         sorted(approved.items()),
         sorted((k, *v) for k, v in published.items()),
         sorted(eligible.items()),
+        sorted(selected),
         [run["batch_id"], "ACTIVE" if run["state"] in ("READY", "RUNNING") else run["state"]]
         if run
         else None,
@@ -179,7 +212,9 @@ def _snapshot(db):
     elif matching:
         actions.append("enable")
     reason = (
-        "当前没有可用的图片索引"
+        "请先选择要识别的主题"
+        if not selected and not usable
+        else "当前没有可用的图片索引"
         if space is None
         else "当前没有可用的已批准识别规则"
         if not usable
@@ -202,6 +237,20 @@ def _snapshot(db):
         run=run,
         actions=actions,
         reason=reason,
+        selection=dict(
+            editable=run is None,
+            items=[
+                dict(
+                    key=key,
+                    name=name,
+                    category=category,
+                    available=key in AVAILABLE_KEYS,
+                    selected=key in selected,
+                    published=tag_id in published,
+                )
+                for tag_id, key, name, category, _ in topics
+            ],
+        ),
     )
 
 
@@ -212,7 +261,32 @@ def status(catalog):
         return _snapshot(db)
 
 
-def control(catalog, *, library_id, revision, request_id, action, batch_id=None):
+def _save_selection(catalog, db, previous, selected):
+    if previous == selected:
+        return
+    # Revoke any outstanding incremental lease before changing visible publications.
+    IncrementalRunner(catalog)._configure_in(db, enabled=False)
+    db.execute(
+        """INSERT INTO metadata(key,value) VALUES (?,?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+        (_SELECTION_KEY, json.dumps(sorted(selected))),
+    )
+    removed = sorted(previous - selected)
+    if removed:
+        marks = ",".join("?" for _ in removed)
+        db.execute(
+            f"""UPDATE tag_rules SET enabled=0 WHERE enabled=1
+            AND tag_id IN (SELECT tag_id FROM tags WHERE kind='SYSTEM' AND system_key IN ({marks}))
+            AND EXISTS (SELECT 1 FROM tag_run_rules rr WHERE rr.tag_id=tag_rules.tag_id
+                        AND rr.batch_id=tag_rules.published_batch_id
+                        AND json_extract(rr.rule_json,'$.trial_pack') IS NOT NULL)""",
+            removed,
+        )
+
+
+def control(
+    catalog, *, library_id, revision, request_id, action, batch_id=None, selected_keys=None
+):
     if not preview_enabled():
         raise TagConflict("tags disabled")
     actions_with_batch = {"pause", "resume", "retry", "cancel"}
@@ -224,6 +298,7 @@ def control(catalog, *, library_id, revision, request_id, action, batch_id=None)
         "pause_incremental",
         "resume_incremental",
         "retry_incremental",
+        "select",
     }
     if not isinstance(action, str) or action not in all_actions or not isinstance(revision, str):
         raise ValueError("invalid recognition action")
@@ -231,22 +306,35 @@ def control(catalog, *, library_id, revision, request_id, action, batch_id=None)
         raise ValueError("invalid batch id")
     if action not in actions_with_batch and batch_id is not None:
         raise ValueError("unexpected batch id")
-    payload = _request_payload(request_id, ["recognition", library_id, revision, action, batch_id])
+    values = ["recognition", library_id, revision, action, batch_id]
+    if action == "select":
+        selected = _parse_selection(selected_keys)
+        values.append(sorted(selected))
+    elif selected_keys is not None:
+        raise ValueError("unexpected selection")
+    payload = _request_payload(request_id, values)
     with catalog.write() as db:
         _check_library(db, library_id)
         if _replay(db, request_id, payload) is not None:
             return {"ok": True}
         state = _snapshot(db)
-        if revision != state["revision"] or action not in state["actions"]:
+        if (
+            revision != state["revision"]
+            or (action == "select" and not state["selection"]["editable"])
+            or (action != "select" and action not in state["actions"])
+        ):
             raise TagConflict("recognition state changed or action unavailable")
         if action in actions_with_batch and (
             not state["run"] or state["run"]["batch_id"] != batch_id
         ):
             raise TagConflict("run changed")
-        if action in ("start", "rebuild"):
+        if action == "select":
+            previous = {i["key"] for i in state["selection"]["items"] if i["selected"]}
+            _save_selection(catalog, db, previous, selected)
+        elif action in ("start", "rebuild"):
             space = _space(db)
             TagRunner(catalog, library_id)._start(
-                db, space, list(approved_rules(space)), force=action == "rebuild"
+                db, space, list(_selected_rules(db, space)), force=action == "rebuild"
             )
         elif action in actions_with_batch:
             target = {

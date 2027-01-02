@@ -2852,12 +2852,18 @@ async def tag_options(
 @router.get("/tags/recognition", summary="Read automatic recognition status without loading a model")
 async def tag_recognition_status(request: Request) -> dict[str, Any]:
     _require_tag_preview()
+    from photo_search.tags import TagConflict
     from photo_search.tags.recognition import status
 
-    return await _memory_disconnectable_read(request, status, map_memory_busy=False)
+    try:
+        return await _memory_disconnectable_read(request, status, map_memory_busy=False)
+    except TagConflict as exc:
+        raise ApiError(
+            "TAG_RECOGNITION_CONFLICT", "当前图库的识别配置不可用，已停止加载。", status=409
+        ) from exc
 
 
-@router.post("/tags/recognition", summary="Control a library's recognition jobs")
+@router.post("/tags/recognition", summary="Save a library's topic selection or control recognition jobs")
 async def control_tag_recognition(request: Request, payload: TagRecognitionRequest) -> dict[str, Any]:
     _require_tag_preview()
     context = context_of(request)
@@ -2877,6 +2883,9 @@ async def control_tag_recognition(request: Request, payload: TagRecognitionReque
                     "TAG_RECOGNITION_CONFLICT", "图库、识别规则或任务状态已变化，请刷新后重试。", status=409
                 ) from exc
             raise _tag_error(exc) from exc
+        if payload.action == "select":
+            # Configuration alone never starts a worker, including on request replay.
+            return result
         if not context.start_tag_incremental_after_lock():
             raise ApiError(
                 "TAG_WORKER_UNAVAILABLE",

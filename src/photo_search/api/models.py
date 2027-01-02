@@ -7,7 +7,7 @@ path is part of a response model.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -500,13 +500,21 @@ class TagCreateRequest(TagWriteRequest):
 class TagRecognitionRequest(TagWriteRequest):
     revision: str = Field(pattern="^[0-9a-f]{64}$")
     action: Literal[
-        "start", "rebuild", "pause", "resume", "retry", "cancel",
+        "select", "start", "rebuild", "pause", "resume", "retry", "cancel",
         "enable", "disable", "pause_incremental", "resume_incremental", "retry_incremental",
     ]
     batch_id: str | None = Field(default=None, min_length=1, max_length=128)
+    selected_keys: list[Annotated[str, Field(pattern="^T[0-9]{3}$")]] | None = Field(
+        default=None, max_length=128
+    )
 
     @model_validator(mode="after")
-    def require_target_batch(self) -> TagRecognitionRequest:
+    def validate_action_fields(self) -> TagRecognitionRequest:
+        if self.action == "select":
+            if self.selected_keys is None or len(set(self.selected_keys)) != len(self.selected_keys):
+                raise ValueError("provide a list of distinct system keys")
+        elif "selected_keys" in self.model_fields_set:
+            raise ValueError("only selection accepts system keys")
         if self.action in {"pause", "resume", "retry", "cancel"}:
             if self.batch_id is None:
                 raise ValueError("an existing run is required")

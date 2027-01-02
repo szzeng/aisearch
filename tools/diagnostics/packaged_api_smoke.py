@@ -468,6 +468,20 @@ def heif_expected_kinds(
     return complete - {"extension"}
 
 
+def _initial_tag_selection(state: dict) -> bool:
+    """A fresh bundle offers the trial catalog without starting recognition."""
+    selection = state.get("selection") or {}
+    items = selection.get("items") or []
+    return (
+        selection.get("editable") is True
+        and len(items) == 66
+        and len({item.get("key") for item in items}) == 66
+        and sum(item.get("available") is True for item in items) == 56
+        and all(item.get("selected") is item.get("available") for item in items)
+        and any(item.get("key") == "T161" and item.get("selected") for item in items)
+    )
+
+
 def run_smoke(
     bundle: Path,
     work_dir: Path,
@@ -658,14 +672,17 @@ def run_smoke(
             timeline_script = client.get("/web/photo-timeline.js")
             tags_enabled = os.environ.get("PHOTO_SEARCH_TAGS_PREVIEW", "1") == "1"
             recognition = client.get("/api/v1/tags/recognition")
+            tag_script = client.get("/web/tag-albums.js").text
             checks["tag_recognition_contract"] = (
                 recognition.status_code == (200 if tags_enabled else 404)
                 and ('id="themes-recognition"' in shell.text) == tags_enabled
-                and "/tags/recognition" in client.get("/web/tag-albums.js").text
+                and "/tags/recognition" in tag_script
+                and "selected_keys" in tag_script
                 and (not tags_enabled or (
                     recognition.json().get("enabled") is False
                     and recognition.json().get("run") is None
                     and {"library_id", "revision", "actions", "approved_count"} <= recognition.json().keys()
+                    and _initial_tag_selection(recognition.json())
                 ))
             )
             memory_themes = client.get("/api/v1/memories/themes")

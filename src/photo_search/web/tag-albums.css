@@ -66,3 +66,9 @@
 .themes-recognition { margin-top: var(--space-2); }
 .themes-recognition p { overflow-wrap: anywhere; }
 .themes-recognition-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+
+.themes-selection { margin-top: var(--space-2); }
+.themes-selection-group { border: 0; padding: 0; margin: var(--space-2) 0; min-width: 0; }
+.themes-selection-group legend { font-weight: 600; }
+.themes-selection-options { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.themes-selection-options label { display: inline-flex; align-items: center; gap: var(--space-1); }
