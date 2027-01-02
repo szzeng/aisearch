@@ -13,8 +13,10 @@ class Element {
   }
   setAttribute(name, value) { this[name] = value; }
   addEventListener(name, listener) { this.events[name] = listener; }
-  append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children; }
+  append(...children) { for (const child of children) child.parent = this; this.children.push(...children); }
+  replaceChildren(...children) { this.children = []; this.append(...children); }
+  get lastElementChild() { return this.children.at(-1); }
+  remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
   all() { return [this, ...this.children.flatMap(child => child.all())]; }
   querySelectorAll() { return this.all().filter(e => e.dataset.tagId); }
   querySelector() { return this.toolbar ||= new Element(); }
@@ -80,6 +82,89 @@ async function fetch(url,{signal}) {
 const context = {window,document,history,location,URL,URLSearchParams,AbortController,fetch,
   requestAnimationFrame:fn=>fn(),setTimeout:fn=>fn(),clearTimeout:()=>{}};
 const tick = () => new Promise(resolve=>setImmediate(resolve));
+
+async function checkCategoryLayout() {
+  const storage = new Map();
+  let failure = false;
+  let columns = 2;
+  let resize, requests = 0;
+  const rows = [3, 0, 10, 10, 6, 2].map((count, index) => ({
+    count, tag_id:index+10, name:"风景 " + index, kind:"SYSTEM", category:"风光"
+  })).concat({count:0, tag_id:30, name:"古迹", kind:"SYSTEM", category:"建筑"});
+
+  async function start(libraryId) {
+    const testEls = new Map(Array.from(els.keys(), key => [key, new Element()]));
+    const testEl = name => testEls.get("themes-" + name);
+    const testDocument = {...document, getElementById:id=>testEls.get(id)};
+    const testWindow = {
+      ...window, addEventListener(){},
+      ResizeObserver: class {
+        constructor(callback) { resize = callback; }
+        observe(target) { assert.equal(target,testEl("groups")); }
+      },
+      getComputedStyle:()=>({gridTemplateColumns:Array(columns).fill("180px").join(" ")}),
+      localStorage: {
+        getItem(key) { return storage.get(key); },
+        setItem(key,value) {
+          if (failure) throw new Error("storage denied");
+          storage.set(key,value);
+        }
+      }
+    };
+    const testLocation = new URL("http://127.0.0.1/?view=themes");
+    const testFetch = async url => {
+      requests++;
+      const query = new URL(url,testLocation).searchParams.get("query");
+      return {ok:true,json:async()=>({
+        items:query ? rows.filter(row=>row.name.startsWith(query)) : rows,
+        library_id:libraryId, progress:{total:0, confirmed:0, covered:0}
+      })};
+    };
+    vm.runInNewContext(script,{...context,window:testWindow,document:testDocument,
+      location:testLocation,fetch:testFetch});
+    testWindow.TagAlbums.init({isActive:()=>true});
+    await testWindow.TagAlbums.enter();
+    return {
+      section:name=>testEl("groups").children.find(section=>section.children[0].children[0].textContent===name),
+      async search(value) { testEl("query").value=value; testEl("query").events.input(); await tick(); }
+    };
+  }
+
+  let view = await start("first");
+  const grid = () => view.section("风光").children[1];
+  const visible = () => grid().children.map(card=>Number(card.dataset.tagId));
+  const toggle = () => view.section("风光").children[0].children[1];
+  assert.deepEqual(visible(),[12,13],"highest count first, ties follow catalog order");
+  assert.ok(view.section("建筑").children[1].hidden,"empty category can still be opened");
+  const first = grid().children[0];
+  const before = requests;
+  columns = 4; resize();
+  assert.deepEqual(visible(),[12,13,14,10]);
+  columns = 1; resize();
+  assert.deepEqual(visible(),[12]);
+  assert.equal(grid().children[0],first);
+  assert.equal(requests,before,"resize has no network read");
+  toggle().events.click();
+  assert.deepEqual(visible(),[12,13,14,10,15,11]);
+  assert.equal(toggle()["aria-expanded"],"true");
+  assert.equal(view.section("建筑").children[1].hidden,true);
+  view = await start("other");
+  assert.deepEqual(visible(),[12],"expansion is stored separately for each library");
+  view = await start("first");
+  assert.deepEqual(visible(),[12,13,14,10,15,11],"reload restores expanded category");
+  toggle().events.click();
+  view = await start("first");
+  assert.deepEqual(visible(),[12],"reload restores collapsed category");
+  await view.search("风景");
+  assert.deepEqual(visible(),[12,13,14,10,15,11]);
+  assert.equal(toggle(),undefined,"search results show all matching themes");
+  await view.search("");
+  assert.deepEqual(visible(),[12]);
+  failure = true;
+  toggle().events.click();
+  assert.equal(toggle()["aria-expanded"],"true","blocked storage leaves interactions available");
+}
+
 (async () => {
   vm.runInNewContext(script,context);
   assert.equal(window.TagAlbums,undefined);
@@ -196,5 +281,6 @@ const tick = () => new Promise(resolve=>setImmediate(resolve));
   await el("refresh").events.click();
   assert.equal(el("search").hidden, false);
   assert.match(el("detail-scope").textContent,/包含自动识别和人工加入/);
+  await checkCategoryLayout();
   console.log("theme controller complete");
 })().catch(e => {console.error(e); process.exitCode=1;});

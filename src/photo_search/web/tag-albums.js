@@ -10,6 +10,21 @@
   let recognitionController, recognitionTimer, recognitionEpoch = 0, recognitionBusy = false, wasRunning = false;
   let recognitionSelection = null;
   const expanded = new Set();
+  const categoryLayouts = [];
+  let rowColumns = 1;
+
+  function expansionKey() {
+    return "aisearch.themes.expanded.v1." + library;
+  }
+
+  function restoreExpansion() {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(expansionKey()) || "[]");
+      if (Array.isArray(saved)) {
+        for (const name of saved) if (typeof name === "string") expanded.add(name);
+      }
+    } catch (_) { /* Storage may be unavailable. Keep this page's choices in memory. */ }
+  }
 
   function node(tag, className, text) {
     const result = document.createElement(tag);
@@ -26,7 +41,10 @@
     if (owner.signal.aborted || !config.isActive()) return null;
     if (!response.ok) throw new Error(body.message || "暂时无法读取主题");
     if (library && library !== body.library_id) throw new Error("图库已切换，请重新打开主题");
-    library = body.library_id;
+    if (!library) {
+      library = body.library_id;
+      restoreExpansion();
+    }
     return body;
   }
 
@@ -423,37 +441,63 @@
     return button;
   }
 
+  function fitCategories() {
+    if (!categoryLayouts.length || !config.isActive() || el("directory").hidden) return;
+    // All categories share the same auto-fill grid, including the narrow-window breakpoint.
+    const sample = categoryLayouts.find(layout => !layout.grid.hidden);
+    if (sample && window.getComputedStyle) {
+      const tracks = window.getComputedStyle(sample.grid).gridTemplateColumns.trim();
+      if (tracks && tracks !== "none") rowColumns = tracks.split(/\s+/).length;
+    }
+    for (const layout of categoryLayouts) layout.draw();
+  }
+
   function group(name, rows, limited) {
     const section = node("section", "themes-group");
     const heading = node("div", "themes-heading");
     heading.append(node("h3", "", name));
     const grid = node("div", "themes-grid");
-    const populated = rows.filter(i => i.count);
-    const toggle = node("button", "themes-all");
-    function draw() {
-      const all = expanded.has(name);
-      const visible = !limited || all ? rows : populated.slice(0, 6);
-      grid.replaceChildren(...visible.map(item => card(item, name)));
-      toggle.textContent = all ? "收起" : "查看全部（" + rows.length + "）";
-      toggle.setAttribute("aria-expanded", String(all));
-      grid.hidden = !visible.length;
-    }
-    if (limited && (populated.length < rows.length || rows.length > 6)) {
-      toggle.type = "button";
-      toggle.addEventListener("click", () => {
-        if (expanded.has(name)) expanded.delete(name);
-        else expanded.add(name);
-        draw();
-      });
-      heading.append(toggle);
-    }
-    draw();
     section.append(heading, grid);
     el("groups").append(section);
+    if (!limited) {
+      grid.replaceChildren(...rows.map(item => card(item, name)));
+      return;
+    }
+    const populated = rows.filter(item => item.count > 0).length;
+    const toggle = node("button", "themes-all");
+    let shown = -1;
+    function draw() {
+      const all = expanded.has(name);
+      const limit = Math.min(populated, rowColumns);
+      const visible = all ? rows.length : limit;
+      toggle.hidden = !all && limit === rows.length;
+      toggle.textContent = all ? "收起" : "查看全部（" + rows.length + "）";
+      toggle.setAttribute("aria-expanded", String(all));
+      if (shown === visible) return;
+      shown = visible;
+      // Keep existing cards, their focus and their cached thumbnails across resizes.
+      while (grid.children.length > visible) {
+        if (document.activeElement === grid.lastElementChild) toggle.focus({preventScroll:true});
+        grid.lastElementChild.remove();
+      }
+      while (grid.children.length < visible) grid.append(card(rows[grid.children.length], name));
+      grid.hidden = !visible;
+    }
+    toggle.type = "button";
+    toggle.addEventListener("click", () => {
+      if (expanded.has(name)) expanded.delete(name);
+      else expanded.add(name);
+      try { window.localStorage.setItem(expansionKey(), JSON.stringify([...expanded])); }
+      catch (_) { /* The in-memory choice still applies. */ }
+      draw();
+    });
+    heading.append(toggle);
+    categoryLayouts.push({grid, draw});
   }
 
   function render() {
     const root = el("groups");
+    categoryLayouts.length = 0;
     root.replaceChildren();
     const system = items.filter(i => i.kind === "SYSTEM");
     const common = pinned.concat(system.filter(i => i.count && !i.pinned)
@@ -462,8 +506,10 @@
     const personal = items.filter(i => i.kind === "PERSONAL");
     if (personal.length) group("我的标签", personal);
     for (const name of new Set(system.map(i => i.category))) {
-      group(name, system.filter(i => i.category === name), !query);
+      const rows = system.filter(i => i.category === name).sort((a, b) => b.count - a.count);
+      group(name, rows, !query);
     }
+    fitCategories();
     el("status").textContent = !items.length ? "没有找到主题，试试其他名称。" :
       !query && !items.some(i => i.count) ? "暂时没有已加入主题的照片，可展开分类查看主题。" : "";
     el("more").textContent = "加载更多个人标签";
@@ -477,6 +523,7 @@
       loaded = false;
       cursor = null;
       query = el("query").value.trim();
+      categoryLayouts.length = 0;
       el("groups").replaceChildren();
       el("status").textContent = "正在读取主题…";
     }
@@ -693,6 +740,7 @@
       }
     }
     if (!loaded || !config.isActive() || el("directory").hidden) return;
+    fitCategories();
     if (el("progress").open) progress();
     requestAnimationFrame(() => {
       if (!config.isActive() || el("directory").hidden) return;
@@ -718,6 +766,8 @@
     });
     window.addEventListener("pagehide", () => { if (config.isActive()) leave(); });
     window.addEventListener("photo-tags-changed", onChange);
+    if (window.ResizeObserver) new window.ResizeObserver(fitCategories).observe(el("groups"));
+    else window.addEventListener("resize", fitCategories);
     el("manage").addEventListener("click", () => window.PhotoTags.manage(library));
     window.addEventListener("pageshow", e => { if (e.persisted && config.isActive()) enter(); });
     el("progress").addEventListener("toggle", progress);
@@ -727,6 +777,7 @@
       scroll = 0;
       loaded = false;
       el("more").hidden = true;
+      categoryLayouts.length = 0;
       el("groups").replaceChildren();
       timer = setTimeout(() => load(false), 250);
     });
