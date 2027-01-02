@@ -2713,6 +2713,16 @@ def _stage(
 
 def _face_activity(status: RefreshStatus | None, update: dict[str, Any], *,
                    offset: int, total: int, cycle: str) -> None:
+    work = update.get("work_state")
+    if work is not None:
+        publishing = work in ("publishing_faces", "republishing_faces")
+        count = int(update["visited"])
+        _set_activity(
+            status, phase="face", detail="preparing_index" if publishing else "processing_faces",
+            completed=count, total=update.get("total"), cycle=f"{cycle}:{work}",
+            metric=None if publishing else "visited", work_state=work, rate_count=count,
+        )
+        return
     jobs = update.get("jobs") or {}
     _set_activity(status, phase="face", detail="processing_faces",
                   succeeded=jobs.get("SUCCEEDED", 0) if jobs else None, failed=jobs.get("FAILED", 0) if jobs else None,
@@ -3377,6 +3387,7 @@ def _photo_face_stage(
             result = face_service.detect(
                 catalog, data_root=data_root, asset_ids=sorted(assets)[:ENRICH_LIMIT],
                 source_detail=bool(source_detail),
+                refresh_detail=bool(source_detail),
                 engine_cache=engine_cache,
                 include_decisions=False,
                 **({"claim_check": face_claim_allowed} if pause_control is not None or cancel_check is not None else {}),
@@ -3393,7 +3404,8 @@ def _photo_face_stage(
                 raise _BackgroundModelSlotCancelled()
             total_queued = int(result["enqueue"]["queued"])
             if isinstance(result.get("association"), dict):
-                total_association += int(result["association"].get("reconciled", 0))
+                association = result["association"]
+                total_association += int(association.get("processed", association.get("reconciled", 0)))
             if cancel_check is not None and cancel_check():
                 raise _BackgroundModelSlotCancelled()
             if pause_control is None or not (pause_observed or pause_control.requested()):
@@ -3501,6 +3513,7 @@ def _persist_deferred_face_jobs(
                 catalog,
                 asset_id=int(target["asset_id"]),
                 input_revision=str(target["input_revision"]),
+                reuse_ready=True,
             )
         ]
     return face_service.enqueue_targets(

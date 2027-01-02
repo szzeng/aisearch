@@ -125,6 +125,7 @@
 
 | 事项 | 当前证据与后续 |
 |---|---|
+| 大图库建库 | 重复建库已修。首次发布或补发人脸事件的版本查询仍扫历史，连续人物建议写入会重读代表集。另一台电脑待验证。[排查记录](reports/P4-BUILD-FACE-REPLAY.md) |
 | 发布冒烟安全回归 | 两项旧数据安全测试已按现行规则修正并复测通过；完整发布故障注入、独立审查及真实历史边界待完成。[任务卡](tasks/P4-RELEASE-SMOKE-SYNC-A.md) · [报告](reports/P4-RELEASE-SMOKE-SYNC-A.md) |
 | 视频产物状态验收 | 更宽组合中 14 项旧前端静态断言待按基线核对；用户确认视频详情与播放正常，不等于全项验收。[报告](reports/P4-VIDEO-ARTIFACT-STATE-A.md) |
 | 搜索与自适应页面 | 搜索意图浏览器验收仍待完成；响应式页面极端深滚动及修复后浏览器观察仍待完成。[搜索](reports/P4-SEARCH-INTENT-ROBUSTNESS-A.md) · [布局](reports/P4-UI-RESPONSIVE-LAYOUT-A.md) |
@@ -134,6 +135,7 @@
 | 发布及容量 | 当前源码不等于已认证 Windows 发布件；30 万、真实 GPU、真实图库及干净主机验证尚无当前统一结论，除非任务明确要求，不作为普通局部任务的隐含门槛。 |
 ## 5. 最近完成的任务
 - [识别试用开关](tasks/P4-AUTO-TAGS-TRIAL-SWITCH.md) · 主题管理区按库开启或关闭，关闭暂停整理和停用日常补标。CLI 272 项通过，独立 Sol / low 复核完成，隔离预览待浏览器复验。
+- [重复建库人脸处理](reports/P4-BUILD-FACE-REPLAY.md) · 4,683 张无脸及已归组两种合成页均无重复推理或发布，补充核对和发布进度。定向组合 470 通过、23 缺模型跳过，独立 Sol / low 局部复核完成。
 - [建库画面索引统计](reports/P4-BUILD-SEMANTIC-COUNT.md) · 改为按任务完整键查询。合成 23,761 项单次统计 125.89 秒降至 0.071 秒。CLI 189 项通过，独立 Sol / low 复核完成，另一台电脑实测与失败原因待验。
 - [公共时间筛选与日期导航排版](tasks/P4-PHOTO-TIME-FILTER-LAYOUT.md) · 滑杆贴合照片列表，筛选自适应换行，按钮文字与数字按基线对齐。CLI 201 项通过，用户浏览器复验反馈显示正常。
 - [首次整理覆盖修复](tasks/P4-AUTO-TAGS-UNCOVERED.md) · CLI 去重 291 项通过，独立 Sol / low 复核完成。默认图库原批次发布日落、云彩、骑行、美女，4,329 张有覆盖、1 张未覆盖、0 失败。日常补标关闭，用户查看浏览器结果后反馈「差不多了」。
@@ -142,8 +144,7 @@
 - 2027-01-02 | [P4-AUTO-TAGS-G1-G2](tasks/P4-AUTO-TAGS-G1-G2.md) | Schema 58 内置 66 项含「美女」。[56 项个人试用](plans/P4-AUTO-TAGS-FIRST-BATCH.md)已接入，默认关闭。CLI 受影响组合 627 通过，独立 Sol / low 复核完成。全仓两项历史失败在改动前复现，骑行混排线待校准。
 - 2027-01-01 | P4-AUTO-TAGS-UI-A · [M1 管理](reports/P4-AUTO-TAGS-M1.md)及主题流程 | 修正未发布主题的范围提示，隔离 CLI 80 项及串联检查 1 项通过。自动识别关闭，实际页面待验。[任务与报告](tasks/P4-AUTO-TAGS-UI-A.md)
 - 2027-01-01 | P4-AUTO-TAGS-A · 第三轮 | 9 项补评、16 项对照已回收。23 项变化全部有回答，含 2 项难判。建议只保留街景和山景旧版命中，演出维持第二版。未上线。[报告](reports/P4-AUTO-TAGS-A.md)
-- 2027-01-01 | [F1 人物与地点相册筛选](reports/P4-AUTO-TAGS-F1.md)及[F2 主题回忆](reports/P4-AUTO-TAGS-F2.md) | CLI 分别 752、737 项通过，复核完成，页面待验。
-- 2027-01-01 | [E1 主题搜索](reports/P4-AUTO-TAGS-E1.md)和 [E2 智能合集](reports/P4-AUTO-TAGS-E2.md) | 分别定向组合 1205、966 项通过，独立 Sol / low 复看完成，页面待验。
+- 2027-01-01 | [F1 人物与地点相册筛选](reports/P4-AUTO-TAGS-F1.md)、[F2 主题回忆](reports/P4-AUTO-TAGS-F2.md)、[E1 主题搜索](reports/P4-AUTO-TAGS-E1.md)、[E2 智能合集](reports/P4-AUTO-TAGS-E2.md) | CLI 分别 752、737、1205、966 项通过，复核完成，页面待验。
 ## 6. 文档与历史入口
 - 入口规则：[AGENTS.md](../AGENTS.md)；新会话按 `AGENTS.md → docs/development-status.md → 当前任务卡` 阅读。
 - 规范：[架构 V3.0](../个人图片搜索系统_V3.0_开发主架构.md) · [执行策略 V3.1](../个人图片搜索系统_V3.1_Codex_DeepSeek_开发执行策略.md) · [测试](testing.md) · [性能](performance.md) · [数据库迁移](database-migrations.md)。

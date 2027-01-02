@@ -473,8 +473,12 @@ def test_video_poster_face_job_is_idempotent_for_empty_result(api_env, monkeypat
     fake_cache = SimpleNamespace(engine=lambda root, device: object())
     first = service.detect(catalog, data_root=catalog.data_root, asset_ids=[asset], video_poster=True,
                            engine_cache=fake_cache, device="cpu")
-    second = service.detect(catalog, data_root=catalog.data_root, asset_ids=[asset], video_poster=True,
-                            engine_cache=fake_cache, device="cpu")
+    with monkeypatch.context() as replay:
+        replay.setattr(service.FaceIndexCoordinator, "index_state",
+                       lambda *_: pytest.fail("unused per-frame index scan"))
+        replay.setattr(service, "job_counts", lambda *a, **kw: pytest.fail("unused per-frame job scan"))
+        second = service.detect(catalog, data_root=catalog.data_root, asset_ids=[asset], video_poster=True,
+                                engine_cache=fake_cache, device="cpu")
     assert first["run"]["steps"] == 1
     assert second["run"]["steps"] == 0
     assert calls == [(320, 240)]

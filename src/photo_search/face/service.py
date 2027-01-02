@@ -200,7 +200,7 @@ def enqueue_source_detail(catalog: Catalog, *, asset_id: int, device: str = "aut
     now_ms = catalog.now_ms()
     published = catalog.read_one(
         "SELECT 1 FROM artifacts WHERE processor_id = ? AND input_revision = ? "
-        "AND artifact_revision = ? AND lifecycle_state = 'PUBLISHED' LIMIT 1",
+        "AND artifact_type='structured' AND artifact_revision = ? AND lifecycle_state = 'PUBLISHED' LIMIT 1",
         (
             contract.FACE_PROCESSOR_ID,
             str(item["input_revision"]),
@@ -638,12 +638,14 @@ def catch_up_index(
     catalog: Catalog, *, coordinator: FaceIndexCoordinator | None = None, limit: int = 100_000,
     claim_check: Callable[[], bool] | None = None,
     include_index_state: bool = True,
+    on_published: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Publish and confirm pending events, optionally returning full index statistics."""
     index = coordinator or FaceIndexCoordinator(catalog)
     published = index.process_all(
         now_ms=catalog.now_ms(), limit=int(limit),
         **({"claim_check": claim_check} if claim_check is not None else {}),
+        **({"on_published": on_published} if on_published is not None else {}),
     )
     result = {"published": published}
     if include_index_state:
@@ -694,7 +696,7 @@ def rematch_unassigned(
             " NOT EXISTS (SELECT 1 FROM faces AS n WHERE n.asset_id = f.asset_id "
             "  AND n.spec_revision = ?) AND NOT EXISTS (SELECT 1 FROM artifacts AS ar "
             "  WHERE ar.processor_id = ? AND ar.input_revision = f.input_revision "
-            "  AND ar.artifact_revision = ? AND ar.lifecycle_state = 'PUBLISHED'))) "
+            "  AND ar.artifact_type='structured' AND ar.artifact_revision = ? AND ar.lifecycle_state = 'PUBLISHED'))) "
             "GROUP BY f.asset_id, f.spec_revision ORDER BY f.asset_id LIMIT ?",
             (
                 max(0, int(after_asset_id)),
@@ -876,6 +878,8 @@ def detect(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     claim_check: Callable[[], bool] | None = None,
     include_decisions: bool = True,
+    refresh_detail: bool = False,
+    _video_group: bool = False,
     release_semantic_worker: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """The whole closed loop: queue, detect, publish candidates, group conservatively."""
@@ -898,6 +902,7 @@ def detect(
             result = detect(catalog, data_root=data_root, device=device, force=force, limit=limit,
                             asset_ids=ids, engine_cache=engine_cache, video_poster=True,
                             video_poster_time=frame, video_hd=video_hd, video_source_ids=video_source_ids,
+                            _video_group=True,
                             progress_callback=report_group if progress_callback is not None else None,
                             claim_check=claim_check, include_decisions=include_decisions,
                             release_semantic_worker=release_semantic_worker)
@@ -926,16 +931,28 @@ def detect(
     else:
         targets = face_targets(catalog, asset_ids=asset_ids, limit=limit)
     all_targets = list(targets)
+    refresh_detail = refresh_detail and source_detail and not force and not video_poster
+
+    def report_work(kind: str, count: int, total: int | None = None) -> None:
+        if progress_callback is not None:
+            try:
+                progress_callback({"work_state": kind, "visited": count, "total": total})
+            except Exception:
+                logger.warning("Face maintenance progress callback failed", exc_info=True)
+
     if source_detail:
         from photo_search.face.detail_policy import restore
         eligible = []
-        for target in targets:
+        for checked, target in enumerate(targets, 1):
             if claim_check is not None and not claim_check():
                 break
             if not restore(
-                catalog, asset_id=int(target["asset_id"]), input_revision=str(target["input_revision"])
+                catalog, asset_id=int(target["asset_id"]), input_revision=str(target["input_revision"]),
+                **({"reuse_ready": True} if refresh_detail else {}),
             ):
                 eligible.append(target)
+            if refresh_detail and (checked == 1 or checked % 32 == 0 or checked == len(targets)):
+                report_work("checking_faces", checked, len(targets))
         targets = eligible
     task_type = (f"{contract.FACE_VIDEO_HD_TASK_TYPE}_{int(video_poster_time)}" if video_hd else
                  contract.video_face_task_type(int(video_poster_time)) if video_poster and video_poster_time is not None else
@@ -964,7 +981,8 @@ def detect(
             if blocked is None:
                 continue
             artifact = catalog.read_one(
-                "SELECT * FROM artifacts WHERE processor_id=? AND input_revision=? AND artifact_revision=? AND lifecycle_state='PUBLISHED'",
+                "SELECT * FROM artifacts WHERE processor_id=? AND input_revision=? "
+                "AND artifact_type='structured' AND artifact_revision=? AND lifecycle_state='PUBLISHED'",
                 (contract.FACE_PROCESSOR_ID, blocked["input_revision"],
                  f"{contract.FACE_VIDEO_HD_ARTIFACT_REVISION}:{int(video_poster_time)}" if video_hd
                  else contract.video_face_artifact_revision(int(video_poster_time))),
@@ -1031,7 +1049,7 @@ def detect(
         progress_callback=progress_callback,
         claim_check=claim_check,
         **({"release_semantic_worker": release_semantic_worker} if release_semantic_worker is not None else {}),
-    ) if selected_jobs else {"steps": 0, "jobs": job_counts(catalog, task_type=task_type)}
+    ) if selected_jobs else {"steps": 0, "jobs": {} if _video_group else job_counts(catalog, task_type=task_type)}
     if claim_check is not None and not claim_check():
         # Keep durable detection results and outbox entries for the resumed call.
         # Publication and association can be lengthy, so do not keep the model slot
@@ -1050,24 +1068,37 @@ def detect(
     )
     index = FaceIndexCoordinator(catalog, spec_revision=spec_revision)
     gate = {"claim_check": claim_check} if claim_check is not None else {}
-    published = catch_up_index(catalog, coordinator=index, **gate)
+    def publish_pending(kind: str) -> dict[str, Any]:
+        if _video_group:
+            # The grouped result consumes only counts, never a per-frame index snapshot.
+            return catch_up_index(catalog, coordinator=index, include_index_state=False, **gate)
+        if not refresh_detail:
+            return catch_up_index(catalog, coordinator=index, **gate)
+        return catch_up_index(
+            catalog, coordinator=index, include_index_state=False,
+            on_published=lambda count: report_work(kind, count), **gate,
+        )
+
+    published = publish_pending("publishing_faces")
     association: dict[str, Any] = {}
     published_again: dict[str, Any] = {}
     if claim_check is None or claim_check():
         association = reconcile(
             catalog, coordinator=index, spec_revision=spec_revision,
             asset_ids=[int(target["asset_id"]) for target in all_targets],
+            **({"on_visited": lambda count, total: report_work("associating_faces", count, total)}
+               if refresh_detail else {}),
             **({"include_decisions": False} if not include_decisions else {}), **gate,
         )
     if claim_check is None or claim_check():
-        published_again = catch_up_index(catalog, coordinator=index, **gate)
+        published_again = publish_pending("republishing_faces")
     return {
         "enqueue": queued,
         "run": run,
         "index": published,
         "association": association,
         "index_after_association": published_again,
-        "jobs": job_counts(catalog),
+        "jobs": {} if _video_group else job_counts(catalog),
     }
 
 

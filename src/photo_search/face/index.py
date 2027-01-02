@@ -310,6 +310,7 @@ class FaceIndexCoordinator:
     def process_all(
         self, *, now_ms: int, limit: int = 100_000,
         claim_check: Callable[[], bool] | None = None,
+        on_published: Callable[[int], None] | None = None,
     ) -> int:
         count = 0
         while count < int(limit):
@@ -318,6 +319,8 @@ class FaceIndexCoordinator:
             if not self.process_next(now_ms=int(now_ms)):
                 break
             count += 1
+            if on_published is not None:
+                on_published(count)
         if claim_check is not None and not claim_check():
             return count
         with self.catalog.write() as connection:
@@ -439,12 +442,14 @@ class FaceIndexCoordinator:
         return False
 
     def _make_generation_ready(self, connection: sqlite3.Connection, *, now_ms: int) -> None:
+        # Probe only the two unfinished states via idx_face_index_outbox_pending.
+        # This runs after *each* confirmation, including replays of old work.
         pending = connection.execute(
-            "SELECT COUNT(*) FROM face_index_outbox WHERE generation_id = ? "
-            "AND state <> 'CONFIRMED'",
+            "SELECT 1 FROM face_index_outbox WHERE generation_id = ? "
+            "AND state IN ('PENDING','IN_FLIGHT') LIMIT 1",
             (self.generation_id,),
-        ).fetchone()[0]
-        if int(pending):
+        ).fetchone()
+        if pending is not None:
             return
         connection.execute(
             "UPDATE face_index_generations SET state = 'READY', updated_at = ? "
@@ -856,6 +861,7 @@ def reconcile(
     include_decisions: bool = True,
     publication_budget: list[int] | None = None,
     deferred_asset_ids: list[int] | None = None,
+    on_visited: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Group every queued asset's faces conservatively, republishing as it goes.
 
@@ -878,7 +884,8 @@ def reconcile(
     processed = 0
     deferred = 0
     snapshot = _CandidateSnapshot() if isinstance(catalog, Catalog) and isinstance(index, FaceIndexCoordinator) else None
-    for row in queued_assets(catalog, spec_revision=str(spec_revision), asset_ids=asset_ids):
+    queued = queued_assets(catalog, spec_revision=str(spec_revision), asset_ids=asset_ids)
+    for row in queued:
         if claim_check is not None and not claim_check():
             break
         if processed >= int(limit):
@@ -895,6 +902,8 @@ def reconcile(
             deferred += 1
             if deferred_asset_ids is not None:
                 deferred_asset_ids.append(asset_id)
+            if on_visited is not None:
+                on_visited(processed + deferred, len(queued))
             continue
         completed = False
         for _ in range(3):
@@ -917,6 +926,8 @@ def reconcile(
             deferred += 1
             if deferred_asset_ids is not None:
                 deferred_asset_ids.append(asset_id)
+            if on_visited is not None:
+                on_visited(processed + deferred, len(queued))
             continue
         if not completed:
             break
@@ -926,6 +937,8 @@ def reconcile(
         if include_decisions:
             decisions.extend(outcome)
         processed += 1
+        if on_visited is not None:
+            on_visited(processed + deferred, len(queued))
         if outcome:
             # Republish now, so the *next* asset already sees these groups as candidates.
             budget = int(publication_limit) if publication_budget is None else min(
@@ -1116,6 +1129,8 @@ def _reconcile_asset(
             return None if snapshot is not None else []
 
     candidate_stamp = None
+    faces = None
+    needs_candidates = True
     if snapshot is None:
         candidates = index.candidates()
     else:
@@ -1123,13 +1138,22 @@ def _reconcile_asset(
         # data_version, including a commit during the multi-query candidate read.
         with catalog._lock:
             candidate_stamp = _candidate_stamp(catalog.connection)
-            if snapshot.candidates is not None and snapshot.stamp == candidate_stamp:
+            if detail_authorization is not None:
+                # An interrupted build can leave thousands of already grouped
+                # or empty photos queued. They still need the authority checks
+                # below but cannot enter decide_for_face.
+                faces = asset_faces(catalog.connection, asset_id=asset_id, spec_revision=str(spec_revision))
+                needs_candidates = any(face["effective"] is None for face in faces)
+            if not needs_candidates:
+                candidates = []
+            elif snapshot.candidates is not None and snapshot.stamp == candidate_stamp:
                 candidates = snapshot.candidates
             else:
                 candidates = index.candidates()
                 if _candidate_stamp(catalog.connection) != candidate_stamp:
                     raise _CandidateSnapshotChanged()
-    faces = asset_faces(catalog.connection, asset_id=asset_id, spec_revision=str(spec_revision))
+    if faces is None:
+        faces = asset_faces(catalog.connection, asset_id=asset_id, spec_revision=str(spec_revision))
     face_ids = [str(face["face_id"]) for face in faces]
     # ADR-0007 §4: the logical control revision that was observed when this pass claimed the
     # asset. Re-reading it inside the authority transaction is what proves an automatic
@@ -1200,7 +1224,7 @@ def _reconcile_asset(
         # occupancy. Human anchors remain authoritative, including a late human edit.
         if str(spec_revision) == contract.FACE_DETAIL_SPEC_REVISION:
             connection.execute(
-                "UPDATE face_detail_auto_assets SET ready=1,updated_at=? WHERE asset_id=? "
+                "UPDATE face_detail_auto_assets SET ready=1,updated_at=? WHERE asset_id=? AND ready=0 "
                 "AND input_revision=(SELECT sha256 FROM assets WHERE asset_id=?)",
                 (catalog.now_ms(), asset_id, asset_id),
             )
@@ -1409,9 +1433,11 @@ def _reconcile_asset(
         if snapshot is not None:
             # One queue deletion cannot change representatives or human facts. Every
             # other local write and every commit from another connection invalidates.
-            if (not decisions and deleted_queue == 1
-                and connection.total_changes - changes_before == 1):
-                snapshot.candidates = candidates
+            if (deleted_queue == 1 and connection.total_changes - changes_before == 1
+                    and (not decisions or detail_authorization is not None)
+                    and (needs_candidates or snapshot.stamp == candidate_stamp)):
+                if needs_candidates:
+                    snapshot.candidates = candidates
                 snapshot.stamp = _candidate_stamp(connection)
             else:
                 snapshot.candidates = None

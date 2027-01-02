@@ -71,28 +71,88 @@ def authorize(
     input_revision: str,
     artifact_id: str,
     now_ms: int,
+    reset_ready: bool = False,
 ) -> None:
     connection.execute(
         "INSERT INTO face_detail_auto_assets(asset_id,input_revision,artifact_id,policy_revision,ready,updated_at) "
         "VALUES(?,?,?,?,0,?) ON CONFLICT(asset_id) DO UPDATE SET "
         "input_revision=excluded.input_revision,artifact_id=excluded.artifact_id,"
         "policy_revision=excluded.policy_revision,updated_at=excluded.updated_at,"
-        "ready=CASE WHEN face_detail_auto_assets.artifact_id=excluded.artifact_id "
+        "ready=CASE WHEN ?=0 AND face_detail_auto_assets.policy_revision=excluded.policy_revision "
+        "AND face_detail_auto_assets.artifact_id=excluded.artifact_id "
         "AND face_detail_auto_assets.input_revision=excluded.input_revision "
         "THEN face_detail_auto_assets.ready ELSE 0 END",
-        (asset_id, input_revision, artifact_id, POLICY_REVISION, now_ms),
+        (asset_id, input_revision, artifact_id, POLICY_REVISION, now_ms, int(reset_ready)),
     )
 
 
 def published(catalog: Any, asset_id: int, input_revision: str) -> Any:
     return catalog.read_one(
         "SELECT artifact_id FROM artifacts WHERE processor_id=? AND input_revision=? "
-        "AND artifact_revision=? AND lifecycle_state='PUBLISHED' LIMIT 1",
+        "AND artifact_type='structured' AND artifact_revision=? AND lifecycle_state='PUBLISHED' LIMIT 1",
         (contract.FACE_PROCESSOR_ID, input_revision, contract.FACE_DETAIL_ARTIFACT_REVISION),
     )
 
 
-def restore(catalog: Any, *, asset_id: int, input_revision: str) -> bool:
+def _ready_projection(
+    connection: sqlite3.Connection, *, asset_id: int, input_revision: str,
+    artifact_id: str, generation_id: str,
+) -> sqlite3.Row | None:
+    """Check the authorized result and its actual published copies in one snapshot."""
+    return connection.execute(
+        "SELECT NOT EXISTS (SELECT 1 FROM faces f WHERE f.asset_id=d.asset_id "
+        "AND f.spec_revision=g.spec_revision AND NOT EXISTS (SELECT 1 FROM face_person_links l "
+        "WHERE l.face_id=f.face_id AND l.decision='CONFIRMED')) AS settled, "
+        "EXISTS (SELECT 1 FROM faces f WHERE f.asset_id=d.asset_id AND f.spec_revision<>g.spec_revision) "
+        "AS has_history "
+        "FROM face_detail_auto_assets d JOIN assets a ON a.asset_id=d.asset_id AND a.sha256=d.input_revision "
+        "JOIN artifacts ar ON ar.artifact_id=d.artifact_id AND ar.input_revision=d.input_revision "
+        "AND ar.lifecycle_state='PUBLISHED' AND ar.artifact_type='structured' "
+        "AND ar.processor_id=? AND ar.artifact_revision=? "
+        "JOIN face_index_generations g ON g.generation_id=? AND g.state='READY' AND g.spec_revision=? "
+        "AND g.space_id=? AND g.processor_id=ar.processor_id AND g.dimension=? "
+        "AND g.metric=? AND g.normalization=? "
+        "WHERE d.asset_id=? AND d.input_revision=? AND d.artifact_id=? AND d.policy_revision=? AND d.ready=1 "
+        "AND NOT EXISTS (SELECT 1 FROM faces f WHERE f.asset_id=d.asset_id AND f.spec_revision=g.spec_revision "
+        "AND (f.input_revision<>d.input_revision OR f.artifact_id<>d.artifact_id OR NOT EXISTS ("
+        "SELECT 1 FROM face_index_entries e JOIN face_candidates c "
+        "ON c.generation_id=e.generation_id AND c.face_id=e.face_id "
+        "JOIN face_embeddings v ON v.face_id=f.face_id AND v.processor_id=g.processor_id "
+        "WHERE e.generation_id=g.generation_id AND e.face_id=f.face_id AND e.state='CONFIRMED' "
+        "AND e.artifact_id=f.artifact_id AND c.quality_state=f.quality_state "
+        "AND v.space_id=g.space_id AND v.dimension=g.dimension AND v.metric=g.metric "
+        "AND v.normalization=g.normalization AND c.vector_sha256=v.vector_sha256 "
+        "AND c.vector_blob=v.vector_blob)))",
+        (contract.FACE_PROCESSOR_ID, contract.FACE_DETAIL_ARTIFACT_REVISION, generation_id,
+         contract.FACE_DETAIL_SPEC_REVISION, contract.FACE_SPACE_ID, contract.FACE_DIMENSION,
+         contract.FACE_METRIC, contract.FACE_NORMALIZATION, asset_id, input_revision,
+         artifact_id, POLICY_REVISION),
+    ).fetchone()
+
+
+def _has_pending_publication(
+    connection: sqlite3.Connection, *, face_id: str, generation_id: str, artifact_id: str,
+) -> bool:
+    """Reuse the exact unfinished event, including a crash after publication."""
+    from photo_search.face.processor import event_id_for
+
+    entry = connection.execute(
+        "SELECT confirmation_revision FROM face_index_entries "
+        "WHERE generation_id=? AND face_id=? AND artifact_id=? AND state='PENDING_REPAIR'",
+        (generation_id, face_id, artifact_id),
+    ).fetchone()
+    if entry is None:
+        return False
+    revision = int(entry[0])
+    event_id = event_id_for(face_id=face_id, generation_id=generation_id, revision=revision)
+    return connection.execute(
+        "SELECT 1 FROM face_index_outbox WHERE event_id=? AND face_id=? AND generation_id=? "
+        "AND projection_revision=? AND space_id=? AND state IN ('PENDING','IN_FLIGHT')",
+        (event_id, face_id, generation_id, revision, contract.FACE_SPACE_ID),
+    ).fetchone() is not None
+
+
+def restore(catalog: Any, *, asset_id: int, input_revision: str, reuse_ready: bool = False) -> bool:
     """Promote an existing manual/detail result without changing its inference product."""
     document = published(catalog, asset_id, input_revision)
     if document is None:
@@ -108,22 +168,46 @@ def restore(catalog: Any, *, asset_id: int, input_revision: str) -> bool:
         if asset is None or str(asset[0]) != input_revision:
             return False
         now = catalog.now_ms()
-        authorize(
-            connection,
-            asset_id=asset_id,
-            input_revision=input_revision,
-            artifact_id=str(document["artifact_id"]),
-            now_ms=now,
-        )
         generation = _ensure_generation(
             connection, now_ms=now, spec_revision=contract.FACE_DETAIL_SPEC_REVISION
         )
+        ready = _ready_projection(
+            connection, asset_id=asset_id, input_revision=input_revision,
+            artifact_id=str(document["artifact_id"]), generation_id=generation,
+        ) if reuse_ready else None
+        # Leave any existing queue row intact. detect() still reconciles all targets,
+        # including interrupted runs, manual holds and subsequent requeue requests.
+        if ready is not None and ready["settled"]:
+            from photo_search.persons.mapping import human_knowledge_face_ids
+
+            # A newly controlled old face can require a cross-version mapping
+            # even when the current document contains no faces.
+            if not connection.execute(
+                "SELECT 1 FROM face_redetection_groups WHERE asset_id=? LIMIT 1", (asset_id,)
+            ).fetchone() and not (
+                ready["has_history"] and human_knowledge_face_ids(connection, asset_id=asset_id)
+            ):
+                return True
+        if ready is None:
+            authorize(
+                connection,
+                asset_id=asset_id,
+                input_revision=input_revision,
+                artifact_id=str(document["artifact_id"]),
+                now_ms=now,
+                reset_ready=reuse_ready,
+            )
         rows = connection.execute(
             "SELECT face_id,face_revision FROM faces WHERE asset_id=? AND input_revision=? "
             "AND spec_revision=? AND artifact_id=?",
             (asset_id, input_revision, contract.FACE_DETAIL_SPEC_REVISION, document["artifact_id"]),
         ).fetchall()
-        for row in rows:
+        for row in rows if ready is None else ():
+            if reuse_ready and _has_pending_publication(
+                connection, face_id=str(row["face_id"]), generation_id=generation,
+                artifact_id=str(document["artifact_id"]),
+            ):
+                continue
             queue_candidate(
                 connection,
                 face_id=str(row["face_id"]),
@@ -141,7 +225,7 @@ def restore(catalog: Any, *, asset_id: int, input_revision: str) -> bool:
                 now,
             ),
         )
-        if not rows:
+        if not rows and ready is None:
             connection.execute(
                 "UPDATE face_index_generations SET state='READY' WHERE generation_id=?",
                 (generation,),

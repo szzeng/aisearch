@@ -831,7 +831,8 @@ def _published_video_poster_payload(catalog: Any, *, request: Mapping[str, Any],
     if current is None:
         raise CatalogError(STALE_INPUT_REVISION, "video poster identity changed")
     artifact = catalog.read_one(
-        "SELECT * FROM artifacts WHERE processor_id=? AND input_revision=? AND artifact_revision=? LIMIT 1",
+        "SELECT * FROM artifacts WHERE processor_id=? AND input_revision=? "
+        "AND artifact_type='structured' AND artifact_revision=? LIMIT 1",
         (contract.FACE_PROCESSOR_ID, revision,
          f"{contract.FACE_VIDEO_HD_ARTIFACT_REVISION}:{frame}" if video_hd else contract.video_face_artifact_revision(frame)),
     )
@@ -1254,7 +1255,7 @@ def persist_face_document(
         connection.execute(
             "UPDATE face_index_generations SET state='READY',updated_at=? "
             "WHERE generation_id=? AND state='PENDING' AND NOT EXISTS "
-            "(SELECT 1 FROM face_index_outbox WHERE generation_id=? AND state<>'CONFIRMED')",
+            "(SELECT 1 FROM face_index_outbox WHERE generation_id=? AND state IN ('PENDING','IN_FLIGHT'))",
             (int(now_ms), generation_id, generation_id),
         )
     connection.execute(
